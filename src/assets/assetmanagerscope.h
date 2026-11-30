@@ -12,11 +12,14 @@
  *
  * - WHICH FOLDERS are the library roots. The Asset Manager's are the registered asset
  *   libraries (core/assetlibraries.h, managed in Preferences -> Assets): `roots` unset. A
- *   scoped browser has its own, resolved by a function each time the tree is rebuilt (the
- *   folder may move with the user's library): the Materials Library's one root is
- *   "My PoseStudio Library/Materials" (LibraryPaths::ensureMaterialsDirectory). Such a
- *   browser has nothing to manage in Preferences, so its menus leave "Manage Asset Folders"
- *   out, and it never shows the "Add Asset Folder" prompt.
+ *   scoped browser has its own, resolved by a function each time the tree is rebuilt (a
+ *   folder may move with the user's library): the Materials Library's are the Materials
+ *   folders of the built-in library and of the user's — "Built-In/Materials",
+ *   the stock materials, then "My PoseStudio Library/Materials"
+ *   (LibraryPaths::materialsLibraryRoots).
+ *   Such a browser has nothing to manage in Preferences, so its menus leave "Manage Asset
+ *   Folders" out, and it never shows the "Add Asset Folder" prompt. Its roots may be NAMED
+ *   (`rootLabel`): two folders both called "Materials" go by their libraries' names.
  * - WHOSE COLLECTIONS it shows. Collections are made for one browser's content, so each
  *   carries the scope it was made in (`collections`, stored as AssetCollectionScope: "" is
  *   the Asset Manager); a browser lists, names and creates its own.
@@ -43,6 +46,10 @@ struct AssetManagerScope {
     /// libraries. Called at every tree rebuild and when the tab is shown again.
     std::function<QStringList()> roots;
 
+    /// What the tree, the breadcrumb and the search results call one of the roots. Unset = the
+    /// folder's own name (AssetScan::folderDisplayName).
+    std::function<QString(const QString& root)> rootLabel;
+
     /// The search field's placeholder. Empty = the Asset Manager's own ("Search assets...").
     QString searchPlaceholder;
 
@@ -52,7 +59,7 @@ struct AssetManagerScope {
     /// The Asset Manager: every registered asset library.
     static AssetManagerScope assetManager();
 
-    /// The Materials Library: the one folder "My PoseStudio Library/Materials".
+    /// The Materials Library: the Materials folders of the built-in library and of the user's.
     static AssetManagerScope materialsLibrary();
 };
 

@@ -20,6 +20,7 @@
 #include "vulkanwindow.h"
 
 #include "importformats.h"
+#include "librarypaths.h"
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
 #include "scene/model.h"
@@ -288,12 +289,23 @@ int VulkanWindow::loadProjectFile(const QString& path,
     }
 
     // 5. ENVIRONMENT — the saved dials + HDRI (a no-op path keeps the startup bake, as does a
-    //    saved panorama that is no longer on disk). The Environment tab is told both ways: its
+    //    saved panorama that is nowhere to be found). The Environment tab is told both ways: its
     //    dials through lightingRestored (the undo path's signal), its HDRI caption through
     //    environmentRestored — without either it kept showing the values from before the Open,
     //    and the next scrub pushed those over the loaded ones.
+    //
+    //    A panorama that is not where the project says is looked for BY NAME among the ones the
+    //    HDRI menu lists: the stock set lay in the user's library up to 0.4.4 and ships in the
+    //    built-in one since, and the application itself may have been moved.
     m_deferred.lighting = doc.environment.settings;
-    const QString savedHdri = QString::fromStdString(doc.environment.hdri);
+    QString savedHdri = QString::fromStdString(doc.environment.hdri);
+    if (!savedHdri.isEmpty() && !QFileInfo::exists(savedHdri)) {
+        const QString found = LibraryPaths::hdriNamed(QFileInfo(savedHdri).fileName());
+        if (!found.isEmpty()) {
+            qInfo() << "[project] the saved panorama" << savedHdri << "is not there; using" << found;
+            savedHdri = found;
+        }
+    }
     if (!savedHdri.isEmpty() && QFileInfo::exists(savedHdri)) {
         m_deferred.environmentPath = savedHdri;
         beginEnvironmentBake(m_deferred.environmentPath, /*autoAimKey=*/false);

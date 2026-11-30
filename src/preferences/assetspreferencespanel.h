@@ -16,7 +16,7 @@ class QListWidget;
 class QListWidgetItem;
 
 /// Lists registered, user-manageable asset library folders and lets the user add or remove
-/// them. The built-in "Maquettes" library (shipped with the app) is excluded here — it's not
+/// them. The built-in library ("Built-In", shipped with the app) is excluded here — it's not
 /// user-manageable — though it still appears in the Asset Manager tree itself.
 class AssetsPreferencesPanel : public PreferencesPanel {
     Q_OBJECT

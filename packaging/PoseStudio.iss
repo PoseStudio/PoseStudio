@@ -13,17 +13,15 @@
 
 ; ---- Build-time parameters (overridable via ISCC /D switches) ----------------
 ; AppVersion : the human version, e.g. 0.3.9 (from the git tag in CI)
-; AppDir     : the fully-deployed application folder (exe + Qt DLLs + shaders + Maquettes)
-; HdriDir    : the stock HDRI content pack (category folders of .hdr + .jpg previews)
+; AppDir     : the fully-deployed application folder (exe + Qt DLLs + shaders + the built-in
+;              asset library, "Built-In", with its stock content: the workflow
+;              copies the source tree's resources\assets there)
 ; OutDir     : where the compiled Setup.exe is written
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 #ifndef AppDir
   #define AppDir "..\dist\app"
-#endif
-#ifndef HdriDir
-  #define HdriDir "..\dist\hdri"
 #endif
 #ifndef OutDir
   #define OutDir "..\dist\out"
@@ -62,6 +60,8 @@ UninstallDisplayName=PoseStudio
 LicenseFile=..\LICENSE
 WizardStyle=modern
 ; The app binaries and the HDR panoramas are large: the strongest compression, solid.
+; (The stock materials' texture maps are JPEG and PNG and do not shrink: the installer is
+; about as large as the stock content, some hundreds of megabytes.)
 Compression=lzma2/max
 SolidCompression=yes
 ; One language (English, below): nothing to ask.
@@ -73,17 +73,36 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[InstallDelete]
+; The built-in asset library was a folder "Maquettes" up to 0.4.4 and is "Built-In"
+; since (with the base figures in its Reflex folder, after PoseStudio's base character).
+; An upgrade only ever adds and replaces files, so without this the old folder would
+; stay beside the new one, registered nowhere.
+; Only the five files PoseStudio itself put there are removed, and the folder only if
+; that leaves it empty: anything a user placed in it is theirs and stays.
+Type: files; Name: "{app}\Maquettes\About Maquettes.txt"
+Type: files; Name: "{app}\Maquettes\Maquette 1F.png"
+Type: files; Name: "{app}\Maquettes\Maquette 1F.psj"
+Type: files; Name: "{app}\Maquettes\Maquette 1M.png"
+Type: files; Name: "{app}\Maquettes\Maquette 1M.psj"
+Type: dirifempty; Name: "{app}\Maquettes"
+
 [Files]
 ; The fully-deployed application: PoseStudio.exe, Qt runtime + plugins, the
-; compiled SPIR-V shaders, and the built-in Maquettes asset library.
+; compiled SPIR-V shaders, and the built-in asset library ({app}\Built-In).
+;
+; THE STOCK CONTENT IS PART OF IT: the base figures ({app}\Built-In\Reflex), the
+; stock materials (...\Materials) and the stock lighting environments (...\HDRI) are
+; installed WITH the application, in its
+; own folder — so an update replaces them, an uninstall removes them, and nothing is
+; written into the user's Documents (which Windows may be syncing to the cloud). The
+; application lists them beside the user's own: src/core/builtinlibrary.h.
+;
+; Up to 0.4.4 the stock panoramas were copied into "{userdocs}\My PoseStudio Library\hdri"
+; instead. Those copies are the user's now and are left exactly where they are: this
+; installer neither updates nor removes them, and the application shows a panorama that
+; is in both places once.
 Source: "{#AppDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
-
-; Stock HDRI lighting environments (CC0, from Poly Haven) go into the user's
-; own content library in Documents — that is where the app looks for them, and
-; it is user content the person is free to reorganize or delete.
-;   onlyifdoesntexist  : never overwrite a file the user replaced or edited
-;   uninsneveruninstall: uninstalling the app never deletes the user's library
-Source: "{#HdriDir}\*"; DestDir: "{userdocs}\My PoseStudio Library\hdri"; Flags: recursesubdirs onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{autoprograms}\PoseStudio"; Filename: "{app}\PoseStudio.exe"

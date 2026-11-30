@@ -32,9 +32,38 @@ namespace Constants {
 
     // Folder name of the default per-user asset library ("My PoseStudio Library"). Created in the
     // user's Documents on first launch (unless a library by this name is already registered) and
-    // resolved through the AssetLibraries table thereafter — see src/core/librarypaths.h. Its hdri/
+    // resolved through the AssetLibraries table thereafter — see src/core/librarypaths.h. Its HDRI/
     // subfolder is the user-facing home for environment panoramas.
     inline constexpr const char* USER_LIBRARY_DIRNAME = "My PoseStudio Library";
+
+    // The folders a library keeps each kind of content in — the built-in library's and the
+    // user's alike, so the two have one shape: lighting environments in HDRI/, materials in
+    // Materials/. ("hdri" in lower case up to 0.4.4: a user's library that has a folder of that
+    // name in any case keeps using it — LibraryPaths::hdriDirectory.)
+    inline constexpr const char* LIBRARY_HDRI_DIRNAME = "HDRI";
+    inline constexpr const char* LIBRARY_MATERIALS_DIRNAME = "Materials";
+
+    // THE BUILT-IN ASSET LIBRARY — the one that ships with the application and holds its stock
+    // content, one folder per kind of asset: Reflex/ (the base figures, named after PoseStudio's
+    // base character), Materials/, HDRI/. This is its NAME, and it is said once for two things:
+    //
+    //   - the folder it is INSTALLED as, beside the executable: "<app>/Built-In";
+    //   - what it is CALLED wherever a library is named (the Asset Manager's tree and
+    //     breadcrumb, the Materials Library's stock root, a search result, a message) —
+    //     BuiltInLibrary::displayName(). A name that cannot be taken for the user's own
+    //     "My PoseStudio Library", which it stands right above in the Materials Library tab
+    //     (it was "PoseStudio Library" at first: one word apart), and that says why nothing in
+    //     it can be renamed or deleted — it came with the application.
+    //
+    // In the SOURCE TREE the same content is resources/assets — a developer's folder name, which
+    // no user sees: a developer's build reads that folder in place, under this name, and the
+    // release workflow copies its contents into the installed folder (core/builtinlibrary.h).
+    // It is registered — re-synced to where it is — at every launch by initializeDatabase().
+    // (Up to 0.4.4 the built-in library was a folder "Maquettes" with two placeholder figures.)
+    // The build and the packaging say this name once each, since neither can read this header:
+    // CMakeLists.txt (POSESTUDIO_BUILTIN_LIBRARY, the location file) and
+    // .github/workflows/release.yml (the staging copy) — change them together.
+    inline constexpr const char* BUILTIN_LIBRARY_DIRNAME = "Built-In";
 
     // --- Preference keys (rows in the Preferences table) ---
     // Parent directory of the most recently added asset-library folder. The "Add Asset Folder"

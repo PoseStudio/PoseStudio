@@ -6,7 +6,7 @@
  * @brief The one place that reads and writes the AssetLibraries table.
  *
  * An asset library is a physical folder the Asset Manager browses. The table holds each
- * registered folder plus two flags: AssetLibraryIsBuiltIn (the single "Maquettes" library that
+ * registered folder plus two flags: AssetLibraryIsBuiltIn (the single built-in library that
  * ships with the app — always sorted first, never user-removable) and AssetLibraryEnabled
  * (reserved for a future disable toggle; every reader filters on it so a disabled row would
  * simply vanish from the UI).
@@ -34,7 +34,7 @@ namespace AssetLibraries {
 struct Library {
     int     id = 0;          ///< AssetLibraryID (the stable key for removal)
     QString path;            ///< Absolute folder path as stored (cleanPath form)
-    bool    builtIn = false; ///< True for the shipped "Maquettes" library
+    bool    builtIn = false; ///< True for the shipped built-in library
 };
 
 /// Every ENABLED library in the Asset Manager's display order: built-in libraries first, then

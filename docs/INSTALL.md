@@ -57,14 +57,15 @@ PoseStudio opens under its splash screen — click anywhere to dismiss it (the f
 - **Orbit the camera** — left-drag in the viewport; scroll to zoom; middle-drag to pan. Blender-style view keys: **1** / **3** / **7** for the front / right / top view (**Ctrl** for the opposite side; these are flat orthographic views — orbit to return to perspective), **9** flips the view, **5** is the Home view, **.** frames the selected object.
 - **Import a figure or model** — File → Import, or double-click an asset in the Asset Manager. The selected object wears a blue outline; click another object to select it, or empty space to clear the selection.
 - **Pose a figure** — grab any part of the figure (a hand, a foot, the hips, the head…) and drag: the whole body follows with full-body IK — the feet stay planted, she balances and steps, and the hips taken down and forward kneel her, down and back sit her. **Ctrl+drag** moves just the limb you grabbed (on the torso it bends the torso alone; on the hips it moves the whole figure as she is posed). To turn one joint, select it and press **B**, **S** or **T**, then move the mouse to bend, tilt or twist it (click to keep, **Esc** to cancel) — or set it by number on the **Transform** tab. **P** pins the selected joint. The manual's *Poses Step by Step* page shows how to make every pose.
-- **Change the lighting** — open the **Environment** tab (right side) and pick a different HDRI environment from the thumbnail picker. The stock set of 33 lighting environments was installed for you.
+- **Change the lighting** — open the **Environment** tab (right side) and pick a different HDRI environment from the thumbnail picker. The stock lighting environments come with the application, and so does a library of materials (the **Materials Library** tab).
 
 ### Where things end up
 
 | What | Where | Safe to delete? |
 |---|---|---|
 | The application | `C:\Users\<you>\AppData\Local\Programs\PoseStudio` | Use the uninstaller instead |
-| **Your content library** (HDRIs, your saved assets) | `Documents\My PoseStudio Library` | It's yours — but deleting it removes your content |
+| The stock content that comes with it (base figures, materials, lighting environments) | The `Built-In` folder inside the application's folder | No — it is part of the application; an update replaces it |
+| **Your content library** (the HDRIs you add, the materials you save) | `Documents\My PoseStudio Library` | It's yours — but deleting it removes your content |
 | Settings + asset database | `C:\Users\<you>\AppData\Roaming\PoseStudio` | Yes — resets the app to defaults |
 
 ### Privacy — the install ping
@@ -82,7 +83,7 @@ A few seconds after it starts, PoseStudio also asks GitHub whether a newer relea
 If you chose the `…-Portable.zip` instead:
 
 1. Unzip it anywhere (e.g. `C:\Apps\PoseStudio` or a USB drive) and run `PoseStudio.exe` from the unzipped folder (same **More info → Run anyway** note as above).
-2. **One-time step:** the zip includes the stock lighting environments in its `stock-content\hdri` folder, but the app looks for them in `Documents\My PoseStudio Library\hdri`. Copy the *contents* of `stock-content\hdri` there (start the app once first so the library folder exists). The `README.txt` in the zip repeats these instructions.
+2. That is all. The stock content — the lighting environments, the materials, the base figures — is in the `Built-In` folder of the unzipped folder, and the app reads it from there. (Versions up to 0.4.4 asked you to copy a `stock-content\hdri` folder into your Documents; that step is gone.)
 
 ## Updating
 
@@ -94,7 +95,7 @@ Just download and run the new version's installer — it upgrades your existing 
 
 The uninstaller deliberately does **not** delete your personal content or settings. For a complete removal, also delete:
 
-- `Documents\My PoseStudio Library` (your content — including the stock HDRIs)
+- `Documents\My PoseStudio Library` (your content; a version up to 0.4.4 also put its stock HDRIs there)
 - `C:\Users\<you>\AppData\Roaming\PoseStudio` (settings + asset database)
 
 ---
@@ -105,7 +106,7 @@ The uninstaller deliberately does **not** delete your personal content or settin
 Your GPU driver's Vulkan support couldn't be initialized. Update your graphics drivers ([NVIDIA](https://www.nvidia.com/drivers) / [AMD](https://www.amd.com/en/support) / [Intel](https://www.intel.com/content/www/us/en/download-center/home.html)) and restart. This can also happen on virtual machines and on very old GPUs (pre-2016) without Vulkan support.
 
 **The Environment panel's HDRI picker is empty.**
-The stock environments live in `Documents\My PoseStudio Library\hdri`. The installer places them there automatically; portable users need the one-time copy step above. Any `.hdr` or `.exr` panorama you drop into that folder (subfolders become categories) appears in the picker immediately — free ones are at [Poly Haven](https://polyhaven.com/hdris).
+The stock environments come with the application, in `Built-In\HDRI` inside its folder; if that folder is missing, install PoseStudio again (or unzip the portable version again). Your own go into `Documents\My PoseStudio Library\HDRI`: any `.hdr` or `.exr` panorama you drop there (subfolders become categories) appears in the picker immediately — free ones are at [Poly Haven](https://polyhaven.com/hdris).
 
 **My antivirus flagged the download.**
 Unsigned new executables sometimes trip heuristic scanners (the same root cause as the SmartScreen warning). Verify your download against `SHA256SUMS.txt` from the release page — in PowerShell: `Get-FileHash .\PoseStudio-<version>-Windows-Setup.exe` — and compare the hash. If it matches and your scanner still objects, you can [check the file on VirusTotal](https://www.virustotal.com) and report the false positive to your AV vendor.

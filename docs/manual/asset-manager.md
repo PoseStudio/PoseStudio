@@ -8,8 +8,8 @@ The panel has two parts, with a draggable divider between them: the **tree** abo
 
 An asset library is simply a folder. PoseStudio starts with two:
 
-- **Maquettes** — a small built-in library that ships with the application.
-- **My PoseStudio Library** — created in your Documents folder on first launch, for your own content.
+- **Built-In** — the library that ships with the application. It holds the stock content, one folder for each kind: the base figures (`Reflex`, named after PoseStudio's base character), the materials (`Materials`) and the lighting environments (`HDRI`). It lies in the application's own folder and belongs to it — an update replaces it — so PoseStudio reads it and never changes it: its saved materials have no Rename, Move or Delete, and nothing can be moved or installed into it.
+- **My PoseStudio Library** — created in your Documents folder on first launch, for your own content. It starts empty, and no installer or update ever writes into it.
 
 Add your own with **Edit → Preferences → Assets → Add Asset Folder…**, or with the **Add Asset Folder** link that appears in the tree when no library exists. Pick the *root* folder of a content library; everything beneath it is browsed. Remove a library from the same page — that only unregisters the folder, nothing on disk is touched. The tree lists the built-in library first, then yours by folder name, and skips a library whose folder has gone missing.
 
@@ -87,15 +87,16 @@ Like Favorites, a collection's grid is **sortable**: drag thumbnails to set the 
 
 ## The Materials Library
 
-The **Materials Library** tab, right under **Materials** on the side panel, is the Asset Manager over one folder: the **Materials** folder of your *My PoseStudio Library* (`Documents/My PoseStudio Library/Materials`, or wherever you keep that library). It is the same browser — the tree, the grid, the breadcrumb, the search, Favorites, Collections, the drags and the context menus all work exactly as this page describes — and whatever the Asset Manager learns to do, the Materials Library does too. What is different follows from its looking at one folder:
+The **Materials Library** tab, right under **Materials** on the side panel, is the Asset Manager over the **Materials** folders of two libraries: the stock materials that ship with PoseStudio, and your own. It is the same browser — the tree, the grid, the breadcrumb, the search, Favorites, Collections, the drags and the context menus all work exactly as this page describes — and whatever the Asset Manager learns to do, the Materials Library does too. What is different follows from its looking at those two folders:
 
-- **One library.** The tree has a single folder root, *Materials*, which is open when you first show the tab, with its contents in the grid. Its subfolders are your categories — *Skin*, *Metals*, *Glass*, and whatever you make inside them. There is nothing to add or remove, so the context menus have no *Manage Asset Folders*. The folder is created if it does not exist yet.
-- **Adding materials** is putting files into that folder: right-click a folder → **Browse Folder** opens it in Explorer, and **Refresh** shows what you put there. What counts as a material is the same rule as for every asset: a file with an image of the same name beside it, which becomes its thumbnail.
-- **Search** looks in the Materials folder and nowhere else.
+- **Two roots, named by their libraries.** *Built-In* is the stock materials (the `Materials` folder of the built-in library, in the application's own folder); *My PoseStudio Library* is yours (`Documents/My PoseStudio Library/Materials`, or wherever you keep that library — created if it does not exist yet, and where **Save** puts a material). Both are open when you first show the tab, with the stock materials in the grid. Their subfolders are categories. There is nothing to add or remove, so the context menus have no *Manage Asset Folders*.
+- **The stock materials are read, not changed.** Double-click one to use it. To make a variant, put it on a surface, adjust it and **Save** it: the copy, with its textures, goes into your own folder.
+- **Adding materials** is putting files into your folder: right-click a folder → **Browse Folder** opens it in Explorer, and **Refresh** shows what you put there. What counts as a material is the same rule as for every asset: a file with an image of the same name beside it, which becomes its thumbnail.
+- **Search** looks in the two Materials folders and nowhere else.
 - **Collections are the library's own.** A collection made here groups materials and is listed here; the Asset Manager's collections are not shown in this tab, nor this tab's in the Asset Manager.
 - **Favorites are shared.** There is one Favorites list, and the Materials Library shows the favorites that lie in the Materials folder — so a material you favorite in either tab is a favorite in both. Dragging the favorites into an order here rearranges the materials among themselves and leaves your other favorites where they are.
 
-The Materials folder is part of *My PoseStudio Library*, which is one of the Asset Manager's libraries, so the same files can also be reached there; the tab is the short way in.
+Both Materials folders are part of libraries the Asset Manager browses too — *Built-In* and *My PoseStudio Library* — so the same files can also be reached there; the tab is the short way in.
 
 **Double-clicking a MaterialX material** (`.mtlx`) does the same with one of that file's materials — see [MaterialX materials](importing.md#materialx-materials-mtlx). **Double-clicking a shader preset** (a `.duf` file of one surface, in a content library you have added as an asset folder) puts that surface on the selected zone — see [Shader presets](importing.md#shader-presets-duf).
 
@@ -116,6 +117,8 @@ A material saved by PoseStudio (`.psm`) is three things on disk — the file, it
 Favorites and collections follow a material that was renamed or moved, and drop one that was deleted.
 
 These commands are offered for materials PoseStudio saved. Content from other applications' libraries is read where it lies; PoseStudio never renames, moves or deletes it.
+
+**The stock materials are the exception.** A material in the *Built-In* library has **Export Package…** and nothing else from this list, a material cannot be moved into that library, and a package cannot be installed into it: the folder is the application's, and an update replaces it.
 
 ## Packages: sharing materials
 

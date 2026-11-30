@@ -8,9 +8,16 @@ Every dial is a **scrub field**: drag left or right across it to change the valu
 
 ## Choosing an HDRI
 
-The **HDRI** button shows the name of the current panorama. Click it for a menu of every `.hdr` and `.exr` file in your library's `hdri` folder, each with a thumbnail. **Subfolders are categories**: put panoramas into `Outdoor`, `Studio`, `Night` and they appear under those headings, files in the root of `hdri` first. A file or a folder whose name begins with a dot is [hidden](asset-manager.md#hiding-files-and-folders) and left out. The menu is rebuilt each time it opens, so files you add while PoseStudio runs appear at once. **Open HDRI Folder…** at the bottom of the menu opens the folder in Explorer.
+The **HDRI** button shows the name of the current panorama. Click it for a menu of every `.hdr` and `.exr` panorama PoseStudio knows of, each with a thumbnail. They come from two places, shown as one list:
 
-A thumbnail is any image with the same file name as the panorama in the same folder (`beach.hdr` + `beach.jpg`); PoseStudio prefers webp, then png, jpg, jpeg, bmp, gif and tif. The installer's starter set comes with previews.
+- **The stock panoramas** that ship with PoseStudio, in the `HDRI` folder of the *Built-In* library. They are part of the application: an update replaces them, and there is nothing to set up.
+- **Your own**, in the `HDRI` folder of *My PoseStudio Library* (`Documents\My PoseStudio Library\HDRI`, or wherever you keep that library; in a library made by a version up to 0.4.4 the folder is spelled `hdri`, and PoseStudio keeps using it). Put a panorama there and it is in the menu. **Open HDRI Folder…** at the bottom of the menu opens this folder in Explorer.
+
+**Subfolders are categories**: put panoramas into `Outdoor`, `Studio`, `Night` and they appear under those headings, files in the root of `HDRI` first. A category of yours with the same name as a stock one is listed with it, under one heading. A file or a folder whose name begins with a dot is [hidden](asset-manager.md#hiding-files-and-folders) and left out. The menu is rebuilt each time it opens, so files you add while PoseStudio runs appear at once.
+
+A panorama that lies in both places — the same category, the same file name, the same size — is listed once. (Versions up to 0.4.4 installed the stock panoramas into your own library's `hdri` folder. Those copies are yours and are left alone; you may delete them, since the application now brings its own.)
+
+A thumbnail is any image with the same file name as the panorama in the same folder (`beach.hdr` + `beach.jpg`); PoseStudio prefers webp, then png, jpg, jpeg, bmp, gif and tif. The stock panoramas come with previews.
 
 Switching panoramas recomputes the lighting in the background; the viewport keeps showing the previous environment for a moment, then the new one lands. When it does, the **key light turns to face the environment's sun** — its azimuth and elevation are set to where the brightest light in the panorama comes from — so the shadow and the highlights agree with the backdrop. Overcast panoramas leave the key light where it was. You can always re-aim it by hand afterwards.
 

@@ -24,19 +24,19 @@ HOW TO RUN
    https://github.com/PoseStudio/PoseStudio
 
 
-ONE-TIME SETUP: STOCK LIGHTING ENVIRONMENTS (RECOMMENDED)
----------------------------------------------------------
-The "stock-content\hdri" folder next to this file contains 33 free
-(CC0) HDR lighting environments from polyhaven.com. PoseStudio looks
-for them in your Documents folder, so copy them there once:
+STOCK CONTENT: NOTHING TO SET UP
+--------------------------------
+The "Built-In" folder next to this file is PoseStudio's
+built-in library: free (CC0) HDR lighting environments (its HDRI
+folder) and materials (Materials) from polyhaven.com, a set of
+physically based materials, and the base figures (Reflex). PoseStudio
+reads it where it is - the Environment tab's HDRI picker and the
+Materials Library tab list it as soon as you start the application.
 
-1. Start PoseStudio once and close it (this creates your library).
-2. Copy the CONTENTS of:   stock-content\hdri
-   into:                   Documents\My PoseStudio Library\hdri
-3. Restart PoseStudio. The Environment panel's HDRI picker will now
-   list them all, with thumbnails.
-
-(The installer edition does this step for you automatically.)
+Leave that folder as it is: a newer version of PoseStudio replaces
+it. Your own content goes into "My PoseStudio Library" in your
+Documents folder, which PoseStudio creates the first time it runs
+(panoramas into its "HDRI" folder, materials into "Materials").
 
 
 SYSTEM REQUIREMENTS

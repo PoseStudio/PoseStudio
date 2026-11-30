@@ -210,7 +210,7 @@ This project is built using the following core technologies and design resources
 * **VR Mode:** the [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK)'s loader, linked statically (Apache 2.0; also fetched and built by CMake)
 * **Figure Import:** [nlohmann/json](https://github.com/nlohmann/json) (JSON parsing) and [miniz](https://github.com/richgel999/miniz) (gzip inflate), used by the native rigged-figure importer (also fetched automatically by CMake)
 * **HDR Environments:** [stb_image](https://github.com/nothings/stb) (`.hdr`) and [tinyexr](https://github.com/syoyo/tinyexr) (`.exr`) — decode the panoramas used for the viewport's image-based lighting and backdrop (both fetched automatically by CMake)
-* **HDRI Panoramas:** The stock lighting environments are CC0 assets from **[Poly Haven](https://polyhaven.com/)** — a fantastic public-asset library; consider [supporting them](https://www.patreon.com/polyhaven)
+* **Stock Content:** The stock lighting environments and textured surfaces are CC0 assets from **[Poly Haven](https://polyhaven.com/)** — a fantastic public-asset library; consider [supporting them](https://www.patreon.com/polyhaven). The stock physically based materials take their values from the CC0 **[Physically Based](https://physicallybased.info/)** database
 * Code generation and troubleshooting assistance provided by Anthropic's Claude.
 * **UI Iconography:** [Lucide Icons](https://lucide.dev/) (see **[ATTRIBUTIONS.md](ATTRIBUTIONS.md)** for full design credits and every library's license)
 

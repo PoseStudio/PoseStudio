@@ -33,7 +33,8 @@ AssetBreadcrumbLabel::AssetBreadcrumbLabel(QWidget* parent)
     });
 }
 
-void AssetBreadcrumbLabel::setFolder(const QString& folderPath, const QStringList& libraryRoots) {
+void AssetBreadcrumbLabel::setFolder(const QString& folderPath, const QStringList& libraryRoots,
+                                     const QStringList& libraryNames) {
     m_folderPath = folderPath;
     m_plainTitle.clear();
     m_hoveredLink.clear(); // stale hover from the previous folder shouldn't carry over
@@ -43,9 +44,11 @@ void AssetBreadcrumbLabel::setFolder(const QString& folderPath, const QStringLis
     m_segments.clear();
     m_segmentPaths.clear();
 
-    for (const QString& lib : libraryRoots) {
-        if (AssetScan::folderWithinLibrary(folderPath, lib)) {
-            m_libRoot = lib;
+    QString givenName;
+    for (qsizetype i = 0; i < libraryRoots.size(); ++i) {
+        if (AssetScan::folderWithinLibrary(folderPath, libraryRoots.at(i))) {
+            m_libRoot = libraryRoots.at(i);
+            givenName = libraryNames.value(i);
             break;
         }
     }
@@ -53,7 +56,7 @@ void AssetBreadcrumbLabel::setFolder(const QString& folderPath, const QStringLis
     if (m_libRoot.isEmpty()) {
         m_libName = AssetScan::folderDisplayName(folderPath);
     } else {
-        m_libName = AssetScan::folderDisplayName(m_libRoot);
+        m_libName = givenName.isEmpty() ? AssetScan::folderDisplayName(m_libRoot) : givenName;
         const QString relPath = QDir(m_libRoot).relativeFilePath(folderPath);
         m_segments = (relPath == "." || relPath.isEmpty()) ? QStringList() : relPath.split('/');
 

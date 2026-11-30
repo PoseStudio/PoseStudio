@@ -65,7 +65,9 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 - **A folder shows no assets**: only files with a same-named image beside them are listed (see [The Asset Manager](asset-manager.md#what-shows-up-as-an-asset)). Add a preview image with the file's name, and Refresh.
 - **A library is missing from the tree**: its folder no longer exists or is not reachable (an unplugged drive). Reconnect it and Refresh, or remove it in Preferences → Assets.
 - **An HDRI has no thumbnail**: put an image with the panorama's name beside it. `.webp` previews need Qt's optional image formats, which the release packages include.
-- **New HDRI files do not show**: they must be `.hdr` or `.exr`, under `Documents\My PoseStudio Library\hdri` (or its subfolders); the menu rescans every time it opens.
+- **New HDRI files do not show**: they must be `.hdr` or `.exr`, under `Documents\My PoseStudio Library\HDRI` (or its subfolders); the menu rescans every time it opens.
+- **The HDRI menu is empty, or the Materials Library has no *Built-In* root**: the stock content is missing from the application's folder. It lies in the `Built-In` folder next to the executable (its `HDRI` and `Materials` folders); install PoseStudio again, or unpack the portable zip again, to put it back.
+- **A stock material has no Rename, Move or Delete**: the *Built-In* library belongs to the application, and an update replaces it. Put the material on a surface and **Save** it under your own name to get a copy you can change.
 
 ## Seeing what PoseStudio is doing
 

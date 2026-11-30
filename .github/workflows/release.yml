@@ -33,11 +33,9 @@ env:
   # minors, so building against 6.10.3 is safe; bump this back to the dev
   # version once aqtinstall supports the new layout.
   QT_VERSION: '6.10.3'
-  # The stock HDRI lighting environments (CC0, Poly Haven) are published once as
-  # a "stock-content-*" release asset rather than committed to the repo (~50 MB
-  # of binaries). To update the pack, upload a new stock-content-v2 release and
-  # bump this tag — see docs/RELEASING.md.
-  STOCK_CONTENT_TAG: 'stock-content-v1'
+  # (The stock content — the base figures, the materials and the lighting
+  # environments of the built-in library — is committed with the source, in
+  # resources/assets: the checkout has it, and the staging step copies it.)
 
 jobs:
   build-windows:
@@ -116,13 +114,24 @@ jobs:
         shell: pwsh
         run: |
           # Assemble the exact folder a user ends up with: the exe, the compiled
-          # shaders and Maquettes library (mirrored next to the exe by the CMake
-          # post-build steps), the Qt runtime via windeployqt, the Vulkan loader, and the
+          # shaders (mirrored next to the exe by the CMake post-build step), the built-in
+          # asset library, the Qt runtime via windeployqt, the Vulkan loader, and the
           # license texts.
+          #
+          # The built-in library is INSTALLED as the folder "Built-In" (the
+          # name the application shows it under; Constants::BUILTIN_LIBRARY_DIRNAME) and
+          # is copied from the SOURCE tree, where it is resources\assets — Reflex,
+          # Materials and HDRI inside, all committed. A build does not mirror it: it
+          # only writes "Built-In.location" beside the exe, which points a
+          # developer's build at resources\assets and must never be packaged (it is
+          # not copied here).
           New-Item -ItemType Directory -Force dist\app | Out-Null
           Copy-Item build\Release\PoseStudio.exe dist\app\
           Copy-Item -Recurse build\Release\shaders dist\app\shaders
-          Copy-Item -Recurse build\Release\Maquettes dist\app\Maquettes
+          Copy-Item -Recurse resources\assets "dist\app\Built-In"
+          foreach ($folder in 'Reflex', 'Materials', 'HDRI') {
+            if (-not (Test-Path "dist\app\Built-In\$folder")) { throw "The stock content has no $folder folder." }
+          }
           & "$env:QT_ROOT_DIR\bin\windeployqt.exe" `
             --release --no-translations --no-compiler-runtime dist\app\PoseStudio.exe
           if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed.' }
@@ -206,19 +215,6 @@ jobs:
           (Get-Content packaging\licenses\NOTICES.txt -Raw).Replace('{{QT_VERSION}}', $env:QT_VERSION).Replace('{{QT_MAJOR_MINOR}}', $qtMajorMinor) |
             Out-File dist\app\licenses\NOTICES.txt -Encoding utf8
 
-      - name: Download stock HDRI content pack
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          New-Item -ItemType Directory -Force dist\stock | Out-Null
-          gh release download $env:STOCK_CONTENT_TAG `
-            --repo ${{ github.repository }} `
-            --pattern 'PoseStudio-Stock-HDRIs*.zip' --dir dist\stock
-          if ($LASTEXITCODE -ne 0) { throw "Could not download the $env:STOCK_CONTENT_TAG release asset." }
-          $zip = Get-ChildItem dist\stock\PoseStudio-Stock-HDRIs*.zip | Select-Object -First 1
-          Expand-Archive $zip.FullName -DestinationPath dist\hdri
-
       - name: Build installer (Inno Setup)
         shell: pwsh
         run: |
@@ -231,7 +227,6 @@ jobs:
           & $iscc `
             "/DAppVersion=${{ steps.version.outputs.version }}" `
             "/DAppDir=$PWD\dist\app" `
-            "/DHdriDir=$PWD\dist\hdri" `
             "/DOutDir=$PWD\dist\out" `
             packaging\PoseStudio.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
@@ -240,11 +235,9 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist\portable\PoseStudio | Out-Null
+          # (The stock content is in the folder already — its "Built-In" folder —
+          # so a portable copy has nothing to set up.)
           Copy-Item -Recurse dist\app\* dist\portable\PoseStudio\
-          # Portable users copy this folder into Documents themselves —
-          # README.txt (from packaging/portable-readme.txt) explains how.
-          New-Item -ItemType Directory -Force "dist\portable\PoseStudio\stock-content" | Out-Null
-          Copy-Item -Recurse dist\hdri "dist\portable\PoseStudio\stock-content\hdri"
           Copy-Item packaging\portable-readme.txt dist\portable\PoseStudio\README.txt
           Compress-Archive -Path dist\portable\PoseStudio `
             -DestinationPath "dist\out\PoseStudio-${{ steps.version.outputs.version }}-Windows-Portable.zip"

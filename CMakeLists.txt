@@ -618,7 +618,9 @@ add_executable(
     src/core/database.h
     src/core/assetlibraries.cpp           # the one reader/writer of the AssetLibraries table
     src/core/assetlibraries.h
-    src/core/librarypaths.cpp             # resolves the per-user "My PoseStudio Library" (+ hdri/)
+    src/core/builtinlibrary.cpp           # where the built-in library (the stock content, "Built-In") is: installed, or the source tree's resources/assets
+    src/core/builtinlibrary.h
+    src/core/librarypaths.cpp             # resolves the per-user "My PoseStudio Library" (+ hdri/), and lists stock + user content together
     src/core/librarypaths.h
     src/core/hiddennames.h                  # THE rule for what a library browser does not show: a name that begins with a dot
     src/core/importformats.h                # which extensions take which import route (menu, Asset Manager, command line, viewport)
@@ -785,28 +787,43 @@ target_link_libraries(PoseStudio PRIVATE
 # [ SHIPPED ASSET CONTENT ]
 # ==============================================================================
 
-# The "Maquettes" library is real, on-disk content (not embedded in the binary via
-# resources.qrc) because the Asset Manager browses libraries through QDir/QDirIterator,
-# not Qt's resource filesystem. Mirror it next to the executable after every build so
-# it's always present at the path database.cpp registers as the built-in library.
+# THE STOCK CONTENT — everything PoseStudio ships for its users to work with — is ONE folder of
+# the source tree, resources/assets, with a folder per kind of asset:
 #
-# We remove the destination first so this is a true MIRROR, not just an overlay: plain
-# copy_directory never deletes files that were removed/renamed in source, which would leave
-# stale assets (e.g. old thumbnail names) lingering in the deployed library.
-add_custom_command(
-    TARGET PoseStudio POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E rm -rf
-            "$<TARGET_FILE_DIR:PoseStudio>/Maquettes"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_SOURCE_DIR}/resources/Maquettes"
-            "$<TARGET_FILE_DIR:PoseStudio>/Maquettes"
-    COMMENT "Mirroring built-in Maquettes library next to the executable"
-)
-
-# NOTE: HDRI environment panoramas are user content, not build output. They live in the user's own
-# asset library ("My PoseStudio Library/hdri" — see src/core/librarypaths.h), where users add their
-# own; packaging/installers are responsible for placing the stock set there. Nothing is mirrored
-# next to the executable.
+#     resources/assets/Reflex      the base figures (Reflex is PoseStudio's base character)
+#     resources/assets/Materials   the stock materials
+#     resources/assets/HDRI        the stock lighting environments
+#
+# "assets" is the folder's name for DEVELOPMENT only. It is the application's built-in asset
+# library, which a user knows as "Built-In" — the name it has in the application and
+# the folder it is INSTALLED as. It is real, on-disk content (not embedded in the binary via
+# resources.qrc: the library browsers read folders through QDir, not Qt's resource filesystem),
+# and it is COMMITTED, all of it, like any other source: a pull brings the stock content.
+#
+# A BUILD DOES NOT COPY IT. It writes one line beside the executable — "PoseStudio
+# Library.location", the path of resources/assets — and the application browses the source
+# folder itself (src/core/builtinlibrary.h says where it looks, in order). So what is put into
+# resources/assets is in the running application at once, the content is on disk once, and
+# nothing saved into the library from a development build can be lost to the next build (the
+# folder beside the executable used to be a mirror, wiped and copied again whenever the target
+# linked).
+#
+# A PACKAGE HAS THE FOLDER ITSELF beside the executable: the release workflow copies
+# resources/assets to "<app>/Built-In" (.github/workflows/release.yml) and never the
+# location file.
+#
+# The installed folder's name is Constants::BUILTIN_LIBRARY_DIRNAME in src/constants.h, and the
+# release workflow says it too: change the three together.
+set(POSESTUDIO_STOCK_CONTENT_DIR "${CMAKE_SOURCE_DIR}/resources/assets")
+set(POSESTUDIO_BUILTIN_LIBRARY "Built-In")
+file(GENERATE
+    OUTPUT "$<TARGET_FILE_DIR:PoseStudio>/${POSESTUDIO_BUILTIN_LIBRARY}.location"
+    CONTENT "${POSESTUDIO_STOCK_CONTENT_DIR}
+(Written by the build. The first line is where this copy of PoseStudio finds its built-in library:
+the source tree's own stock content folder, resources/assets. A packaged copy has the folder
+itself beside the executable instead - \"${POSESTUDIO_BUILTIN_LIBRARY}\" - and no such file.
+See src/core/builtinlibrary.h.)
+")
 
 # ==============================================================================
 # [ SHADERS, TEST TOOLS, THE RENDER ENGINE ]

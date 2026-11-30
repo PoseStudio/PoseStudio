@@ -413,7 +413,10 @@ void AssetManagerWidget::displayFolder(const QString& folderPath, const QString&
         }
         titleLabel->setPlainTitle(titleText);
     } else {
-        titleLabel->setFolder(folderPath, m_libraryPaths);
+        QStringList rootNames;
+        rootNames.reserve(m_libraryPaths.size());
+        for (const QString& root : std::as_const(m_libraryPaths)) rootNames.append(libraryRootName(root));
+        titleLabel->setFolder(folderPath, m_libraryPaths, rootNames);
     }
 
     // Favorites and Collections keep the user's manual drag order (the DB query returned it);

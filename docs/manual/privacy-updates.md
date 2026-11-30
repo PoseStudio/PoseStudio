@@ -42,7 +42,8 @@ The first time a new version starts, PoseStudio opens **What's New in PoseStudio
 | Data | Location | Uploaded? |
 | --- | --- | --- |
 | Settings, asset libraries, collections, favorites | `%APPDATA%\PoseStudio\posestudio.db` | Never |
-| Your content and HDR environments | Wherever you keep them; `Documents\My PoseStudio Library` by default | Never |
+| Your content: HDR environments you add, materials you save | Wherever you keep them; `Documents\My PoseStudio Library` by default | Never |
+| The stock content PoseStudio ships with | The `Built-In` folder in the application's own folder — nothing is copied into your Documents | Never |
 | Poses, projects, rendered images | The `.pose` and `.pss` files and the images you save | Never |
 | The install ID | In the settings database; shown on the General page | Only in the ping, if enabled |
 

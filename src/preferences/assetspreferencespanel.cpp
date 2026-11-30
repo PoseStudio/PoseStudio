@@ -25,7 +25,7 @@
 //   Qt::UserRole     — AssetLibraryID (int)
 //   Qt::UserRole + 1 — raw AssetLibraryPath (QString)
 //
-// The built-in "Maquettes" library (AssetLibraryIsBuiltIn = 1) is deliberately excluded from
+// The built-in library (AssetLibraryIsBuiltIn = 1, "Built-In") is deliberately excluded from
 // this list — it's always present and not user-manageable, so it has nothing to add/remove
 // here. It still appears in the Asset Manager tree itself. Every table access goes through
 // the AssetLibraries repository (core/assetlibraries.h), never hand-written SQL.

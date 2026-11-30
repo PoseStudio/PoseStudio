@@ -20,6 +20,7 @@
 #include "assetnodeids.h"
 #include "assetscan.h"
 #include "assettreeview.h"
+#include "builtinlibrary.h"
 
 #include <QApplication>
 #include <QDebug>
@@ -144,6 +145,15 @@ QStringList AssetManagerWidget::currentLibraryRoots() const {
     return m_scope.hasOwnRoots() ? m_scope.roots() : AssetLibraries::enabledPaths();
 }
 
+QString AssetManagerWidget::libraryRootName(const QString& rootPath) const {
+    if (m_scope.rootLabel) return m_scope.rootLabel(rootPath);
+    // Every library goes by its folder's name — and so does the built-in one where it is
+    // installed. A developer's build reads it from the source tree's "assets" folder, though,
+    // and it is called the same there.
+    if (BuiltInLibrary::isRoot(rootPath)) return BuiltInLibrary::displayName();
+    return AssetScan::folderDisplayName(rootPath);
+}
+
 QModelIndex AssetManagerWidget::libraryRootIndex(const QString& libraryPath) const {
     const int rootRows = proxyModel->rowCount(QModelIndex());
     for (int r = 0; r < rootRows; ++r) {
@@ -259,7 +269,7 @@ void AssetManagerWidget::refreshAssetManager() {
     bool anyLibraryAdded = false;
     for (const QString& path : std::as_const(m_libraryPaths)) {
         if (QDir(path).exists()) {
-            QStandardItem *rootItem = new QStandardItem(AssetScan::folderDisplayName(path));
+            QStandardItem *rootItem = new QStandardItem(libraryRootName(path));
             rootItem->setData(path, Qt::UserRole);
             rootItem->setFlags(rootItem->flags() & ~Qt::ItemIsEditable);
 
@@ -327,16 +337,19 @@ void AssetManagerWidget::refreshAssetManager() {
         if (stillThere) displayFolder(shownSource);
     }
 
-    // A browser whose whole library is ONE root of its own opens that root: there is nothing
-    // else to choose. When the tree is first built, and again if the root itself has moved (the
-    // user's library registered somewhere else) — never on an ordinary refresh, which keeps the
-    // tree as the user left it. The grid follows only once the tab has been seen (showEvent).
-    if (m_scope.hasOwnRoots() && rootsChanged && m_libraryPaths.size() == 1) {
-        const QModelIndex root = libraryRootIndex(m_libraryPaths.first());
-        if (root.isValid()) {
-            dirTreeView->expand(root);
-            if (m_shownOnce) selectTreeIndex(root);
+    // A browser with roots of its own opens them: its roots are its whole library (the stock
+    // materials and the user's), so their folders are what there is to choose from. When the
+    // tree is first built, and again if the roots themselves have changed (the user's library
+    // registered somewhere else) — never on an ordinary refresh, which keeps the tree as the
+    // user left it. The grid shows the FIRST root, and only once the tab has been seen
+    // (showEvent).
+    if (m_scope.hasOwnRoots() && rootsChanged && !m_libraryPaths.isEmpty()) {
+        for (const QString& path : std::as_const(m_libraryPaths)) {
+            const QModelIndex root = libraryRootIndex(path);
+            if (root.isValid()) dirTreeView->expand(root);
         }
+        const QModelIndex first = libraryRootIndex(m_libraryPaths.first());
+        if (first.isValid() && m_shownOnce) selectTreeIndex(first);
     }
 }
 
@@ -349,7 +362,7 @@ void AssetManagerWidget::showEvent(QShowEvent *event) {
 
     if (!m_shownOnce) {
         m_shownOnce = true;
-        if (m_scope.hasOwnRoots() && m_libraryPaths.size() == 1 && m_currentFolderPath.isEmpty())
+        if (m_scope.hasOwnRoots() && !m_libraryPaths.isEmpty() && m_currentFolderPath.isEmpty())
             navigateToLibraryRoot(m_libraryPaths.first());
     }
 
@@ -649,8 +662,15 @@ void AssetManagerWidget::collectDirectHits(const QString& folderPath, const QDir
         // (A hit in the library's ROOT folder itself has the relative path "." — it is shown by
         // the root's name, as the tree shows it.)
         const QString relativePath = libRootDir.relativeFilePath(folderPath);
-        QStandardItem *item = new QStandardItem(relativePath == QLatin1String(".") ? AssetScan::folderDisplayName(folderPath)
-                                                                                    : AssetScan::truncateSearchPath(relativePath));
+        const bool    isRoot = relativePath == QLatin1String(".");
+        QString       text = isRoot ? libraryRootName(folderPath) : AssetScan::truncateSearchPath(relativePath);
+        // A browser that NAMES its roots and has more than one says which root a result lies
+        // in: the stock materials and the user's own have categories of the same name, and
+        // "Metal" twice would say nothing.
+        if (!isRoot && m_scope.rootLabel && m_libraryPaths.size() > 1) {
+            text = libraryRootName(libRootDir.path()) + QStringLiteral(" / ") + text;
+        }
+        QStandardItem *item = new QStandardItem(text);
         item->setData(folderPath, Qt::UserRole);
         item->setData(true, AssetNode::SearchResult); // the delegate greys the path prefix
         item->setFlags(item->flags() & ~Qt::ItemIsEditable);

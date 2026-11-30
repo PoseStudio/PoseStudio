@@ -31,13 +31,22 @@
  *   pair with `Name.duf`; two assets whose names differ only after a dot (`Material.001`,
  *   `Material.002`) each wear their own picture; and one with no picture of its own is an asset
  *   still, as it was when the first dot alone decided.
+ * - THE BUILT-IN LIBRARY AND THE USER'S (core/builtinlibrary.h, core/librarypaths.h): where the
+ *   built-in library is found for an installed copy, a developer's build and under the lever,
+ *   and which of them is read-only; the HDRI menu's list over both libraries — one category
+ *   where both have it, a copy listed once, a file that only shares a name listed twice — and
+ *   the Materials Library's roots and what they are called.
  *
  * Exit code = number of failed checks (0 = green).
  */
 
 #include "assetdb.h"
+#include "assetlibraries.h"
 #include "assetscan.h"
+#include "builtinlibrary.h"
+#include "constants.h"
 #include "database.h"
+#include "librarypaths.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -460,6 +469,152 @@ void checkThumbnails() {
     check(allHits, "every one of those folders is a folder with assets");
 }
 
+/// A text file with exactly @p text in it.
+bool written(const QString& path, const QByteArray& text) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile out(path);
+    return out.open(QIODevice::WriteOnly) && out.write(text) == text.size();
+}
+
+/// "category|name|S" (in the folder @p stock) or "...|U" for every entry, in the list's order.
+QStringList listed(const QList<LibraryPaths::HdriEntry>& entries, const QString& stock) {
+    QStringList rows;
+    for (const LibraryPaths::HdriEntry& entry : entries) {
+        const bool inStock = entry.path.startsWith(stock + QLatin1Char('/'), Qt::CaseInsensitive);
+        rows.append(entry.category + QLatin1Char('|') + entry.name + QLatin1Char('|') + QLatin1String(inStock ? "S" : "U"));
+    }
+    return rows;
+}
+
+/// THE TWO LIBRARIES: where the built-in one is, and the lists that read it with the user's.
+/// Everything on folders of its own in the OS temp directory; the "user's library" is a folder
+/// registered in the in-memory database, so nothing in the real Documents folder is touched.
+void checkStockLibrary() {
+    std::printf("-- the built-in library (the stock content) and the user's, read together\n");
+    QTemporaryDir temp;
+    if (!temp.isValid()) {
+        check(false, "a temporary folder could be made");
+        return;
+    }
+    const QString base = QDir::cleanPath(temp.path());
+    // The names the application itself uses: the folder the library is installed as, the
+    // folders in it. (In the source tree the library is resources/assets: a developer's name.)
+    const QString folderName = QLatin1String(Constants::BUILTIN_LIBRARY_DIRNAME);
+    const QString hdriName = QLatin1String(Constants::LIBRARY_HDRI_DIRNAME);
+    const QString materialsName = QLatin1String(Constants::LIBRARY_MATERIALS_DIRNAME);
+    check(folderName == "Built-In" && hdriName == "HDRI" && materialsName == "Materials",
+          "the built-in library is installed as `Built-In`, with `HDRI` and `Materials` in it (the build and the workflow say the same)");
+
+    // --- Where the built-in library is --------------------------------------------------------
+    const QString installed = base + "/installed";  // an installed copy: the folder beside the exe
+    const QString developer = base + "/build";      // a developer's build: a location file
+    const QString source = base + "/source tree/resources/assets";
+    const QString moved = base + "/copied build";   // a build folder copied away from its source
+    const QString locationFile = "/" + folderName + ".location";
+    QDir().mkpath(installed + "/" + folderName);
+    QDir().mkpath(source);
+    bool made = written(developer + locationFile, (QDir::toNativeSeparators(source) + "\r\n(a note for whoever opens the file)\r\n").toUtf8());
+    made = written(moved + locationFile, (base + "/no such folder\n").toUtf8()) && made;
+    made = written(base + "/blank" + locationFile, "\n") && made;
+    check(made, "the test's location files could be written");
+
+    using BuiltInLibrary::locate;
+    check(locate(installed, {}).folder == installed + "/" + folderName && !locate(installed, {}).editable,
+          "an installed copy's built-in library is the `Built-In` folder beside the executable, and is not the application's to change");
+    check(locate(developer, {}).folder == source && locate(developer, {}).editable,
+          "a build's location file names the source tree's folder (native separators, a note after the path), which is editable");
+    check(locate(moved, {}).folder == moved + "/" + folderName && !locate(moved, {}).editable,
+          "a location file whose folder is not there is passed over: the folder beside the executable again");
+    check(locate(base + "/blank", {}).folder == base + "/blank/" + folderName && !locate(base + "/blank", {}).editable,
+          "as is an empty one");
+    check(locate(developer, QDir::toNativeSeparators(base + "/lever/")).folder == base + "/lever" && locate(developer, base + "/lever").editable,
+          "the lever wins over both, and its folder is editable");
+
+    // --- The HDRI menu's list over two folders --------------------------------------------------
+    const QString stock = base + "/source tree 2/resources/assets"; // (read from a folder of another name, as a build does)
+    const QString user = base + "/docs/My PoseStudio Library";
+    made = true;
+    made = sized(stock + "/HDRI/Root.hdr", 3) && made;
+    made = sized(stock + "/HDRI/Studios/A.hdr", 10) && made;
+    made = sized(stock + "/HDRI/Studios/A.jpg", 4) && made; // (a preview is no panorama)
+    made = sized(stock + "/HDRI/Studios/B.hdr", 10) && made;
+    made = sized(stock + "/HDRI/Nature/N.exr", 5) && made;
+    made = sized(stock + "/HDRI/.drafts/Hidden.hdr", 5) && made;
+    // (The user's library is one made by an earlier version: its folder is "hdri", lower case.)
+    made = sized(user + "/hdri/Root.hdr", 3) && made;              // a copy of the stock one
+    made = sized(user + "/hdri/Studios/A.hdr", 10) && made;        // a copy
+    made = sized(user + "/hdri/Studios/b.HDR", 12) && made;        // the same name, another file
+    made = sized(user + "/hdri/Studios/Mine.hdr", 7) && made;
+    made = sized(user + "/hdri/Nature/N.exr", 6) && made;          // the same name, another file
+    made = sized(user + "/hdri/Outdoor/O.hdr", 8) && made;
+    check(made, "the test's panoramas could be written");
+
+    using LibraryPaths::hdriEntriesIn;
+    check(listed(hdriEntriesIn({stock + "/HDRI", user + "/hdri"}), stock) ==
+              QStringList({"|Root|S", "Nature|N|S", "Nature|N|U", "Outdoor|O|U", "Studios|A|S", "Studios|B|S", "Studios|b|U", "Studios|Mine|U"}),
+          "both libraries list as one: a category of both under one heading, a copy (same place, same size) once, "
+          "a file that only shares a name twice — the stock one first");
+    check(listed(hdriEntriesIn({user + "/hdri"}), stock) ==
+              QStringList({"|Root|U", "Nature|N|U", "Outdoor|O|U", "Studios|A|U", "Studios|b|U", "Studios|Mine|U"}),
+          "the user's library alone lists everything it has (a copy is a copy only beside the stock one)");
+    check(hdriEntriesIn({stock + "/HDRI", stock + "/HDRI/", QDir::toNativeSeparators(stock + "/HDRI")}).size() == 4,
+          "a folder named more than once is read once, and never hides its own files as copies");
+    check(listed(hdriEntriesIn({base + "/not there", QString(), user + "/hdri"}), stock).size() == 6,
+          "a folder that is not there, or not named, is passed over");
+
+    // --- The same through the application's own two libraries ---------------------------------
+    // (The lever has to be in place before BuiltInLibrary answers for the first time in the run.)
+    qputenv("POSESTUDIO_BUILTIN_LIBRARY_DIR", QDir::toNativeSeparators(stock).toUtf8());
+    check(AssetLibraries::add(user) == AssetLibraries::AddResult::Added, "the user's library is registered (in the in-memory database)");
+    check(BuiltInLibrary::root() == stock && BuiltInLibrary::editable(), "the built-in library is the lever's folder for this run");
+    check(BuiltInLibrary::hdriDirectory() == stock + "/HDRI" && BuiltInLibrary::materialsDirectory() == stock + "/Materials",
+          "its panoramas are in its HDRI folder and its materials in its Materials folder");
+    check(BuiltInLibrary::isRoot(QDir::toNativeSeparators(stock.toUpper())) && !BuiltInLibrary::isRoot(stock + "/Materials")
+              && !BuiltInLibrary::isRoot({}) && BuiltInLibrary::displayName() == "Built-In",
+          "it is called \"Built-In\" whatever folder it is read from (here one named `assets`), and only that folder is its root");
+    check(BuiltInLibrary::contains(stock) && BuiltInLibrary::contains(stock + "/Materials/Metal/Gold.psm")
+              && BuiltInLibrary::contains(QDir::toNativeSeparators(stock.toUpper() + "/hdri"))
+              && !BuiltInLibrary::contains(stock + " Extras/x.psm") && !BuiltInLibrary::contains(user) && !BuiltInLibrary::contains({}),
+          "a path is in the built-in library when it is the folder or under it — not beside it under a longer name");
+    check(!BuiltInLibrary::readOnly(stock + "/Materials/Metal/Gold.psm"), "and an editable library is not read-only");
+    check(LibraryPaths::userLibraryRoot() == user, "the user's library is the registered folder of that name");
+    check(LibraryPaths::hdriDirectory() == user + "/hdri",
+          "a user's library keeps the panorama folder it has, whatever its case (`hdri`, as earlier versions made it)");
+
+    check(listed(LibraryPaths::hdriEntries(), stock).size() == 8 && LibraryPaths::hdriEntries().first().path == stock + "/HDRI/Root.hdr",
+          "the HDRI menu is the list over the built-in library's panoramas and the user's");
+    check(LibraryPaths::hdriNamed("a.HDR") == stock + "/HDRI/Studios/A.hdr" && LibraryPaths::hdriNamed("Mine.hdr") == user + "/hdri/Studios/Mine.hdr"
+              && LibraryPaths::hdriNamed("Elsewhere.hdr").isEmpty() && LibraryPaths::hdriNamed({}).isEmpty(),
+          "a panorama is found again by its file name, the stock one before a user's of the same name");
+
+    check(LibraryPaths::materialsLibraryRoots() == QStringList{user + "/Materials"} && QDir(user + "/Materials").exists(),
+          "without stock materials the Materials Library has the user's folder alone, created if missing");
+    QDir().mkpath(stock + "/Materials/Metal");
+    check(LibraryPaths::materialsLibraryRoots() == QStringList({stock + "/Materials", user + "/Materials"}),
+          "with them it has two roots: the stock materials first, then the user's");
+    check(LibraryPaths::materialsRootLabel(stock + "/Materials") == "Built-In"
+              && LibraryPaths::materialsRootLabel(QDir::toNativeSeparators(user + "/Materials")) == "My PoseStudio Library",
+          "each root goes by its library's name, since both folders are called Materials");
+
+    // A library made by THIS version: no panorama folder yet, so it is the one named "HDRI".
+    const QString fresh = base + "/fresh/My PoseStudio Library";
+    QDir().mkpath(fresh);
+    check(AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(fresh) == AssetLibraries::AddResult::Added
+              && LibraryPaths::userLibraryRoot() == fresh && LibraryPaths::ensureHdriDirectory() == fresh + "/HDRI"
+              && QDir(fresh).entryList(QDir::Dirs | QDir::NoDotAndDotDot) == QStringList{"HDRI"},
+          "a new user library's panorama folder is `HDRI`");
+    check(AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(user) == AssetLibraries::AddResult::Added
+              && LibraryPaths::userLibraryRoot() == user,
+          "(the first library is registered again for what follows)");
+
+    const QString lever = base + "/test materials";
+    qputenv("POSESTUDIO_MATERIALS_DIR", QDir::toNativeSeparators(lever).toUtf8());
+    check(LibraryPaths::materialsLibraryRoots() == QStringList{lever} && LibraryPaths::materialsRootLabel(lever) == "test materials",
+          "under the materials lever the tab has that one folder, by its own name");
+    qunsetenv("POSESTUDIO_MATERIALS_DIR");
+    check(LibraryPaths::materialsLibraryRoots().size() == 2, "and both roots again without it");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -475,6 +630,7 @@ int main(int argc, char** argv) {
     checkFavorites();
     checkHiddenNames();
     checkThumbnails();
+    checkStockLibrary();
 
     // The connection must be gone before the application object is.
     QSqlDatabase::database(QLatin1String(kDatabaseConnectionName)).close();

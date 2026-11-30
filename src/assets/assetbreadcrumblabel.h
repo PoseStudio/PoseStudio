@@ -40,8 +40,10 @@ public:
 
     /// Shows a breadcrumb for the physical folder `folderPath`. `libraryRoots` are the enabled
     /// library paths (display order); the first one containing the folder becomes the crumb's
-    /// root. A folder under no library shows just its own name.
-    void setFolder(const QString& folderPath, const QStringList& libraryRoots);
+    /// root. A folder under no library shows just its own name. `libraryNames`, when given, runs
+    /// parallel to `libraryRoots` and is what each root is called (a browser that names its
+    /// roots: the Materials Library); without it a root goes by its folder's name.
+    void setFolder(const QString& folderPath, const QStringList& libraryRoots, const QStringList& libraryNames = {});
 
     /// Shows `text` as a plain, non-clickable title (Favorites, a Collection's name).
     void setPlainTitle(const QString& text);

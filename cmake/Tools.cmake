@@ -279,7 +279,10 @@ posestudio_check_tool(PoseStudioAssetDbCheck asset-db-check
         tools/assetdb/check_assetdb.cpp
         src/assets/assetdb.cpp
         src/assets/assetscan.cpp
+        src/core/assetlibraries.cpp
+        src/core/builtinlibrary.cpp
         src/core/database.cpp
+        src/core/librarypaths.cpp
     INCLUDES
         src
         src/assets

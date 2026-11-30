@@ -233,6 +233,10 @@ private:
     // --- Tree build/refresh (assetmanagerwidget_tree.cpp, with Search and Navigation below) ---
     /// The roots as they stand now: the scope's own, or the enabled asset libraries.
     QStringList currentLibraryRoots() const;
+    /// What the tree, the breadcrumb and a search result call a library root: the scope's
+    /// name for it where it has one (AssetManagerScope::rootLabel), the built-in library's own
+    /// name for that one (BuiltInLibrary::displayName), else the folder's.
+    QString libraryRootName(const QString& rootPath) const;
     // (Each of the three walks the rows under `parentProxyIndex`; the branch under `except`,
     // when one is given, is passed over — the Search Results, whose rows are folders the
     // library rows show too.)
@@ -373,8 +377,12 @@ private:
         QAction* remove = nullptr;
     };
     /// Rename / Duplicate / Move To Folder / Export Package / Delete for an asset of PoseStudio's
-    /// own (a saved material), after a separator; nothing — all null — for any other file.
+    /// own (a saved material), after a separator; nothing — all null — for any other file. In
+    /// the built-in library of an installed copy only Export Package: the rest would write.
     FileActions addFileActions(QMenu* menu, const QString& assetPath);
+    /// True — after saying why, under `title` — if `folderPath` lies in the built-in library of
+    /// an installed copy, where nothing is to be put (BuiltInLibrary::readOnly).
+    bool refuseBuiltInLibrary(const QString& folderPath, const QString& title);
     /// Runs a choice among them. True if `selected` was one.
     bool handleFileAction(QAction* selected, const FileActions& actions, const QString& assetPath);
     /// The DIALOG halves, which the menu entries run: each asks (a name, a folder, a

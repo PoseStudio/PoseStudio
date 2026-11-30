@@ -20,9 +20,11 @@ AssetManagerScope AssetManagerScope::materialsLibrary() {
     AssetManagerScope scope;
     scope.collections = QStringLiteral("materials");
     // Resolved on every call: the user library is looked up in the database (cached, and the
-    // cache dropped when a library is added or removed), and the folder is created if it is
-    // missing, so the tab always has its root.
-    scope.roots = []() { return QStringList{LibraryPaths::ensureMaterialsDirectory()}; };
+    // cache dropped when a library is added or removed), and its folder is created if it is
+    // missing, so the tab always has a root to save into. The stock materials of the built-in
+    // library come first, named by their libraries (both folders are called "Materials").
+    scope.roots = []() { return LibraryPaths::materialsLibraryRoots(); };
+    scope.rootLabel = [](const QString& root) { return LibraryPaths::materialsRootLabel(root); };
     // The widget's translation context: these are its strings, said once per scope.
     scope.searchPlaceholder = QCoreApplication::translate("AssetManagerWidget", "Search materials...");
     return scope;

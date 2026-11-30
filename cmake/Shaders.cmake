@@ -12,7 +12,7 @@
 
 # Vulkan consumes SPIR-V, not GLSL, so every shader is compiled by glslc at build time.
 # The compiled .spv files are written to the build tree, then mirrored next to the
-# executable (same approach as Maquettes), where the renderer's shader library loads them at
+# executable, where the renderer's shader library loads them at
 # runtime by name (the viewport hands it <applicationDirPath>/shaders). Add new shaders to this
 # list and they're picked up automatically; editing a .vert/.frag re-triggers just that compile
 # via the DEPENDS.

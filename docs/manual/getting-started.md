@@ -22,7 +22,7 @@ Both bundle everything the application needs, including the Visual C++ runtime a
 On its first start PoseStudio:
 
 - Creates its settings database in your user profile (`AppData\Roaming\PoseStudio` on Windows). Your asset folders, collections, favorites and preferences live there — not next to the executable.
-- Creates **My PoseStudio Library** in your Documents folder and registers it as an asset library. This is the home for your own content; its `hdri` subfolder is where PoseStudio looks for HDR environments (the installer puts the starter set there; the portable build starts with none and uses a built-in studio environment until you add some).
+- Creates **My PoseStudio Library** in your Documents folder and registers it as an asset library. This is the home for your own content: HDR environments you add go into its `HDRI` subfolder, materials you save into its `Materials` subfolder. It starts empty. The content PoseStudio ships with — the stock lighting environments and materials — is not copied there: it stays in the application's own library, *Built-In*, and is listed together with yours (see [Where things live](#where-things-live)).
 - Shows the splash screen. Click anywhere to dismiss it — the same screen is **Help → About PoseStudio**.
 
 A few seconds after every launch the application sends an anonymous "this install exists" ping and checks GitHub for a newer release. Both can be turned off in **Edit → Preferences → General**; see [Privacy and Updates](privacy-updates.md) for exactly what is sent.
@@ -48,9 +48,13 @@ A few seconds after every launch the application sends an anonymous "this instal
 | What | Where |
 | --- | --- |
 | Your settings, asset libraries, collections, favorites | `%APPDATA%\PoseStudio\posestudio.db` |
-| Your content library (assets you add, HDR environments) | `Documents\My PoseStudio Library` |
-| HDR environments | `Documents\My PoseStudio Library\hdri` (subfolders become categories) |
-| The built-in sample library ("Maquettes") | Next to the executable |
+| Your content library (what you add and save) | `Documents\My PoseStudio Library` |
+| Your HDR environments | `Documents\My PoseStudio Library\HDRI` (subfolders become categories) |
+| Your saved materials | `Documents\My PoseStudio Library\Materials` (subfolders become categories) |
+| The *Built-In* library — the stock content | The `Built-In` folder, next to the executable |
+| The base figures (*Reflex*), the stock materials and the stock HDR environments | Its `Reflex`, `Materials` and `HDRI` folders |
 | Poses and projects you save | Wherever you choose; the last folder of each is remembered |
+
+**Two libraries, by who owns them.** The *Built-In* library is PoseStudio's: it has a folder for each kind of content — `Reflex` for the base figures (Reflex is PoseStudio's base character), `Materials`, `HDRI` — and it is installed with the application, replaced when you update, and removed when you uninstall, and PoseStudio does not let you rename, move or delete what is in it. *My PoseStudio Library* is yours: no installer writes into it and no update touches it. The Environment tab's HDRI menu and the Materials Library tab show both together, the stock content first. To change a stock material, put it on a surface, adjust it, and **Save** it under a name of your own — it goes into your library. Do not put your own files into the application's `Built-In` folder: an update may replace them.
 
 Nothing you import is copied or modified: PoseStudio reads your files where they are.

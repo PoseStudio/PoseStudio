@@ -27,12 +27,23 @@ line, and the MIT license of the icons Lucide inherited from the Feather project
 [packaging/licenses/Lucide-LICENSE.txt](packaging/licenses/Lucide-LICENSE.txt), and ships with
 every release in the package's `licenses/` folder: the icons are built into the executable.
 
-## Stock HDRI Panoramas — Poly Haven
+## Stock Content — Poly Haven and Physically Based
 
-The stock lighting environments (equirectangular HDR panoramas and their preview images) are
-**CC0** (public domain) assets from [Poly Haven](https://polyhaven.com/). No attribution is
-legally required by CC0 — this credit is given with gratitude. Consider
+The stock content ships in the application's built-in asset library (`resources/assets` in this
+repository, installed as the application's `Built-In` folder).
+
+The stock lighting environments (equirectangular HDR panoramas and their preview images, in
+`HDRI`) and the stock textured surfaces (`Materials/Poly Haven`: the texture maps of each
+material) are **CC0** (public domain) assets from [Poly Haven](https://polyhaven.com/). No
+attribution is legally required by CC0 — this credit is given with gratitude. Consider
 [supporting Poly Haven](https://www.patreon.com/polyhaven).
+
+The values of the stock materials in `Materials/Physically Based` are taken from the
+[Physically Based](https://physicallybased.info/) database of material reference values,
+which its authors publish under **CC0** — likewise credited with thanks.
+
+The materials themselves (the `.psm` files and their rendered preview icons) were made with
+PoseStudio for PoseStudio.
 
 ## Third-Party Libraries
 

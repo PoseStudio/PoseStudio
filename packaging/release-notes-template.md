@@ -45,7 +45,7 @@ Full step-by-step instructions, including screenshots of the SmartScreen warning
 - 🎭 **Importing figures** — File → Import → .DUF for a native figure, or .FBX, .GLB, .USD or .VRM for a rigged character from another tool (it is read into PoseStudio's rig standard and poses the same way); or double-click one in the Asset Manager. If a native figure asks, point it at your content folder once — it's remembered.
 - ⬇️ **Ground button** — drops a floating figure onto the floor. In actual free fall.
 - 💾 **Poses** — File → Save Pose / Load Pose. **Ctrl+Z / Ctrl+Y** undo and redo — poses, lighting, material and light edits alike.
-- 🌅 **Lighting** — Environment tab (right side) → click the environment name for the thumbnail picker. Drop your own `.hdr`/`.exr` files into `Documents\My PoseStudio Library\hdri` — subfolders become categories. And any number field: drag left/right to scrub, click to type.
+- 🌅 **Lighting** — Environment tab (right side) → click the environment name for the thumbnail picker: the stock environments come with the app. Drop your own `.hdr`/`.exr` files into `Documents\My PoseStudio Library\HDRI` — subfolders become categories. And any number field: drag left/right to scrub, click to type.
 - 🎨 **Shade modes** — the picker at the viewport's top-right: photoreal PBR, textured, cartoon, matcap, clay, lighting-only, silhouette, wireframes (including a hidden-line one), and data views for albedo, ambient occlusion, roughness, specular, normals, and UVs. View → Show Skeleton overlays the bone cage.
 
 ## 💬 We want your feedback!

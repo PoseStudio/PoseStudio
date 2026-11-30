@@ -132,3 +132,6 @@ crash_dumps/
 # ------------------------------------------
 /test_scene.ply
 /person_disc.ply
+
+# (resources/assets — the stock content: Reflex, Materials, HDRI — IS committed, all of it:
+# it syncs with the repository like everything else. Nothing of it belongs in this file.)

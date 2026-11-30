@@ -12,6 +12,7 @@
  */
 
 #include "database.h"
+#include "builtinlibrary.h"
 #include "constants.h"
 #include <QCoreApplication>
 #include <QSqlDatabase>
@@ -24,6 +25,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <initializer_list>
 
 namespace {
 
@@ -108,8 +110,8 @@ void ensureSchemaCurrent(QSqlDatabase& db) {
     ensureColumn(db, "AssetCollectionItems", "AssetCollectionItemSortOrder", "INTEGER NOT NULL DEFAULT 0",
                  "UPDATE AssetCollectionItems SET AssetCollectionItemSortOrder = AssetCollectionItemID");
 
-    // Flags the single "Maquettes" row (synced by initializeDatabase) as shipped-with-the-app rather than
-    // user-added, so the UI knows not to offer removing it.
+    // Flags the single built-in library's row (synced by initializeDatabase) as shipped-with-the-app
+    // rather than user-added, so the UI knows not to offer removing it.
     ensureColumn(db, "AssetLibraries", "AssetLibraryIsBuiltIn", "INTEGER NOT NULL DEFAULT 0");
 
     // Every library reader filters on AssetLibraryEnabled = 1 (see core/assetlibraries.h). The
@@ -258,12 +260,12 @@ bool initializeDatabase(DbInitMode mode) {
     ensureSchemaCurrent(db);
 
     // One-time default user library: "My PoseStudio Library" in the user's Documents — the
-    // writable, user-facing home for personal content, including the hdri/ folder the Environment
+    // writable, user-facing home for personal content, including the HDRI/ folder the Environment
     // panel reads and the Materials/ folder the Materials Library tab browses (see
     // src/core/librarypaths.h). Runs only on the very first launch (flag row in
     // Preferences) and only if the user doesn't already have a non-built-in library by that name
     // registered — so a later deliberate rename/removal isn't fought on every start (unlike the
-    // built-in Maquettes row below, which IS re-synced every launch by design).
+    // built-in library's row below, which IS re-synced every launch by design).
     {
         QSqlQuery flagQuery(db);
         bool alreadyDone = false;
@@ -290,8 +292,16 @@ bool initializeDatabase(DbInitMode mode) {
                 const QString root =
                     QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
                         .filePath(QLatin1String(Constants::USER_LIBRARY_DIRNAME));
-                QDir().mkpath(QDir(root).filePath(QStringLiteral("hdri")));
-                QDir().mkpath(QDir(root).filePath(QStringLiteral("Materials")));
+                // The library's two folders (Constants). A folder that is there already under the
+                // same name in another case — "hdri", as it was created up to 0.4.4 — is the one
+                // the library keeps (LibraryPaths::hdriDirectory): no second one is made beside it.
+                QDir().mkpath(root);
+                const QStringList present = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+                for (const char* folder : {Constants::LIBRARY_HDRI_DIRNAME, Constants::LIBRARY_MATERIALS_DIRNAME}) {
+                    if (!present.contains(QLatin1String(folder), Qt::CaseInsensitive)) {
+                        QDir().mkpath(QDir(root).filePath(QLatin1String(folder)));
+                    }
+                }
                 QSqlQuery insert(db);
                 insert.prepare(QStringLiteral(
                     "INSERT OR IGNORE INTO AssetLibraries (AssetLibraryPath, AssetLibraryIsBuiltIn) "
@@ -309,25 +319,32 @@ bool initializeDatabase(DbInitMode mode) {
         }
     }
 
-    // Ensure the built-in "Maquettes" library exists, on disk and in AssetLibraries, every
-    // launch — re-synced to the current install location in case the app was moved since
-    // the row was first created. CMake mirrors resources/Maquettes next to the executable
-    // at build time; mkpath here is just a safety net if that step hasn't run yet.
+    // Ensure the built-in library ("Built-In", Constants::BUILTIN_LIBRARY_DIRNAME)
+    // exists, on disk and in AssetLibraries, every launch — re-synced to where the library is
+    // now, in case the app was moved since the row was first created. Where that is, is
+    // BuiltInLibrary::root()'s to say (core/builtinlibrary.h): the folder of that name beside
+    // the executable for an installed copy, the source tree's resources/assets for a
+    // developer's build. mkpath is a safety net for a copy that came without the folder.
+    //
+    // The row is found by its flag, never by its path, so the same statement is what carries a
+    // database from before the library's move (a folder "Maquettes", up to 0.4.4) over to the
+    // new folder: its built-in row is simply pointed here. The old folder itself is the installer's
+    // to clear away (packaging/PoseStudio.iss, [InstallDelete]).
     {
-        const QString maquettesPath = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("Maquettes"));
-        QDir().mkpath(maquettesPath);
+        const QString builtInPath = BuiltInLibrary::root();
+        QDir().mkpath(builtInPath);
 
         QSqlQuery update(db);
         update.prepare(QStringLiteral("UPDATE AssetLibraries SET AssetLibraryPath = :path WHERE AssetLibraryIsBuiltIn = 1"));
-        update.bindValue(":path", maquettesPath);
+        update.bindValue(":path", builtInPath);
         if (!update.exec()) {
-            qWarning() << "[!] Failed to sync built-in Maquettes library path:" << update.lastError().text();
+            qWarning() << "[!] Failed to sync the built-in library's path:" << update.lastError().text();
         } else if (update.numRowsAffected() == 0) {
             QSqlQuery insert(db);
             insert.prepare(QStringLiteral("INSERT OR IGNORE INTO AssetLibraries (AssetLibraryPath, AssetLibraryIsBuiltIn) VALUES (:path, 1)"));
-            insert.bindValue(":path", maquettesPath);
+            insert.bindValue(":path", builtInPath);
             if (!insert.exec()) {
-                qWarning() << "[!] Failed to create built-in Maquettes library:" << insert.lastError().text();
+                qWarning() << "[!] Failed to create the built-in library:" << insert.lastError().text();
             }
         }
     }

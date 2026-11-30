@@ -22,6 +22,12 @@
  * The operations are offered for assets PoseStudio itself writes (AssetStore::isOwnAsset: a
  * saved material). Another application's content library is read in place — its files are
  * laid out by that application's rules and are not this one's to rearrange or delete.
+ *
+ * And they are not offered in THE BUILT-IN LIBRARY of an installed copy (BuiltInLibrary::
+ * readOnly): that folder is PoseStudio's, replaced by every update. A stock material is used
+ * as it is, or applied and saved under a name of the user's own in their library. Exporting
+ * reads only and stays. (In a developer's build the built-in library is the project's own
+ * stock folder and takes every operation: that is how stock content is organized.)
  */
 
 #include "assetmanagerwidget.h"
@@ -32,6 +38,7 @@
 #include "assetnodeids.h"
 #include "assetpackage.h"
 #include "assetstore.h"
+#include "builtinlibrary.h"
 #include "constants.h"
 #include "preferencesmanager.h"
 
@@ -62,12 +69,30 @@ AssetManagerWidget::FileActions AssetManagerWidget::addFileActions(QMenu* menu, 
         return actions;
     }
     menu->addSeparator();
-    actions.rename = menu->addAction(icon(QStringLiteral("rename")), tr("Rename..."));
-    actions.duplicate = menu->addAction(icon(QStringLiteral("copy")), tr("Duplicate"));
-    actions.move = menu->addAction(tr("Move To Folder..."));
+    // A stock asset of an installed copy is read, never rearranged: the entries that write are
+    // left out (a null action is never the one chosen: handleFileAction).
+    const bool writable = !BuiltInLibrary::readOnly(assetPath);
+    if (writable) {
+        actions.rename = menu->addAction(icon(QStringLiteral("rename")), tr("Rename..."));
+        actions.duplicate = menu->addAction(icon(QStringLiteral("copy")), tr("Duplicate"));
+        actions.move = menu->addAction(tr("Move To Folder..."));
+    }
     actions.exportPackage = menu->addAction(icon(QStringLiteral("export")), tr("Export Package..."));
-    actions.remove = menu->addAction(tr("Delete"));
+    if (writable) {
+        actions.remove = menu->addAction(tr("Delete"));
+    }
     return actions;
+}
+
+bool AssetManagerWidget::refuseBuiltInLibrary(const QString& folderPath, const QString& title) {
+    if (!BuiltInLibrary::readOnly(folderPath)) {
+        return false;
+    }
+    QMessageBox::information(this, title,
+                             tr("\"%1\" is the library that ships with PoseStudio. It is replaced when the application is updated, "
+                                "so nothing can be put into it. Choose a folder of your own library instead.")
+                                 .arg(BuiltInLibrary::displayName()));
+    return true;
 }
 
 bool AssetManagerWidget::handleFileAction(QAction* selected, const FileActions& actions, const QString& assetPath) {
@@ -203,7 +228,7 @@ void AssetManagerWidget::duplicateAssetFile(const QString& assetPath) {
 void AssetManagerWidget::moveAssetFile(const QString& assetPath) {
     const QFileInfo info(assetPath);
     const QString   folder = QFileDialog::getExistingDirectory(this, tr("Move \"%1\" To Folder").arg(info.completeBaseName()), info.absolutePath());
-    if (folder.isEmpty()) {
+    if (folder.isEmpty() || refuseBuiltInLibrary(folder, tr("Move To Folder"))) {
         return;
     }
     const AssetStore::Result result = moveAssetTo(assetPath, folder);
@@ -292,7 +317,7 @@ void AssetManagerWidget::exportPackageOf(const QString& path) {
 }
 
 void AssetManagerWidget::installPackageInto(const QString& folderPath) {
-    if (!QFileInfo(folderPath).isDir()) {
+    if (!QFileInfo(folderPath).isDir() || refuseBuiltInLibrary(folderPath, tr("Install Package"))) {
         return;
     }
     PreferencesManager& prefs = PreferencesManager::instance();

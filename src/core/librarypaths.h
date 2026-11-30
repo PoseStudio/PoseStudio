@@ -3,20 +3,27 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file librarypaths.h
- * @brief Resolves per-user content locations rooted in the user's own asset library.
+ * @brief Resolves per-user content locations rooted in the user's own asset library, and the
+ *        lists that read the built-in library and the user's together.
  *
  * The "My PoseStudio Library" folder is the writable, user-visible home for content the user is
  * expected to browse and extend by hand — unlike QStandardPaths::AppDataLocation, which hides
  * internal state (the database). It is an ordinary asset library: registered in the AssetLibraries
  * table and browsable in the Asset Manager. initializeDatabase() creates it in Documents once on a
  * fresh install; a user who already has a library folder by that name (registered from anywhere on
- * disk) keeps theirs, and that one is resolved here. HDRI environment panoramas live in its hdri/
+ * disk) keeps theirs, and that one is resolved here. HDRI environment panoramas live in its HDRI/
  * subfolder — the folder the Environment panel lists and where users drop their own .hdr files —
  * and materials in its Materials/ subfolder, the folder the Materials Library tab browses.
  *
+ * THE STOCK CONTENT IS NOT HERE. What ships with PoseStudio — the stock panoramas and materials —
+ * lies in the built-in library, installed with the application (core/builtinlibrary.h), which
+ * has the same HDRI/ and Materials/ folders. The two lists a user sees are of both, the built-in
+ * library first: hdriEntries() (the Environment tab's menu) and materialsLibraryRoots() (the
+ * Materials Library tab). Everything the application WRITES for the user goes to the user's.
+ *
  * Cost model: the library root is looked up in the database ONCE and cached (see
  * invalidateCache); every other function is pure path arithmetic or a directory scan, and the
- * filesystem writes (creating hdri/ and Materials/) are explicit — ensureHdriDirectory(),
+ * filesystem writes (creating HDRI/ and Materials/) are explicit — ensureHdriDirectory(),
  * ensureMaterialsDirectory() — rather than a side effect of every lookup. The panorama scan
  * returns each file's category and display name precomputed, so callers never re-derive them.
  */
@@ -43,8 +50,10 @@ QString userLibraryRoot();
 /// (core/assetlibraries.cpp, the table's one writer), so its callers need not.
 void invalidateCache();
 
-/// The HDRI environments folder inside the user library (<root>/hdri) — a pure path, which may
-/// not exist yet; ensureHdriDirectory() creates it. A panorama (.hdr or .exr) in this folder
+/// The HDRI environments folder inside the user library: <root>/HDRI
+/// (Constants::LIBRARY_HDRI_DIRNAME) — or the folder of that name the library already has, in
+/// whatever case (it was created as "hdri" up to 0.4.4). A path that may not exist yet;
+/// ensureHdriDirectory() creates it. A panorama (.hdr or .exr) in this folder
 /// appears in the Environment panel's HDRI menu; a same-basename image file (any common format,
 /// e.g. .jpg — the stock previews) becomes its menu thumbnail. Users may categorize panoramas into
 /// subfolders — each subfolder becomes a heading in the HDRI menu.
@@ -55,17 +64,31 @@ QString hdriDirectory();
 /// link — deliberately not from every lookup, which used to cost a filesystem write per call.
 QString ensureHdriDirectory();
 
-/// The materials folder inside the user library (<root>/Materials): the ONE folder the Materials
-/// Library tab browses (assets/assetmanagerscope.h) — a pure path, which may not exist yet;
-/// ensureMaterialsDirectory() creates it. Subfolders are the library's categories. A developer
-/// lever, POSESTUDIO_MATERIALS_DIR=<folder>, names another folder for a run (how the tab is
-/// looked at with test content, without touching the user's own library).
+/// The materials folder inside the user library (<root>/Materials): where a saved material goes,
+/// and one of the folders the Materials Library tab browses (materialsLibraryRoots) — a pure
+/// path, which may not exist yet; ensureMaterialsDirectory() creates it. Subfolders are the
+/// library's categories. A developer lever, POSESTUDIO_MATERIALS_DIR=<folder>, names another
+/// folder for a run (how the tab is looked at with test content, without touching the user's own
+/// library).
 QString materialsDirectory();
 
 /// materialsDirectory(), created on disk if it is missing, so the tab always has its root and
 /// "put materials here" always has a target (an install that predates the folder gets it the
 /// first time the tab is built).
 QString ensureMaterialsDirectory();
+
+/// The folders the Materials Library tab browses, in the order its tree lists them: the built-in
+/// library's stock materials (BuiltInLibrary::materialsDirectory, when the folder is there), then
+/// the user's own (ensureMaterialsDirectory: created if missing). Under the
+/// POSESTUDIO_MATERIALS_DIR lever, that one folder alone.
+QStringList materialsLibraryRoots();
+
+/// What the Materials Library tab calls one of materialsLibraryRoots(): the name of the LIBRARY
+/// the folder is the Materials folder of — the built-in library's name
+/// (BuiltInLibrary::displayName, "Built-In") and the user library's folder name ("My PoseStudio
+/// Library") — since two roots both named "Materials" would say nothing. Any other
+/// folder (the lever's) goes by its own name.
+QString materialsRootLabel(const QString& root);
 
 /// The library a folder belongs to: the outermost registered asset library (or the materials
 /// folder, where the developer lever points it elsewhere) that @p folder is or lies under; ""
@@ -81,16 +104,29 @@ struct HdriEntry {
     QString name;     ///< Basename without extension — the menu text and the thumbnail-pairing key
 };
 
-/// Every panorama (.hdr/.exr) under hdriDirectory(), searched recursively so subfolder-categorized
-/// collections are found, in display order: uncategorized root files first, then each subfolder
-/// (= category) alphabetically, files alphabetical within — the exact order the Environment
-/// panel's HDRI menu renders, with a heading per subfolder.
+/// Every panorama (.hdr/.exr) under the given hdri folders, each searched recursively so
+/// subfolder-categorized collections are found, as ONE list in display order: uncategorized root
+/// files first, then each subfolder (= category) alphabetically, files alphabetical within. The
+/// same category in two folders is one category. A file of a LATER folder that an earlier one
+/// already has — the same category, the same file name and the same size — is left out: it is a
+/// copy (an installer up to 0.4.4 put the stock panoramas into the user's library, where they
+/// stay; they now ship in the built-in one too, and each should be listed once).
+QList<HdriEntry> hdriEntriesIn(const QStringList& hdriFolders);
+
+/// The Environment panel's HDRI menu: hdriEntriesIn() over the built-in library's stock panoramas
+/// (BuiltInLibrary::hdriDirectory) and then the user's own (hdriDirectory) — the exact order the
+/// menu renders, with a heading per category.
 QList<HdriEntry> hdriEntries();
+
+/// The panorama of hdriEntries() with this file name ("Studio Small 09.hdr", case-insensitive),
+/// "" if there is none. How a panorama a project names by a path that is no longer there is
+/// found again (the stock set moved from the user's library into the built-in one after 0.4.4).
+QString hdriNamed(const QString& fileName);
 
 /// The startup/default panorama. An explicit override next to the executable wins — <appDir>/
 /// environment.hdr, then environment.exr (a developer/packaging lever for forcing one specific
-/// environment, checked before the library) — else the stock panorama by name wherever the user
-/// filed it, else the first of hdriEntries(); empty when there are no panoramas at all (the
+/// environment, checked before the libraries) — else the stock panorama by name wherever it
+/// lies, else the first of hdriEntries(); empty when there are no panoramas at all (the
 /// viewport then keeps its procedural studio environment). Shared by the viewport's startup
 /// environment load and the Environment panel's initial selection, so the button text can't
 /// disagree with what the viewport loaded.

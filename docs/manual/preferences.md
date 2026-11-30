@@ -46,7 +46,7 @@ These pages are placeholders: they name the settings that are planned (appearanc
 
 ## Assets
 
-The list of your **asset libraries** — the folders the [Asset Manager](asset-manager.md) browses. The built-in *Maquettes* library is always present and is not listed here.
+The list of your **asset libraries** — the folders the [Asset Manager](asset-manager.md) browses. The *Built-In* library is always present and is not listed here.
 
 - **Add Asset Folder…** opens a folder chooser (starting next to the folder you added last). Pick the root folder of a content library. A folder that is already registered is refused with a note saying so.
 - **Remove Selected** unregisters the selected folder. Nothing is deleted from disk, and any Favorites and Collections that point into it keep their entries.
