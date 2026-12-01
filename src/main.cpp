@@ -71,6 +71,13 @@ int main(int argc, char *argv[]) {
     }
 
     PreferencesManager::instance().loadFromDatabase();
+    // (An isolated scripted run starts from the soft body's defaults, as it does from the selection
+    // style's: its gates and pictures are calibrated on them, whatever the user has dialed in the
+    // tab — a thigh Softness left at 60 once ran every scripted jiggle at 60 %. Nothing is written:
+    // PreferencesManager::isolatedRun.)
+    if (PreferencesManager::isolatedRun()) {
+        pose::SoftBodyPanel::storeDefaults();
+    }
     pose::SoftBodyPanel::applyStoredSettings(); // (the soft body's switches and dials, before any figure is imported)
 
     // --- 2. Branding & theming (window icon, Fusion proxy style, the QSS modules, menu shadows) ---

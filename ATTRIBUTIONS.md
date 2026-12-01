@@ -33,7 +33,7 @@ The stock content ships in the application's built-in asset library (`resources/
 repository, installed as the application's `Built-In` folder).
 
 The stock lighting environments (equirectangular HDR panoramas and their preview images, in
-`HDRI`) and the stock textured surfaces (`Materials/Poly Haven`: the texture maps of each
+`HDRIs/Poly Haven`) and the stock textured surfaces (`Materials/Poly Haven`: the texture maps of each
 material) are **CC0** (public domain) assets from [Poly Haven](https://polyhaven.com/). No
 attribution is legally required by CC0 — this credit is given with gratitude. Consider
 [supporting Poly Haven](https://www.patreon.com/polyhaven).

@@ -186,16 +186,27 @@ void CorrectiveSet::build(const ModelData& data, std::vector<std::vector<uint32_
     // The SOFT-BODY FIELDS join the table as correctives of their own, after the pose
     // correctives (their deltas are per render vertex already; their weights come from the
     // armature's soft body, not the pose).
+    // (A field's three lists — its displacements, and for a field that says how its moved skin is
+    // lit, its normal deltas and its occlusion — are entries of ONE corrective: one weight.)
+    using FieldList = std::vector<std::vector<std::pair<uint32_t, glm::vec3>>>;
+    const auto fieldLists = [](const SoftBodyField& sf) {
+        return std::array<std::pair<const FieldList*, CorrectiveKind>, 3>{{{&sf.perMesh, CorrectiveKind::Position},
+                                                                          {&sf.perMeshNormal, CorrectiveKind::Normal},
+                                                                          {&sf.perMeshOcclusion, CorrectiveKind::Occlusion}}};
+    };
     std::vector<int> softCompact(softFields.size(), -1);
     for (std::size_t si = 0; si < softFields.size(); ++si) {
         const SoftBodyField& sf = softFields[si];
         bool                 landed = false;
-        for (uint32_t k = 0; k < meshCount && k < sf.perMesh.size(); ++k) {
-            for (const auto& [lv, delta] : sf.perMesh[k]) {
-                if (lv < count[k].size()) {
-                    ++count[k][lv];
-                    ++total;
-                    landed = true;
+        for (const auto& [list, kind] : fieldLists(sf)) {
+            (void)kind;
+            for (uint32_t k = 0; k < meshCount && k < list->size(); ++k) {
+                for (const auto& [lv, delta] : (*list)[k]) {
+                    if (lv < count[k].size()) {
+                        ++count[k][lv];
+                        ++total;
+                        landed = true;
+                    }
                 }
             }
         }
@@ -290,12 +301,15 @@ void CorrectiveSet::build(const ModelData& data, std::vector<std::vector<uint32_
             continue;
         }
         const auto gpuIndex = static_cast<uint32_t>(softCompact[si]);
-        for (uint32_t k = 0; k < meshCount && k < softFields[si].perMesh.size(); ++k) {
-            for (const auto& [lv, delta] : softFields[si].perMesh[k]) {
-                if (lv >= count[k].size() || filled[k][lv] >= kMaxPerVertex) {
-                    continue;
+        for (const auto& [list, kind] : fieldLists(softFields[si])) {
+            const uint32_t packed = gpuIndex | (static_cast<uint32_t>(kind) << kCorrectiveKindShift);
+            for (uint32_t k = 0; k < meshCount && k < list->size(); ++k) {
+                for (const auto& [lv, delta] : (*list)[k]) {
+                    if (lv >= count[k].size() || filled[k][lv] >= kMaxPerVertex) {
+                        continue;
+                    }
+                    entries[start[k][lv] + filled[k][lv]++] = {packed, delta};
                 }
-                entries[start[k][lv] + filled[k][lv]++] = {gpuIndex, delta};
             }
         }
     }

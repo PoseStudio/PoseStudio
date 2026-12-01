@@ -260,7 +260,7 @@ bool initializeDatabase(DbInitMode mode) {
     ensureSchemaCurrent(db);
 
     // One-time default user library: "My PoseStudio Library" in the user's Documents — the
-    // writable, user-facing home for personal content, including the HDRI/ folder the Environment
+    // writable, user-facing home for personal content, including the HDRIs/ folder the Environment
     // panel reads and the Materials/ folder the Materials Library tab browses (see
     // src/core/librarypaths.h). Runs only on the very first launch (flag row in
     // Preferences) and only if the user doesn't already have a non-built-in library by that name
@@ -293,14 +293,19 @@ bool initializeDatabase(DbInitMode mode) {
                     QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
                         .filePath(QLatin1String(Constants::USER_LIBRARY_DIRNAME));
                 // The library's two folders (Constants). A folder that is there already under the
-                // same name in another case — "hdri", as it was created up to 0.4.4 — is the one
-                // the library keeps (LibraryPaths::hdriDirectory): no second one is made beside it.
+                // same name in another case is the one the library keeps, and so is a panorama
+                // folder under its earlier name — "hdri" as it was created up to 0.4.4, "HDRI"
+                // after it (LibraryPaths::hdriDirectory): no second one is made beside it.
                 QDir().mkpath(root);
                 const QStringList present = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-                for (const char* folder : {Constants::LIBRARY_HDRI_DIRNAME, Constants::LIBRARY_MATERIALS_DIRNAME}) {
-                    if (!present.contains(QLatin1String(folder), Qt::CaseInsensitive)) {
-                        QDir().mkpath(QDir(root).filePath(QLatin1String(folder)));
-                    }
+                const auto has = [&present](const char* folder) {
+                    return present.contains(QLatin1String(folder), Qt::CaseInsensitive);
+                };
+                if (!has(Constants::LIBRARY_HDRI_DIRNAME) && !has(Constants::LIBRARY_HDRI_LEGACY_DIRNAME)) {
+                    QDir().mkpath(QDir(root).filePath(QLatin1String(Constants::LIBRARY_HDRI_DIRNAME)));
+                }
+                if (!has(Constants::LIBRARY_MATERIALS_DIRNAME)) {
+                    QDir().mkpath(QDir(root).filePath(QLatin1String(Constants::LIBRARY_MATERIALS_DIRNAME)));
                 }
                 QSqlQuery insert(db);
                 insert.prepare(QStringLiteral(

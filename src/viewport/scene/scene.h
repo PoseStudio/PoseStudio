@@ -30,6 +30,7 @@
 #include "selectionstyle.h"
 #include "shademode.h"
 #include "armature.h" // IkScope
+#include "foldcontact.h" // foldcontact::Report (foldOverlap)
 #include "jointtransform.h"
 #include "lineoverlay.h" // PointerLine (setVrPointerLines)
 #include "scenelight.h"
@@ -417,6 +418,10 @@ public:
     float breastSideMm(int side) const;
     float breastUpMm(int side) const;
     float buttockMoveMm(int side) const; ///< THE SOFT BUTTOCKS: how far the left (0) / right (1) cheek has moved (mm).
+    float thighMoveMm(int side) const;   ///< THE SOFT THIGHS: how far the left (0) / right (1) thigh's flesh has moved (mm).
+    /// FOLD CONTACT: how far the two segments of the active figure's fold @p fold (a knee, an elbow:
+    /// Armature::fold) stand inside each other in the pose as it is drawn (Model::foldOverlap).
+    foldcontact::Report foldOverlap(int fold, bool bare = false);
     /// THE FIGURE'S PLACE AND HEADING on the active figure (the Transform tab's Figure group):
     /// position in world centimetres; the rotation as turn / tip / tilt (`axis` 0/1/2) in degrees.
     /// True when something moved.

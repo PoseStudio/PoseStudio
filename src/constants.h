@@ -32,20 +32,29 @@ namespace Constants {
 
     // Folder name of the default per-user asset library ("My PoseStudio Library"). Created in the
     // user's Documents on first launch (unless a library by this name is already registered) and
-    // resolved through the AssetLibraries table thereafter — see src/core/librarypaths.h. Its HDRI/
+    // resolved through the AssetLibraries table thereafter — see src/core/librarypaths.h. Its HDRIs/
     // subfolder is the user-facing home for environment panoramas.
     inline constexpr const char* USER_LIBRARY_DIRNAME = "My PoseStudio Library";
 
     // The folders a library keeps each kind of content in — the built-in library's and the
-    // user's alike, so the two have one shape: lighting environments in HDRI/, materials in
-    // Materials/. ("hdri" in lower case up to 0.4.4: a user's library that has a folder of that
-    // name in any case keeps using it — LibraryPaths::hdriDirectory.)
-    inline constexpr const char* LIBRARY_HDRI_DIRNAME = "HDRI";
+    // user's alike, so the two have one shape: lighting environments in HDRIs/, materials in
+    // Materials/.
+    //
+    // The lighting folder was "hdri" up to 0.4.4 and "HDRI" in the builds between that release
+    // and this name. A user's library that has a folder of the EARLIER name, in any case, and
+    // none of this one keeps using it (LibraryPaths::hdriDirectory): nothing of a user's is
+    // renamed. The built-in library has this name alone.
+    //
+    // In the built-in library the folder's FIRST level says where the panoramas come from
+    // ("HDRIs/Poly Haven/Studios/..."), as "Materials/Poly Haven" does; the levels below are the
+    // categories.
+    inline constexpr const char* LIBRARY_HDRI_DIRNAME = "HDRIs";
+    inline constexpr const char* LIBRARY_HDRI_LEGACY_DIRNAME = "HDRI";
     inline constexpr const char* LIBRARY_MATERIALS_DIRNAME = "Materials";
 
     // THE BUILT-IN ASSET LIBRARY — the one that ships with the application and holds its stock
     // content, one folder per kind of asset: Reflex/ (the base figures, named after PoseStudio's
-    // base character), Materials/, HDRI/. This is its NAME, and it is said once for two things:
+    // base character), Materials/, HDRIs/. This is its NAME, and it is said once for two things:
     //
     //   - the folder it is INSTALLED as, beside the executable: "<app>/Built-In";
     //   - what it is CALLED wherever a library is named (the Asset Manager's tree and
@@ -145,6 +154,10 @@ namespace Constants {
     inline constexpr const char* PREF_SOFTBODY_ENABLED = "SoftBodyEnabled";                 // the Soft Body Physics tab's master switch (absent = on)
     inline constexpr const char* PREF_SOFTBODY_BREAST_BOUNCE = "SoftBodyBreastBounce";      // the breasts' Bounce dial, 0-200 (absent = 100)
     inline constexpr const char* PREF_SOFTBODY_BUTTOCK_STRENGTH = "SoftBodyButtockStrength"; // the buttocks' own Softness dial, 0-200 (absent = 100)
+    inline constexpr const char* PREF_SOFTBODY_THIGHS = "SoftBodyThighs";                    // SOFT THIGHS: the thighs jiggle with the legs' movement (absent = on)
+    inline constexpr const char* PREF_SOFTBODY_THIGH_STRENGTH = "SoftBodyThighSoftness";     // ... and their own Softness dial, 0-200 (absent = 100). The key was "SoftBodyThighStrength" for the one day the dial's 100 was 1.67 times this one's (2026-12-01: the 60 found right then is the 100 of now — a value stored under the old key is in the old unit and is not read)
+    inline constexpr const char* PREF_SOFTBODY_FOLDS = "SoftBodyFolds";                      // FOLD CONTACT: a folded knee's or elbow's skins press and spread (absent = on)
+    inline constexpr const char* PREF_SOFTBODY_FOLD_STRENGTH = "SoftBodyFoldStrength";       // ... and its Amount dial, 0-200 (absent = 100)
     /// VR Mode (src/core/vrsettings.h): whether the headset runtime is consulted at startup
     /// ("1"/"0", absent = OFF — opt-in, takes a restart), and the per-eye render scale ("1.00",
     /// a fraction of the headset's recommended resolution, applied when VR Mode next starts).

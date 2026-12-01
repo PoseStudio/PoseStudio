@@ -36,7 +36,7 @@ Materials Library tab list it as soon as you start the application.
 Leave that folder as it is: a newer version of PoseStudio replaces
 it. Your own content goes into "My PoseStudio Library" in your
 Documents folder, which PoseStudio creates the first time it runs
-(panoramas into its "HDRI" folder, materials into "Materials").
+(panoramas into its "HDRIs" folder, materials into "Materials").
 
 
 SYSTEM REQUIREMENTS

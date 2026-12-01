@@ -68,6 +68,10 @@ void SoftBodyPanel::applyStoredSettings() {
                               static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_BREAST_BOUNCE)) / 100.0f);
     softbody::setButtockMotion(storedOn(Constants::PREF_SOFTBODY_BUTTOCKS),
                                static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH)) / 100.0f);
+    softbody::setThighMotion(storedOn(Constants::PREF_SOFTBODY_THIGHS),
+                             static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_THIGH_STRENGTH)) / 100.0f);
+    softbody::setFoldContact(storedOn(Constants::PREF_SOFTBODY_FOLDS),
+                             static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_FOLD_STRENGTH)) / 100.0f);
 }
 
 SoftBodyPanel::SoftBodyPanel(ViewportWidget* viewport, QWidget* parent)
@@ -84,8 +88,10 @@ void SoftBodyPanel::buildUi() {
     // --- The master switch ---
     QFormLayout* master = propertyrows::addGroup(col, tr("Soft Body Physics"));
     m_enabled = new QCheckBox(tr("Enable soft body physics"));
-    m_enabled->setToolTip(tr("Turns the soft body on or off for every figure in the scene. Off, the breasts and the "
-                             "buttocks stay as the figure was sculpted."));
+    m_enabled->setToolTip(tr("Turns the soft body on or off for every figure in the scene. Off, the breasts, the "
+                             "buttocks and the thighs stay as the figure was sculpted, and a folded knee or elbow "
+                             "passes through itself."));
+    m_enabled->setProperty("testId", QStringLiteral("softbody.enabled")); // (the scripts' `ui check`)
     master->addRow(m_enabled);
     connect(m_enabled, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_ENABLED, onOff(on)); });
 
@@ -135,6 +141,48 @@ void SoftBodyPanel::buildUi() {
     connect(buttockRestore, &QToolButton::clicked, this, [this]() { m_buttockSoftness->setValue(100.0); });
     buttocks->addRow(tr("Softness (%)"), propertyrows::rowWithRestore(m_buttockSoftness, buttockRestore));
 
+    // --- Thighs ---
+    QFormLayout* thighs = propertyrows::addGroup(col, tr("Thighs"));
+    m_thighs = new QCheckBox(tr("Thighs jiggle with movement"));
+    m_thighs->setProperty("testId", QStringLiteral("softbody.thighs")); // (the scripts' `ui check`)
+    m_thighs->setToolTip(tr("The flesh of the thighs jiggles with the legs' movement — a leg swung or a knee drawn up "
+                            "quickly, a step, a jolt of the hips, a landing — most on the inner thigh and the back of "
+                            "it, and never hangs: a pose by itself leaves them as sculpted."));
+    thighs->addRow(m_thighs);
+    connect(m_thighs, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_THIGHS, onOff(on)); });
+
+    m_thighSoftness = makePercentBox(tr("How far the thighs jiggle. 100 is the calibrated amount, 0 holds them still, "
+                                        "200 doubles it."));
+    m_thighSoftness->setProperty("testId", QStringLiteral("softbody.thighsoftness"));
+    connect(m_thighSoftness, &DragNumberBox::valueChanged, this,
+            [this](double v) { store(Constants::PREF_SOFTBODY_THIGH_STRENGTH, percent(v)); });
+    auto* thighRestore = propertyrows::makeRestoreButton();
+    thighRestore->setToolTip(tr("Back to 100: the calibrated amount"));
+    connect(thighRestore, &QToolButton::clicked, this, [this]() { m_thighSoftness->setValue(100.0); });
+    thighs->addRow(tr("Softness (%)"), propertyrows::rowWithRestore(m_thighSoftness, thighRestore));
+
+    // --- Knees and elbows ---
+    QFormLayout* folds = propertyrows::addGroup(col, tr("Knees and Elbows"));
+    m_folds = new QCheckBox(tr("Flesh presses together where a limb folds"));
+    m_folds->setProperty("testId", QStringLiteral("softbody.folds")); // (the scripts' `ui check`)
+    m_folds->setToolTip(tr("Where a knee or an elbow folds far enough for the calf to meet the back of the thigh, or "
+                           "the forearm the upper arm, the two press against each other and their flesh spreads at "
+                           "the sides, by the figure's own shape. Off, the two pass through each other."));
+    folds->addRow(m_folds);
+    connect(m_folds, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_FOLDS, onOff(on)); });
+
+    m_foldAmount = makePercentBox(tr("How far the flesh presses and spreads where a knee or an elbow folds. 100 is the "
+                                     "calibrated amount for the figure's own shape, 0 leaves the two passing through "
+                                     "each other, 200 doubles it: a figure with more flesh may want more, a lean one "
+                                     "less."));
+    m_foldAmount->setProperty("testId", QStringLiteral("softbody.foldamount")); // (the scripts' `ui set`)
+    connect(m_foldAmount, &DragNumberBox::valueChanged, this,
+            [this](double v) { store(Constants::PREF_SOFTBODY_FOLD_STRENGTH, percent(v)); });
+    auto* foldRestore = propertyrows::makeRestoreButton();
+    foldRestore->setToolTip(tr("Back to 100: the calibrated amount"));
+    connect(foldRestore, &QToolButton::clicked, this, [this]() { m_foldAmount->setValue(100.0); });
+    folds->addRow(tr("Amount (%)"), propertyrows::rowWithRestore(m_foldAmount, foldRestore));
+
     auto* hint = new QLabel(tr("Every change applies to the figures in the scene at once and is remembered between "
                                "sessions. Nothing here is written into the pose or a pose file."));
     hint->setObjectName(QStringLiteral("SoftBodyHint"));
@@ -154,13 +202,17 @@ void SoftBodyPanel::buildUi() {
 
 void SoftBodyPanel::refresh() {
     const QSignalBlocker b1(m_enabled), b2(m_breasts), b3(m_breastSoftness), b4(m_breastBounce), b5(m_buttocks),
-        b6(m_buttockSoftness);
+        b6(m_buttockSoftness), b7(m_folds), b8(m_thighs), b9(m_thighSoftness), b10(m_foldAmount);
     m_enabled->setChecked(storedOn(Constants::PREF_SOFTBODY_ENABLED));
     m_breasts->setChecked(storedOn(Constants::PREF_SOFTBODY_BREASTS));
     m_breastSoftness->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_STRENGTH));
     m_breastBounce->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_BOUNCE));
     m_buttocks->setChecked(storedOn(Constants::PREF_SOFTBODY_BUTTOCKS));
     m_buttockSoftness->setValue(storedPercent(Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH));
+    m_thighs->setChecked(storedOn(Constants::PREF_SOFTBODY_THIGHS));
+    m_thighSoftness->setValue(storedPercent(Constants::PREF_SOFTBODY_THIGH_STRENGTH));
+    m_folds->setChecked(storedOn(Constants::PREF_SOFTBODY_FOLDS));
+    m_foldAmount->setValue(storedPercent(Constants::PREF_SOFTBODY_FOLD_STRENGTH));
     // The parts' rows read as off while the master is: what the figure does is the master's say.
     const bool on = m_enabled->isChecked();
     m_breasts->setEnabled(on);
@@ -168,6 +220,10 @@ void SoftBodyPanel::refresh() {
     m_breastBounce->setEnabled(on && m_breasts->isChecked());
     m_buttocks->setEnabled(on);
     m_buttockSoftness->setEnabled(on && m_buttocks->isChecked());
+    m_thighs->setEnabled(on);
+    m_thighSoftness->setEnabled(on && m_thighs->isChecked());
+    m_folds->setEnabled(on);
+    m_foldAmount->setEnabled(on && m_folds->isChecked());
 }
 
 void SoftBodyPanel::store(const char* key, const QString& value) {
@@ -179,15 +235,21 @@ void SoftBodyPanel::store(const char* key, const QString& value) {
     }
 }
 
-void SoftBodyPanel::restoreDefaults() {
+void SoftBodyPanel::storeDefaults() {
     PreferencesManager& prefs = PreferencesManager::instance();
-    for (const char* key : {Constants::PREF_SOFTBODY_ENABLED, Constants::PREF_SOFTBODY_BREASTS, Constants::PREF_SOFTBODY_BUTTOCKS}) {
+    for (const char* key : {Constants::PREF_SOFTBODY_ENABLED, Constants::PREF_SOFTBODY_BREASTS, Constants::PREF_SOFTBODY_BUTTOCKS,
+                            Constants::PREF_SOFTBODY_THIGHS, Constants::PREF_SOFTBODY_FOLDS}) {
         prefs.setValue(key, QStringLiteral("1"));
     }
     for (const char* key : {Constants::PREF_SOFTBODY_BREAST_STRENGTH, Constants::PREF_SOFTBODY_BREAST_BOUNCE,
-                            Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH}) {
+                            Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH, Constants::PREF_SOFTBODY_THIGH_STRENGTH,
+                            Constants::PREF_SOFTBODY_FOLD_STRENGTH}) {
         prefs.setValue(key, QStringLiteral("100"));
     }
+}
+
+void SoftBodyPanel::restoreDefaults() {
+    storeDefaults();
     applyStoredSettings();
     refresh();
     if (m_viewport) {

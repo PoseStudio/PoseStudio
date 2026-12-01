@@ -21,25 +21,50 @@ layout(std430, set = SKIN_SET, binding = 1) readonly buffer CorrectiveWeights {
     float w[];
 } jcmWeights;
 struct CorrectiveDelta {
-    uint  corrective; // index into jcmWeights.w
-    float dx;         // bind-space displacement at weight 1 (model units)
-    float dy;
+    uint  corrective; // index into jcmWeights.w, under the entry's KIND in its top two bits (below)
+    float dx;         // at weight 1: a bind-space displacement (model units) — or a bind-space
+    float dy;         // normal delta, or (dx) an occlusion 0..1, by the kind
     float dz;
 };
+// WHAT A DELTA ENTRY CHANGES (correctiveset.h's CorrectiveKind): the bind POSITION — every pose
+// corrective, every soft-body field — or, for a field that also says how its moved skin is lit
+// (a fold's contact: a calf pressed flat against a thigh), the bind NORMAL, or an OCCLUSION that
+// takes that share of the environment's light away. One weight serves a field's three kinds.
+const uint kCorrectiveKindShift = 30u;
+const uint kCorrectiveIndexMask = 0x3FFFFFFFu;
+const uint kCorrectiveNormal = 1u;
 layout(std430, set = SKIN_SET, binding = 2) readonly buffer CorrectiveDeltas {
     CorrectiveDelta d[];
 } jcmDeltas;
 
 // The bind position plus this vertex's weighted corrective deltas. @p range is the vertex's
 // packed (first delta entry << 8) | count — empty for untouched vertices and every static-mesh
-// vertex, so the loop is free there.
-vec3 applyCorrectives(vec3 inPos, uint range) {
+// vertex, so the loop is free there. @p normalDelta and @p occlusion get the sums of the entries
+// that are no displacement (zero for a vertex with none: nearly every vertex).
+vec3 applyCorrectives(vec3 inPos, uint range, out vec3 normalDelta, out float occlusion) {
     vec3 bindPos = inPos;
+    normalDelta = vec3(0.0);
+    occlusion = 0.0;
     uint jcmCount = range & 0xFFu;
     uint jcmFirst = range >> 8;
     for (uint k = 0u; k < jcmCount; ++k) {
         CorrectiveDelta cd = jcmDeltas.d[jcmFirst + k];
-        bindPos += jcmWeights.w[cd.corrective] * vec3(cd.dx, cd.dy, cd.dz);
+        uint  kind = cd.corrective >> kCorrectiveKindShift;
+        float weight = jcmWeights.w[cd.corrective & kCorrectiveIndexMask];
+        if (kind == 0u) {
+            bindPos += weight * vec3(cd.dx, cd.dy, cd.dz);
+        } else if (kind == kCorrectiveNormal) {
+            normalDelta += weight * vec3(cd.dx, cd.dy, cd.dz);
+        } else {
+            occlusion += weight * cd.dx;
+        }
     }
     return bindPos;
+}
+
+// ... the position alone: what the shadow and the outline trace.
+vec3 applyCorrectives(vec3 inPos, uint range) {
+    vec3  normalDelta;
+    float occlusion;
+    return applyCorrectives(inPos, range, normalDelta, occlusion);
 }

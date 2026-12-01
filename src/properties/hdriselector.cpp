@@ -111,11 +111,14 @@ HdriSelector::HdriSelector(QWidget* parent) : QPushButton(parent) {
     propertyrows::stylePickerField(this);
     m_menu = new QMenu(this); // inherits the app-wide QMenu styling like every other menu
     setMenu(m_menu);
+    // For the scripted test (tools/ikscripts): `uishot` fills the menu as opening it does and
+    // saves its picture as <name>_hdrimenu.png, without it ever popping up.
+    m_menu->setProperty("uishot", QStringLiteral("hdrimenu"));
     // Rebuild on every open so .hdr files added/removed while the app runs show up immediately.
     connect(m_menu, &QMenu::aboutToShow, this, &HdriSelector::rebuildMenu);
 
     // The one startup-time guarantee that "drop files here" always has a target: create the
-    // hdri/ folder now (a plain path lookup afterwards — see LibraryPaths::ensureHdriDirectory).
+    // user's HDRIs/ folder now (a plain path lookup afterwards — see LibraryPaths::ensureHdriDirectory).
     LibraryPaths::ensureHdriDirectory();
 
     // Initial selection mirrors the viewport's startup default without firing a redundant re-load —
@@ -226,8 +229,9 @@ void HdriSelector::rebuildMenu() {
                 // Category heading: the subfolder's name as a disabled row — no hover, no
                 // selection, itemClicked never fires. HdriHeadingDelegate paints its section
                 // chrome (top gap + bright text + rule) and supplies its height; the bold font
-                // set here feeds both.
-                auto* header = new QListWidgetItem(category);
+                // set here feeds both. A nested folder reads level by level ("Poly Haven /
+                // Studios": the stock panoramas' first level is where they come from).
+                auto* header = new QListWidgetItem(QString(category).replace(QLatin1Char('/'), QLatin1String(" / ")));
                 header->setFlags(Qt::NoItemFlags);
                 QFont headerFont = list->font();
                 headerFont.setBold(true);

@@ -91,25 +91,33 @@ std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data) {
 }
 
 /// THE SOFT-BODY DELTA FIELDS: per cheek two correctives (armaturebuttocks.cpp) — a delta of
-/// the field's weight along the lateral axis and one along the trunk — and per BONELESS BREAST
+/// the field's weight along the lateral axis and one along the trunk — per BONELESS BREAST
 /// three (armaturebreastfield.cpp: sideways, along the chest, out along the tether; none on a
-/// figure whose breasts ride pectoral bones), on every render vertex the field reaches, blended
-/// by the GPU at the mass's displacement. The indices are the armature's (softBodyWeight).
+/// figure whose breasts ride pectoral bones) and per THIGH three (armaturethighs.cpp: along the
+/// bind's x, y and z, the thigh bone's own frame), on every render vertex the field reaches,
+/// blended by the GPU at the mass's displacement. The indices are the armature's (softBodyWeight).
 /// Per non-empty mesh of @p data (@p meshCount of them, in the Model's order); empty when no
 /// field reaches a vertex. @p armature has its rig and its body mesh sample by now.
 std::vector<SoftBodyField> softBodyFieldsOf(const ModelData& data, const Armature& armature, uint32_t meshCount) {
     std::vector<SoftBodyField> softFields;
     constexpr std::size_t kButtockFields = Armature::kSoftBodyButtockFields;
     constexpr std::size_t kBreastBase = Armature::kSoftBodyBreastBase;
-    softFields.resize(kButtockFields + Armature::kSoftBodyBreastFields);
+    // (The thighs' six stand after the breasts' in this list; their soft indices are the
+    // armature's own range, after the folds'.)
+    const std::size_t kThighFirst = kButtockFields + Armature::kSoftBodyBreastFields;
+    softFields.resize(kThighFirst + Armature::kSoftBodyThighFields);
     for (std::size_t f = 0; f < softFields.size(); ++f) {
+        softFields[f].softIndex = static_cast<int>(f);
         if (f < kButtockFields) {
             softFields[f].id = std::string("softbody:buttock_") + (f < 2 ? "l_" : "r_") + (f % 2 == 0 ? "x" : "y");
-        } else {
+        } else if (f < kThighFirst) {
             const std::size_t b = f - kBreastBase;
             softFields[f].id = std::string("softbody:breast_") + (b < 3 ? "l_" : "r_") + "xyz"[b % 3];
+        } else {
+            const std::size_t t = f - kThighFirst;
+            softFields[f].id = std::string("softbody:thigh_") + (t < 3 ? "l_" : "r_") + "xyz"[t % 3];
+            softFields[f].softIndex = Armature::kSoftBodyThighBase + static_cast<int>(t);
         }
-        softFields[f].softIndex = static_cast<int>(f);
         softFields[f].perMesh.resize(meshCount);
     }
     uint32_t k = 0;
@@ -126,6 +134,16 @@ std::vector<SoftBodyField> softBodyFieldsOf(const ModelData& data, const Armatur
             if (w > 1e-3f && side >= 0) {
                 softFields[static_cast<std::size_t>(side) * 2].perMesh[k].push_back({lv, glm::vec3(w, 0.0f, 0.0f)});
                 softFields[static_cast<std::size_t>(side) * 2 + 1].perMesh[k].push_back({lv, glm::vec3(0.0f, w, 0.0f)});
+                any = true;
+            }
+            int         thigh = -1;
+            const float thighWeight = armature.thighFieldWeight(v.pos, v.joints, v.weights, thigh);
+            if (thighWeight > 1e-3f && thigh >= 0) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    glm::vec3 delta(0.0f);
+                    delta[axis] = thighWeight;
+                    softFields[kThighFirst + static_cast<std::size_t>(thigh) * 3 + static_cast<std::size_t>(axis)].perMesh[k].push_back({lv, delta});
+                }
                 any = true;
             }
             float breast[2] = {0.0f, 0.0f};
@@ -158,8 +176,9 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     //   1. the bounds and the descriptor pool (sized by the non-empty meshes);
     //   2. the armature, its body mesh sample, its rig and its soft-body setup — before the
     //      meshes, because
-    //   3. the soft-body fields and the pose correctives are resolved into per-vertex ranges
-    //      that ride in the vertex data as it uploads;
+    //   3. the soft-body fields (the fold contacts' among them, which are SOLVED here, on the
+    //      skin posed at each sample angle) and the pose correctives are resolved into
+    //      per-vertex ranges that ride in the vertex data as it uploads;
     //   4. the meshes (and the CPU surface beside them) and the corrective buffers, in ONE
     //      upload batch, submitted once;
     //   5. the mesh partition, then the per-frame pose + material buffers and their sets, which
@@ -240,9 +259,15 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
         m_armature.dump(dumpPath);
     }
 
-    // The soft-body delta fields the armature lays over the skin (softBodyFieldsOf).
-    const std::vector<SoftBodyField> softFields =
+    // The soft-body delta fields the armature lays over the skin (softBodyFieldsOf) ...
+    std::vector<SoftBodyField> softFields =
         skinned ? softBodyFieldsOf(data, m_armature, meshCount) : std::vector<SoftBodyField>();
+    // ... and FOLD CONTACT's: each knee and elbow folded through its angles and the two skins'
+    // contact solved at each (foldcontactfields.cpp). It poses the armature while it works and
+    // leaves it at the bind.
+    if (skinned) {
+        bakeFoldContactFields(data, m_armature, meshCount, m_linearSkinning, softFields, m_foldRegions);
+    }
     // Pose correctives (and the soft-body fields) resolve BEFORE the meshes upload: each touched
     // vertex's packed range into the GPU delta table rides in its vertex data (see Mesh's
     // correctiveRanges parameter).

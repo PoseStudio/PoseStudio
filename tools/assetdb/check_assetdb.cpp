@@ -502,8 +502,8 @@ void checkStockLibrary() {
     const QString folderName = QLatin1String(Constants::BUILTIN_LIBRARY_DIRNAME);
     const QString hdriName = QLatin1String(Constants::LIBRARY_HDRI_DIRNAME);
     const QString materialsName = QLatin1String(Constants::LIBRARY_MATERIALS_DIRNAME);
-    check(folderName == "Built-In" && hdriName == "HDRI" && materialsName == "Materials",
-          "the built-in library is installed as `Built-In`, with `HDRI` and `Materials` in it (the build and the workflow say the same)");
+    check(folderName == "Built-In" && hdriName == "HDRIs" && materialsName == "Materials",
+          "the built-in library is installed as `Built-In`, with `HDRIs` and `Materials` in it (the build and the workflow say the same)");
 
     // --- Where the built-in library is --------------------------------------------------------
     const QString installed = base + "/installed";  // an installed copy: the folder beside the exe
@@ -534,15 +534,18 @@ void checkStockLibrary() {
     const QString stock = base + "/source tree 2/resources/assets"; // (read from a folder of another name, as a build does)
     const QString user = base + "/docs/My PoseStudio Library";
     made = true;
-    made = sized(stock + "/HDRI/Root.hdr", 3) && made;
-    made = sized(stock + "/HDRI/Studios/A.hdr", 10) && made;
-    made = sized(stock + "/HDRI/Studios/A.jpg", 4) && made; // (a preview is no panorama)
-    made = sized(stock + "/HDRI/Studios/B.hdr", 10) && made;
-    made = sized(stock + "/HDRI/Nature/N.exr", 5) && made;
-    made = sized(stock + "/HDRI/.drafts/Hidden.hdr", 5) && made;
-    // (The user's library is one made by an earlier version: its folder is "hdri", lower case.)
+    // (The stock panoramas lie under where they come from: HDRIs/<Source>/<Category>/.)
+    made = sized(stock + "/HDRIs/Root.hdr", 3) && made;
+    made = sized(stock + "/HDRIs/Poly Haven/Studios/A.hdr", 10) && made;
+    made = sized(stock + "/HDRIs/Poly Haven/Studios/A.jpg", 4) && made; // (a preview is no panorama)
+    made = sized(stock + "/HDRIs/Poly Haven/Studios/B.hdr", 10) && made;
+    made = sized(stock + "/HDRIs/Poly Haven/Nature/N.exr", 5) && made;
+    made = sized(stock + "/HDRIs/Poly Haven/Poly Haven.html", 5) && made; // (a link is no panorama)
+    made = sized(stock + "/HDRIs/.drafts/Hidden.hdr", 5) && made;
+    // (The user's library is one made by an earlier version: its folder is "hdri", lower case,
+    // and the copies an installer of then put there lie WITHOUT the source's folder.)
     made = sized(user + "/hdri/Root.hdr", 3) && made;              // a copy of the stock one
-    made = sized(user + "/hdri/Studios/A.hdr", 10) && made;        // a copy
+    made = sized(user + "/hdri/Studios/A.hdr", 10) && made;        // a copy, one level up
     made = sized(user + "/hdri/Studios/b.HDR", 12) && made;        // the same name, another file
     made = sized(user + "/hdri/Studios/Mine.hdr", 7) && made;
     made = sized(user + "/hdri/Nature/N.exr", 6) && made;          // the same name, another file
@@ -550,14 +553,18 @@ void checkStockLibrary() {
     check(made, "the test's panoramas could be written");
 
     using LibraryPaths::hdriEntriesIn;
-    check(listed(hdriEntriesIn({stock + "/HDRI", user + "/hdri"}), stock) ==
-              QStringList({"|Root|S", "Nature|N|S", "Nature|N|U", "Outdoor|O|U", "Studios|A|S", "Studios|B|S", "Studios|b|U", "Studios|Mine|U"}),
-          "both libraries list as one: a category of both under one heading, a copy (same place, same size) once, "
-          "a file that only shares a name twice — the stock one first");
+    check(listed(hdriEntriesIn({stock + "/HDRIs", user + "/hdri"}), stock) ==
+              QStringList({"|Root|S", "Nature|N|U", "Outdoor|O|U", "Poly Haven/Nature|N|S", "Poly Haven/Studios|A|S", "Poly Haven/Studios|B|S",
+                           "Studios|b|U", "Studios|Mine|U"}),
+          "both libraries list as one: the stock panoramas under where they come from, a copy (same place, same size) once — "
+          "also the copy an earlier installer made, which lies without the source's folder — and a file that only shares a name twice");
+    check(listed(hdriEntriesIn({user + "/hdri", stock + "/HDRIs"}), stock).size() == 9,
+          "(a copy is the LATER folder's file at the earlier one's place: read the other way round, the root file is still one, "
+          "and the stock files under their source are at no place of the user's library)");
     check(listed(hdriEntriesIn({user + "/hdri"}), stock) ==
               QStringList({"|Root|U", "Nature|N|U", "Outdoor|O|U", "Studios|A|U", "Studios|b|U", "Studios|Mine|U"}),
           "the user's library alone lists everything it has (a copy is a copy only beside the stock one)");
-    check(hdriEntriesIn({stock + "/HDRI", stock + "/HDRI/", QDir::toNativeSeparators(stock + "/HDRI")}).size() == 4,
+    check(hdriEntriesIn({stock + "/HDRIs", stock + "/HDRIs/", QDir::toNativeSeparators(stock + "/HDRIs")}).size() == 4,
           "a folder named more than once is read once, and never hides its own files as copies");
     check(listed(hdriEntriesIn({base + "/not there", QString(), user + "/hdri"}), stock).size() == 6,
           "a folder that is not there, or not named, is passed over");
@@ -567,8 +574,8 @@ void checkStockLibrary() {
     qputenv("POSESTUDIO_BUILTIN_LIBRARY_DIR", QDir::toNativeSeparators(stock).toUtf8());
     check(AssetLibraries::add(user) == AssetLibraries::AddResult::Added, "the user's library is registered (in the in-memory database)");
     check(BuiltInLibrary::root() == stock && BuiltInLibrary::editable(), "the built-in library is the lever's folder for this run");
-    check(BuiltInLibrary::hdriDirectory() == stock + "/HDRI" && BuiltInLibrary::materialsDirectory() == stock + "/Materials",
-          "its panoramas are in its HDRI folder and its materials in its Materials folder");
+    check(BuiltInLibrary::hdriDirectory() == stock + "/HDRIs" && BuiltInLibrary::materialsDirectory() == stock + "/Materials",
+          "its panoramas are in its HDRIs folder and its materials in its Materials folder");
     check(BuiltInLibrary::isRoot(QDir::toNativeSeparators(stock.toUpper())) && !BuiltInLibrary::isRoot(stock + "/Materials")
               && !BuiltInLibrary::isRoot({}) && BuiltInLibrary::displayName() == "Built-In",
           "it is called \"Built-In\" whatever folder it is read from (here one named `assets`), and only that folder is its root");
@@ -578,12 +585,12 @@ void checkStockLibrary() {
           "a path is in the built-in library when it is the folder or under it — not beside it under a longer name");
     check(!BuiltInLibrary::readOnly(stock + "/Materials/Metal/Gold.psm"), "and an editable library is not read-only");
     check(LibraryPaths::userLibraryRoot() == user, "the user's library is the registered folder of that name");
-    check(LibraryPaths::hdriDirectory() == user + "/hdri",
-          "a user's library keeps the panorama folder it has, whatever its case (`hdri`, as earlier versions made it)");
+    check(LibraryPaths::hdriDirectory() == user + "/hdri" && LibraryPaths::hdriDirectories() == QStringList{user + "/hdri"},
+          "a user's library keeps the panorama folder it has under the earlier name, whatever its case (`hdri`, as versions up to 0.4.4 made it)");
 
-    check(listed(LibraryPaths::hdriEntries(), stock).size() == 8 && LibraryPaths::hdriEntries().first().path == stock + "/HDRI/Root.hdr",
+    check(listed(LibraryPaths::hdriEntries(), stock).size() == 8 && LibraryPaths::hdriEntries().first().path == stock + "/HDRIs/Root.hdr",
           "the HDRI menu is the list over the built-in library's panoramas and the user's");
-    check(LibraryPaths::hdriNamed("a.HDR") == stock + "/HDRI/Studios/A.hdr" && LibraryPaths::hdriNamed("Mine.hdr") == user + "/hdri/Studios/Mine.hdr"
+    check(LibraryPaths::hdriNamed("a.HDR") == stock + "/HDRIs/Poly Haven/Studios/A.hdr" && LibraryPaths::hdriNamed("Mine.hdr") == user + "/hdri/Studios/Mine.hdr"
               && LibraryPaths::hdriNamed("Elsewhere.hdr").isEmpty() && LibraryPaths::hdriNamed({}).isEmpty(),
           "a panorama is found again by its file name, the stock one before a user's of the same name");
 
@@ -596,13 +603,30 @@ void checkStockLibrary() {
               && LibraryPaths::materialsRootLabel(QDir::toNativeSeparators(user + "/Materials")) == "My PoseStudio Library",
           "each root goes by its library's name, since both folders are called Materials");
 
-    // A library made by THIS version: no panorama folder yet, so it is the one named "HDRI".
+    // A library made by THIS version: no panorama folder yet, so it is the one named "HDRIs".
     const QString fresh = base + "/fresh/My PoseStudio Library";
     QDir().mkpath(fresh);
     check(AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(fresh) == AssetLibraries::AddResult::Added
-              && LibraryPaths::userLibraryRoot() == fresh && LibraryPaths::ensureHdriDirectory() == fresh + "/HDRI"
-              && QDir(fresh).entryList(QDir::Dirs | QDir::NoDotAndDotDot) == QStringList{"HDRI"},
-          "a new user library's panorama folder is `HDRI`");
+              && LibraryPaths::userLibraryRoot() == fresh && LibraryPaths::ensureHdriDirectory() == fresh + "/HDRIs"
+              && QDir(fresh).entryList(QDir::Dirs | QDir::NoDotAndDotDot) == QStringList{"HDRIs"},
+          "a new user library's panorama folder is `HDRIs`");
+    // One with the folder as the builds after 0.4.4 made it ("HDRI"): kept, and no second one made.
+    const QString upper = base + "/upper/My PoseStudio Library";
+    made = sized(upper + "/HDRI/Mine.hdr", 7);
+    check(made && AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(upper) == AssetLibraries::AddResult::Added
+              && LibraryPaths::userLibraryRoot() == upper && LibraryPaths::ensureHdriDirectory() == upper + "/HDRI"
+              && QDir(upper).entryList(QDir::Dirs | QDir::NoDotAndDotDot) == QStringList{"HDRI"},
+          "a library whose panorama folder is `HDRI` keeps it: nothing is renamed and no `HDRIs` is made beside it");
+    // One with BOTH (the user made "HDRIs" beside the old folder): the new one is the folder,
+    // and the menu still reads the old one after it.
+    const QString both = base + "/both/My PoseStudio Library";
+    made = sized(both + "/hdri/Old.hdr", 7);
+    made = sized(both + "/hdris/New.hdr", 9) && made; // (in a case of its own)
+    check(made && AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(both) == AssetLibraries::AddResult::Added
+              && LibraryPaths::userLibraryRoot() == both && LibraryPaths::hdriDirectory() == both + "/hdris"
+              && LibraryPaths::hdriDirectories() == QStringList({both + "/hdris", both + "/hdri"})
+              && LibraryPaths::hdriNamed("Old.hdr") == both + "/hdri/Old.hdr" && LibraryPaths::hdriNamed("New.hdr") == both + "/hdris/New.hdr",
+          "a library with both folders uses `HDRIs` (spelled as it is on disk), and the menu lists the older folder's panoramas too");
     check(AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(user) == AssetLibraries::AddResult::Added
               && LibraryPaths::userLibraryRoot() == user,
           "(the first library is registered again for what follows)");

@@ -4,7 +4,7 @@
 /**
  * @file hdriselector.h
  * @brief The Environment tab's HDRI picker: a button that drops a scrollable thumbnail menu of
- *        every panorama in the user library's hdri/ tree.
+ *        every panorama of the built-in library's and the user library's HDRIs/ trees.
  *
  * Split out of EnvironmentPanel so the panel stays a list of lighting dials and this widget owns
  * everything about choosing an environment file: the menu that is rebuilt on every open (files
@@ -62,7 +62,7 @@ signals:
     void environmentChosen(const QString& path);
 
 private:
-    /// (Re)fills the menu from the library's hdri/ tree, one heading per subfolder.
+    /// (Re)fills the menu from the libraries' HDRIs/ trees, one heading per subfolder.
     void rebuildMenu();
     /// Makes @p path current, shows @p name, and emits environmentChosen.
     void choose(const QString& path, const QString& name);

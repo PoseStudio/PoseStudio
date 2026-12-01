@@ -288,6 +288,12 @@ void Armature::setBodyMesh(std::vector<BodyMeshPoint> mesh) {
     m_breastFieldsReady = false;
     m_buttocks.clear();
     m_buttocksReady = false;
+    m_thighs.clear();
+    m_thighSkin.clear();
+    m_thighsReady = false;
+    m_thighDynamic = false;
+    m_folds.clear();
+    m_foldsReady = false;
     // THE SOFT BREASTS need the rig (the pectorals' roles) and this mesh (the breasts' size):
     // with the preference on, the rig is built here, once the mesh is in — a figure loaded
     // bowed from a pose file hangs them from its first frame. (The harness never turns it on.)

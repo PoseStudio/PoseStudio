@@ -92,7 +92,7 @@ Type: dirifempty; Name: "{app}\Maquettes"
 ; compiled SPIR-V shaders, and the built-in asset library ({app}\Built-In).
 ;
 ; THE STOCK CONTENT IS PART OF IT: the base figures ({app}\Built-In\Reflex), the
-; stock materials (...\Materials) and the stock lighting environments (...\HDRI) are
+; stock materials (...\Materials) and the stock lighting environments (...\HDRIs) are
 ; installed WITH the application, in its
 ; own folder — so an update replaces them, an uninstall removes them, and nothing is
 ; written into the user's Documents (which Windows may be syncing to the cloud). The

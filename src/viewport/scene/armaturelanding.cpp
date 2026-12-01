@@ -234,7 +234,7 @@ bool Armature::landingBounceTick(float seconds) {
         // twice a period, and read there the tail ended at the oscillation's first zero crossing
         // that fell in it — the swing back past hanging cut off.)
         const bool armsSwinging = !m_landing.arms.empty() && landingArmEnvelope(m_landing.armSwingDeg, seconds) > kLandingArmRestDeg;
-        if (seconds >= m_landing.seconds + kLandingTailSeconds || (!armsSwinging && !softbody::breastMotion() && !softbody::buttockMotion())) {
+        if (seconds >= m_landing.seconds + kLandingTailSeconds || (!armsSwinging && !softbody::anyMotion())) {
             return false;
         }
         if (!m_landing.tail) {

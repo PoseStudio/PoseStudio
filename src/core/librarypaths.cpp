@@ -17,7 +17,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
-#include <QHash>
+#include <QSet>
 #include <QStandardPaths>
 
 #include <algorithm>
@@ -77,23 +77,54 @@ void LibraryPaths::invalidateCache() {
     g_cachedRoot.clear();
 }
 
-QString LibraryPaths::hdriDirectory() {
-    // "HDRI" — or the folder of that name the library already has, in whatever case: it was
-    // created as "hdri" up to 0.4.4, and on a file system that tells the two apart a library
-    // from then must keep reading its own folder (elsewhere they are one folder anyway).
-    // (Asked of the folder's own listing, so the path is spelled as the folder is on disk — on
-    // Windows "HDRI" would "exist" for a folder named "hdri" too, and name it in the wrong case.)
-    const QDir        root(userLibraryRoot());
-    const QString     wanted = QLatin1String(Constants::LIBRARY_HDRI_DIRNAME);
-    const QStringList folders = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-    if (!folders.contains(wanted)) {
-        for (const QString& name : folders) {
-            if (name.compare(wanted, Qt::CaseInsensitive) == 0) {
-                return root.filePath(name);
-            }
+namespace {
+
+// The folder of @p root's own listing named @p wanted — spelled exactly so if there is one, else
+// in whatever case it has; "" if the library has none. (Asked of the listing, so the path is
+// spelled as the folder is on disk: on Windows "HDRI" would "exist" for a folder named "hdri"
+// too, and name it in the wrong case; on a file system that tells the two apart, a library must
+// keep reading the folder it has.)
+QString folderNamed(const QDir& root, const QStringList& folders, const char* wantedName) {
+    const QString wanted = QLatin1String(wantedName);
+    if (folders.contains(wanted)) {
+        return root.filePath(wanted);
+    }
+    for (const QString& name : folders) {
+        if (name.compare(wanted, Qt::CaseInsensitive) == 0) {
+            return root.filePath(name);
         }
     }
-    return root.filePath(wanted);
+    return {};
+}
+
+} // namespace
+
+QString LibraryPaths::hdriDirectory() {
+    // "HDRIs" — or, in a library that has no folder of that name, the one it has under the
+    // EARLIER name: "hdri" as it was created up to 0.4.4, "HDRI" after it. Nothing of a user's
+    // is renamed, so a library from then keeps its folder and is read from it.
+    const QDir        root(userLibraryRoot());
+    const QStringList folders = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const char* name : {Constants::LIBRARY_HDRI_DIRNAME, Constants::LIBRARY_HDRI_LEGACY_DIRNAME}) {
+        if (const QString folder = folderNamed(root, folders, name); !folder.isEmpty()) {
+            return folder;
+        }
+    }
+    return root.filePath(QLatin1String(Constants::LIBRARY_HDRI_DIRNAME));
+}
+
+QStringList LibraryPaths::hdriDirectories() {
+    // hdriDirectory() first; then the folder of the earlier name, where the library has BOTH (a
+    // user who made "HDRIs" by hand beside an "hdri" from an earlier version keeps seeing what
+    // is in the older one).
+    QStringList       all{hdriDirectory()};
+    const QDir        root(userLibraryRoot());
+    const QStringList folders = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    if (const QString legacy = folderNamed(root, folders, Constants::LIBRARY_HDRI_LEGACY_DIRNAME);
+        !legacy.isEmpty() && !samePath(legacy, all.first())) {
+        all.append(legacy);
+    }
+    return all;
 }
 
 QString LibraryPaths::ensureHdriDirectory() {
@@ -171,10 +202,19 @@ QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hd
     };
     std::vector<Scanned> scanned;
 
-    // What the folders before the one being read hold: place in the menu (category/file name,
-    // lower case) -> size. A later folder's file with the same place and size is a copy.
-    QHash<QString, qint64> listed;
-    QStringList            folders; // (the same folder named twice is read once)
+    // What the folders before the one being read hold: "place|size", the place being where the
+    // file stands in the menu (category/file name, lower case). A later folder's file with the
+    // same place and size is a copy.
+    //
+    // A file under a first-level folder is ALSO filed at its place without that folder: the
+    // built-in library's first level says where its panoramas come from ("Poly Haven/Studios/
+    // X.hdr"), and the copies an installer up to 0.4.4 put into the user's library lie without
+    // it ("Studios/X.hdr") — the same panorama, to be listed once.
+    QSet<QString> listed;
+    QStringList   folders; // (the same folder named twice is read once)
+    const auto    filed = [](const QString& place, qint64 size) {
+        return place + QLatin1Char('|') + QString::number(size);
+    };
 
     for (const QString& folder : hdriFolders) {
         const QDir root(cleaned(folder));
@@ -183,9 +223,9 @@ QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hd
         }
         folders.append(root.path());
 
-        QHash<QString, qint64> own; // joins `listed` after the folder: it holds no copy of itself
-        QDirIterator           it(root.path(), QStringList{QStringLiteral("*.hdr"), QStringLiteral("*.exr")}, QDir::Files,
-                                  QDirIterator::Subdirectories);
+        QSet<QString> own; // joins `listed` after the folder: it holds no copy of itself
+        QDirIterator  it(root.path(), QStringList{QStringLiteral("*.hdr"), QStringLiteral("*.exr")}, QDir::Files,
+                         QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString path = it.next();
             const QString relative = root.relativeFilePath(path);
@@ -194,23 +234,24 @@ QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hd
             }
             const qint64  size = it.fileInfo().size();
             const QString place = relative.toLower();
-            if (const auto earlier = listed.constFind(place); earlier != listed.constEnd() && earlier.value() == size) {
+            if (listed.contains(filed(place, size))) {
                 continue; // an earlier folder has this very file
             }
-            own.insert(place, size);
+            own.insert(filed(place, size));
+            if (const qsizetype firstLevel = place.indexOf(QLatin1Char('/')); firstLevel > 0) {
+                own.insert(filed(place.mid(firstLevel + 1), size));
+            }
 
             Scanned s;
             s.entry.path = path;
-            // The category: the folder path relative to the hdri root — "" for uncategorized root
+            // The category: the folder path relative to the panorama folder — "" for uncategorized root
             // files, which therefore sort ahead of every named category.
             s.entry.category = relative.section(QLatin1Char('/'), 0, -2);
             s.entry.name = QFileInfo(path).completeBaseName();
             s.fileName = relative.section(QLatin1Char('/'), -1);
             scanned.push_back(std::move(s));
         }
-        for (auto added = own.constBegin(); added != own.constEnd(); ++added) {
-            listed.insert(added.key(), added.value());
-        }
+        listed.unite(own);
     }
 
     // Display order: category (subfolder) first, name within — case-insensitive. Stable: two
@@ -232,7 +273,7 @@ QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hd
 }
 
 QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntries() {
-    return hdriEntriesIn({BuiltInLibrary::hdriDirectory(), hdriDirectory()});
+    return hdriEntriesIn(QStringList{BuiltInLibrary::hdriDirectory()} + hdriDirectories());
 }
 
 QString LibraryPaths::hdriNamed(const QString& fileName) {

@@ -352,9 +352,19 @@ float Scene::breastUpMm(int side) const {
     return fig ? fig->breastUpMm(side) : 0.0f;
 }
 
+float Scene::thighMoveMm(int side) const {
+    const Model* fig = figureModel();
+    return fig ? fig->thighMoveMm(side) : 0.0f;
+}
+
 float Scene::buttockMoveMm(int side) const {
     const Model* fig = figureModel();
     return fig ? fig->buttockMoveMm(side) : 0.0f;
+}
+
+foldcontact::Report Scene::foldOverlap(int fold, bool bare) {
+    Model* fig = figureModel();
+    return fig ? fig->foldOverlap(fold, bare) : foldcontact::Report();
 }
 
 void Scene::endLandingBounce(int index) {

@@ -202,7 +202,7 @@
 }
 
 /* The thumbnail list inside the HDRI menu: tight rows, menu-style hover/selection, dark scroll bar.
- * Category headings (one per hdri/ subfolder) are disabled QListWidgetItems painted by a delegate in
+ * Category headings (one per HDRIs/ subfolder) are disabled QListWidgetItems painted by a delegate in
  * code (hdriselector.cpp HdriHeadingDelegate: a top gap, bold #e0e0e0 text, and a rule under it in
  * the app-wide separator grey #6a6b6e — Constants::COLOR_SEPARATOR, the same value as
  * QMenu::separator below in _menumanager.qss) — QSS can't address individual items, so no rule here. */

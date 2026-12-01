@@ -49,7 +49,7 @@ PoseStudio starts on the fastest device it finds. If a render on the graphics ca
 ## What a render takes from the scene
 
 - **The camera**: the viewport's own view, perspective or one of the orthographic views.
-- **Every figure and model, as posed**, with the shapes the pose brings — the corrective shapes at bent joints, the Soft Body Physics tab's soft tissue.
+- **Every figure and model, as posed**, with the shapes the pose brings — the corrective shapes at bent joints, the Soft Body Physics tab's soft tissue, the flesh pressed together at a folded knee or elbow.
 - **The materials** as the [Materials](materials.md) tab shows them, with their texture maps and their [overlays](materials.md#overlays-tattoos-marks-and-makeup) — color, roughness, metal, the specular reflection, a top coat, sheen, thin film, glass and its tint, emission, cutouts, normal and bump maps, the texture tiling.
 - **Skin** scatters light under its surface, by the zone's Translucency Weight and the Environment tab's **Subsurface** dial.
 - **The lighting**: the environment's panorama at its rotation and strength, the ambient fill, and the key light with its direction and intensity. **Exposure** and the **Tonemap** switch apply to the picture as they do to the viewport.

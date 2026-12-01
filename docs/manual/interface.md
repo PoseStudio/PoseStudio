@@ -66,7 +66,7 @@ The seven tabs sit on the panel's left edge.
 - **Transform** — the figure's place and turn (or a selected object's, with its size), and the selected joint's rotation as three dials: Bend, Side-Side and Twist. See [The Transform tab](posing.md#the-transform-tab).
 - **Materials** — the selected object's material zones as sliders: color, roughness, metallic, specular, opacity, the skin layers — and the overlays layered over the skin: tattoos, marks, makeup; its **Save** button saves a material to your library. See [Materials](materials.md).
 - **Materials Library** — the Asset Manager over one folder, the *Materials* folder of your PoseStudio library: the materials you saved from the Materials tab, by category, with search, Favorites and collections of their own; double-click one to put it on the selected object. See [The Materials Library](asset-manager.md#the-materials-library).
-- **Soft Body Physics** — the switches and dials for the breasts' and the buttocks' motion: on and off, their softness, the breasts' bounce. See [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab).
+- **Soft Body Physics** — the switches and dials for the breasts', the buttocks' and the thighs' motion — on and off, their softness, the breasts' bounce — and the switch and amount for flesh pressing together at folded knees and elbows. See [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab).
 - **Environment** — the lighting controls: the HDRI picker, the backdrop, exposure and tone, image-based lighting, the key light, shadows, and skin and rim accents. See [Lighting and Environment](environment.md).
 - **Lights** — the scene's light objects: point, spot, area and sun lights, added, placed and set. See [Lights](lights.md).
 

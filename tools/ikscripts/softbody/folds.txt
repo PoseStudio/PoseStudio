@@ -1,0 +1,171 @@
+# FOLD CONTACT (armaturefoldcontact.cpp, foldcontact.h; 2026-11-30): where a limb folds onto itself
+# the two skins press against each other and spread at the sides — the calf against the back
+# of the thigh, the forearm against the upper arm — instead of passing through each other.
+# Since 2026-12-01 the press is confined to the contact and its RIM is left closed (the first cut
+# pushed the skins apart beside the contact too: a groove along the crease, the user's "weird
+# pinching"), so the fields take MOST of the overlap away, not all of it: 85-93 % at a knee's
+# limit on ten of the round's thirteen figures, 78 % on a thick-legged avatar (2,240 cm3 shared)
+# and 65 % on the two oldest generations, whose calves barely meet their thighs (36-53 cm3 where
+# the others share 460-1,400). Since the user's second look the same day ("it is looking a bit like
+# it is intersecting") the skins also SWELL beside the line they meet along — a lip on each, lit as
+# one — which is what makes the two read as pressed; it is hidden skin the press moves, so the
+# numbers below did not move with it.
+#
+# On any figure (the joints are turned by their Transform dials, which read alike on every rig).
+# `foldvolume.<bone>` is the volume the fold's two segments SHARE in the pose as it is drawn (cm3;
+# `foldoverlap.<bone>` the deepest they stand inside each other, mm) — measured on the skin the
+# vertex stage's twin poses, the contact fields in. The A/B is the Soft Body Physics tab's own
+# checkbox, driven through the `ui` hook. The fold ALONE is turned (the thigh and the upper arm
+# stay at rest): what a raised thigh brings the calf against — the buttock — is another contact,
+# and no function of the knee. NOT run by run_all.sh (the subfolder).
+wait 20
+jointstyle 5b87cc 0
+
+# --- 1. What the import baked: both knees and both elbows, each with a ladder of angles. ---
+expect folds == 4
+expect foldrungs.lShin >= 3
+expect foldrungs.rShin >= 3
+# (An elbow's ladder may be ONE rung: on the oldest generations the forearm barely meets the
+# upper arm — under a cubic centimetre at the limit — and the rung below it presses nothing.)
+expect foldrungs.lForeArm >= 1
+expect foldrungs.rForeArm >= 1
+expect foldonset.lShin > 40
+expect foldonset.lForeArm > 40
+# Standing, nothing presses.
+expect foldpress.lShin == 0
+expect foldpress.lForeArm == 0
+expect foldvolume.lShin == 0
+
+# --- 2. The knee, folded to its limit: the shin up behind the thigh. ---
+fk lShin 0 0 0
+dial forward 100
+wait 5
+expect foldpress.lShin == 1
+view right
+closeup lShin 0.36
+wait 3
+shot 01_knee_pressed_side
+view left
+closeup lShin 0.36
+wait 3
+shot 02_knee_pressed_inner_side
+view back
+closeup lShin 0.36
+wait 3
+shot 03_knee_pressed_behind
+# Left to the skinning alone the two segments share a good part of their volume here (`foldbare`:
+# the same pose with the contact fields left out); as drawn most of that is gone — what is left
+# lies in the contact's rim, where the two skins meet.
+expect foldbare.lShin > 10
+expect foldresolved.lShin > 0.5
+# With the tab's switch off they are inside each other, as before the fields existed.
+ui check softbody.folds 0 0
+wait 3
+expect foldpress.lShin == 0
+expect foldresolved.lShin == 0
+expect foldvolume.lShin == foldbare.lShin
+expect foldoverlap.lShin > 20
+view right
+closeup lShin 0.36
+wait 3
+shot 04_knee_switched_off_side
+view back
+closeup lShin 0.36
+wait 3
+shot 05_knee_switched_off_behind
+ui check softbody.folds 0 1
+wait 3
+expect foldpress.lShin == 1
+expect foldresolved.lShin > 0.5
+
+# --- 2b. The tab's Amount: half of it presses and swells half as far; past 100 the swell alone
+#         goes on — the lips and the spread, at half the dial's pace: 200 is one and a half times
+#         (the press is whole at 100: more of it would part the two skins); 0 is off. ---
+ui set softbody.foldamount 0 50
+wait 3
+expect foldpress.lShin > 0.49
+expect foldpress.lShin < 0.51
+expect foldspread.lShin > 0.49
+expect foldspread.lShin < 0.51
+expect foldresolved.lShin > 0.2
+expect foldresolved.lShin < 0.5
+ui set softbody.foldamount 0 200
+wait 3
+expect foldpress.lShin > 0.99
+expect foldpress.lShin < 1.01
+expect foldspread.lShin > 1.49
+expect foldspread.lShin < 1.51
+expect foldresolved.lShin > 0.5
+view back
+closeup lShin 0.36
+wait 3
+shot 05b_knee_amount_200_behind
+ui set softbody.foldamount 0 0
+wait 3
+expect foldpress.lShin == 0
+expect foldspread.lShin == 0
+expect foldvolume.lShin == foldbare.lShin
+ui set softbody.foldamount 0 100
+wait 3
+expect foldpress.lShin == 1
+expect foldspread.lShin == 1
+
+# --- 3. Part of the way: between two rungs the skin moves from one solved contact to the next. ---
+fk lShin 0 0 0
+dial forward 88
+wait 3
+expect foldpress.lShin == 1
+expect foldresolved.lShin > 0.3
+view right
+closeup lShin 0.36
+wait 3
+shot 06_knee_part_way_side
+# ... and folded only a little, the skins do not touch: nothing is pressed.
+fk lShin 0 0 0
+dial forward 30
+wait 3
+expect foldpress.lShin == 0
+expect foldvolume.lShin == 0
+# The other knee is its own fold.
+expect foldpress.rShin == 0
+reset
+wait 3
+
+# --- 4. The elbow. ---
+fk lForeArm 0 0 0
+dial forward 100
+wait 5
+expect foldpress.lForeArm == 1
+expect foldbare.lForeArm > 0.5
+expect foldresolved.lForeArm > 0.2
+view front
+closeup lForeArm 0.22
+wait 3
+shot 07_elbow_pressed_front
+view back
+closeup lForeArm 0.22
+wait 3
+shot 08_elbow_pressed_behind
+ui check softbody.folds 0 0
+wait 3
+expect foldresolved.lForeArm == 0
+expect foldvolume.lForeArm == foldbare.lForeArm
+view front
+closeup lForeArm 0.22
+wait 3
+shot 09_elbow_switched_off_front
+ui check softbody.folds 0 1
+wait 3
+expect foldresolved.lForeArm > 0.2
+
+# --- 5. The master switch takes it off with the rest of the soft body; Reset Pose leaves nothing. ---
+ui check softbody.enabled 0 0
+wait 3
+expect foldpress.lForeArm == 0
+ui check softbody.enabled 0 1
+wait 3
+expect foldpress.lForeArm == 1
+reset
+wait 3
+expect foldpress.lForeArm == 0
+expect foldpress.lShin == 0

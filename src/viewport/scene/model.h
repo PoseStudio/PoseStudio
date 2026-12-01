@@ -27,6 +27,8 @@
 
 #include "armature.h"      // the skeleton + pose + IK a Model poses through
 #include "correctiveset.h" // the GPU-blended pose correctives
+#include "foldcontact.h"   // foldcontact::Report: how far a fold's two segments stand inside each other
+#include "foldcontactfields.h" // FoldRegion: a fold's skin, kept from the bake for that measure
 #include "groundsampler.h" // the surface on the CPU: the ground scan and the picks' casts
 #include "mesh.h"
 #include "posedmesh.h"     // PosedMesh: a mesh as posed, for a render engine
@@ -290,6 +292,7 @@ public:
     float breastSideMm(int side) const { return m_armature.breastSideMm(side); }
     float breastUpMm(int side) const { return m_armature.breastUpMm(side); }
     float buttockMoveMm(int side) const { return m_armature.buttockMoveMm(side); }
+    float thighMoveMm(int side) const { return m_armature.thighMoveMm(side); }
     // THE FIGURE'S PLACE AND HEADING (the Transform tab's Figure group): pose edits like a dial's.
     void setFigurePosition(const glm::vec3& world) { m_armature.setFigurePosition(world); refreshCorrectives(); }
     void setFigureRotationDeg(const glm::vec3& turnTipTilt) { m_armature.setFigureRotationDeg(turnTipTilt); refreshCorrectives(); }
@@ -388,6 +391,14 @@ public:
     /// Fills @p out with mesh @p i as the pose stands (the corrective weights are re-evaluated
     /// first). False for a bad index or a model without meshes.
     bool bakePosedMesh(std::size_t i, PosedMesh& out);
+    /// FOLD CONTACT's measure (foldcontactfields.cpp): how far the two segments of the armature's
+    /// fold @p fold (a knee, an elbow) stand inside each other in the pose AS IT IS DRAWN — the
+    /// skin posed by bakePosedMesh, the contact fields in — its depth, the volume shared and the
+    /// area. All zero for a fold with no baked region. The scripts' `foldoverlap.<bone>`. With
+    /// @p bare, the same pose measured WITHOUT the contact fields (their weights read 0 for the
+    /// measure and are put back): what the two segments share where nothing presses them apart —
+    /// the scripts' `foldbare.<bone>`, and the base of `foldresolved.<bone>`.
+    foldcontact::Report foldOverlap(int fold, bool bare = false);
 
     /// The world height of the CURRENT pose's lowest point (GroundSampler::lowestY): positive =
     /// hovering that far above the floor, negative = sunk into it. False when there is no
@@ -492,6 +503,8 @@ private:
 
     // Pose correctives, blended on the GPU (set 2 bindings 1 + 2 — see correctiveset.h).
     CorrectiveSet            m_correctives;
+    // FOLD CONTACT: each baked fold's skin (foldcontactfields.h), for foldOverlap.
+    std::vector<FoldRegion>  m_foldRegions;
     // The surface on the CPU: the ground button's samples and the picks' triangles (a static
     // model's too, up to a triangle cap — see groundsampler.h).
     GroundSampler            m_ground;

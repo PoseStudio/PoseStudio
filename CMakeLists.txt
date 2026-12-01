@@ -163,6 +163,8 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/armaturebreasts.cpp     # THE SOFT BREASTS: the pectorals hung by gravity, by their size; their bounce
     src/viewport/scene/armaturebreastfield.cpp # THE BONELESS BREAST: on a rig with no breast bone, the chest's own skin moved as a delta field
     src/viewport/scene/armaturebuttocks.cpp    # THE SOFT BUTTOCKS: the glutes' skin as a delta field the GPU blends, jiggling with the hips' movement
+    src/viewport/scene/armaturefoldcontact.cpp # FOLD CONTACT, the armature's side: which joints fold a limb onto itself, and each baked field's weight from the pose
+    src/viewport/scene/armaturethighs.cpp      # SOFT THIGHS: the thighs' flesh jiggles with the legs' movement (a soft-body delta field, as the buttocks')
     src/viewport/scene/softbodysettings.h      # ... and their process-wide switches (off unless the Soft Body Physics tab sets them)
     src/viewport/scene/armatureikfigure.cpp # the figure move: Ctrl + the body itself moves the figure as she is posed
     src/viewport/scene/armaturedials.cpp    # the transform dials: a joint's rotation as Bend Forward / Bend Sideways / Twist, 0-100
@@ -551,6 +553,11 @@ add_executable(
     src/viewport/scene/model.cpp         # one imported model: meshes + armature + per-frame pose data
     src/viewport/scene/model.h
     src/viewport/scene/modelbake.cpp     # Model::bakePosedMesh: the vertex stage on the CPU, for a render engine
+    src/viewport/scene/cpuskinning.h     # ... the skinning of one vertex on the CPU (skinning.glsl's arithmetic), shared with the fold contact's bake
+    src/viewport/scene/foldcontact.cpp   # FOLD CONTACT: two skins pressed flat against each other where a limb folds, their flesh spread at the sides (the geometry of one fold in one pose)
+    src/viewport/scene/foldcontact.h
+    src/viewport/scene/foldcontactfields.cpp # ... the Model's side: each knee and elbow sampled through its angles at import, one delta field a rung
+    src/viewport/scene/foldcontactfields.h
     src/viewport/scene/posedmesh.h       # … and what it fills
     src/viewport/scene/meshdisplace.cpp  # DISPLACEMENT: a posed mesh subdivided and moved by its displacement map, for a render
     src/viewport/scene/meshdisplace.h
@@ -620,7 +627,7 @@ add_executable(
     src/core/assetlibraries.h
     src/core/builtinlibrary.cpp           # where the built-in library (the stock content, "Built-In") is: installed, or the source tree's resources/assets
     src/core/builtinlibrary.h
-    src/core/librarypaths.cpp             # resolves the per-user "My PoseStudio Library" (+ hdri/), and lists stock + user content together
+    src/core/librarypaths.cpp             # resolves the per-user "My PoseStudio Library" (+ HDRIs/), and lists stock + user content together
     src/core/librarypaths.h
     src/core/hiddennames.h                  # THE rule for what a library browser does not show: a name that begins with a dot
     src/core/importformats.h                # which extensions take which import route (menu, Asset Manager, command line, viewport)
@@ -792,7 +799,8 @@ target_link_libraries(PoseStudio PRIVATE
 #
 #     resources/assets/Reflex      the base figures (Reflex is PoseStudio's base character)
 #     resources/assets/Materials   the stock materials
-#     resources/assets/HDRI        the stock lighting environments
+#     resources/assets/HDRIs       the stock lighting environments, under where they come
+#                                  from (HDRIs/Poly Haven/<Category>/)
 #
 # "assets" is the folder's name for DEVELOPMENT only. It is the application's built-in asset
 # library, which a user knows as "Built-In" — the name it has in the application and

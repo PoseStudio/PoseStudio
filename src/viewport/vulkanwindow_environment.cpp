@@ -38,7 +38,7 @@
 namespace pose {
 
 QString VulkanWindow::defaultEnvironmentPath() const {
-    // The stock/first panorama from the user library's hdri/ tree — the same recursive scan
+    // The stock/first panorama from the libraries' HDRIs/ trees — the same recursive scan
     // backing the Environment panel's menu, so a collection categorized into subfolders resolves
     // identically here. (The <appDir>/environment.{hdr,exr} developer override lives in
     // LibraryPaths::defaultHdri() too, so every consumer of "the default" agrees.) An empty

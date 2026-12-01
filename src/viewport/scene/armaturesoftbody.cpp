@@ -32,14 +32,20 @@ glm::vec3 Armature::worldInBoneFrame(int bone, const glm::vec3& world) const {
 }
 
 void Armature::setupSoftBodyFields() {
-    if ((m_buttocksReady && m_breastFieldsReady) || m_bodyMesh.empty() || !ensureIkRig()) {
+    if ((m_buttocksReady && m_breastFieldsReady && m_foldsReady && m_thighsReady) || m_bodyMesh.empty() || !ensureIkRig()) {
         return;
     }
     if (!m_buttocksReady) {
         setupButtocks();
     }
+    if (!m_thighsReady) {
+        setupThighs(); // (armaturethighs.cpp: the thighs' flesh)
+    }
     if (!m_breastFieldsReady) {
         setupBreastFields(); // (armaturebreastfield.cpp: a breast no pectoral bone carries)
+    }
+    if (!m_foldsReady) {
+        setupFoldContacts(); // (armaturefoldcontact.cpp: the knees and the elbows)
     }
 }
 
@@ -51,17 +57,20 @@ void Armature::applySoftBodySettings() {
     }
     settleBreasts(); // (the spring, its reader and the effective gravity at rest: a dial turned mid-bounce otherwise drew the rest pose with a stale jolt)
     settleButtocks(); // (the buttocks' field exists from the import; off, its weights read 0)
+    settleThighs();   // (the thighs' likewise)
     computeSkinMatrices(); // (on: the resting swing; off: the bind's pectorals again)
 }
 
 bool Armature::tickSoftBody(float dt) {
-    // ONE TICK OF THE SOFT BODY: the breasts (here) and the buttocks (armaturebuttocks.cpp), then
-    // the skin matrices once — the breasts' skin transform, and the version bump the corrective
-    // weights (the buttocks' field) are re-read on at the next recorded frame.
+    // ONE TICK OF THE SOFT BODY: the breasts (armaturebreasts.cpp), the buttocks
+    // (armaturebuttocks.cpp) and the thighs (armaturethighs.cpp), then the skin matrices once —
+    // the breasts' skin transform, and the version bump the corrective weights (the buttocks' and
+    // the thighs' fields) are re-read on at the next recorded frame.
     dt = glm::clamp(dt, 1.0f / 240.0f, 1.0f / 20.0f);
     const bool breasts = softbody::breastMotion() && m_breastsReady && !m_breasts.empty();
     const bool buttocks = softbody::buttockMotion() && m_buttocksReady && !m_buttocks.empty();
-    if (!breasts && !buttocks) {
+    const bool thighs = softbody::thighMotion() && m_thighsReady && !m_thighs.empty();
+    if (!breasts && !buttocks && !thighs) {
         return false;
     }
     bool moving = false;
@@ -70,6 +79,9 @@ bool Armature::tickSoftBody(float dt) {
     }
     if (buttocks) {
         tickButtocks(dt, moving);
+    }
+    if (thighs) {
+        tickThighs(dt, moving);
     }
     computeSkinMatrices();
     return moving;
@@ -106,22 +118,37 @@ glm::vec3 armaturestate::SoftBodyAccelReader::sample(const glm::vec3& p, float d
 void Armature::kickSoftBody(float impactSpeed) {
     kickBreasts(impactSpeed);
     kickButtocks(impactSpeed);
+    kickThighs(impactSpeed);
 }
 
 void Armature::settleSoftBody() {
-    const bool was = m_breastDynamic || m_buttockDynamic;
+    const bool was = m_breastDynamic || m_buttockDynamic || m_thighDynamic;
     settleBreasts();
     settleButtocks();
+    settleThighs();
     if (was) {
-        computeSkinMatrices(); // (the resting displacement; the buttocks' weights back to 0)
+        computeSkinMatrices(); // (the resting displacement; the buttocks' and the thighs' weights back to 0)
     }
 }
 
 bool Armature::softBodyMoving() const {
-    return breastsMoving() || buttocksMoving();
+    return breastsMoving() || buttocksMoving() || thighsMoving();
 }
 
 float Armature::softBodyWeight(int index) const {
+    if (index >= kSoftBodyThighBase) {
+        // A thigh's field (armaturethighs.cpp): thigh × 3 + the bind axis.
+        const int k = index - kSoftBodyThighBase;
+        return k < kSoftBodyThighFields ? thighDisplacement(k / 3, k % 3) : 0.0f;
+    }
+    if (index >= kSoftBodyFoldBase) {
+        // A fold's contact field (armaturefoldcontact.cpp): fold × kFoldFields + the rung for its
+        // press, kFoldSamples further on for its spread. Its
+        // weight is the POSE's — a hat about the rung's angle — not a mass's displacement.
+        const int k = index - kSoftBodyFoldBase;
+        const int r = k % kFoldFields;
+        return foldContactWeight(k / kFoldFields, r % kFoldSamples, r >= kFoldSamples);
+    }
     if (index >= kSoftBodyBreastBase) {
         // A boneless breast's field (armaturebreastfield.cpp): side × 3 + the chest axis.
         const int k = index - kSoftBodyBreastBase;

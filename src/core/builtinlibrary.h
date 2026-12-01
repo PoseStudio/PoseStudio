@@ -21,7 +21,7 @@
  * - THE USER'S LIBRARY ("My PoseStudio Library", core/librarypaths.h) is the user's: in their
  *   Documents, never written by an installer, never touched by an update.
  *
- * Both have the same shape (Materials/, HDRI/, ...), and the readers that list content — the
+ * Both have the same shape (Materials/, HDRIs/, ...), and the readers that list content — the
  * Environment tab's HDRI menu, the Materials Library tab — read the built-in library first and
  * the user's after it.
  *
@@ -78,8 +78,9 @@ bool editable();
 /// source tree's "assets", a lever's).
 QString displayName();
 
-/// The stock lighting environments: <root>/HDRI (Constants::LIBRARY_HDRI_DIRNAME). A pure
-/// path, which may not exist.
+/// The stock lighting environments: <root>/HDRIs (Constants::LIBRARY_HDRI_DIRNAME). A pure
+/// path, which may not exist. Its first level names where the panoramas come from
+/// (HDRIs/Poly Haven/<Category>/...), which the HDRI menu shows in each heading.
 QString hdriDirectory();
 
 /// The stock materials: <root>/Materials. A pure path, which may not exist.

@@ -45,23 +45,42 @@ class Armature;
 class ImmediateBatch;
 class VulkanContext;
 
-/// One (corrective, displacement) entry of the GPU delta buffer — the vertex shaders'
+/// One (corrective, delta) entry of the GPU delta buffer — the vertex shaders'
 /// CorrectiveDelta (std430: uint + 3 floats, 16 bytes). Entries are grouped per render
 /// vertex; Vertex::correctiveRange addresses a vertex's run.
+///
+/// WHAT THE DELTA IS rides the top two bits of `corrective` (CorrectiveKind; correctives.glsl
+/// reads the same): a displacement of the bind POSITION — every pose corrective's, and every
+/// soft-body field's own — or, for a field that also says how its moved skin is to be LIT (a
+/// fold's contact: foldcontact.h), a delta of the bind NORMAL, or an OCCLUSION in `delta.x`. The
+/// low bits are the index either way: the three kinds of one field share its weight.
 struct CorrectiveEntry {
-    uint32_t  corrective; ///< Index into the set's correctives / the weights buffer.
-    glm::vec3 delta;      ///< Bind-space displacement at weight 1 (model units).
+    uint32_t  corrective; ///< Index into the set's correctives / the weights buffer, under the kind (correctiveIndex, correctiveKind).
+    glm::vec3 delta;      ///< At weight 1: a bind-space displacement (model units), a bind-space normal delta, or (x) an occlusion 0..1.
 };
 static_assert(sizeof(CorrectiveEntry) == 16, "must match the shaders' CorrectiveDelta");
+
+/// What a delta entry changes (the top two bits of CorrectiveEntry::corrective).
+enum class CorrectiveKind : uint32_t { Position = 0, Normal = 1, Occlusion = 2 };
+constexpr uint32_t kCorrectiveKindShift = 30;
+constexpr uint32_t kCorrectiveIndexMask = (uint32_t{1} << kCorrectiveKindShift) - 1;
+inline uint32_t       correctiveIndex(uint32_t packed) { return packed & kCorrectiveIndexMask; }
+inline CorrectiveKind correctiveKind(uint32_t packed) { return static_cast<CorrectiveKind>(packed >> kCorrectiveKindShift); }
 
 /// A SOFT-BODY DELTA FIELD (armaturebuttocks.cpp), blended as a corrective is: per non-empty mesh
 /// (the Model's order) the render vertices it touches with their bind-space deltas at weight 1,
 /// and its weight each frame is Armature::softBodyWeight(softIndex) — a displacement in metres —
 /// rather than a driver formula of the pose.
+/// A field may also carry how its moved skin is to be LIT, blended by the same weight: per mesh
+/// the vertices' bind-space NORMAL deltas (`perMeshNormal`) and their OCCLUSION, 0..1, in the
+/// delta's x (`perMeshOcclusion`). Empty for a field that only moves the skin a little (the
+/// buttocks', the breasts').
 struct SoftBodyField {
     std::string                                                    id;
     int                                                            softIndex = 0;
     std::vector<std::vector<std::pair<uint32_t, glm::vec3>>>       perMesh;
+    std::vector<std::vector<std::pair<uint32_t, glm::vec3>>>       perMeshNormal;
+    std::vector<std::vector<std::pair<uint32_t, glm::vec3>>>       perMeshOcclusion;
 };
 
 class CorrectiveSet {

@@ -136,6 +136,10 @@ bool longestChildDirection(const Armature& arm, int bone, glm::vec3& direction) 
 ///   movedxz.<bone>  moved along the FLOOR since the last press, mm (a planted foot's place, heel lift aside)
 ///   selected.<bone> 1 if the selected joint is that bone or a bone of its rigid segment (a click's pick), else 0
 ///   lit.<bone>      1 if the selection highlight tints that bone's flesh (the selected joint, or its twist twin), else 0
+///   folds           the limb folds with contact fields      foldrungs.<bone> / foldonset.<bone>  a fold's ladder
+///   folddeg.<bone>  a fold as posed, degrees                foldpress.<bone> / foldspread.<bone>  its press / spread fields' weight
+///   foldoverlap.<bone> / foldvolume.<bone>  how far its two segments stand inside each other as drawn (mm; cm3)
+///   foldbare.<bone>  that volume with the contact fields left out   foldresolved.<bone>  the share of it they take away
 ///   palm.<bone>.<x|y|z>  a HAND's palm normal, that world component (where a laid hand faces)
 ///   figure.<x|y|z|turn|tip|tilt>  the figure's place (cm, world) and rotation (deg): the Transform tab's Figure group
 ///   dial.<forward|sideways|twist>  the selected joint's Transform-tab dial, as it reads now
@@ -671,10 +675,57 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
         // ... and how far the left / right one's field moves the skin at its apex, mm: what the GPU
         // blends (the mass's displacement within the field's travel limit).
         value = static_cast<double>(arm->breastFieldMoveMm(key == QLatin1String("breastfieldl") ? 0 : 1));
+    } else if (key == QLatin1String("thighl") || key == QLatin1String("thighr")) {
+        // THE SOFT THIGHS: how far that thigh's flesh has moved (mm); 0 at rest, between drags, or off.
+        value = static_cast<double>(scene().thighMoveMm(key == QLatin1String("thighl") ? 0 : 1));
     } else if (key == QLatin1String("buttl") || key == QLatin1String("buttr")) {
         // THE SOFT BUTTOCKS: how far the left / right cheek has moved from the sculpt, mm (0 at
         // rest in any pose — they never hang — and while the soft body is switched off).
         value = static_cast<double>(scene().buttockMoveMm(key == QLatin1String("buttl") ? 0 : 1));
+    } else if (key == QLatin1String("folds")) {
+        // FOLD CONTACT: the limb folds the figure has contact fields for (two knees and two elbows
+        // on a whole rig whose limbs meet themselves).
+        int baked = 0;
+        for (int f = 0; f < arm->foldCount(); ++f) {
+            baked += arm->fold(f).samples > 0 ? 1 : 0;
+        }
+        value = static_cast<double>(baked);
+    } else if (key == QLatin1String("foldrungs") || key == QLatin1String("foldonset") || key == QLatin1String("folddeg") ||
+               key == QLatin1String("foldpress") || key == QLatin1String("foldspread") || key == QLatin1String("foldoverlap") ||
+               key == QLatin1String("foldvolume") ||
+               key == QLatin1String("foldbare") || key == QLatin1String("foldresolved")) {
+        // ... and of the fold whose own bone is named (the shin for a knee, the forearm for an
+        // elbow): its ladder's rungs, the fold at which the skins first press (degrees), the fold
+        // as posed, the sum of the rungs' weights (0 apart, 1 from the first rung on, 0 with the
+        // part off), and how far the two segments stand INSIDE EACH OTHER in the pose as it is
+        // drawn — the deepest, in mm, and the volume they share, in cm3; `foldbare` is that volume
+        // with the contact fields left out of the same pose, and `foldresolved` the share of it
+        // the fields take away (1 = the two stand apart; 0 while nothing presses, or the part is off).
+        const int f = bone >= 0 ? arm->foldOfBone(bone) : -1;
+        if (f < 0) {
+            return false;
+        }
+        if (key == QLatin1String("foldrungs")) {
+            value = static_cast<double>(arm->fold(f).samples);
+        } else if (key == QLatin1String("foldonset")) {
+            value = static_cast<double>(arm->fold(f).onsetDeg);
+        } else if (key == QLatin1String("folddeg")) {
+            value = static_cast<double>(arm->foldDeg(f));
+        } else if (key == QLatin1String("foldpress")) {
+            value = static_cast<double>(arm->foldContactShare(f));
+        } else if (key == QLatin1String("foldspread")) {
+            value = static_cast<double>(arm->foldContactShare(f, true));
+        } else if (key == QLatin1String("foldbare")) {
+            value = static_cast<double>(scene().foldOverlap(f, true).overlapVolume) * 1.0e6;
+        } else if (key == QLatin1String("foldresolved")) {
+            const double bare = static_cast<double>(scene().foldOverlap(f, true).overlapVolume);
+            const double drawn = static_cast<double>(scene().foldOverlap(f).overlapVolume);
+            value = bare > 1.0e-9 ? 1.0 - drawn / bare : 0.0;
+        } else {
+            const foldcontact::Report report = scene().foldOverlap(f);
+            value = key == QLatin1String("foldoverlap") ? static_cast<double>(report.overlapDepth) * 1000.0
+                                                        : static_cast<double>(report.overlapVolume) * 1.0e6;
+        }
     } else if (key == QLatin1String("lowest")) {
         // (Not the figure node and its like: parentless, or hanging straight off a parentless node
         // at the origin — the hip's own parent.)

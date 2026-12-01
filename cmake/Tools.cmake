@@ -156,6 +156,21 @@ posestudio_check_tool(PoseStudioDisplaceCheck displace-check
         posestudio_glm
 )
 
+# The guard of FOLD CONTACT (tools/foldcontact): scene/foldcontact alone — on a limb of two
+# spindles made in the tool: nothing moves while they do not touch, folded deep they stood
+# centimetres inside each other and stand apart afterwards, each keeps its volume, its far side
+# and its symmetry, a thick segment gives more than a thin one, a point's weight and the figure's
+# size scale the answer. std + GLM; no Qt, no device.
+posestudio_check_tool(PoseStudioFoldContactCheck fold-contact-check
+    SOURCES
+        tools/foldcontact/check_foldcontact.cpp
+        src/viewport/scene/foldcontact.cpp
+    INCLUDES
+        src/viewport/scene
+    LIBRARIES
+        posestudio_glm
+)
+
 # The guard of import/texturegutters (tools/gutters): the import's gutter fill leaves every texel
 # a UV triangle covers and fills the rest — a quad over the WHOLE UV square (corners on 0 and 1:
 # a cube's or a plane's mapping) included, whose second triangle the duplicate test used to drop.

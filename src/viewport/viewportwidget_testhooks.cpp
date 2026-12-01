@@ -85,6 +85,30 @@ void ViewportWidget::scriptUiShot(const QString& path) {
             renderPath.replace(QStringLiteral(".png"), QStringLiteral("_render.png"));
             render->grab().save(renderPath);
         }
+        // ... and every widget that asks for a picture of its own with the dynamic property
+        // `uishot` (its value the picture's suffix: <name>_<suffix>.png) — a MENU, which is no
+        // part of the window's grab and is drawn here without being popped up, filled first
+        // as opening it fills it (the Environment tab's HDRI menu, rebuilt at every open).
+        // (The tagged ones are found FIRST: filling a menu deletes the widgets it held, which
+        // a list of all the window's widgets taken beforehand would still name.)
+        QList<QWidget*>       tagged;
+        const QList<QWidget*> widgets = top->findChildren<QWidget*>();
+        for (QWidget* widget : widgets) {
+            if (!widget->property("uishot").toString().isEmpty()) {
+                tagged.append(widget);
+            }
+        }
+        for (QWidget* widget : std::as_const(tagged)) {
+            const QString suffix = widget->property("uishot").toString();
+            if (auto* menu = qobject_cast<QMenu*>(widget)) {
+                emit menu->aboutToShow();
+            }
+            widget->ensurePolished();
+            widget->adjustSize();
+            QString ownPath = path;
+            ownPath.replace(QStringLiteral(".png"), QLatin1Char('_') + suffix + QStringLiteral(".png"));
+            widget->grab().save(ownPath);
+        }
     }
     if (m_strip) {
         QString stripPath = path;

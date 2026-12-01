@@ -868,7 +868,7 @@ bool Armature::dragIkTick(const glm::vec3& rawTarget) {
     // too, as every build before 2026-11-18 did — the landings of the soft-body rounds were all
     // looked at, and their recorded numbers measured, with that double tick.)
     static const bool kDipTicksTwice = std::getenv("POSESTUDIO_SOFTBODY_DIP_TWICE") != nullptr;
-    if ((softbody::breastMotion() || softbody::buttockMotion()) && (!m_landing.active || kDipTicksTwice)) {
+    if (softbody::anyMotion() && (!m_landing.active || kDipTicksTwice)) {
         // (Not through a LANDING BOUNCE's dip: the bounce ticks the soft body itself, once a frame
         // and by the frame's own time — armaturelanding.cpp. Ticked here as well, the springs ran at
         // twice their speed through the dip and the acceleration reader took two samples of one move.)

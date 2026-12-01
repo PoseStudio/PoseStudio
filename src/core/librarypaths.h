@@ -11,19 +11,21 @@
  * internal state (the database). It is an ordinary asset library: registered in the AssetLibraries
  * table and browsable in the Asset Manager. initializeDatabase() creates it in Documents once on a
  * fresh install; a user who already has a library folder by that name (registered from anywhere on
- * disk) keeps theirs, and that one is resolved here. HDRI environment panoramas live in its HDRI/
+ * disk) keeps theirs, and that one is resolved here. HDRI environment panoramas live in its HDRIs/
  * subfolder — the folder the Environment panel lists and where users drop their own .hdr files —
  * and materials in its Materials/ subfolder, the folder the Materials Library tab browses.
  *
  * THE STOCK CONTENT IS NOT HERE. What ships with PoseStudio — the stock panoramas and materials —
  * lies in the built-in library, installed with the application (core/builtinlibrary.h), which
- * has the same HDRI/ and Materials/ folders. The two lists a user sees are of both, the built-in
+ * has the same HDRIs/ and Materials/ folders. The two lists a user sees are of both, the built-in
  * library first: hdriEntries() (the Environment tab's menu) and materialsLibraryRoots() (the
  * Materials Library tab). Everything the application WRITES for the user goes to the user's.
+ * (The built-in library's panoramas lie one level deeper, under the name of where they come
+ * from — HDRIs/Poly Haven/<Category>/ — which the menu shows in their headings.)
  *
  * Cost model: the library root is looked up in the database ONCE and cached (see
  * invalidateCache); every other function is pure path arithmetic or a directory scan, and the
- * filesystem writes (creating HDRI/ and Materials/) are explicit — ensureHdriDirectory(),
+ * filesystem writes (creating HDRIs/ and Materials/) are explicit — ensureHdriDirectory(),
  * ensureMaterialsDirectory() — rather than a side effect of every lookup. The panorama scan
  * returns each file's category and display name precomputed, so callers never re-derive them.
  */
@@ -50,14 +52,21 @@ QString userLibraryRoot();
 /// (core/assetlibraries.cpp, the table's one writer), so its callers need not.
 void invalidateCache();
 
-/// The HDRI environments folder inside the user library: <root>/HDRI
+/// The HDRI environments folder inside the user library: <root>/HDRIs
 /// (Constants::LIBRARY_HDRI_DIRNAME) — or the folder of that name the library already has, in
-/// whatever case (it was created as "hdri" up to 0.4.4). A path that may not exist yet;
+/// whatever case; or, in a library with no such folder, the one it has under the EARLIER name
+/// (Constants::LIBRARY_HDRI_LEGACY_DIRNAME, any case: "hdri" as it was created up to 0.4.4,
+/// "HDRI" after it), which is never renamed. A path that may not exist yet;
 /// ensureHdriDirectory() creates it. A panorama (.hdr or .exr) in this folder
 /// appears in the Environment panel's HDRI menu; a same-basename image file (any common format,
 /// e.g. .jpg — the stock previews) becomes its menu thumbnail. Users may categorize panoramas into
 /// subfolders — each subfolder becomes a heading in the HDRI menu.
 QString hdriDirectory();
+
+/// Every panorama folder the user library has: hdriDirectory(), and after it the folder of the
+/// earlier name where the library has BOTH — what the HDRI menu reads, so nothing a user keeps
+/// in the older folder drops out of the menu when a new one appears beside it.
+QStringList hdriDirectories();
 
 /// hdriDirectory(), created on disk if it is missing, so "drop files here" always has a target.
 /// Called from the startup path (the HDRI selector's constructor) and the "Open HDRI Folder…"
@@ -99,8 +108,8 @@ QString libraryRootOf(const QString& folder);
 /// One panorama in the HDRI menu, with everything the menu shows precomputed.
 struct HdriEntry {
     QString path;     ///< Absolute file path (.hdr or .exr)
-    QString category; ///< Its folder relative to the hdri root ("" = uncategorized root file;
-                      ///< a nested subfolder reads "Outdoor/Sunset")
+    QString category; ///< Its folder relative to the panorama folder ("" = uncategorized root
+                      ///< file; a nested subfolder reads "Poly Haven/Studios")
     QString name;     ///< Basename without extension — the menu text and the thumbnail-pairing key
 };
 
@@ -110,12 +119,15 @@ struct HdriEntry {
 /// same category in two folders is one category. A file of a LATER folder that an earlier one
 /// already has — the same category, the same file name and the same size — is left out: it is a
 /// copy (an installer up to 0.4.4 put the stock panoramas into the user's library, where they
-/// stay; they now ship in the built-in one too, and each should be listed once).
+/// stay; they now ship in the built-in one too, and each should be listed once). "The same
+/// category" also when the earlier folder has it one level deeper: the built-in library files
+/// its panoramas under where they come from ("Poly Haven/Studios/X.hdr"), and the user's old
+/// copy of that file is "Studios/X.hdr".
 QList<HdriEntry> hdriEntriesIn(const QStringList& hdriFolders);
 
 /// The Environment panel's HDRI menu: hdriEntriesIn() over the built-in library's stock panoramas
-/// (BuiltInLibrary::hdriDirectory) and then the user's own (hdriDirectory) — the exact order the
-/// menu renders, with a heading per category.
+/// (BuiltInLibrary::hdriDirectory) and then the user's own (hdriDirectories) — the exact order
+/// the menu renders, with a heading per category.
 QList<HdriEntry> hdriEntries();
 
 /// The panorama of hdriEntries() with this file name ("Studio Small 09.hdr", case-insensitive),

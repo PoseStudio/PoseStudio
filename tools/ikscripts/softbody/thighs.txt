@@ -1,0 +1,88 @@
+# SOFT THIGHS (armaturethighs.cpp): the flesh of the thighs jiggles with the legs' movement —
+# a soft-body delta field on the thigh's own skin, as the buttocks' is, a mass on springs per
+# thigh that only the ACCELERATION of the thigh's middle moves. `thighl` / `thighr` read how far
+# each thigh's flesh stands from rest (mm): 0 at rest and between drags, whatever the pose.
+#
+# On any figure (the drags are in metres; the gates are under the base figure's numbers: a 10 cm
+# hip jolt reads 2.8 mm there, a foot swung out 1.7, a 50 cm landing 7.4 at this script's tick; the
+# other twelve figures of the round's set read 2.0-4.3, 1.7-3.1 and 6.7-7.5). The amounts are six
+# tenths of the first cut's since 2026-12-01 ("too bouncy at 100 %; at 60 % it looks right").
+# NOT run by run_all.sh (the subfolder).
+wait 20
+jointstyle 5b87cc 0
+view front
+lookat 0 0.70 0 0.40
+wait 3
+
+# 1. At rest nothing moves — and a pose by itself moves nothing either (no hang).
+expect thighl < 0.01
+expect thighr < 0.01
+shot 01_rest
+
+# 2. The hips jolted sideways: both thighs sway, and the settle rests them.
+press hip
+dragv 0.10 0 6 8
+expect thighl > 1.5
+expect thighr > 1.5
+expect thighl < 20
+shot 02_hips_jolt
+release
+expect thighl < 0.5
+expect thighr < 0.5
+reset
+
+# 3. A foot swung out. (The standing leg's thigh jiggles about as far: the hips shift their
+#    weight over it, and each thigh reads its own middle's acceleration.)
+press lFoot
+dragv 0.16 -0.08 6 7
+expect thighl > 1.0
+shot 03_foot_swung_out
+release
+expect thighl < 0.5
+reset
+
+# 4. The tab's switch: off, the same jolt moves nothing; on again, it does.
+ui check softbody.thighs 0 0
+press hip
+dragv 0.10 0 6 8
+expect thighl < 0.01
+expect thighr < 0.01
+release
+reset
+ui check softbody.thighs 0 1
+
+# 5. The thighs' own Softness: at 200 the same jolt goes further than at 100, at 0 nowhere.
+ui set softbody.thighsoftness 0 200
+press hip
+dragv 0.10 0 6 8
+expect thighl > 2.5
+release
+reset
+ui set softbody.thighsoftness 0 0
+press hip
+dragv 0.10 0 6 8
+expect thighl < 0.01
+release
+reset
+ui set softbody.thighsoftness 0 100
+
+# 6. The master switch.
+ui check softbody.enabled 0 0
+press hip
+dragv 0.10 0 6 8
+expect thighl < 0.01
+release
+reset
+ui check softbody.enabled 0 1
+
+# 7. A landing from half a metre: the flesh slides down the leg and comes back, then rests.
+lift 0.5
+ground
+wait 24
+expect thighl > 2.0
+expect thighl < 25
+shot 04_landing
+wait 110
+expect thighl < 0.5
+expect thighr < 0.5
+shot 05_landed

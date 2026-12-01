@@ -34,7 +34,7 @@ These are settings of the application, not of a scene: they are not saved in pro
 
 ## Posing
 
-There is no Posing page in the dialog: the soft-body switches and dials — on and off, the breasts' Softness and Bounce, the buttocks' Softness — live in the side panel's **Soft Body Physics** tab (see [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab)). They are remembered between sessions like a preference.
+There is no Posing page in the dialog: the soft-body switches and dials — on and off, the breasts' Softness and Bounce, the buttocks' and the thighs' Softness, the contact at folded knees and elbows and its Amount — live in the side panel's **Soft Body Physics** tab (see [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab)). They are remembered between sessions like a preference.
 
 ## VR
 

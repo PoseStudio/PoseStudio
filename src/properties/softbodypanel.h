@@ -4,7 +4,9 @@
 /**
  * @file softbodypanel.h
  * @brief The "Soft Body Physics" properties tab: the switches and dials of the posing engine's
- *        soft body — the breasts (armaturebreasts.cpp) and the buttocks (armaturebuttocks.cpp).
+ *        soft body — the breasts (armaturebreasts.cpp), the buttocks (armaturebuttocks.cpp), the
+ *        thighs (armaturethighs.cpp) and the contact at folded knees and elbows
+ *        (armaturefoldcontact.cpp).
  *
  * A self-contained docker panel (its own module, like EnvironmentPanel and TransformPanel), built
  * from the shared row builders (propertyrows.h):
@@ -14,6 +16,10 @@
  *                              hang in a pose and the bounce alike — and Bounce (%) only how much
  *                              a quick move or a landing sets them bouncing, on top of it
  *   Buttocks                   their own switch and a Softness (%) of their own
+ *   Thighs                     their own switch and a Softness (%) of their own
+ *   Knees and Elbows           the fold contact's switch and its Amount (%): how far the flesh
+ *                              presses and spreads where a limb folds (the press whole at 100,
+ *                              the spread going on to 200)
  *   Restore Defaults           everything back to the calibrated amounts, all on
  *
  * The values are PREFERENCES (PREF_SOFTBODY_*): remembered between sessions, read into the
@@ -49,6 +55,11 @@ public:
     /// Reads the stored preferences into the engine's settings — at startup, before any figure
     /// is imported (main.cpp), and by the panel after every change.
     static void applyStoredSettings();
+    /// Every soft-body preference at its default (on, 100) — the tab's Restore Defaults, and how
+    /// an isolated scripted run starts (main.cpp: its gates and pictures are calibrated on the
+    /// defaults, whatever the user has dialed; such a run writes nothing). Not applied to the
+    /// engine: applyStoredSettings does that.
+    static void storeDefaults();
 
 private:
     void buildUi();
@@ -66,6 +77,10 @@ private:
     DragNumberBox*  m_breastBounce = nullptr;
     QCheckBox*      m_buttocks = nullptr;
     DragNumberBox*  m_buttockSoftness = nullptr;
+    QCheckBox*      m_thighs = nullptr;        ///< SOFT THIGHS: the thighs jiggle with the legs' movement.
+    DragNumberBox*  m_thighSoftness = nullptr;
+    QCheckBox*      m_folds = nullptr; ///< FOLD CONTACT: a knee's and an elbow's skins press where the limb folds.
+    DragNumberBox*  m_foldAmount = nullptr; ///< ... and how far (the fields' weight: press, spread and the crease's shadow alike).
     QPushButton*    m_reset = nullptr;
 };
 

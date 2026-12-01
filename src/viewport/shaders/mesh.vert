@@ -62,8 +62,17 @@ layout(location = 4) out vec4 vTangent; // world-space tangent, w = handedness (
 layout(location = 5) out float vSelect; // this vertex's skin weight on the SELECTED joint (+ twin)
 
 void main() {
-    // Pose correctives: the bind position plus this vertex's weighted corrective deltas.
-    vec3 bindPos = applyCorrectives(inPos, inCorrectiveRange);
+    // Pose correctives: the bind position plus this vertex's weighted corrective deltas — and,
+    // from a field that says how its moved skin is lit (a fold's contact), the bind normal's
+    // delta and an occlusion. A vertex with neither keeps its normal and its baked occlusion
+    // bit for bit.
+    vec3  normalDelta;
+    float contactOcclusion;
+    vec3  bindPos = applyCorrectives(inPos, inCorrectiveRange, normalDelta, contactOcclusion);
+    vec3  bindNormal = inNormal;
+    if (normalDelta != vec3(0.0)) {
+        bindNormal = normalize(inNormal + normalDelta);
+    }
 
     // Blend the influencing joints' dual quaternions by weight (see skinning.glsl) — or linearly,
     // where the model's rig was authored for that.
@@ -72,7 +81,7 @@ void main() {
     vec3 skinnedTangent;
     if (linearSkinning()) {
         skinnedPos = linearSkinPoint(inJoints, inWeights, bindPos);
-        skinnedNormal = normalize(linearSkinVector(inJoints, inWeights, inNormal));
+        skinnedNormal = normalize(linearSkinVector(inJoints, inWeights, bindNormal));
         skinnedTangent = linearSkinVector(inJoints, inWeights, inTangent.xyz);
     } else {
         vec4 rAcc;
@@ -80,7 +89,7 @@ void main() {
         blendDualQuat(inJoints, inWeights, rAcc, dAcc);
         // Rigid transform of the normalized blend.
         skinnedPos = dualQuatTransform(rAcc, dAcc, bindPos);
-        skinnedNormal = quatRotate(rAcc, inNormal);
+        skinnedNormal = quatRotate(rAcc, bindNormal);
         skinnedTangent = quatRotate(rAcc, inTangent.xyz);
     }
     vec4 worldPos = pc.model * vec4(skinnedPos, 1.0);
@@ -100,7 +109,7 @@ void main() {
     }
     vUv = uvScaled + surf.uvTransform.zw;
     vWorldPos = worldPos.xyz;
-    vAo = inAo;
+    vAo = inAo * (1.0 - clamp(contactOcclusion, 0.0, 1.0));
     vTangent = vec4(mat3(pc.model) * skinnedTangent, inTangent.w);
 
     // Selection highlight amount: the skin weight this vertex puts on the selected joint and its

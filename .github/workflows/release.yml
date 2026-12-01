@@ -121,7 +121,7 @@ jobs:
           # The built-in library is INSTALLED as the folder "Built-In" (the
           # name the application shows it under; Constants::BUILTIN_LIBRARY_DIRNAME) and
           # is copied from the SOURCE tree, where it is resources\assets — Reflex,
-          # Materials and HDRI inside, all committed. A build does not mirror it: it
+          # Materials and HDRIs inside, all committed. A build does not mirror it: it
           # only writes "Built-In.location" beside the exe, which points a
           # developer's build at resources\assets and must never be packaged (it is
           # not copied here).
@@ -129,7 +129,7 @@ jobs:
           Copy-Item build\Release\PoseStudio.exe dist\app\
           Copy-Item -Recurse build\Release\shaders dist\app\shaders
           Copy-Item -Recurse resources\assets "dist\app\Built-In"
-          foreach ($folder in 'Reflex', 'Materials', 'HDRI') {
+          foreach ($folder in 'Reflex', 'Materials', 'HDRIs') {
             if (-not (Test-Path "dist\app\Built-In\$folder")) { throw "The stock content has no $folder folder." }
           }
           & "$env:QT_ROOT_DIR\bin\windeployqt.exe" `

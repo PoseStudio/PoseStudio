@@ -4,10 +4,12 @@
 /**
  * @file armaturesoftbody.h
  * @brief The Armature's SOFT-BODY state types (namespace pose::armaturestate): a breast's mass (on
- *        a pectoral bone, or boneless), a boneless breast's delta field, a cheek's mass, and the
- *        acceleration reader the masses share. Plain data; the class names them as its own
- *        (`using`, in armature.h). The model is armaturebreasts.cpp's, armaturebreastfield.cpp's
- *        and armaturebuttocks.cpp's; the common entry points are armaturesoftbody.cpp's.
+ *        a pectoral bone, or boneless), a boneless breast's delta field, a cheek's mass, a
+ *        thigh's, the acceleration reader the masses share, and a limb's fold (a knee, an elbow:
+ *        where two skins press). Plain data; the class names them as its own (`using`, in
+ *        armature.h). The model is armaturebreasts.cpp's, armaturebreastfield.cpp's,
+ *        armaturebuttocks.cpp's, armaturethighs.cpp's and armaturefoldcontact.cpp's; the common
+ *        entry points are armaturesoftbody.cpp's.
  *        Qt-free (std + GLM).
  */
 
@@ -60,12 +62,44 @@ struct BreastField {
     float     radiusDown = 0.05f;  ///< ... and down to the fold.
 };
 
+/// A FOLD of a limb (armaturefoldcontact.cpp): a knee or an elbow, whose two segments' skins
+/// press against each other once it is folded far enough — the joint, its fold channel, and the
+/// ladder of angles the Model baked a contact field for (foldcontactfields.cpp).
+struct FoldJoint {
+    static constexpr int kMaxSamples = 12; ///< The most rungs a fold's ladder has.
+    int   bone = -1;      ///< The fold's own bone: the shin, the forearm.
+    int   upper = -1;     ///< The bone of the segment above it: the thigh, the upper arm.
+    int   end = -1;       ///< The limb's end below it: the foot, the hand.
+    int   axis = 0;       ///< The fold channel (0/1/2 = x/y/z) ...
+    float sign = 1.0f;    ///< ... and its sense: the fold in degrees is sign * the channel's value.
+    float mostDeg = 0.0f; ///< The fold at the channel's limit.
+    int   samples = 0;    ///< The rungs baked (0: the two segments never meet, or nothing was baked) ...
+    float sampleDeg[kMaxSamples] = {}; ///< ... at these folds, ascending ...
+    float onsetDeg = 0.0f; ///< ... the first of them fading in from here: under it the skins do not touch.
+};
+
 /// A CHEEK's mass (armaturebuttocks.cpp).
 struct Buttock {
     float     side = 1.0f;     ///< +1 the left cheek (outward is +x), -1 the right.
     glm::vec3 apexBind{0.0f};  ///< The cheek's fullest point at bind (model space): the field's centre.
     glm::vec3 disp{0.0f};      ///< The mass's displacement (m, hips frame: sideways, along the trunk; z unused).
     glm::vec3 vel{0.0f};
+};
+
+/// A THIGH's mass (armaturethighs.cpp): where the thigh lies at bind — the field is laid out
+/// along it — and the spring's state.
+struct Thigh {
+    float     side = 1.0f;      ///< +1 the left thigh (outward is +x), -1 the right.
+    int       bone = -1;        ///< The thigh bone: the frame the mass moves in.
+    int       knee = -1;        ///< The shin: the far joint of the segment.
+    glm::vec3 hipBind{0.0f};    ///< The thigh's joint at bind (model space) ...
+    glm::vec3 kneeBind{0.0f};   ///< ... and the knee's.
+    glm::vec3 axisBind{0.0f, -1.0f, 0.0f}; ///< The unit direction from the one to the other ...
+    float     length = 0.4f;    ///< ... and the distance (m).
+    glm::vec3 softBind{0.0f};   ///< The limb's soft side at bind, square to the bone: toward the other leg and a little back.
+    glm::vec3 disp{0.0f};       ///< The mass's displacement (m, the thigh's frame = the bind's axes).
+    glm::vec3 vel{0.0f};
+    SoftBodyAccelReader reader; ///< The acceleration of the thigh's middle.
 };
 
 } // namespace pose::armaturestate

@@ -22,6 +22,7 @@
  *          armaturehangfeet.cpp   a lifted figure's hanging feet, back on the floor
  *          armaturesoftbody.cpp   the soft body's common entry points — its parts are
  *                                 armaturebreasts.cpp, armaturebreastfield.cpp, armaturebuttocks.cpp
+ *                                 and armaturefoldcontact.cpp (a knee's and an elbow's skins pressing)
  *
  *        The class's nested state types are declared in armaturetypes.h and armaturesoftbody.h.
  *
@@ -610,11 +611,11 @@ public:
     /// Ends the landing; the feet stay as last posed.
     void endHangFeetLanding() { m_hangFeet.clear(); }
 
-    // --- THE SOFT BODY (armaturesoftbody.cpp; armaturebreasts.cpp, armaturebreastfield.cpp, armaturebuttocks.cpp) ---
-    /// One tick of the soft body (the breasts' and the buttocks' springs): called from the drag
-    /// and settle ticks, the figure move, the landing bounce and the fall. Returns true while
-    /// something still moves (the settle waits for it). A no-op unless a part is on
-    /// (softbody::breastMotion, softbody::buttockMotion).
+    // --- THE SOFT BODY (armaturesoftbody.cpp; armaturebreasts.cpp, armaturebreastfield.cpp, armaturebuttocks.cpp, armaturethighs.cpp) ---
+    /// One tick of the soft body (the breasts', the buttocks' and the thighs' springs): called
+    /// from the drag and settle ticks, the figure move, the landing bounce and the fall. Returns
+    /// true while something still moves (the settle waits for it). A no-op unless a part is on
+    /// (softbody::anyMotion).
     bool  tickSoftBody(float dt);
     /// Ends a tick sequence: the resting swing applies from here (no spring state).
     void  settleSoftBody();
@@ -659,6 +660,56 @@ public:
     float softBodyWeight(int index) const;
     /// How far the left (0) or right (1) cheek has moved (mm): the scripts' `buttl` / `buttr`.
     float buttockMoveMm(int side) const;
+    // --- SOFT THIGHS (armaturethighs.cpp): the thighs' flesh as a soft-body delta field ---
+    /// The thighs' delta field's weight at a render vertex (its bind position and its skin
+    /// joints and weights): 0 off the thigh, at its top and at the knee, up to 1 through its
+    /// middle on its soft side; @p side is the thigh (0 left, 1 right) or -1.
+    float thighFieldWeight(const glm::vec3& bindPos, const glm::uvec4& joints, const glm::vec4& weights, int& side) const;
+    /// How far the left (0) or right (1) thigh's flesh has moved (mm): the scripts' `thighl` / `thighr`.
+    float thighMoveMm(int side) const;
+
+    // --- FOLD CONTACT (armaturefoldcontact.cpp; the geometry is foldcontact.h's) ---
+    // Where a limb folds onto itself — the calf against the back of the thigh, the forearm against
+    // the upper arm — the two skins press flat against each other and spread at the sides. Solved
+    // by the Model at import, one bind-space delta field per rung of a ladder of fold angles
+    // (foldcontactfields.cpp), and blended by the GPU as the other soft-body fields are; what the
+    // armature keeps is which joints fold, and each rung's weight in the pose as it stands.
+    /// The folds' soft-body corrective indices follow the breasts': kSoftBodyFoldBase + fold *
+    /// kFoldFields + rung for a rung's PRESS (with how its crease is lit), and kFoldSamples further
+    /// on for its SPREAD — two fields, because the tab's Amount scales them apart past 100 %.
+    static constexpr int kSoftBodyFoldBase = kSoftBodyBreastBase + kSoftBodyBreastFields;
+    static constexpr int kFoldSamples = armaturestate::FoldJoint::kMaxSamples;
+    static constexpr int kFoldFields = 2 * kFoldSamples;
+    static constexpr int kMaxFolds = 4; ///< Two knees and two elbows.
+    /// The thighs' soft-body corrective indices follow the folds': kSoftBodyThighBase + thigh × 3
+    /// + the axis (bind x, y, z: the thigh bone's own frame).
+    static constexpr int kSoftBodyThighBase = kSoftBodyFoldBase + kMaxFolds * kFoldFields;
+    static constexpr int kSoftBodyThighFields = 6;
+    /// The limb folds the rig has (set up with the soft-body fields): 0 for a rig without the roles.
+    int foldCount() const { return static_cast<int>(m_folds.size()); }
+    const armaturestate::FoldJoint& fold(int i) const { return m_folds[static_cast<std::size_t>(i)]; }
+    /// The fold whose own bone is @p bone (the shin, the forearm), or -1.
+    int foldOfBone(int bone) const;
+    /// Per bone: +1 where its skin is the fold's UPPER segment's (the thigh with its helpers), -1
+    /// the LOWER one's (the shin with its), 0 neither — the limb's end and what hangs from it too.
+    void foldSegments(int fold, std::vector<signed char>& side) const;
+    /// Poses the skeleton at the bind with ONLY fold @p fold folded by @p deg: the Model's sampling
+    /// at import. The caller restores the pose (resetPose: a figure is at the bind then).
+    void poseFoldSample(int fold, float deg);
+    /// The ladder the Model baked for fold @p fold: @p count rungs at @p deg (ascending), the first
+    /// fading in from @p onsetDeg.
+    void setFoldSamples(int fold, const float* deg, int count, float onsetDeg);
+    /// How far fold @p fold is folded in the pose as it stands (degrees; negative past straight).
+    float foldDeg(int fold) const;
+    /// Rung @p sample's weight in the pose as it stands — a hat about the rung's angle, the
+    /// deepest rung held from its angle on — times the tab's Amount (softbody::foldStrength):
+    /// the rung's SPREAD takes all of the amount (0..2), its PRESS no more than 1 (past the amount
+    /// at which the skins touch, more press only opens a gap). 0 while the part is off.
+    float foldContactWeight(int fold, int sample, bool spread = false) const;
+    /// The sum of the rungs' press weights (@p spread: their spread weights): 0 while the two
+    /// skins do not touch, the amount from the first rung on (the scripts' `foldpress.<bone>` and
+    /// `foldspread.<bone>`).
+    float foldContactShare(int fold, bool spread = false) const;
 
 private:
     // The nested STATE TYPES — declared in armaturetypes.h and armaturesoftbody.h (namespace
@@ -672,6 +723,8 @@ private:
     using Breast = armaturestate::Breast;
     using BreastField = armaturestate::BreastField;
     using Buttock = armaturestate::Buttock;
+    using Thigh = armaturestate::Thigh;
+    using FoldJoint = armaturestate::FoldJoint;
     using SoftBodyAccelReader = armaturestate::SoftBodyAccelReader;
 
     // =============================================================================================
@@ -1005,6 +1058,15 @@ private:
     void kickButtocks(float impactSpeed);
     void settleButtocks();
     bool buttocksMoving() const;
+    // --- armaturethighs.cpp: SOFT THIGHS — the thighs' flesh as a soft-body delta field the GPU blends ---
+    void  setupThighs();
+    void  tickThighs(float dt, bool& movingOut);
+    void  kickThighs(float impactSpeed);
+    void  settleThighs();
+    bool  thighsMoving() const;
+    float thighDisplacement(int side, int axis) const; ///< That thigh's mass along a bind axis (m); 0 off or at rest.
+    // --- armaturefoldcontact.cpp: FOLD CONTACT — which joints fold a limb onto itself ---
+    void setupFoldContacts();
 
     // =============================================================================================
     // DATA, grouped by LIFETIME: each banner says when the members under it are valid and who
@@ -1561,6 +1623,12 @@ private:
     float                      m_buttockRadius = 0.13f; ///< The field's reach about an apex (m, figure-scaled).
     float                      m_buttockFront = 0.0f;   ///< The field reaches no further forward than this depth (bind z).
     SoftBodyAccelReader        m_buttockReader; ///< The hip joint's acceleration, read as the breasts read the chest's.
+    std::vector<Thigh>         m_thighs;                ///< The two thighs (left, right), or none.
+    std::vector<unsigned char> m_thighSkin;             ///< Per bone: 0 no thigh's skin, 1 the left thigh's (the bone and its twist helpers), 2 the right's.
+    bool                       m_thighsReady = false;   ///< setupThighs ran (with the rig).
+    bool                       m_thighDynamic = false;  ///< The springs' state is in use (between ticks).
+    std::vector<FoldJoint>     m_folds;              ///< The limb folds (FOLD CONTACT): the knees and the elbows the roles name.
+    bool                       m_foldsReady = false; ///< setupFoldContacts ran (with the rig).
 };
 
 } // namespace pose
