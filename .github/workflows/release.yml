@@ -1,17 +1,29 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+# Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 # ==============================================================================
 # PoseStudio Open Source Project
 # File: .github/workflows/release.yml
-# Description: Builds the Windows installer + portable zip and publishes them
-#              to a GitHub Release.
+# Description: Builds the Windows installer + portable zip, runs the automated
+#              checks, and publishes the packages to a GitHub Release.
 #
 # How a release happens (see docs/RELEASING.md for the full guide):
 #   1. Bump the version in CMakeLists.txt and CHANGELOG.md, merge to main.
 #   2. Tag it:  git tag v0.3.9 && git push origin v0.3.9
 #   3. This workflow builds everything and publishes the release automatically.
 #
+# A tag publishes only if it IS the version: it must read v<major>.<minor>.<patch>
+# (anything else starts no run at all), CMakeLists.txt must build that very version
+# and CHANGELOG.md must have its section — the job stops at its second step
+# otherwise, before anything is built. (A release named after the tag whose
+# executable says another version would be offered to its own users as an update,
+# at every start.)
+#
 # It can also be run manually (Actions tab -> "Build Release" -> Run workflow)
-# to test the pipeline: a manual run builds the same artifacts and uploads them
-# as workflow artifacts, but does NOT publish a release.
+# to test the pipeline: a manual run builds and checks the same way and uploads
+# the packages as workflow artifacts, but does NOT publish a release. The publish
+# job at the end runs for a tag alone; it is the one job that may write to the
+# repository.
 # ==============================================================================
 
 name: Build Release
@@ -19,11 +31,16 @@ name: Build Release
 on:
   push:
     tags:
-      - 'v*'
+      # v<digits>.<digits>.<digits> and nothing else: a tag such as v0.4.5-rc1 or
+      # vulkan-test is not a release.
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
 
+# The build job only READS the repository: it runs third-party actions (the Qt
+# installer) and whatever the build itself runs, none of which should hold a token
+# that can push or change releases. The publish job below asks for write access.
 permissions:
-  contents: write
+  contents: read
 
 env:
   # 6.10.3, not 6.11.x (the dev machines' version): Qt changed the download-repo
@@ -33,6 +50,11 @@ env:
   # minors, so building against 6.10.3 is safe; bump this back to the dev
   # version once aqtinstall supports the new layout.
   QT_VERSION: '6.10.3'
+  # The LunarG Vulkan SDK the release is built with: its glslc compiles the shaders
+  # that ship and its VulkanRT is the loader that ships (vulkan-1.dll). Pinned to
+  # the version the development machines build and test with, so that neither
+  # changes under the project without a commit; bump it together with them.
+  VULKAN_SDK_VERSION: '1.4.350.0'
   # (The stock content — the base figures, the materials and the lighting
   # environments of the built-in library — is committed with the source, in
   # resources/assets: the checkout has it, and the staging step copies it.)
@@ -40,6 +62,8 @@ env:
 jobs:
   build-windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -57,6 +81,32 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Building version $version"
 
+      # The installer's and the release's version are the TAG; the executable's
+      # (the title bar, the update check, the What's New window, the ping) is the
+      # project() line of CMakeLists.txt. Nothing else ties the two together, so
+      # it is checked here, first: a tag that is not the version builds nothing.
+      # (A manual run has no tag and is not checked.)
+      - name: Check the tag against the project's version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ($env:TAG -cnotmatch '^v\d+\.\d+\.\d+$') {
+            throw "Tag '$env:TAG' is not v<major>.<minor>.<patch>: nothing is released."
+          }
+          $line = Select-String -Path CMakeLists.txt -Pattern '^project\(PoseStudio VERSION (\d+\.\d+\.\d+)' | Select-Object -First 1
+          if (-not $line) { throw 'CMakeLists.txt has no project(PoseStudio VERSION x.y.z ...) line.' }
+          $built = $line.Matches[0].Groups[1].Value
+          if ($built -ne $env:VERSION) {
+            throw "Tag $env:TAG, but CMakeLists.txt builds $built. Bump the version (docs/RELEASING.md) and tag again."
+          }
+          if (-not (Select-String -Path CHANGELOG.md -Pattern ('^## \[' + [regex]::Escape($env:VERSION) + '\]') -Quiet)) {
+            throw "CHANGELOG.md has no '## [$env:VERSION]' section: the What's New window would show nothing."
+          }
+          Write-Host "Tag $env:TAG = CMakeLists.txt $built, and CHANGELOG.md has its section."
+
       - name: Install Qt ${{ env.QT_VERSION }}
         uses: jurplel/install-qt-action@v4
         with:
@@ -67,14 +117,14 @@ jobs:
           modules: qtimageformats
           cache: true
 
-      - name: Install Vulkan SDK
+      - name: Install Vulkan SDK ${{ env.VULKAN_SDK_VERSION }}
         shell: pwsh
         run: |
-          # LunarG's "latest SDK" redirect. Two URL spellings have existed over
-          # time; try both so a rename upstream doesn't break releases.
+          # LunarG serves an SDK installer by version under two spellings of the
+          # file name; try both so a rename upstream doesn't break releases.
           $urls = @(
-            'https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe',
-            'https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe'
+            "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkan_sdk.exe",
+            "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkan-sdk.exe"
           )
           $installer = Join-Path $env:RUNNER_TEMP 'vulkan_sdk.exe'
           $downloaded = $false
@@ -82,13 +132,16 @@ jobs:
             curl.exe -fSL -o $installer $url
             if ($LASTEXITCODE -eq 0) { $downloaded = $true; break }
           }
-          if (-not $downloaded) { throw 'Could not download the Vulkan SDK installer.' }
+          if (-not $downloaded) { throw "Could not download the Vulkan SDK $env:VULKAN_SDK_VERSION installer." }
           # Documented silent-install invocation for the LunarG SDK installer.
           # It installs to C:\VulkanSDK\<version>, which the build finds on its
           # own (cmake/Dependencies.cmake globs C:/VulkanSDK/* when VULKAN_SDK is
           # not set).
           Start-Process -Wait -FilePath $installer -ArgumentList `
             '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+          if (-not (Test-Path "C:\VulkanSDK\$env:VULKAN_SDK_VERSION\Bin\glslc.exe")) {
+            throw "The Vulkan SDK installer left no C:\VulkanSDK\$env:VULKAN_SDK_VERSION\Bin\glslc.exe."
+          }
 
       - name: Configure and build (Release)
         shell: pwsh
@@ -110,31 +163,74 @@ jobs:
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 
+      # The build above made every test tool (cmake/Tools.cmake); here they run, and
+      # a failed check packages nothing. None of them needs vendor data or a graphics
+      # card: ik-harness (no skeleton dump on the runner) and render-engine-check (no
+      # render engine in this build) report themselves SKIPPED, which is no failure;
+      # the tools that link Qt find its DLLs through their tests' PATH.
+      - name: Run the automated checks
+        shell: pwsh
+        run: |
+          # --no-tests=error: a build that registered no test is a broken pipeline, not a pass.
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error --timeout 900
+          if ($LASTEXITCODE -ne 0) { throw 'An automated check failed: nothing is packaged.' }
+
       - name: Stage application folder
         shell: pwsh
         run: |
           # Assemble the exact folder a user ends up with: the exe, the compiled
-          # shaders (mirrored next to the exe by the CMake post-build step), the built-in
+          # shaders (mirrored next to the exe by the build's shader target), the built-in
           # asset library, the Qt runtime via windeployqt, the Vulkan loader, and the
           # license texts.
           #
-          # The built-in library is INSTALLED as the folder "Built-In" (the
-          # name the application shows it under; Constants::BUILTIN_LIBRARY_DIRNAME) and
-          # is copied from the SOURCE tree, where it is resources\assets — Reflex,
-          # Materials and HDRIs inside, all committed. A build does not mirror it: it
-          # only writes "Built-In.location" beside the exe, which points a
-          # developer's build at resources\assets and must never be packaged (it is
-          # not copied here).
+          # The built-in library is INSTALLED as a folder named by
+          # Constants::BUILTIN_LIBRARY_DIRNAME ("Built-In": the name the application
+          # shows it under), READ here from src\constants.h — the one place that says
+          # it; CMake reads the same line. It is copied from the SOURCE tree, where it
+          # is resources\assets — Reflex, Materials and HDRIs inside, all committed. A
+          # build does not mirror it: it only writes "<name>.location" beside the exe,
+          # which points a developer's build at resources\assets and must never be
+          # packaged (it is not copied here).
+          $nameLine = Select-String -Path src\constants.h -Pattern 'BUILTIN_LIBRARY_DIRNAME\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $nameLine) { throw 'src\constants.h has no BUILTIN_LIBRARY_DIRNAME = "<name>" line: the built-in library has no folder name.' }
+          $builtIn = $nameLine.Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force dist\app | Out-Null
           Copy-Item build\Release\PoseStudio.exe dist\app\
           Copy-Item -Recurse build\Release\shaders dist\app\shaders
-          Copy-Item -Recurse resources\assets "dist\app\Built-In"
+          Copy-Item -Recurse resources\assets "dist\app\$builtIn"
           foreach ($folder in 'Reflex', 'Materials', 'HDRIs') {
-            if (-not (Test-Path "dist\app\Built-In\$folder")) { throw "The stock content has no $folder folder." }
+            if (-not (Test-Path "dist\app\$builtIn\$folder")) { throw "The stock content has no $folder folder." }
           }
+          # A checkout that brought the folders and not what is in them (a filter, a
+          # broken clone) must not ship: the committed set has 178 materials and 35
+          # panoramas, and far fewer is not the stock content.
+          $materials = @(Get-ChildItem "dist\app\$builtIn\Materials" -Recurse -Filter *.psm).Count
+          $panoramas = @(Get-ChildItem "dist\app\$builtIn\HDRIs" -Recurse -Include *.hdr, *.exr).Count
+          if ($materials -lt 100 -or $panoramas -lt 20) {
+            throw "The stock content is incomplete: $materials materials (.psm) and $panoramas panoramas (.hdr / .exr)."
+          }
+          Write-Host "Stock content: $materials materials, $panoramas panoramas."
           & "$env:QT_ROOT_DIR\bin\windeployqt.exe" `
             --release --no-translations --no-compiler-runtime dist\app\PoseStudio.exe
           if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed.' }
+          # The plugins the application cannot do without, checked rather than hoped for
+          # (a Qt version bump is when one goes missing): the platform plugin and the
+          # SQLite driver — without either it does not start — the Schannel TLS backend
+          # (without it the install ping and the update check fail in silence) and the
+          # JPEG decoder (the stock thumbnails and previews).
+          foreach ($plugin in 'platforms\qwindows.dll', 'sqldrivers\qsqlite.dll', 'tls\qschannelbackend.dll', 'imageformats\qjpeg.dll') {
+            if (-not (Test-Path "dist\app\$plugin")) { throw "windeployqt did not deploy $plugin." }
+          }
+          # The installer empties the folders that are the application's alone before an
+          # upgrade writes them again (packaging\PoseStudio.iss, [InstallDelete]), so that a
+          # plugin an older Qt shipped does not stay beside the new ones. A folder this Qt
+          # deploys that the list does not know would not be emptied: say so.
+          $known = 'shaders', $builtIn, 'generic', 'iconengines', 'imageformats', 'networkinformation', 'platforms', 'sqldrivers', 'styles', 'tls'
+          foreach ($folder in Get-ChildItem dist\app -Directory) {
+            if ($known -notcontains $folder.Name) {
+              Write-Warning "windeployqt made a folder the installer's [InstallDelete] list does not name: $($folder.Name). Add it to packaging\PoseStudio.iss."
+            }
+          }
           # The Vulkan loader (vulkan-1.dll). The exe imports it, and Windows normally
           # supplies it from the GPU driver — so a machine with no Vulkan-capable driver
           # (a VM, a fresh install still on the basic display adapter, a pre-2016 GPU)
@@ -191,6 +287,14 @@ jobs:
             Copy-Item $src dist\app\
           }
           Write-Host "Bundled Visual C++ runtime $($crtDir.Parent.Parent.Name): $($crtNeeded -join ', ')"
+          # PoseStudio.exe must be a WINDOWED program (the Windows GUI subsystem): built as a
+          # console program it opened a console window beside the application when started
+          # from the Start menu, and closing that window ended it without the unsaved-changes
+          # prompt. The build sets it (WIN32_EXECUTABLE, CMakeLists.txt); the package checks it.
+          $subsystem = (& $dumpbin.FullName /nologo /headers dist\app\PoseStudio.exe | Select-String -Pattern '^\s*[0-9A-Fa-f]+ subsystem \(') | Select-Object -First 1
+          if (-not $subsystem -or $subsystem.Line -notmatch 'Windows GUI') {
+            throw "PoseStudio.exe is not a Windows GUI program (dumpbin: '$($subsystem.Line)')."
+          }
           # License texts. PoseStudio is AGPL v3 (with the additional permission and terms of
           # LICENSE-ADDITIONAL-TERMS.txt), and Qt is used under the LGPL v3, which asks that
           # every copy carry a prominent notice of that use, the LGPL and GPL texts, and a way to
@@ -214,6 +318,38 @@ jobs:
           $qtMajorMinor = $env:QT_VERSION -replace '\.\d+$', ''
           (Get-Content packaging\licenses\NOTICES.txt -Raw).Replace('{{QT_VERSION}}', $env:QT_VERSION).Replace('{{QT_MAJOR_MINOR}}', $qtMajorMinor) |
             Out-File dist\app\licenses\NOTICES.txt -Encoding utf8
+
+      # Does the staged folder START? The application is run once from it with the
+      # developer lever that opens the License window, saves a picture of it and exits
+      # (POSESTUDIO_LICENSE_SHOT): a picture means the folder loads — its DLLs, its
+      # plugins, the database, the resources.
+      # A WARNING, NOT A FAILURE, for now: whether a runner without a graphics card gets
+      # as far has not been tried. Once a manual run has shown the picture arriving,
+      # turn the two Write-Warning lines into `throw` (docs/RELEASING.md).
+      - name: Start the staged application once (smoke test, warns only)
+        shell: pwsh
+        env:
+          # (A tagged build carries the ping key: the runner must not count as an install.)
+          POSESTUDIO_NO_PING: '1'
+          POSESTUDIO_NO_UPDATE_CHECK: '1'
+          POSESTUDIO_NO_WHATS_NEW: '1'
+        run: |
+          try {
+            $shot = Join-Path $env:RUNNER_TEMP 'posestudio-smoke.png'
+            Remove-Item $shot -ErrorAction SilentlyContinue
+            $env:POSESTUDIO_LICENSE_SHOT = $shot
+            $app = Start-Process -FilePath dist\app\PoseStudio.exe -PassThru
+            if (-not $app.WaitForExit(90000)) {
+              Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+              Write-Warning 'Smoke test: the staged PoseStudio.exe did not exit within 90 s (a missing DLL shows a dialog and waits).'
+            } elseif (-not (Test-Path $shot)) {
+              Write-Warning "Smoke test: the staged PoseStudio.exe exited ($($app.ExitCode)) without saving the License window's picture."
+            } else {
+              Write-Host "Smoke test: the staged application started and saved its License window ($((Get-Item $shot).Length) bytes)."
+            }
+          } catch {
+            Write-Warning "Smoke test: could not be run ($_)."
+          }
 
       - name: Build installer (Inno Setup)
         shell: pwsh
@@ -259,22 +395,56 @@ jobs:
         run: |
           $body = Get-Content packaging\release-notes-template.md -Raw
           $body = $body.Replace('{{VERSION}}', '${{ steps.version.outputs.version }}')
-          $body | Out-File dist\release-body.md -Encoding utf8
+          New-Item -ItemType Directory -Force dist\notes | Out-Null
+          $body | Out-File dist\notes\release-body.md -Encoding utf8
 
-      - name: Publish GitHub Release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v3
-        with:
-          name: PoseStudio ${{ steps.version.outputs.version }}
-          body_path: dist/release-body.md
-          files: dist/out/*
-          # Appends an auto-generated "What's Changed" commit/PR list below the
-          # install instructions from the template.
-          generate_release_notes: true
-
-      - name: Upload build artifacts (manual test runs)
-        if: github.ref_type != 'tag'
+      # The packages, as a workflow artifact: what a manual run is for (download them
+      # from the run's page), and what the publish job below takes for a tag.
+      - name: Upload the packages
         uses: actions/upload-artifact@v7
         with:
           name: PoseStudio-windows-${{ steps.version.outputs.version }}
           path: dist/out/*
+          if-no-files-found: error
+
+      - name: Upload the release notes
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: dist/notes/release-body.md
+          if-no-files-found: error
+
+  # THE ONE JOB THAT WRITES: it takes the packages the build job made and checked
+  # and publishes them as the tag's GitHub Release. It runs nothing of the build —
+  # no Qt installer, no compiler, no test tool — so the token that can change the
+  # repository's releases is held by this one step alone. A tag only: a manual run
+  # ends with the build job's artifacts.
+  publish:
+    needs: build-windows
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@v7
+        with:
+          name: PoseStudio-windows-${{ needs.build-windows.outputs.version }}
+          path: dist/out
+
+      - name: Download the release notes
+        uses: actions/download-artifact@v7
+        with:
+          name: release-notes
+          path: dist/notes
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: PoseStudio ${{ needs.build-windows.outputs.version }}
+          body_path: dist/notes/release-body.md
+          files: dist/out/*
+          # Appends an auto-generated "What's Changed" commit/PR list below the
+          # install instructions from the template.
+          generate_release_notes: true

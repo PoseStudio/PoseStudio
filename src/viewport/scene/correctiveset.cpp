@@ -10,6 +10,7 @@
 #include "correctiveset.h"
 
 #include "armature.h"
+#include "knotspline.h" // evalKnotSpline: a driver formula's spline (util/)
 #include "vulkancommands.h"
 
 #include <algorithm>
@@ -24,65 +25,18 @@ namespace pose {
 
 namespace {
 
-// Evaluates a corrective driver spline at @p x: a Catmull-Rom Hermite through the (ascending-in-x)
-// knots, clamped flat outside the knot range and — within each segment — clamped to that segment's
-// endpoint values so the smoothing can never overshoot into a wrong-signed correction.
-float evalSpline(const std::vector<CorrectiveKnot>& knots, float x) {
-    if (knots.empty()) {
-        return 0.0f;
-    }
-    if (knots.size() == 1 || x <= knots.front().x) {
-        return knots.front().y;
-    }
-    if (x >= knots.back().x) {
-        return knots.back().y;
-    }
-    std::size_t i = 0;
-    while (i + 1 < knots.size() && x > knots[i + 1].x) {
-        ++i;
-    }
-    const CorrectiveKnot& p1 = knots[i];
-    const CorrectiveKnot& p2 = knots[i + 1];
-    const float h = p2.x - p1.x;
-    if (h <= 1e-6f) {
-        return p1.y;
-    }
-    const float u = (x - p1.x) / h;
-    const float y0 = (i > 0) ? knots[i - 1].y : p1.y;                    // one-sided at the ends
-    const float y3 = (i + 2 < knots.size()) ? knots[i + 2].y : p2.y;
-    const float m1 = 0.5f * (p2.y - y0);
-    const float m2 = 0.5f * (y3 - p1.y);
-    const float u2 = u * u;
-    const float u3 = u2 * u;
-    const float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f;
-    const float h10 = u3 - 2.0f * u2 + u;
-    const float h01 = -2.0f * u3 + 3.0f * u2;
-    const float h11 = u3 - u2;
-    const float y = h00 * p1.y + h10 * m1 + h01 * p2.y + h11 * m2;
-    return std::clamp(y, std::min(p1.y, p2.y), std::max(p1.y, p2.y));
-}
+// In the engine's float, two knots closer than this in x are one place (the earlier one's value).
+constexpr float kCoincidentKnots = 1e-6f;
 
-// A driver written as spline_linear (CorrectiveOp::linear): straight segments between the knots,
-// flat outside them. Read as the smooth spline above, a two-knot ramp bowed by up to a twentieth
-// of its height.
-float evalLinear(const std::vector<CorrectiveKnot>& knots, float x) {
-    if (knots.empty()) {
-        return 0.0f;
-    }
-    if (knots.size() == 1 || x <= knots.front().x) {
-        return knots.front().y;
-    }
-    if (x >= knots.back().x) {
-        return knots.back().y;
-    }
-    std::size_t i = 0;
-    while (i + 1 < knots.size() && x > knots[i + 1].x) {
-        ++i;
-    }
-    const CorrectiveKnot& p1 = knots[i];
-    const CorrectiveKnot& p2 = knots[i + 1];
-    const float h = p2.x - p1.x;
-    return h <= 1e-6f ? p1.y : p1.y + (p2.y - p1.y) * ((x - p1.x) / h);
+// Evaluates a corrective driver spline at @p x (util/knotspline.h has the arithmetic, shared with
+// the import's morph walk so that a control and a corrective written alike come out alike): a
+// Catmull-Rom Hermite through the (ascending-in-x) knots, clamped flat outside the knot range and
+// — within each segment — clamped to that segment's endpoint values so the smoothing can never
+// overshoot into a wrong-signed correction. A driver written as spline_linear (@p linear:
+// CorrectiveOp::linear) runs in straight segments between the knots instead: read as the smooth
+// spline, a two-knot ramp bowed by up to a twentieth of its height.
+float evalSpline(const std::vector<CorrectiveKnot>& knots, float x, bool linear) {
+    return evalKnotSpline(knots, x, linear ? KnotInterpolation::Linear : KnotInterpolation::Smooth, kCoincidentKnots);
 }
 
 } // namespace
@@ -320,16 +274,14 @@ void CorrectiveSet::build(const ModelData& data, std::vector<std::vector<uint32_
     }
 }
 
-void CorrectiveSet::createBuffers(VulkanContext& context,
-                                  const std::vector<CorrectiveEntry>& entries,
-                                  ImmediateBatch& batch) {
+void CorrectiveSet::createBuffers(VulkanContext& context, std::vector<CorrectiveEntry> entries, ImmediateBatch& batch) {
     // The corrective delta table: one static device-local buffer for the whole model (the vertex
     // shaders index it through each vertex's range), riding the same upload batch as the meshes;
     // a 16-byte zero placeholder keeps set 2 complete for a model without correctives.
-    m_entries = entries; // (kept: the CPU blend of a render engine's geometry reads the table)
-    if (!entries.empty()) {
-        m_deltaBuffer = createDeviceLocalBuffer(context, entries.data(),
-                                                sizeof(CorrectiveEntry) * entries.size(),
+    m_entries = std::move(entries); // (kept: the CPU blend of a render engine's geometry reads the table)
+    if (!m_entries.empty()) {
+        m_deltaBuffer = createDeviceLocalBuffer(context, m_entries.data(),
+                                                sizeof(CorrectiveEntry) * m_entries.size(),
                                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, batch);
     } else {
         m_deltaBuffer = makeZeroedHostStorageBuffer(context, sizeof(CorrectiveEntry));
@@ -383,7 +335,7 @@ float CorrectiveSet::evalWeight(std::size_t correctiveIndex, const Armature& arm
                     if (depth > 0) {
                         --depth;
                     }
-                    push(op.linear ? evalLinear(op.knots, d) : evalSpline(op.knots, d));
+                    push(evalSpline(op.knots, d, op.linear));
                     break;
                 }
                 case CorrectiveOp::Kind::Mult:

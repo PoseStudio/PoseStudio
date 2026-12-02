@@ -67,8 +67,8 @@ VkSurfaceFormatKHR VulkanSwapchain::chooseSurfaceFormat(
         }
     }
     // No sRGB format at all: fall back to whatever the surface offers first. Such a swapchain
-    // stores linear values unencoded, so the renderer's composite encodes in the shader instead
-    // (VulkanRenderer::recordCommandBuffer, CompositeOptions::encodeSrgb). Worth a note all the
+    // stores linear values unencoded (storesSrgb() is false), so the renderer's composite encodes
+    // in the shader instead (VulkanRenderer::recordCommandBuffer, CompositeOptions::encodeSrgb). Worth a note all the
     // same: an 8-bit store of shader-encoded values is the untested path. (Plain stderr: the
     // rendering/ core is Qt-free.)
     std::fprintf(stderr,
@@ -164,6 +164,8 @@ void VulkanSwapchain::createSwapchain(VkExtent2D extentHint) {
     const VkPresentModeKHR presentMode = choosePresentMode(presentModes);
     m_extent = chooseExtent(caps, extentHint);
     m_colorFormat = surfaceFormat.format;
+    m_storesSrgb = m_colorFormat == VK_FORMAT_B8G8R8A8_SRGB || m_colorFormat == VK_FORMAT_R8G8B8A8_SRGB ||
+                   m_colorFormat == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
 
     // One more than the minimum lets the GPU keep working while we hold one image.
     uint32_t imageCount = caps.minImageCount + 1;

@@ -43,6 +43,18 @@ struct IkScript {
     /// a TEST ASSET's — against POSESTUDIO_IK_SCRIPT_ASSETS (the folder the asset generators under
     /// tools/ wrote), else against the run's folder (outDir).
     QString assetPath(const QString& name) const;
+    /// A file of THE RUN'S FOLDER (outDir) by its name relative to it: where a script's own
+    /// outputs go and are read back — shots, the ui/ and render/ pictures, saved projects and
+    /// materials. runPath is the path as the folder was given (a relative
+    /// POSESTUDIO_IK_SCRIPT_OUT gives a relative path, which is what the log prints);
+    /// absoluteRunPath the same made absolute (a path handed to the library's file operations,
+    /// or compared with another).
+    QString runPath(const QString& name) const;
+    QString absoluteRunPath(const QString& name) const;
+    /// A file a script may have MADE or been GIVEN (`applymaterial`): the one in the run's
+    /// folder if a file of that name is there (what `savematerial` wrote), else the test asset
+    /// of that name (POSESTUDIO_IK_SCRIPT_ASSETS; the run's folder again without one).
+    QString runOrAssetPath(const QString& name) const;
 
     QStringList lines;      ///< The script, one command a line (# comments and blanks dropped).
     int         next = 0;   ///< The next line to run.
@@ -111,8 +123,14 @@ struct IkScript {
     int     shotSerial = 0;         ///< ... which `shot` it is (the give-up timer's: a shot no frame comes for)
 
     // --- Expectations (`expect`): a script is a TEST, its exit code the number that failed ------
-    int expectations = 0;
-    int failures = 0;
+    // (`failures` also counts what is no expectation and still fails the run: a shot no frame
+    // came for, an unknown or malformed command, a `ui` line whose widget is not there.)
+    int  expectations = 0;
+    int  failures = 0;
+    bool finished = false; ///< The verdict is out: nothing steps any more (POSESTUDIO_IK_SCRIPT_TEARDOWN ends through the event loop).
+    // What ViewportWidget's hooks could not do with the last `ui` / `app` line (VulkanWindow::scriptUiProblem).
+    QString uiProblem;
+    bool    uiProblemFails = false;
 };
 
 } // namespace pose

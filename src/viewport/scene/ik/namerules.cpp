@@ -8,7 +8,6 @@
 
 #include "namerules.h"
 
-#include <cctype>
 #include <cstring>
 
 namespace pose {
@@ -20,16 +19,16 @@ bool isSep(char c) {
     return c == '_' || c == '.' || c == '-' || c == ':' || c == ' ';
 }
 bool isUpper(char c) {
-    return c >= 'A' && c <= 'Z';
+    return isAsciiUpper(c);
 }
 bool isLowerOrDigit(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    return isAsciiLower(c) || isAsciiDigit(c);
 }
 bool isDigit(char c) {
-    return c >= '0' && c <= '9';
+    return isAsciiDigit(c);
 }
 char lowerChar(char c) {
-    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return asciiLower(c);
 }
 
 /// The side words, each with its mirror, in the cases the rigs seen write them.
@@ -42,7 +41,7 @@ std::string lettersLower(const std::string& name) {
     std::string out;
     out.reserve(name.size());
     for (const char c : name) {
-        if (std::isalpha(static_cast<unsigned char>(c))) {
+        if (isAsciiLetter(c)) {
             out.push_back(lowerChar(c));
         }
     }
@@ -79,10 +78,22 @@ bool saysTwist(const std::string& name) {
 int segmentWord(const std::string& name) {
     const std::string s = lower(name);
     const auto        has = [&](const char* w) { return s.find(w) != std::string::npos; };
+    // The qualified words first (the qualifier before the part: `UpLeg`, `upper_leg`, `LowerArm`),
+    // then THE PART FIRST AND ITS QUALIFIER AFTER (2026-12-01: `Leg_Upper` / `Leg_Lower`,
+    // `arm.upper` / `arm.lower`, `ArmFore`), then the bare part. Without the middle rule both
+    // pieces of such a limb read as the bare word — `Leg_Upper` and `Leg_Lower` both "the leg",
+    // 2 — the child repeated its parent's segment, and the conformer locked the shin (or the
+    // forearm) across as a twist helper of the thigh: a leg with no Shin and a knee that cannot
+    // bend. (`leg_low…` and `arm_up…` need no rule: the bare words give 2 and 3. A numbered pair,
+    // `Leg1` / `Leg2`, cannot be told from a segment cut in two by its name, and is left.)
     if (has("thigh") || has("upleg") || has("upperleg") || has("up_leg") || has("upper_leg")) return 1;
-    if (has("shin") || has("calf") || has("lowerleg") || has("lower_leg") || has("lowleg") || has("leg")) return 2;
+    if (has("shin") || has("calf") || has("lowerleg") || has("lower_leg") || has("lowleg")) return 2;
+    if (has("leg_up") || has("leg.up") || has("legup")) return 1;
+    if (has("leg")) return 2;
     if (has("forearm") || has("fore_arm") || has("lowerarm") || has("lower_arm") || has("lowarm")) return 4;
-    if (has("upperarm") || has("upper_arm") || has("uparm") || has("shldr") || has("arm")) return 3;
+    if (has("upperarm") || has("upper_arm") || has("uparm") || has("shldr")) return 3;
+    if (has("arm_low") || has("arm.low") || has("armlow") || has("arm_fore") || has("arm.fore") || has("armfore")) return 4;
+    if (has("arm")) return 3;
     return 0;
 }
 

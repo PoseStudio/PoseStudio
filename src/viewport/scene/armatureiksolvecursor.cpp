@@ -70,7 +70,7 @@ void Armature::ikHandSlideRows(IkSolveScratch& s) {
         const std::size_t hnode = static_cast<std::size_t>(effector);
         const int         tip = m_jsHandTip[hnode];
         const float       handFloor = floorModel + rig.floorClearance(effector);
-        const float       handSlide = 1.0f - glm::smoothstep(0.03f * legScale, 0.12f * legScale, dragTarget->y - handFloor);
+        const float       handSlide = 1.0f - glm::smoothstep(kSlideBandFrom * legScale, kSlideBandGone * legScale, dragTarget->y - handFloor);
         const glm::vec3   fingers = m_ikBindPos[static_cast<std::size_t>(tip)] - m_ikBindPos[hnode];
         glm::vec3         travel = *dragTarget - m_jsEffectorStartPos;
         travel.y = 0.0f;
@@ -151,22 +151,24 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
     // Nothing said so: the wrist rode the forearm at the rotation the drag found it, so a hand
     // brought to the hip stood edge-on beside it, a hand to the chin lay across the face palm
     // down, and the everyday hand-on-hip and hand-on-knee poses needed a manual wrist turn after
-    // every drag (the round-96 audit's shots). The surface is the nearest capsule to the TARGET
-    // among every volume the rig built, the hand's own arm excepted — the legs included, though a
-    // hand is never kept OUT of them (it rests on knees and thighs: the palm turns to the knee the
-    // hand is put on) — read as its outward normal at the target's closest point; the lay comes in
-    // as the target's clearance of the surface closes on the wrist's own (kHandLayNear/Far over
-    // IkRig::volumeClearance: the drag clamp puts a hand pressed to the hip exactly there), and the
-    // floor's own share stands it down (a hand laid on the floor is the floor's, above). The palm
-    // faces INTO the surface and the fingers keep the heading they have across it — the least turn
-    // from where the hand is, and the heading row is soft, so the arm chooses — eased from the
-    // rotation the hand had when its target came within the band, kPalmTurnStepDeg a tick, the
+    // every drag (the round-96 audit's shots). THE SURFACE is every volume the rig built that is in
+    // reach, the hand's own arm excepted — the legs included, though a hand is never kept OUT of
+    // them (it rests on knees and thighs: the palm turns to the knee the hand is put on) — each
+    // weighing in by how nearly the wrist's target, the forearm into it or the raw cursor touches
+    // it (kHandLayNear/Far over IkRig::volumeClearance), and the lie's normal is their BLEND (the
+    // first block below; read off the nearest alone it flipped between two capsules equally near at
+    // the hip); the floor's own share stands the lay down (a hand laid on the floor is the floor's,
+    // above), and so does a hand that is only passing (the speed gate). The palm faces INTO the
+    // surface and the fingers keep the heading they have across it — the heading row is soft, so
+    // the arm chooses — the target eased from the rotation the hand had toward the lie at
+    // kHandLayTurnStepDeg x the lay a tick (re-read while the lay is under kHandLayEngage), the
     // ease only ever leading. WHICH SIDE lies on the surface — the palm, or the BACK of the hand —
-    // is whichever needs the least turn where the target enters the band, kept while it stays
-    // (IK_JS_HAND_LAY_PALM_ONLY is the A/B): palm-in everywhere, a hand brought to the small of the
-    // back was laid palm-to-sacrum by a wrist flexed to its -90 limit — a forearm cannot supinate
-    // that far, and a hand behind the back rests on its back — while a hand brought to the hip,
-    // the chest, the head or a knee arrives palm-first and lies on its palm. Its arm STAYS in the
+    // is the forearm's TWIST ROOM's, decided where the target enters the band and kept while it
+    // stays (the side block below; kHandLayBackMarginDeg; IK_JS_HAND_LAY_PALM_ONLY is the A/B — the
+    // least-turn rule it replaced was a coin flip): palm-in everywhere, a hand brought to the small
+    // of the back was laid palm-to-sacrum by a forearm twisted to its limit, where a hand behind
+    // the back rests on its back — while a hand brought to the hip, the chest, the head or a knee
+    // arrives palm-first and lies on its palm. Its arm STAYS in the
     // fold retry (a hand sliding on the floor takes its arm out of it): taken out, a hand lowered
     // beside the body after a lift — the arm dead straight, the straight limb's saddle — could not
     // unlock its elbow for a cursor 13cm away (the suspension-lower phase: the hand 133mm off).
@@ -187,7 +189,7 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
         const glm::vec3   T = *dragTarget;
         // (The floor's own share — the hand slide above.)
         const float handFloor = floorModel + rig.floorClearance(effector);
-        const float floorShare = 1.0f - glm::smoothstep(0.03f * legScale, 0.12f * legScale, T.y - handFloor);
+        const float floorShare = 1.0f - glm::smoothstep(kSlideBandFrom * legScale, kSlideBandGone * legScale, T.y - handFloor);
         // The hand's own arm has no surface to offer it.
         std::vector<char> ownArm(n, 0);
         {
@@ -551,9 +553,9 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
     }
 }
 
-/// The CURSOR's row and its company: the hips drawn under a rising trunk, the sway's level chest, a slid
-/// foot's sole, a hand slid along the floor (ikHandSlideRows), a hand laid on the body (ikHandLayRows),
-/// a suspended body's hang.
+/// The CURSOR's row and its company: THE GROUP's secondary cursors, the hips drawn under a rising trunk,
+/// the sway's level chest, a slid foot's sole, a hand slid along the floor (ikHandSlideRows), a hand laid
+/// on the body (ikHandLayRows), a suspended body's hang.
 void Armature::ikCursorRows(IkSolveScratch& s) {
     IkRig& rig = s.rig;
     const std::size_t n = s.n;
@@ -685,7 +687,7 @@ void Armature::ikCursorRows(IkSolveScratch& s) {
             const glm::vec3 lateralLocal = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), bindFore));
             glm::mat3 target = m_jsEffectorStartRot;
             const float slideAtStart =
-                1.0f - glm::smoothstep(0.03f * legScale, 0.12f * legScale, m_jsEffectorStartPos.y - footFloor);
+                1.0f - glm::smoothstep(kSlideBandFrom * legScale, kSlideBandGone * legScale, m_jsEffectorStartPos.y - footFloor);
             glm::quat level;
             if (slideAtStart < 1.0f && flatKeepingHeading(target, lateralLocal, level)) {
                 target = glm::mat3_cast(glm::slerp(level, glm::quat_cast(target), slideAtStart));

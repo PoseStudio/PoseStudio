@@ -8,6 +8,8 @@
 
 #include "posefile.h"
 
+#include "textfile.h" // utf8Path, writeTextFileSafely: a path is UTF-8, a save replaces the file in one step
+
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -42,27 +44,33 @@ bool writable(const std::string& name) {
 } // namespace
 
 bool writePoseFile(const std::string& path, const PoseRows& rows) {
-    std::ofstream out(path);
-    if (!out) {
-        return false;
-    }
+    // The text first, the file after: the file is then replaced in one step by a whole pose, or
+    // left as it was (textfile.h) — a stream opened on the file itself emptied it before a word
+    // was written, and its state read before the flush called a save to a full disk a success.
+    //
     // One line per row: "name x y z" — a posed joint's Euler degrees, or an @trans:/@pin: row
     // (see the header). Nine significant digits are what a float needs to come back as itself
     // (the stream's default six moved every angle of a saved pose by up to 5e-4 degrees).
+    std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(9);
     for (const auto& [name, value] : rows) {
         if (!writable(name)) {
             continue; // (a row no reader could find again; written, it would garble the file)
         }
+        if (!std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z)) {
+            // A value that is no finite number is written as "nan" or "inf", which the reader
+            // rejects — with the whole file. A pose that cannot be loaded again is not saved.
+            return false;
+        }
         out << name << ' ' << value.x << ' ' << value.y << ' ' << value.z << '\n';
     }
-    return static_cast<bool>(out);
+    return writeTextFileSafely(path, out.str());
 }
 
 bool readPoseFile(const std::string& path, PoseRows& rows) {
     rows.clear();
-    std::ifstream in(path);
+    std::ifstream in(utf8Path(path));
     if (!in) {
         return false;
     }

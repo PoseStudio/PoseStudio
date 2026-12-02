@@ -5,9 +5,10 @@
 
 // Shared fullscreen-triangle vertex stage for every fullscreen pass: the SSS blur (H and V), the
 // bloom bright-extract and blur (H and V), the composite, the Rendered mode's picture
-// (traced.frag), the photo pass's depth + coverage resolves (photoresolve.frag) and the headset's
-// depth resolve (depthresolve.frag). One oversized triangle covers the screen; vUv is the [0,1]
-// screen UV.
+// (traced.frag), the photo pass's depth + coverage resolves (photoresolve.frag), the headset's
+// depth resolve (depthresolve.frag) and the cartoon renderer's four line passes (toonedge.frag —
+// or its multisampled variant —, toonfeature.frag, toonthin.frag, toonline.frag). One oversized
+// triangle covers the screen; vUv is the [0,1] screen UV.
 //
 // Pass:    every PostProcess pass, TracedView, and HdrTarget's resolves.
 // Inputs:  none (gl_VertexIndex into the fullscreen triangle).

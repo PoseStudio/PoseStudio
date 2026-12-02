@@ -33,10 +33,10 @@ namespace pose {
 void Armature::localChannelDofs(int b, std::vector<JointSolverDof>& out) const {
     const Bone& bone = m_bones[static_cast<std::size_t>(b)];
     for (int a = 0; a < 3; ++a) {
-        const float range = bone.rotMax[a] - bone.rotMin[a];
-        if (bone.rotLimited[a] && range < kLockedRangeDeg) {
+        if (isLockedChannel(b, a)) {
             continue;
         }
+        const float  range = bone.rotMax[a] - bone.rotMin[a];
         const double rangeDeg = bone.rotLimited[a] ? std::max(static_cast<double>(range), kMinRangeDeg) : kFreeRangeDeg;
         const double rangeRad = rangeDeg * kPi / 180.0;
         JointSolverDof dof;
@@ -44,14 +44,7 @@ void Armature::localChannelDofs(int b, std::vector<JointSolverDof>& out) const {
         dof.axis = a;
         dof.stiffness = kLimbStiffness / (rangeRad * rangeRad);
         dof.reference = static_cast<double>(m_ikStartEuler[static_cast<std::size_t>(b)][a]);
-        bool hinge = true;
-        for (int o = 0; o < 3 && hinge; ++o) {
-            if (o == a || m_jsTwistAxis[static_cast<std::size_t>(b)] == o) {
-                continue;
-            }
-            const float otherRange = bone.rotLimited[o] ? bone.rotMax[o] - bone.rotMin[o] : 360.0f;
-            hinge = otherRange <= kFoldHingeOtherDeg;
-        }
+        const bool hinge = isHingeAbout(b, a); // (a fold joint is a hinge: armaturestructure.cpp)
         if (hinge && isFoldChannel(b, a)) {
             dof.foldSign = bone.rotMax[a] > -bone.rotMin[a] ? 1 : -1;
             if (dof.foldSign > 0) {

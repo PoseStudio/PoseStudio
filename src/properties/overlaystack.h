@@ -47,12 +47,12 @@
 
 #include "colorswatch.h"
 #include "materialparams.h"
+#include "propertyrows.h"
 
 #include <QColor>
 #include <QLineEdit>
 #include <QPixmap>
 #include <QPointer>
-#include <QStringList>
 #include <QWidget>
 
 #include <array>
@@ -72,11 +72,21 @@ class QVBoxLayout;
 
 namespace pose {
 
-class DragNumberBox;
 class MaterialThumbButton;
 class MenuPickerButton;
 class ViewportWidget;
 struct OverlayImage;
+
+/// WHICH OBJECT AND ZONE A MATERIAL VIEW SHOWS, as one key ("" for none) — what the Materials
+/// tab's per-zone state belongs to: the sections' auto-open, an open color pick, the overlay
+/// cards' folds. The model's INDEX is part of it: by its file's name alone, two imports of one
+/// file — two copies of a figure in one scene — gave one key for the same zone number, and
+/// selecting the other figure's zone carried the first one's folds over, left its sections as
+/// they were and would not have abandoned a color pick opened for it. (The name stays in: after
+/// a delete an index is another model's.)
+inline std::string shownZoneKey(const MaterialView& view) {
+    return view.valid ? std::to_string(view.model) + ":" + view.modelName + "#" + std::to_string(view.zone) : std::string();
+}
 enum class OverlayImageKind;
 
 class OverlayStack : public QWidget {
@@ -102,12 +112,8 @@ signals:
     void edited();
 
 private:
-    /// One scrub-field row of a card.
-    struct FieldRow {
-        QLabel*        label = nullptr;
-        DragNumberBox* box = nullptr;
-        QToolButton*   restore = nullptr;
-    };
+    /// One scrub-field row of a card (propertyrows.h).
+    using FieldRow = propertyrows::ScrubRow;
     /// One overlay's widgets.
     struct Card {
         QFrame*           frame = nullptr;
@@ -135,8 +141,18 @@ private:
 
     /// Tears the cards down and builds one per overlay of m_overlays (the structure changed).
     void rebuild();
-    /// Builds overlay @p index's card (its widgets wired to the edit functions by that index).
+    /// Builds overlay @p index's card (its widgets wired to the edit functions by that index):
+    /// the frame, the header, and the body's rows through the four builders below.
     Card buildCard(int index);
+    /// The card's header row: the fold arrow + name, the on/off switch, move up / down, remove.
+    QWidget* buildCardHeader(Card& card, int index);
+    /// The color's rows: Blend, Base Color (with the picture), the adjustments, Gloss, Metallic
+    /// and Opacity (with its map, the overlay's mask).
+    void buildCardColorRows(Card& card, QFormLayout* form, int index);
+    /// The relief's rows: Bump, Normal, Displacement — each its own image and a strength.
+    void buildCardReliefRows(Card& card, QFormLayout* form, int index);
+    /// The placement's rows, last in the card: Offset X / Y, Rotation, Scale.
+    void buildCardPlaceRows(Card& card, QFormLayout* form, int index);
     /// Adds one scrub-field row to a card's form; @p element's thumbnail (the row's own image:
     /// Opacity, Metallic, Bump, Normal, Displacement) sits before the field when given. (The Base
     /// Color row, a swatch with the picture's thumbnail, is built in buildCard.)
@@ -147,6 +163,11 @@ private:
     void syncCard(int index);
 
     // --- The edits (each from the stack as the viewport has it, one undo entry) ---
+    /// What is being TYPED is committed — the name editor's text, a scrub field's type-in — to
+    /// the overlay it belongs to. The first step of every edit that changes the stack's
+    /// structure (add, remove, move, an image chosen): after it the cards are rebuilt and their
+    /// indices mean other overlays.
+    void commitOpenEditors();
     std::vector<MaterialOverlay> stack() const;
     /// Hands @p overlays to the viewport and tells the tab.
     void apply(const std::vector<MaterialOverlay>& overlays);
@@ -159,6 +180,9 @@ private:
     void showThumbMenu(int index, OverlayElement element, const QPoint& globalPos);
     void pickTint(int index);
     void setTint(int index, const QColor& color);
+    /// The tint itself (display values, as an overlay stores them): setTint's body, and what a
+    /// pick's Cancel puts back exactly.
+    void setTintValue(int index, const glm::vec3& tint);
     void setName(int index, const QString& name);
     /// Closes the name editor: @p commit keeps its text (one undo entry), else it is dropped.
     void finishRename(bool commit);
@@ -178,6 +202,7 @@ private:
     bool                         m_valid = false; // a zone is shown (the view's `valid`)
     std::vector<MaterialOverlay> m_overlays;      // the shown zone's stack, as last mirrored (setView)
     std::vector<Card>        m_cards;
+    bool                     m_tearingDown = false; // rebuild() is removing the old cards: what they still say is ignored
     std::vector<std::string> m_structure; // per overlay, its image paths: what the cards were built for
     std::vector<bool>        m_open;      // per overlay, whether its card is unfolded
     std::string              m_shownZone; // the object + zone the fold state belongs to

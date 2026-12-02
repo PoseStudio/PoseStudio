@@ -12,18 +12,23 @@
  * (Show Skeleton, the axis views, Flip, Frame Selected and Home View — all with app-wide
  * shortcuts in Blender's numpad convention — and VR Mode); Render → Render Image / Show Render
  * Window; Help → the User Manual (F1), What's New, the release notes, the website link, Check
- * for Updates and About. The remaining entries (Open Recent, Save Copy, Export, Undo History,
- * Copy / Paste, Tutorials, Support) are disabled placeholders that establish the menu structure
- * and icon conventions those features will slot into — enabling one means replacing its
- * disabled entry with a real handler here.
+ * for Updates, About, License and About Qt. The remaining entries (Open Recent, Save Copy,
+ * Export, Undo History, Copy / Paste, Tutorials, Support) are disabled placeholders that
+ * establish the menu structure and icon conventions those features will slot into — enabling one
+ * means replacing its disabled entry with a real handler here.
+ *
+ * WHERE THINGS ARE: setupMenus() calls one build function per menu (buildFileMenu … buildHelpMenu,
+ * in the bar's order); setViewportWidget() wires the entries that follow the viewport's state;
+ * the handlers that are more than a line (the Render window, an import, pose save / load, the
+ * Preferences dialog, VR Mode's explanation) are the functions around it.
  */
 
 #include "menumanager.h"
 #include "documentactions.h"
+#include "filedialogs.h"
 #include "splashoverlay.h"
 #include "preferencesdialog.h"
 #include "assetmanagerwidget.h"
-#include "preferencesmanager.h"
 #include "importformats.h"
 #include "constants.h"
 #include "updatecheck.h"
@@ -40,11 +45,10 @@
 #include <QApplication>
 #include <QAbstractButton>
 #include <QPushButton>
-#include <QFileDialog>
-#include <QFileInfo>
 #include <QIcon>
 #include <QMessageBox>
 #include <QDesktopServices>
+#include <QDir>
 #include <QUrl>
 
 /**
@@ -57,24 +61,25 @@ static QIcon loadDualStateIcon(const QString& baseName) {
     return icon;
 }
 
-/**
- * @brief The folder a file dialog should start in: the one remembered under `prefKey` (the last
- * import / pose folder), falling back to Documents when nothing is saved yet or the stored folder
- * was moved/deleted. Shared by every File → Import and pose I/O entry point.
- */
-static QString rememberedStartDir(const char* prefKey) {
-    return PreferencesManager::instance().rememberedDirectoryOrDocuments(QLatin1String(prefKey));
-}
-
 MenuManager::MenuManager(QMainWindow *parent, DocumentActions *documents)
     : QObject(parent), mainWindow(parent), m_documents(documents) {}
 
 void MenuManager::setupMenus() {
     if (!mainWindow) return;
 
-    // =========================================================================
-    // FILE MENU — document lifecycle, import/export, and application exit
-    // =========================================================================
+    // The menu bar, left to right: one function per menu, called in the order the menus stand
+    // in. A new entry goes into its menu's function; a new menu is a function of its own here.
+    buildFileMenu();
+    buildEditMenu();
+    buildViewMenu();
+    buildRenderMenu();
+    buildHelpMenu();
+}
+
+// =========================================================================
+// FILE MENU — document lifecycle, import/export, and application exit
+// =========================================================================
+void MenuManager::buildFileMenu() {
     QMenu *fileMenu = mainWindow->menuBar()->addMenu(tr("File"));
 
     // File → New: a fresh launch — the scene, its lighting and the Environment tab all go back to
@@ -124,12 +129,12 @@ void MenuManager::setupMenus() {
         // A rigged character in an FBX file: imported through the figure route (VulkanWindow
         // dispatches by extension), conformed to the rig standard on the way in. A static FBX
         // mesh imports too, as a model without a skeleton.
-        {QT_TR_NOOP(".FBX (FBX File)"), tr("Import FBX Character"),
+        {QT_TR_NOOP(".FBX (FBX File)"), tr("Import FBX File"),
          Formats::dialogFilter(tr("FBX Files"), Formats::fbxExtensions()),
          &pose::ViewportWidget::importFigure},
         // A rigged character in a glTF file — the binary .glb, or a .gltf with its buffers and
         // images beside it — through the same route as FBX.
-        {QT_TR_NOOP(".GLB (GL Transmission Format .glTF)"), tr("Import glTF Character"),
+        {QT_TR_NOOP(".GLB (GL Transmission Format .glTF)"), tr("Import glTF File"),
          Formats::dialogFilter(tr("glTF Files"), Formats::gltfExtensions()),
          &pose::ViewportWidget::importFigure},
         {QT_TR_NOOP(".OBJ (Wavefront)"), tr("Import OBJ"),
@@ -142,7 +147,7 @@ void MenuManager::setupMenus() {
          &pose::ViewportWidget::importSplat},
         // A rigged character in a USD file — ASCII, crate, or a USDZ package — through the
         // figure route as well.
-        {QT_TR_NOOP(".USD (Universal Scene Description)"), tr("Import USD Character"),
+        {QT_TR_NOOP(".USD (Universal Scene Description)"), tr("Import USD File"),
          Formats::dialogFilter(tr("USD Files"), Formats::usdExtensions()),
          &pose::ViewportWidget::importFigure},
         // A VRM avatar: a GLB with a humanoid bone map, read by the glTF reader through the same
@@ -181,10 +186,12 @@ void MenuManager::setupMenus() {
     }
     quitAction->setShortcuts(quitKeys);
     QObject::connect(quitAction, &QAction::triggered, QApplication::instance(), &QApplication::quit);
+}
 
-    // =========================================================================
-    // EDIT MENU — undo/redo history, clipboard, and preferences
-    // =========================================================================
+// =========================================================================
+// EDIT MENU — undo/redo history, clipboard, and preferences
+// =========================================================================
+void MenuManager::buildEditMenu() {
     QMenu *editMenu = mainWindow->menuBar()->addMenu(tr("Edit"));
 
     // Undo/Redo drive the viewport's shared edit stack (pose changes + Environment-panel lighting
@@ -221,19 +228,12 @@ void MenuManager::setupMenus() {
     });
     // The LIGHT OBJECTS (the Lights tab lists and edits them): a new light stands two metres
     // from the figure, above it and aimed at it, and is selected.
+    // (The kinds' names are scenelight.h's — lightKindName, what a new light is called by too —
+    // looked up in the Lights tab's context, where they are marked for translation once
+    // (lightspanel.cpp, kKindNoops): the tab's Add Light menu and this one read alike.)
     QMenu *addLightMenu = editMenu->addMenu(tr("Add Light"));
-    const struct {
-        pose::LightKind kind;
-        QString         label;
-    } kLightKinds[] = {
-        {pose::LightKind::Point, tr("Point Light")},
-        {pose::LightKind::Spot, tr("Spot Light")},
-        {pose::LightKind::Area, tr("Area Light")},
-        {pose::LightKind::Sun, tr("Sun")},
-    };
-    for (const auto& entry : kLightKinds) {
-        QAction *action = addLightMenu->addAction(entry.label);
-        const pose::LightKind kind = entry.kind;
+    for (const pose::LightKind kind : {pose::LightKind::Point, pose::LightKind::Spot, pose::LightKind::Area, pose::LightKind::Sun}) {
+        QAction *action = addLightMenu->addAction(QCoreApplication::translate("LightsPanel", pose::lightKindName(kind)));
         QObject::connect(action, &QAction::triggered, mainWindow, [this, kind]() {
             if (viewportWidget) viewportWidget->addLight(kind);
         });
@@ -242,19 +242,25 @@ void MenuManager::setupMenus() {
 
     // Pose utilities, on the ACTIVE figure (the one whose joint was last clicked). "Limb" = the
     // selected joint and everything below it. Each is one undo step; pins are left alone. The
-    // joint context menu in the viewport offers the per-joint ones too.
-    QAction *resetJointAction = editMenu->addAction(tr("Reset Selected Joint"));
-    QObject::connect(resetJointAction, &QAction::triggered, mainWindow, [this]() {
+    // joint context menu in the viewport offers the per-joint ones too. Each is enabled only
+    // while it has something to act on — a selected joint for the three per-joint ones, a
+    // posable figure for the two whole-pose ones (syncPoseActions, from setViewportWidget):
+    // enabled always, they silently did nothing with no joint selected or no figure.
+    m_resetJointAction = editMenu->addAction(tr("Reset Selected Joint"));
+    QObject::connect(m_resetJointAction, &QAction::triggered, mainWindow, [this]() {
         if (viewportWidget) viewportWidget->resetSelectedJoint();
     });
-    QAction *resetLimbAction = editMenu->addAction(tr("Reset Limb"));
-    QObject::connect(resetLimbAction, &QAction::triggered, mainWindow, [this]() {
+    m_resetLimbAction = editMenu->addAction(tr("Reset Limb"));
+    QObject::connect(m_resetLimbAction, &QAction::triggered, mainWindow, [this]() {
         if (viewportWidget) viewportWidget->resetSelectedLimb();
     });
-    QAction *resetPoseAction = editMenu->addAction(tr("Reset Pose"));
-    QObject::connect(resetPoseAction, &QAction::triggered, mainWindow, [this]() {
+    m_resetPoseAction = editMenu->addAction(tr("Reset Pose"));
+    QObject::connect(m_resetPoseAction, &QAction::triggered, mainWindow, [this]() {
         if (viewportWidget) viewportWidget->resetPose();
     });
+    for (QAction *action : {m_resetJointAction, m_resetLimbAction, m_resetPoseAction}) {
+        action->setEnabled(false); // until there is a joint / a figure
+    }
     editMenu->addSeparator();
     // THE JOINT MOUSE MODE's keys (VulkanWindow::toggleJointModal): B / S / T turn the selected
     // joint's Bend / Side-Side / Twist with the mouse. They are bound here as window shortcuts so
@@ -266,7 +272,7 @@ void MenuManager::setupMenus() {
     // asset lists' type-ahead. No auto-repeat: a key held a moment too long must not toggle the
     // mode off again.
     QMenu *turnJointMenu = editMenu->addMenu(tr("Turn Joint with Mouse"));
-    static const struct { QString label; Qt::Key key; } kTurnJoint[3] = {
+    const struct { QString label; Qt::Key key; } kTurnJoint[3] = {
         {tr("Bend"), Qt::Key_B}, {tr("Side-Side"), Qt::Key_S}, {tr("Twist"), Qt::Key_T}};
     for (int kind = 0; kind < 3; ++kind) {
         QAction *action = turnJointMenu->addAction(kTurnJoint[kind].label);
@@ -279,24 +285,28 @@ void MenuManager::setupMenus() {
         m_turnJointActions[kind] = action;
     }
     editMenu->addSeparator();
-    QAction *mirrorPoseAction = editMenu->addAction(tr("Mirror Pose"));
-    QObject::connect(mirrorPoseAction, &QAction::triggered, mainWindow, [this]() {
+    m_mirrorPoseAction = editMenu->addAction(tr("Mirror Pose"));
+    QObject::connect(m_mirrorPoseAction, &QAction::triggered, mainWindow, [this]() {
         if (viewportWidget) viewportWidget->mirrorPose();
     });
-    QAction *mirrorLimbAction = editMenu->addAction(tr("Mirror Limb to Other Side"));
-    QObject::connect(mirrorLimbAction, &QAction::triggered, mainWindow, [this]() {
+    m_mirrorLimbAction = editMenu->addAction(tr("Mirror Limb to Other Side"));
+    QObject::connect(m_mirrorLimbAction, &QAction::triggered, mainWindow, [this]() {
         if (viewportWidget) viewportWidget->mirrorSelectedLimb();
     });
+    m_mirrorPoseAction->setEnabled(false); // (as the reset entries above)
+    m_mirrorLimbAction->setEnabled(false);
     editMenu->addSeparator();
 
     QAction *preferencesAction = editMenu->addAction(loadDualStateIcon("preferences"), tr("Preferences"));
     QObject::connect(preferencesAction, &QAction::triggered, mainWindow, [this]() {
         openPreferencesDialog();
     });
+}
 
-    // =========================================================================
-    // VIEW MENU — viewport display options (skeleton overlay)
-    // =========================================================================
+// =========================================================================
+// VIEW MENU — viewport display options (skeleton overlay), the camera views, VR Mode
+// =========================================================================
+void MenuManager::buildViewMenu() {
     QMenu *viewMenu = mainWindow->menuBar()->addMenu(tr("View"));
 
     // "Show Skeleton": toggle the skeleton overlay (the joint→parent bone lines drawn over the
@@ -372,9 +382,12 @@ void MenuManager::setupMenus() {
     m_vrModeAction->setCheckable(true);
     m_recenterVrAction = viewMenu->addAction(tr("Recenter VR View"));
     m_recenterVrAction->setEnabled(false);
+}
 
-    // =========================================================================
-    // RENDER MENU — the production render (src/render/: the Render window and the Cycles engine)
+// =========================================================================
+// RENDER MENU — the production render (src/render/: the Render window and its engines)
+// =========================================================================
+void MenuManager::buildRenderMenu() {
     // Render Image opens the Render window and starts a render of the scene as the viewport
     // shows it; F12 is app-wide, like the View keys (a render is asked for from wherever the
     // user is). Show Render Window brings the window back without starting anything.
@@ -384,9 +397,12 @@ void MenuManager::setupMenus() {
     QObject::connect(renderImageAction, &QAction::triggered, mainWindow, [this]() { renderImage(/*start=*/true); });
     QAction *renderWindowAction = renderMenu->addAction(tr("Show Render Window"));
     QObject::connect(renderWindowAction, &QAction::triggered, mainWindow, [this]() { renderImage(/*start=*/false); });
+}
 
-    // =========================================================================
-    // HELP MENU — documentation, support links, and the About dialog
+// =========================================================================
+// HELP MENU — documentation, support links, the About dialog and the legal notices
+// =========================================================================
+void MenuManager::buildHelpMenu() {
     QMenu *helpMenu = mainWindow->menuBar()->addMenu(tr("Help"));
 
     // The User Manual (src/help/, content in docs/manual/): F1 opens it app-wide — a window-level
@@ -464,19 +480,32 @@ void MenuManager::setViewportWidget(pose::ViewportWidget *viewport) {
     if (!viewport || !m_showSkeletonAction) {
         return;
     }
-    // Edit → Turn Joint with Mouse: each key is live only while the selected joint has that
-    // motion (an elbow has no Side-Side; nothing selected has none). jointTransformChanged says
-    // when to look again: a selection, a deselection, a deleted figure.
-    const auto syncTurnJoint = [this]() {
+    // THE EDIT MENU'S POSE ENTRIES FOLLOW THE SELECTION. jointTransformChanged says when to look
+    // again: a selection, a deselection, an imported or a deleted figure. (It follows the
+    // rendered frame, so an entry's state trails the selection by a frame at most.)
+    //  - Turn Joint with Mouse: each key is live only while the selected joint has that motion
+    //    (an elbow has no Side-Side; nothing selected has none);
+    //  - Reset Selected Joint, Reset Limb, Mirror Limb to Other Side: while a joint is selected;
+    //  - Reset Pose, Mirror Pose: while there is a posable figure to act on (not while a static
+    //    model is the selection: the pose utilities then have no figure, as the outline says).
+    const auto syncPoseActions = [this]() {
         const pose::JointTransform transform = viewportWidget ? viewportWidget->jointTransform() : pose::JointTransform{};
         for (int kind = 0; kind < 3; ++kind) {
             if (m_turnJointActions[kind]) {
                 m_turnJointActions[kind]->setEnabled(transform.valid && transform.dials[kind].enabled);
             }
         }
+        for (QAction *action : {m_resetJointAction, m_resetLimbAction, m_mirrorLimbAction}) {
+            if (action) action->setEnabled(transform.valid);
+        }
+        // (What the pose utilities themselves ask: is there a figure they would act on.)
+        const bool posableFigure = viewportWidget && viewportWidget->hasPosableFigure();
+        for (QAction *action : {m_resetPoseAction, m_mirrorPoseAction}) {
+            if (action) action->setEnabled(posableFigure);
+        }
     };
-    QObject::connect(viewport, &pose::ViewportWidget::jointTransformChanged, this, syncTurnJoint);
-    syncTurnJoint();
+    QObject::connect(viewport, &pose::ViewportWidget::jointTransformChanged, this, syncPoseActions);
+    syncPoseActions();
     // View → Show Skeleton drives the same overlay state as the viewport's Skeleton button; the
     // skeletonVisibilityChanged signal keeps the two in lockstep (blockSignals keeps the round-trip
     // to one hop).
@@ -629,14 +658,30 @@ void MenuManager::importWithDialog(const QString &title, const QString &filter, 
     if (!viewportWidget) return;
     // (No unsaved-changes prompt: an import ADDS to the scene, it replaces nothing.)
 
-    const QString path = QFileDialog::getOpenFileName(
-        mainWindow, title, rememberedStartDir(Constants::PREF_LAST_IMPORT_DIR), filter);
+    // (The dialog starts in the folder the last import came from, and remembers this one's:
+    // core/filedialogs.h.)
+    const QString path = FileDialogs::openFileName(mainWindow, title, Constants::PREF_LAST_IMPORT_DIR, filter);
     if (path.isEmpty()) return; // user cancelled
-
-    // Remember the folder this file came from for the next import.
-    PreferencesManager::instance().setValue(Constants::PREF_LAST_IMPORT_DIR,
-                                            QFileInfo(path).absolutePath());
-    (viewportWidget->*route)(path);
+    // BY WHAT THE FILE IS, not by which entry's dialog it was picked in (ImportFormats::routeOf):
+    // a dialog's filter has an "All Files" line and a typed name is not held to it, so an .obj
+    // chosen under ".FBX" went to the figure route and was refused as "not an FBX file" — where
+    // File > Import of that same file under ".OBJ" imports it. A file of no kind PoseStudio
+    // imports keeps the entry's route, whose import says why it cannot be read.
+    ImportRoute chosen = route;
+    switch (pose::ImportFormats::routeOf(path)) {
+    case pose::ImportFormats::Route::Model:
+        chosen = &pose::ViewportWidget::importObj;
+        break;
+    case pose::ImportFormats::Route::Splat:
+        chosen = &pose::ViewportWidget::importSplat;
+        break;
+    case pose::ImportFormats::Route::Figure:
+        chosen = &pose::ViewportWidget::importFigure;
+        break;
+    default:
+        break;
+    }
+    (viewportWidget->*chosen)(path);
 }
 
 void MenuManager::savePoseFile() {
@@ -647,19 +692,17 @@ void MenuManager::savePoseFile() {
         return;
     }
 
-    QString path = QFileDialog::getSaveFileName(mainWindow, tr("Save Pose"),
-                                                rememberedStartDir(Constants::PREF_LAST_POSE_DIR),
-                                                tr("Pose Files (*.pose)"));
+    // (The name comes back with its .pose extension, a file of that name is never replaced
+    // without a question, and the pose folder is remembered for the next save / load:
+    // core/filedialogs.h.)
+    const QString path = FileDialogs::saveFileName(mainWindow, tr("Save Pose"), Constants::PREF_LAST_POSE_DIR,
+                                                   tr("Pose Files (*.pose)"), QStringLiteral("pose"));
     if (path.isEmpty()) return; // user cancelled
-    if (!path.endsWith(QStringLiteral(".pose"), Qt::CaseInsensitive)) {
-        path += QStringLiteral(".pose");
-    }
-    // Remember the pose folder for the next save/load, like Import remembers its folder.
-    PreferencesManager::instance().setValue(Constants::PREF_LAST_POSE_DIR,
-                                            QFileInfo(path).absolutePath());
     if (!viewportWidget->savePose(path)) {
         QMessageBox::warning(mainWindow, tr("Save Pose"),
-                             tr("Could not write the pose file."));
+                             tr("Could not write the pose file:\n%1\n\n"
+                                "Check that the folder exists and that you may write to it.")
+                                 .arg(QDir::toNativeSeparators(path)));
     }
 }
 
@@ -671,15 +714,24 @@ void MenuManager::loadPoseFile() {
         return;
     }
 
-    const QString path = QFileDialog::getOpenFileName(mainWindow, tr("Load Pose"),
-                                                      rememberedStartDir(Constants::PREF_LAST_POSE_DIR),
-                                                      tr("Pose Files (*.pose)"));
+    const QString path = FileDialogs::openFileName(mainWindow, tr("Load Pose"), Constants::PREF_LAST_POSE_DIR,
+                                                   tr("Pose Files (*.pose)"));
     if (path.isEmpty()) return; // user cancelled
-    PreferencesManager::instance().setValue(Constants::PREF_LAST_POSE_DIR,
-                                            QFileInfo(path).absolutePath());
+    applyPoseFile(path);
+}
+
+void MenuManager::applyPoseFile(const QString &path) {
+    if (!viewportWidget || path.isEmpty()) return;
+    if (!viewportWidget->hasPosableFigure()) {
+        QMessageBox::information(mainWindow, tr("Load Pose"),
+                                tr("Import a character figure before loading a pose."));
+        return;
+    }
     if (!viewportWidget->loadPose(path)) {
         QMessageBox::warning(mainWindow, tr("Load Pose"),
-                             tr("Could not read the pose file."));
+                             tr("Could not read the pose file:\n%1\n\n"
+                                "It is not a pose file PoseStudio can read, or it could not be opened.")
+                                 .arg(QDir::toNativeSeparators(path)));
     }
 }
 

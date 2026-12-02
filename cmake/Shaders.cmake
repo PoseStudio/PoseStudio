@@ -4,10 +4,18 @@
 # ==============================================================================
 # PoseStudio Open Source Project
 # File: cmake/Shaders.cmake
-# Description: Shader compilation (GLSL -> SPIR-V) and the mirror of the compiled shaders
-#              next to the executable. Included by the root CMakeLists.txt after the
-#              PoseStudio target, which it attaches to; glslc comes from the Vulkan SDK
-#              (Vulkan_GLSLC_EXECUTABLE, cmake/Dependencies.cmake).
+# Description: Shader compilation (GLSL -> SPIR-V), the mirror of the compiled shaders
+#              next to the executable (cmake/MirrorShaders.cmake), and a configure-time
+#              check that the list here and the engine's own (kShaderNames) agree.
+#              Included by the root CMakeLists.txt after the PoseStudio target, which it
+#              attaches to; glslc comes from the Vulkan SDK (Vulkan_GLSLC_EXECUTABLE,
+#              cmake/Dependencies.cmake).
+#
+# TO ADD A SHADER: drop the .vert / .frag into src/viewport/shaders, add its name to
+# SHADER_SOURCES below AND to kShaderNames (src/viewport/rendering/shaderlibrary.h) — the
+# configure stops with a message naming the difference if only one of the two has it.
+# TO ADD AN INCLUDE FILE (shaders/include/*.glsl): add it to SHADER_INCLUDES, or an edit of
+# it will not recompile the shaders that use it. It needs no entry anywhere else.
 # ==============================================================================
 
 # Vulkan consumes SPIR-V, not GLSL, so every shader is compiled by glslc at build time.
@@ -33,9 +41,21 @@ set(SHADER_INCLUDES
     "${SHADER_INCLUDE_DIR}/correctives.glsl"  # pose-corrective buffers + per-vertex blend
     "${SHADER_INCLUDE_DIR}/color.glsl"        # the ACES tonemap
     "${SHADER_INCLUDE_DIR}/fullscreen.glsl"   # the fullscreen triangle
+    # mesh.frag's helpers, by concern (each file's own comment says what it needs of its includer):
+    "${SHADER_INCLUDE_DIR}/tangent_frame.glsl" # the detail maps' tangent frame + the bump slope
+    "${SHADER_INCLUDE_DIR}/ibl.glsl"           # the environment's diffuse irradiance (SH)
+    "${SHADER_INCLUDE_DIR}/brdf.glsl"          # GGX / Smith / Schlick, the anisotropic lobe
+    "${SHADER_INCLUDE_DIR}/sheen.glsl"         # the Charlie sheen lobe
+    "${SHADER_INCLUDE_DIR}/thin_film.glsl"     # thin-film interference
+    "${SHADER_INCLUDE_DIR}/key_shadow.glsl"    # the key light's shadow-map lookup
+    "${SHADER_INCLUDE_DIR}/lights.glsl"        # the scene's light objects, the wrapped Lambert
+    "${SHADER_INCLUDE_DIR}/stylized.glsl"      # the matcap's material sphere
+    "${SHADER_INCLUDE_DIR}/toon.glsl"          # the cartoon renderer's surface (mode 5)
+    "${SHADER_INCLUDE_DIR}/toon_record.glsl"   # the cartoon record: written by toon.glsl, read by the toon*.frag passes
 )
 
-# The shader list mirrors kShaderNames in src/viewport/rendering/shaderlibrary.h — keep both in step.
+# The shader list mirrors kShaderNames in src/viewport/rendering/shaderlibrary.h (the names the
+# engine preloads at startup): the check at the end of this file holds the two in step.
 set(SHADER_SOURCES
     grid.vert
     grid.frag
@@ -107,20 +127,96 @@ foreach(variant ${SHADER_VARIANTS})
     list(APPEND COMPILED_SPV_FILES "${spv}")
 endforeach()
 
-add_custom_target(PoseStudioShaders DEPENDS ${COMPILED_SPV_FILES})
-add_dependencies(PoseStudio PoseStudioShaders)
-
-# Mirror the compiled shaders next to the executable on every build, through
-# cmake/MirrorDirectory.cmake: it replaces the copy that is there, so a renamed or removed
-# shader does not linger, and it leaves things alone when the executable's folder already is
-# the build tree's shaders folder (a single-config generator), where a remove-then-copy would
-# delete the compile output itself.
-add_custom_command(
-    TARGET PoseStudio POST_BUILD
+# THE SHADER TARGET compiles what is out of date and then MIRRORS the compiled shaders next to
+# the executable, where the application loads them (<applicationDirPath>/shaders) — as the
+# target's OWN command, so the mirror runs whenever the shaders are built. (It was a POST_BUILD
+# step of the executable until 2026-12-01: under a generator that makes a post-build command
+# part of the LINK rule — Ninja — or wherever the executable's project is judged up to date, a
+# shader-only edit was recompiled into <build>/shaders and never reached the folder the
+# application reads: it went on drawing with the old shader.) The mirror is LIST-DRIVEN
+# (cmake/MirrorShaders.cmake): exactly the files compiled today are copied, when they differ,
+# and whatever else lies in the destination — the .spv of a shader since renamed or removed —
+# is taken away; it copies nothing when the executable's folder already is the build tree's
+# (a single-config generator).
+# $<TARGET_FILE_DIR:PoseStudio> adds no dependency of the shaders on the executable (policy
+# CMP0112, NEW under this project's minimum CMake), so there is no cycle with the
+# add_dependencies below.
+set(_shader_file_names "")
+foreach(spv ${COMPILED_SPV_FILES})
+    get_filename_component(_spv_name "${spv}" NAME)
+    list(APPEND _shader_file_names "${_spv_name}")
+endforeach()
+list(JOIN _shader_file_names "|" _shader_file_list)
+add_custom_target(PoseStudioShaders
+    DEPENDS ${COMPILED_SPV_FILES}
     COMMAND ${CMAKE_COMMAND}
             "-DFROM=${SHADER_BINARY_DIR}"
             "-DTO=$<TARGET_FILE_DIR:PoseStudio>/shaders"
-            -P "${CMAKE_CURRENT_LIST_DIR}/MirrorDirectory.cmake"
-    COMMENT "Mirroring compiled SPIR-V shaders next to the executable"
+            "-DFILES=${_shader_file_list}"
+            -P "${CMAKE_CURRENT_LIST_DIR}/MirrorShaders.cmake"
+    COMMENT "Compiling the shaders and mirroring them next to the executable"
     VERBATIM
 )
+add_dependencies(PoseStudio PoseStudioShaders)
+
+# THE TWO SHADER LISTS MUST AGREE: SHADER_SOURCES + SHADER_VARIANTS here say what the build
+# compiles, kShaderNames (rendering/shaderlibrary.h) what the engine loads at startup. A name
+# in the header alone fails at startup (the file was never compiled); one here alone is
+# compiled and never preloaded, so a typo in it shows only when its pipeline is first built.
+# Checked at configure time, where the message can name the difference.
+set(_shader_library_header "${CMAKE_SOURCE_DIR}/src/viewport/rendering/shaderlibrary.h")
+file(READ "${_shader_library_header}" _shader_library_text)
+string(REGEX MATCH "kShaderNames\\[\\][ \t]*=[ \t]*{[^}]*}" _shader_names_block "${_shader_library_text}")
+if(NOT _shader_names_block)
+    message(FATAL_ERROR
+        "cmake/Shaders.cmake: could not find `kShaderNames[] = { ... }` in ${_shader_library_header}. "
+        "The configure checks that list against SHADER_SOURCES / SHADER_VARIANTS: if the list "
+        "has moved or changed its form, update the check at the end of cmake/Shaders.cmake.")
+endif()
+string(REGEX MATCHALL "\"[A-Za-z0-9_]+\\.(vert|frag)\"" _shader_names_quoted "${_shader_names_block}")
+set(_header_shader_names "")
+foreach(_quoted ${_shader_names_quoted})
+    string(REPLACE "\"" "" _name "${_quoted}")
+    list(APPEND _header_shader_names "${_name}")
+endforeach()
+set(_cmake_shader_names ${SHADER_SOURCES})
+foreach(variant ${SHADER_VARIANTS})
+    string(REPLACE "|" ";" parts "${variant}")
+    list(GET parts 0 variant_name)
+    list(APPEND _cmake_shader_names "${variant_name}")
+endforeach()
+set(_only_in_cmake "")
+foreach(_name ${_cmake_shader_names})
+    if(NOT _name IN_LIST _header_shader_names)
+        list(APPEND _only_in_cmake "${_name}")
+    endif()
+endforeach()
+set(_only_in_header "")
+foreach(_name ${_header_shader_names})
+    if(NOT _name IN_LIST _cmake_shader_names)
+        list(APPEND _only_in_header "${_name}")
+    endif()
+endforeach()
+list(LENGTH _cmake_shader_names _cmake_shader_count)
+list(LENGTH _header_shader_names _header_shader_count)
+set(_cmake_shader_unique ${_cmake_shader_names})
+list(REMOVE_DUPLICATES _cmake_shader_unique)
+list(LENGTH _cmake_shader_unique _cmake_shader_unique_count)
+set(_header_shader_unique ${_header_shader_names})
+list(REMOVE_DUPLICATES _header_shader_unique)
+list(LENGTH _header_shader_unique _header_shader_unique_count)
+if(_only_in_cmake OR _only_in_header
+   OR NOT _cmake_shader_count EQUAL _cmake_shader_unique_count
+   OR NOT _header_shader_count EQUAL _header_shader_unique_count)
+    list(JOIN _only_in_cmake ", " _only_in_cmake_text)
+    list(JOIN _only_in_header ", " _only_in_header_text)
+    message(FATAL_ERROR
+        "The two shader lists disagree.\n"
+        "  cmake/Shaders.cmake (SHADER_SOURCES + SHADER_VARIANTS): ${_cmake_shader_count} names, "
+        "${_cmake_shader_unique_count} distinct\n"
+        "  src/viewport/rendering/shaderlibrary.h (kShaderNames):   ${_header_shader_count} names, "
+        "${_header_shader_unique_count} distinct\n"
+        "  only in CMake (compiled, never preloaded):       [${_only_in_cmake_text}]\n"
+        "  only in the header (loaded, never compiled):     [${_only_in_header_text}]\n"
+        "Add the shader to both, or remove it from both.")
+endif()

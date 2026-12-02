@@ -10,6 +10,9 @@
 // Inputs:  set 0.0 the (SSS-diffused) HDR resolve; push: x = the luminance threshold.
 // Outputs: location 0 -> the pass's single RGBA16F attachment.
 
+#extension GL_GOOGLE_include_directive : enable
+#include "color.glsl" // luminance
+
 layout(set = 0, binding = 0) uniform sampler2D uHdr;
 
 layout(push_constant) uniform PC {
@@ -21,7 +24,7 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     vec3 c = texture(uHdr, vUv).rgb;
-    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float lum = luminance(c);
     // Soft knee: nothing below threshold, ramping to full contribution one luminance unit above it.
     float k = smoothstep(pc.params.x, pc.params.x + 1.0, lum);
     outColor = vec4(c * k, 1.0);

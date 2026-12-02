@@ -12,6 +12,8 @@
 #include "builtinlibrary.h"
 #include "constants.h"
 #include "hiddennames.h"
+#include "importformats.h" // panoramaExtensions: which files are panoramas
+#include "pathrules.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -32,13 +34,9 @@ namespace {
 // extension-agnostic, so either a .hdr or an .exr of the stock set satisfies it.
 constexpr const char* kStockHdri = "Studio Small 09";
 
-QString cleaned(const QString& path) {
-    return QDir::cleanPath(QDir::fromNativeSeparators(path));
-}
-
-bool samePath(const QString& a, const QString& b) {
-    return cleaned(a).compare(cleaned(b), Qt::CaseInsensitive) == 0;
-}
+// How paths are compared (core/pathrules.h): clean form, any case.
+using PathRules::cleanedPath;
+using PathRules::samePath;
 
 // The library root, resolved once from the database. Empty = not resolved yet (the root itself
 // is never empty — see userLibraryRoot).
@@ -127,38 +125,70 @@ QStringList LibraryPaths::hdriDirectories() {
     return all;
 }
 
-QString LibraryPaths::ensureHdriDirectory() {
+namespace {
+
+// Whether a folder of the user's library may be made now (see LibraryPaths::Create).
+bool mayCreate(LibraryPaths::Create when) {
+    return when == LibraryPaths::Create::Always || QDir(LibraryPaths::userLibraryRoot()).exists();
+}
+
+} // namespace
+
+QString LibraryPaths::ensureHdriDirectory(Create when) {
     const QString dir = hdriDirectory();
-    QDir().mkpath(dir);
+    if (mayCreate(when)) {
+        QDir().mkpath(dir);
+    }
     return dir;
 }
 
 QString LibraryPaths::materialsDirectory() {
     if (const QString lever = qEnvironmentVariable("POSESTUDIO_MATERIALS_DIR"); !lever.isEmpty()) {
-        return QDir::cleanPath(QDir::fromNativeSeparators(lever));
+        return cleanedPath(lever);
     }
-    return QDir(userLibraryRoot()).filePath(QLatin1String(Constants::LIBRARY_MATERIALS_DIRNAME));
+    // "Materials" — or the folder of that name the library already HAS, in whatever case, as
+    // with its panorama folder (hdriDirectory): on a file system that tells case apart, a
+    // library with a folder "materials" must keep reading that one, and no "Materials" may be
+    // made beside it.
+    const QDir        root(userLibraryRoot());
+    const QStringList folders = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    if (const QString folder = folderNamed(root, folders, Constants::LIBRARY_MATERIALS_DIRNAME); !folder.isEmpty()) {
+        return folder;
+    }
+    return root.filePath(QLatin1String(Constants::LIBRARY_MATERIALS_DIRNAME));
 }
 
-QString LibraryPaths::ensureMaterialsDirectory() {
+QString LibraryPaths::ensureMaterialsDirectory(Create when) {
     const QString dir = materialsDirectory();
-    QDir().mkpath(dir);
+    // (The lever's folder is the developer's own choice for the run: always made.)
+    if (qEnvironmentVariableIsSet("POSESTUDIO_MATERIALS_DIR") || mayCreate(when)) {
+        QDir().mkpath(dir);
+    }
     return dir;
 }
 
 QStringList LibraryPaths::materialsLibraryRoots() {
-    const QString own = ensureMaterialsDirectory();
+    // The user's folder is made if it is missing (an install that predates it gets it the first
+    // time the tab is built) — but only INSIDE A LIBRARY THAT IS THERE. This runs at every start,
+    // and for a user who renamed or removed "My PoseStudio Library" on purpose the root falls
+    // back to the Documents default: made unconditionally, the folder they removed came back at
+    // every launch (the database bootstrap takes care not to fight that removal; this did).
+    const QString own = ensureMaterialsDirectory(Create::IfLibraryExists);
     if (qEnvironmentVariableIsSet("POSESTUDIO_MATERIALS_DIR")) {
         return {own}; // the lever: that folder, and nothing beside it
     }
     // The built-in library first, as in the Asset Manager's tree. A copy that came without stock
-    // materials (its folder is not there) has the user's alone.
+    // materials (its folder is not there) has the user's alone; a user without a library of
+    // their own has the stock materials alone, until a material is saved (which makes the
+    // folder: MaterialPanel's Save asks for it with Create::Always).
     QStringList   roots;
     const QString stock = BuiltInLibrary::materialsDirectory();
     if (QFileInfo(stock).isDir() && !samePath(stock, own)) {
         roots.append(stock);
     }
-    roots.append(own);
+    if (QFileInfo(own).isDir()) {
+        roots.append(own);
+    }
     return roots;
 }
 
@@ -166,26 +196,20 @@ QString LibraryPaths::materialsRootLabel(const QString& root) {
     if (samePath(root, BuiltInLibrary::materialsDirectory())) {
         return BuiltInLibrary::displayName(); // (also when it is read from the source tree's "assets")
     }
-    const QFileInfo info(cleaned(root));
+    const QFileInfo info(cleanedPath(root));
     const bool      ofUserLibrary = !qEnvironmentVariableIsSet("POSESTUDIO_MATERIALS_DIR") && samePath(root, materialsDirectory());
     const QString   name = ofUserLibrary ? QDir(info.absolutePath()).dirName() : info.fileName();
     return name.isEmpty() ? QDir::toNativeSeparators(info.absoluteFilePath()) : name;
 }
 
 QString LibraryPaths::libraryRootOf(const QString& folder) {
-    const QString wanted = QDir::cleanPath(QDir::fromNativeSeparators(folder));
-    QStringList   roots = AssetLibraries::enabledPaths();
+    QStringList roots = AssetLibraries::enabledPaths();
     roots.append(materialsDirectory());
     QString best;
     for (const QString& candidate : std::as_const(roots)) {
-        const QString root = QDir::cleanPath(QDir::fromNativeSeparators(candidate));
-        if (root.isEmpty()) {
-            continue;
-        }
-        const QString prefix = root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/');
-        const bool    holds = wanted.compare(root, Qt::CaseInsensitive) == 0 || wanted.startsWith(prefix, Qt::CaseInsensitive);
+        const QString root = cleanedPath(candidate);
         // (The OUTERMOST: a search by file name should see the whole library.)
-        if (holds && (best.isEmpty() || root.size() < best.size())) {
+        if (PathRules::isOrUnder(folder, root) && (best.isEmpty() || root.size() < best.size())) {
             best = root;
         }
     }
@@ -217,14 +241,14 @@ QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hd
     };
 
     for (const QString& folder : hdriFolders) {
-        const QDir root(cleaned(folder));
+        const QDir root(cleanedPath(folder));
         if (folder.isEmpty() || folders.contains(root.path(), Qt::CaseInsensitive)) {
             continue;
         }
         folders.append(root.path());
 
         QSet<QString> own; // joins `listed` after the folder: it holds no copy of itself
-        QDirIterator  it(root.path(), QStringList{QStringLiteral("*.hdr"), QStringLiteral("*.exr")}, QDir::Files,
+        QDirIterator  it(root.path(), pose::ImportFormats::namePatterns(pose::ImportFormats::panoramaExtensions()), QDir::Files,
                          QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString path = it.next();

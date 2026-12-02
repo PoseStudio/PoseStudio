@@ -58,8 +58,8 @@ inline glm::vec3 rotationVector(const glm::mat3& m) { return rotationVectorOf(m,
 inline glm::dvec3 rotationVector(const glm::dmat3& m) { return rotationVectorOf(m, 1e-12); }
 
 /// A bone's world rotation off its pose matrix with the columns normalized (a model scale taken
-/// out): the frame the soft body reads gravity and a joint's motion in (armaturebreasts.cpp,
-/// armaturebuttocks.cpp).
+/// out): the frame the soft body reads gravity and a joint's motion in (armaturebreasts.cpp, and
+/// the shared acceleration reader in armaturesoftbody.cpp).
 inline glm::mat3 normalizedFrame(const glm::mat4& m) {
     glm::mat3 frame(m);
     for (int c = 0; c < 3; ++c) {

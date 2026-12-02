@@ -10,8 +10,11 @@
 
 #include "materialpanel.h"
 
-#include "assetscan.h"      // pathsWithin (is the remembered save folder still in the library)
+#include "assetfileops.h"   // forbiddenNameCharacters (what a file name cannot hold)
+#include "assetscan.h"      // pathsWithin (is the remembered save folder still in the library), samePath
+#include "builtinlibrary.h" // the library that ships with the application is not saved into
 #include "constants.h"
+#include "filedialogs.h"    // the application's open dialog (Import)
 #include "importformats.h"  // the material file's extension
 #include "librarypaths.h"   // the Materials library folder
 #include "preferencesmanager.h"
@@ -26,7 +29,6 @@
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QPushButton>
-#include <QStandardPaths>
 
 namespace pose {
 
@@ -47,7 +49,8 @@ void MaterialPanel::saveMaterial() {
     QString suggested = m_view.zone < static_cast<int>(m_view.zones.size())
                             ? QString::fromStdString(m_view.zones[static_cast<std::size_t>(m_view.zone)])
                             : tr("Material");
-    static const QString kForbidden = QStringLiteral("\\/:*?\"<>|");
+    // (The store's own list — AssetStore::forbiddenNameCharacters, what its Rename refuses.)
+    static const QString kForbidden = AssetStore::forbiddenNameCharacters();
     for (QChar& c : suggested) {
         if (kForbidden.contains(c)) {
             c = QLatin1Char('-');
@@ -63,12 +66,18 @@ void MaterialPanel::saveMaterial() {
         path += extension;
     }
     const QFileInfo file(path);
+    // The icon lies beside the file under its name.
+    const QString iconPath = file.absoluteDir().filePath(file.completeBaseName() + QStringLiteral(".png"));
+    const QString refusal = saveRefusal(path, iconPath);
+    if (!refusal.isEmpty()) {
+        QMessageBox::information(this, tr("Save Material"), refusal);
+        return; // nothing is saved, and the folder is not remembered
+    }
     prefs.setValue(key, file.absolutePath());
 
-    // The icon lies beside the file under its name. (The file dialog has already asked about
-    // replacing the FILE.) An icon that is there is the user's to keep or to have made again.
-    const QString iconPath = file.absoluteDir().filePath(file.completeBaseName() + QStringLiteral(".png"));
-    bool          makeIcon = true;
+    // (The file dialog has already asked about replacing the FILE.) An icon that is there is the
+    // user's to keep or to have made again.
+    bool makeIcon = true;
     if (QFileInfo::exists(iconPath)) {
         const IconChoice choice = askIconOverwrite(file.completeBaseName());
         if (choice == IconChoice::Cancel) {
@@ -82,25 +91,33 @@ void MaterialPanel::saveMaterial() {
     const bool         copyTextures = prefs.getValue(QString::fromLatin1(Constants::PREF_MATERIAL_COPY_TEXTURES), true).toBool();
     QString            error;
     MaterialSaveReport report;
+    // THE WINDOW WAITS BEHIND A NOTE, not a frozen button, FROM THE SAVE ON: the save copies the
+    // material's texture files into its folder and writes out the maps that have no file (a
+    // library skin's 4K maps: seconds), and then a render engine traces the icon's ball (the
+    // first time on a graphics card, several seconds more). The note was raised for the icon
+    // alone until 2026-12-01, and the copying froze the window behind a pressed Save button.
+    // Window-modal, so the same Save cannot be started again under the icon's render, which
+    // waits in a nested event loop.
+    QProgressDialog busy(tr("Saving the material..."), QString(), 0, 0, this);
+    busy.setWindowTitle(tr("Save Material"));
+    busy.setWindowModality(Qt::WindowModal);
+    busy.setMinimumDuration(0);
+    busy.setCancelButton(nullptr);
+    busy.show();
+    QGuiApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     if (!m_viewport->saveMaterialFile(path, copyTextures, &error, &report)) {
+        busy.close();
         QMessageBox::warning(this, tr("Save Material"), error);
         return;
     }
     bool iconFailed = false;
     if (makeIcon) {
-        // A render engine traces the ball, which takes a moment (the first time on a graphics
-        // card, several seconds): the window waits behind a note, not a frozen button.
-        QProgressDialog busy(tr("Rendering the material's icon..."), QString(), 0, 0, this);
-        busy.setWindowTitle(tr("Save Material"));
-        busy.setWindowModality(Qt::WindowModal);
-        busy.setMinimumDuration(0);
-        busy.setCancelButton(nullptr);
-        busy.show();
+        busy.setLabelText(tr("Rendering the material's icon..."));
         QGuiApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
         const QImage icon = m_viewport->renderMaterialIcon(Constants::MATERIAL_ICON_SIZE);
-        busy.close();
         iconFailed = icon.isNull() || !icon.save(iconPath, "PNG");
     }
+    busy.close();
     emit materialSaved(path);
 
     QStringList notes;
@@ -125,6 +142,43 @@ void MaterialPanel::saveMaterial() {
                                  tr("The material was saved as \"%1\".").arg(file.fileName()) + QStringLiteral("\n\n") +
                                      notes.join(QStringLiteral("\n\n")));
     }
+}
+
+QString MaterialPanel::saveRefusal(const QString& path, const QString& iconPath) const {
+    const QFileInfo file(path);
+    // THE BUILT-IN LIBRARY IS NOT SAVED INTO. An installed copy's is replaced by every update and
+    // the library browsers offer no way to rename or delete what is in it: a material saved
+    // there (with its ".textures") would be a stray file nobody can remove from inside the
+    // application. The browsers refuse a move and a package install into it with these words
+    // (AssetManagerWidget::refuseBuiltInLibrary); Save was the one writer that did not ask. A
+    // developer's copy, whose built-in library is the source tree's own folder, saves there —
+    // that is how a stock material is made.
+    if (BuiltInLibrary::readOnly(file.absolutePath())) {
+        return tr("\"%1\" is the library that ships with PoseStudio. It is replaced when the application is updated, "
+                  "so nothing can be put into it. Choose a folder of your own library instead.")
+            .arg(BuiltInLibrary::displayName());
+    }
+    // THE ICON IS NEVER ONE OF THE MATERIAL'S OWN TEXTURES. A material's icon is the picture named
+    // like it, beside it — and a texture of that name in that folder (a zone "Wood" wearing
+    // "Wood.png", saved as "Wood" where the picture lies) is linked where it is, not copied:
+    // Save's question would then call the texture "an icon", and Recreate Icon would write the
+    // rendered ball over it — the saved material would wear its own icon as its texture.
+    if (QFileInfo::exists(iconPath)) {
+        for (const std::string& map : m_view.mapPaths) {
+            if (map.empty()) {
+                continue;
+            }
+            const QString texture = QFileInfo(QString::fromStdString(textureSourcePath(map))).absoluteFilePath();
+            if (AssetScan::samePath(texture, iconPath)) {
+                return tr("\"%1\" in that folder is one of this material's own texture files. A material's icon is the "
+                          "picture named like it, beside it: saved as \"%2\", the material would take that texture for "
+                          "its icon, and a new icon would replace the texture. Nothing was saved. Choose another name "
+                          "for the material.")
+                    .arg(QFileInfo(iconPath).fileName(), file.fileName());
+            }
+        }
+    }
+    return QString();
 }
 
 MaterialPanel::IconChoice MaterialPanel::askIconOverwrite(const QString& name) {
@@ -154,17 +208,15 @@ void MaterialPanel::importMaterial() {
     if (!m_viewport || !m_view.valid || m_view.zone < 0) {
         return;
     }
-    // (The folder a material was imported from last: material packs are downloaded and unpacked
-    // into one place, and imported from there one after another.)
-    PreferencesManager& prefs = PreferencesManager::instance();
-    const QString       key = QString::fromLatin1(Constants::PREF_LAST_MATERIALX_DIR);
-    const QString path = QFileDialog::getOpenFileName(
-        this, tr("Import Material"), prefs.rememberedDirectory(key, QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)),
+    // (The application's open dialog, core/filedialogs.h — it starts in the folder a material was
+    // imported from last, and remembers the chosen file's: material packs are downloaded and
+    // unpacked into one place, and imported from there one after another.)
+    const QString path = FileDialogs::openFileName(
+        this, tr("Import Material"), Constants::PREF_LAST_MATERIALX_DIR,
         tr("Material Files (*.mtlx *.psm *.duf);;MaterialX Files (*.mtlx);;PoseStudio Materials (*.psm);;Shader Presets (*.duf)"));
     if (path.isEmpty()) {
         return; // cancelled
     }
-    prefs.setValue(key, QFileInfo(path).absolutePath());
     applyMaterialFile(path);
 }
 

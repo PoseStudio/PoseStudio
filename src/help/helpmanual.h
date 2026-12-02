@@ -82,7 +82,9 @@ public:
     void renderMarkdown(const QString& markdown, QTextDocument& document) const;
 
     /// The GitHub-style anchor for a heading's text: lower-cased, punctuation dropped, spaces to
-    /// hyphens ("Joint pins (P)" -> "joint-pins-p"). Duplicates within a page get "-2", "-3", …
+    /// hyphens ("Joint pins (P)" -> "joint-pins-p"). The SAME heading twice on a page: the callers
+    /// (headingsOf, the rendering) number the repeats as GitHub does — the second is "…-1", the
+    /// third "…-2" — so this function alone does not make a slug unique.
     static QString slugFor(const QString& headingText);
 
 private:

@@ -35,15 +35,22 @@
 #include "shaderpresetfile.h"
 
 #include "colorcurves.h"    // srgbToLinear: the file's colors are display values
-#include "figuredocument.h" // isGzip / gunzip: a preset is gzip-compressed or plain; readFileBytes
-#include "figureutils.h"    // urlDecode, stringOf
+#include "figuredocument.h" // isGzip: a preset is gzip-compressed or plain
+#include "figureutils.h"    // urlDecode, stringOf, imageValueUri
+#include "gzipheader.h"     // readGzipHeader: where a compressed preset's DEFLATE data begins
 #include "specgloss.h"      // convertSpecGloss: a diffuse + specular pair as base color + metalness
 
+#include <miniz.h> // tinfl: a compressed document inflated — its head to tell what the file is, the whole within a ceiling to read it
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <exception>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 
 namespace pose {
@@ -91,8 +98,10 @@ constexpr float kEmitterArea = 0.1f;
 
 // --- Small math --------------------------------------------------------------------------------
 
+using colorcurves::clamp01;
+/// A linear color's luminance (colorcurves::luminance709: the Rec. 709 weights).
 float luminance(const glm::vec3& c) {
-    return glm::dot(c, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    return colorcurves::luminance709(c);
 }
 
 float peakOf(const glm::vec3& c) {
@@ -102,10 +111,6 @@ float peakOf(const glm::vec3& c) {
 float saturationOf(const glm::vec3& c) {
     const float hi = peakOf(c);
     return hi > 1.0e-4f ? (hi - std::min(c.x, std::min(c.y, c.z))) / hi : 0.0f;
-}
-
-float clamp01(float v) {
-    return std::clamp(v, 0.0f, 1.0f);
 }
 
 /// A dielectric's reflectance head on, from its index — and the index from the reflectance.
@@ -145,68 +150,18 @@ struct Setting {
     int            layers = 0;         ///< How many images the map layers (the first is the one read).
     bool           named = false;      ///< The PRESET sets the value (a track), not just the shader's definition.
     bool           imageNamed = false; ///< … or says the map (also "no map").
+    bool           trackImage = false; ///< … and one of its tracks named an IMAGE (absorbTracks: a later "none" does not take it back).
 };
 
 using Settings = std::unordered_map<std::string, Setting>;
 
-/// The URI of an entry of the document's image library — its first layer that IS an image (a
-/// layer may be a flat color, which names no file) — and how many layers the entry has. Empty
-/// where the entry names no image.
-std::string libraryEntryImage(const nlohmann::json& entry, int& layers) {
-    layers = 0;
-    const auto map = entry.find("map");
-    if (map == entry.end() || !map->is_array() || map->empty()) {
-        return std::string();
-    }
-    layers = static_cast<int>(map->size());
-    for (const nlohmann::json& layer : *map) {
-        if (std::string url = stringOf(layer, "url"); !url.empty()) {
-            return url;
-        }
-    }
-    return std::string();
-}
-
-/// … of the entry at @p index; empty for no such entry.
-std::string libraryImage(const nlohmann::json& images, int index, int& layers) {
-    layers = 0;
-    if (index < 0 || !images.is_array() || index >= static_cast<int>(images.size())) {
-        return std::string();
-    }
-    return libraryEntryImage(images[static_cast<std::size_t>(index)], layers);
-}
-
-/// … of the entry a "#id" reference names (the id percent-encoded in the reference, plain in
-/// the library); empty for no such entry.
-std::string libraryImage(const nlohmann::json& images, const std::string& reference, int& layers) {
-    layers = 0;
-    const std::string id = urlDecode(reference.substr(1));
-    if (images.is_array()) {
-        for (const nlohmann::json& entry : images) {
-            if (stringOf(entry, "id") == id || stringOf(entry, "name") == id) {
-                return libraryEntryImage(entry, layers);
-            }
-        }
-    }
-    return std::string();
-}
-
 /// A setting's map as a track or a channel gives it: a path, an entry of the image library by
-/// its index or by "#id", or null / -1 for none.
+/// its index or by "#id" — of an entry its first layer that IS an image (a layer may be a flat
+/// color, which names no file), with how many layers the entry has — or null / -1 for none.
+/// The figure importer's own reading of such a value (figureutils.h: imageValueUri), so a
+/// preset's map and a figure material's are found by one rule.
 void setImage(Setting& setting, const nlohmann::json& image, const nlohmann::json& images) {
-    setting.image.clear();
-    setting.layers = 0;
-    if (image.is_string()) {
-        const std::string text = image.get<std::string>();
-        if (!text.empty() && text[0] == '#') {
-            setting.image = libraryImage(images, text, setting.layers);
-        } else {
-            setting.image = text;
-            setting.layers = text.empty() ? 0 : 1;
-        }
-    } else if (image.is_number_integer()) {
-        setting.image = libraryImage(images, image.get<int>(), setting.layers);
-    }
+    setting.image = imageValueUri(image, images, &setting.layers);
 }
 
 /// One channel of a material definition into the table (the dialed value wins over the default).
@@ -295,8 +250,23 @@ void absorbTracks(const nlohmann::json& animations, const nlohmann::json& images
             setting.value = value;
             setting.named = true;
         } else if (leaf == "image_file" || leaf == "image") {
+            // A setting's map has TWO leaves — a file's path, an entry of the image library — and
+            // a preset may carry both, one of them "none". The one that names an image stands
+            // whichever comes first: a "none" clears only what no track of the preset has named
+            // (the definition's map — which is how a preset says "no map"). Read in the file's
+            // order alone, a path followed by the other leaf's null lost the map the preset
+            // names, and a partial preset then emptied the zone's slot.
             Setting& setting = settings[id];
-            setImage(setting, value, images);
+            Setting  said;
+            setImage(said, value, images);
+            if (!said.image.empty()) {
+                setting.image = said.image;
+                setting.layers = said.layers;
+                setting.trackImage = true;
+            } else if (!setting.trackImage) {
+                setting.image.clear();
+                setting.layers = 0;
+            }
             setting.imageNamed = true;
         }
     }
@@ -412,6 +382,13 @@ struct Preset {
     }
 };
 
+/// A setting that is a small whole number — a mode, a unit — as an int: rounded, and 0 (every
+/// such setting's first choice) for a number that is none. Preset::num hands back any FINITE
+/// float, and one past what an int holds has no defined conversion ("Base Mixing": 1e30).
+int smallInt(float value) {
+    return std::abs(value) <= 1000.0f ? static_cast<int>(std::lround(value)) : 0;
+}
+
 /// A roughness the shader holds, as the material's: the shader squares its roughness itself
 /// when "Roughness Squared" is on (the usual convention, and the material's); with it off the
 /// number is the squared value already.
@@ -518,7 +495,7 @@ void readEmission(const Preset& p, MaterialParams& m) {
     }
     // The luminance in candelas per square metre, whatever unit the preset dialed it in.
     float       luminance = std::max(0.0f, p.num("Luminance", 1500.0f));
-    const int   units = static_cast<int>(std::lround(p.num("Luminance Units", 0.0f)));
+    const int   units = smallInt(p.num("Luminance Units", 0.0f));
     const float kPi = 3.14159265f;
     switch (units) {
     case 1: luminance *= 1000.0f; break;        // thousands of candelas per square metre
@@ -535,7 +512,7 @@ void readEmission(const Preset& p, MaterialParams& m) {
     default: break;                             // candelas per square metre
     }
     m.emissionColor = color / peak;
-    m.emission = luminance * peak / 1000.0f; // (1000 cd/m² = the engine's radiance 1)
+    m.emission = luminance * peak / kNitsPerEmissionUnit; // (1000 cd/m² = the engine's radiance 1)
     if (m.emission > kEmissionCeiling) {
         m.emission = kEmissionCeiling;
         p.note("It is a light source, dialed far brighter than a surface shows: its Emission was brought in at the top of the range. "
@@ -544,7 +521,9 @@ void readEmission(const Preset& p, MaterialParams& m) {
     p.put(MaterialMap::Emission, "Emission Color");
 }
 
-void readVolume(const Preset& p, MaterialParams& m, float refraction) {
+/// @p refraction is how far the surface refracts with its map's MEAN in it — what decides (is
+/// there anything to let through) — and @p dial the Refraction Weight as dialed.
+void readVolume(const Preset& p, MaterialParams& m, float refraction, float dial) {
     // (Called with the base read: a scattering solid takes its color from the volume.)
     // Translucency: light under the surface.
     m.translucency = clamp01(p.num("Translucency Weight", 0.0f));
@@ -577,11 +556,16 @@ void readVolume(const Preset& p, MaterialParams& m, float refraction) {
             m.baseColor = glm::mix(m.baseColor, volume, share);
         }
         refraction *= 1.0f - scatter;
+        dial *= 1.0f - scatter;
         if (refraction <= 0.004f) {
             return;
         }
     }
-    m.transmission = refraction;
+    // The weight's MAP is carried into its slot, where the renderers multiply the value by it: the
+    // value is then the DIAL. (With the map's mean in it too — as the decisions above need it — a
+    // texel was counted once as itself and once more through the mean: a bottle whose label masks
+    // the glass, mean 0.7, came in 70 % transmissive where the preset says clear.)
+    m.transmission = p.hasImage("Refraction Weight") ? dial : refraction;
     p.put(MaterialMap::TransmissionWeight, "Refraction Weight");
     // (A BLACK transmitted color is the shader's "none": the volume then absorbs nothing.)
     const bool      absorbs = !m.thinWalled && distance > 0.0f && peakOf(volume) > 0.004f && peakOf(glm::vec3(1.0f) - volume) > 0.004f;
@@ -624,28 +608,70 @@ void readSheenAndFilm(const Preset& p, MaterialParams& m) {
     }
 }
 
-void readFull(const Preset& p, ShaderPresetMaterial& result) {
-    MaterialParams m;      // the material's own defaults …
-    m.translucency = 0.0f; // … but for the skin-like wrap: a surface says its own
-    const int       mode = std::clamp(static_cast<int>(std::lround(p.num("Base Mixing", 0.0f))), 0, 2);
-    const glm::vec3 diffuseColor = p.color("diffuse", glm::vec3(1.0f));
-    const glm::vec3 diffuseMean = p.imageMean("diffuse");
-    const float     refraction = clamp01(p.num("Refraction Weight", 0.0f)) * luminance(p.imageMean("Refraction Weight"));
-    if (refraction > 0.0f) {
-        m.ior = std::clamp(p.num("Refraction Index", 1.5f), 1.0f, 3.0f);
+/// A WHOLE SURFACE being read, layer by layer (see the file comment): the material it becomes,
+/// and what the steps hand one another on the way. Made, run through its steps in order, and
+/// done — readFull is the list of them.
+struct FullSurface {
+    const Preset&         p;
+    ShaderPresetMaterial& result;
+    MaterialParams        m; ///< The material's own defaults, but for the skin-like wrap (the constructor).
+
+    // What the preset says of the whole surface, read first.
+    int       mode = 0;                ///< The base mixing mode: 0 metallicity / roughness, 1 specular / glossiness, 2 weighted.
+    glm::vec3 diffuseColor{1.0f};
+    glm::vec3 diffuseMean{1.0f};       ///< The diffuse map's mean color (white without one).
+    float     refraction = 0.0f;       ///< How far the surface refracts, its map's mean in it: what DECIDES (is this glass).
+    float     refractionDial = 0.0f;   ///< … and the Refraction Weight as dialed: what is STORED beside the map.
+
+    // What the layers leave for the ones below them.
+    std::string            trace;         ///< Which layers went where (the report's).
+    std::vector<Reflector> merged;        ///< The constant reflectors, topmost first.
+    glm::vec3              through{1.0f}; ///< The share of light that gets below them.
+    bool                   clearCoat = false; ///< The top coat was read as the material's own coat.
+
+    // The base's own layers (base()), for direct() or merge().
+    Gloss       gloss;                 ///< The glossy layer's roughness and its map.
+    glm::vec3   diffuseShare{1.0f};    ///< What the diffuse keeps of the light.
+    glm::vec3   fresnel{0.0f};         ///< The glossy layer's reflectance head on, where it is a dielectric's.
+    const char* fresnelMap = nullptr;  ///< … and the map that colors it.
+    float       fresnelMaskMean = 1.0f; ///< The mean of the WEIGHT map folded into `fresnel` (specular / glossiness mode); 1 where none is.
+    float       metal = 0.0f;
+
+    FullSurface(const Preset& preset, ShaderPresetMaterial& out) : p(preset), result(out) {
+        m.translucency = 0.0f; // (the defaults but for the skin-like wrap: a surface says its own)
+        mode = std::clamp(smallInt(p.num("Base Mixing", 0.0f)), 0, 2);
+        diffuseColor = p.color("diffuse", glm::vec3(1.0f));
+        diffuseMean = p.imageMean("diffuse");
+        refractionDial = clamp01(p.num("Refraction Weight", 0.0f));
+        refraction = refractionDial * luminance(p.imageMean("Refraction Weight"));
+        if (refraction > 0.0f) {
+            m.ior = std::clamp(p.num("Refraction Index", 1.5f), 1.0f, 3.0f);
+        }
     }
 
-    std::string            trace;         // which layers went where (the report's)
-    std::vector<Reflector> merged;        // the constant reflectors, topmost first
-    glm::vec3              through(1.0f); // the share of light that gets below them
+    /// THE TOP COAT: a clear coat is the material's own; one too strong or too colored to be
+    /// that is a constant reflector, merged into the base.
+    void coat();
+    /// THE METALLIC FLAKES: a constant reflector under the coat.
+    void metallicFlakes();
+    /// THE BASE, BY ITS MIXING MODE: what its glossy layer reflects (a dielectric's `fresnel`, or
+    /// one more constant reflector), its metal share, and what the diffuse keeps.
+    void base();
+    /// NOTHING TO MERGE: the base maps over as it is.
+    void direct();
+    /// THE MERGE: one specular color over what is left of the diffuse.
+    void merge();
+    /// THE REST OF THE SURFACE: the diffuse roughness, the anisotropy, the volume, sheen and film,
+    /// emission, the relief — and what is said of what is not carried.
+    void rest();
+};
 
-    // --- The top coat ---------------------------------------------------------------------------
+void FullSurface::coat() {
     const float coatWeight = clamp01(p.num("Top Coat Weight", 0.0f));
-    bool        clearCoat = false;
     if (coatWeight * luminance(p.imageMean("Top Coat Weight")) > 1.0e-4f) {
         // What the coat reflects head on, by its layering mode: a reflectivity (as a share of
         // 8 %), a plain weight (no Fresnel: all of it), an index, or a curve's own value.
-        const int   layering = static_cast<int>(std::lround(p.num("Top Coat Layering Mode", 0.0f)));
+        const int   layering = smallInt(p.num("Top Coat Layering Mode", 0.0f));
         const float f0 = layering == 1   ? 1.0f
                          : layering == 2 ? f0OfIor(std::max(1.0f, p.num("Top Coat IOR", 1.5f)))
                          : layering == 3 ? clamp01(p.num("Top Coat Curve Normal", kStandardF0))
@@ -653,11 +679,11 @@ void readFull(const Preset& p, ShaderPresetMaterial& result) {
         const glm::vec3 color = p.tinted("Top Coat Color", glm::vec3(1.0f));
         const float     weight = coatWeight * luminance(p.imageMean("Top Coat Weight"));
         const glm::vec3 reflectance = glm::clamp(weight * f0 * color, 0.0f, 1.0f);
-        const Gloss     gloss = glossOf(p, "Top Coat Roughness", "Top Coat Glossiness", false);
+        const Gloss     coatGloss = glossOf(p, "Top Coat Roughness", "Top Coat Glossiness", false);
         const bool      strong = luminance(reflectance) > kCoatMergeAbove;
         const bool      colored = saturationOf(color) > kCoatTintSaturation && luminance(reflectance) > kCoatTintFloor;
         if (strong || colored) {
-            merged.push_back({reflectance, gloss, p.hasImage("Top Coat Color") ? "Top Coat Color" : nullptr});
+            merged.push_back({reflectance, coatGloss, p.hasImage("Top Coat Color") ? "Top Coat Color" : nullptr});
             through *= glm::vec3(1.0f) - reflectance;
             trace += strong ? " coat(strong)" : " coat(colored)";
         } else if (luminance(reflectance) > 1.0e-4f) {
@@ -672,12 +698,12 @@ void readFull(const Preset& p, ShaderPresetMaterial& result) {
                 m.coatIor = 1.5f;
                 m.topCoat *= coatF0 / kStandardF0;
             }
-            m.topCoatRoughness = gloss.roughness;
+            m.topCoatRoughness = coatGloss.roughness;
             if (layering != 1) {
                 p.put(MaterialMap::CoatWeight, "Top Coat Weight");
             }
-            if (gloss.map != nullptr) {
-                p.put(MaterialMap::CoatRoughness, gloss.map, gloss.inverted);
+            if (coatGloss.map != nullptr) {
+                p.put(MaterialMap::CoatRoughness, coatGloss.map, coatGloss.inverted);
             }
             if (p.hasImage("Top Coat Bump")) {
                 p.put(MaterialMap::CoatBump, "Top Coat Bump");
@@ -690,29 +716,28 @@ void readFull(const Preset& p, ShaderPresetMaterial& result) {
             }
         }
     }
+}
 
-    // --- The metallic flakes --------------------------------------------------------------------
+void FullSurface::metallicFlakes() {
     // (Flakes of no size are no flakes: a "reset" preset leaves the weight up and the size at 0.)
     if (const float flakes = p.num("Metallic Flakes Size", 0.001f) > 0.0f
                                  ? clamp01(p.num("Metallic Flakes Weight", 0.0f)) * luminance(p.imageMean("Metallic Flakes Weight"))
                                  : 0.0f;
         flakes > 0.01f) {
-        Gloss gloss = glossOf(p, "Metallic Flakes Roughness", "Metallic Flakes Glossiness", false);
-        gloss.roughness = std::max(gloss.roughness, kFlakeRoughness);
-        gloss.map = nullptr;
-        merged.push_back({through * flakes * p.tinted("Metallic Flakes Color", glm::vec3(1.0f)), gloss,
+        Gloss flakeGloss = glossOf(p, "Metallic Flakes Roughness", "Metallic Flakes Glossiness", false);
+        flakeGloss.roughness = std::max(flakeGloss.roughness, kFlakeRoughness);
+        flakeGloss.map = nullptr;
+        merged.push_back({through * flakes * p.tinted("Metallic Flakes Color", glm::vec3(1.0f)), flakeGloss,
                           p.hasImage("Metallic Flakes Color") ? "Metallic Flakes Color" : nullptr});
         through *= 1.0f - flakes;
         trace += " flakes";
         p.note("Its metallic flakes are brought in as a plain metallic layer: the sparkle of single flakes is not carried.");
     }
+}
 
-    // --- The base, by its mixing mode -----------------------------------------------------------
-    const Gloss gloss = glossOf(p, "Glossy Roughness", "Glossiness", mode == 1);
-    glm::vec3   diffuseShare = through; // what the diffuse keeps of the light
-    glm::vec3   fresnel(0.0f);          // the glossy layer's reflectance head on, where it is a dielectric's
-    const char* fresnelMap = nullptr;   // … and the map that colors it
-    float       metal = 0.0f;
+void FullSurface::base() {
+    gloss = glossOf(p, "Glossy Roughness", "Glossiness", mode == 1);
+    diffuseShare = through;
     if (refraction >= 0.5f) {
         // A REFRACTING surface reflects as its index says, in every mode: its glossy layer is
         // the glass's own reflection (tinted by the glossy color), never a mirror over it.
@@ -728,6 +753,9 @@ void readFull(const Preset& p, ShaderPresetMaterial& result) {
         // Specular / glossiness: the glossy layer reflects its specular color head on.
         fresnel = clamp01(p.num("Glossy Layered Weight", 1.0f)) * luminance(p.imageMean("Glossy Layered Weight")) *
                   p.tinted("Glossy Specular", glm::vec3(kStandardF0)) * p.tinted("Glossy Color", glm::vec3(1.0f));
+        if (p.hasImage("Glossy Layered Weight")) {
+            fresnelMaskMean = luminance(p.imageMean("Glossy Layered Weight"));
+        }
         fresnelMap = p.hasImage("Glossy Specular") ? "Glossy Specular" : p.hasImage("Glossy Color") ? "Glossy Color" : nullptr;
     } else {
         // Weighted: a diffuse and a glossy layer mixed by two weights (brought to a sum of one
@@ -759,96 +787,100 @@ void readFull(const Preset& p, ShaderPresetMaterial& result) {
         metal = 0.0f;
         trace += " metal";
     }
+}
 
-    if (merged.empty()) {
-        // --- Nothing to merge: the base maps over as it is. --------------------------------------
-        m.baseColor = glm::clamp(diffuseColor * diffuseShare, 0.0f, 1.0f);
-        m.metalness = metal;
-        m.roughness = gloss.roughness;
-        setDielectric(m, fresnel, refraction > 0.0f);
-        p.put(MaterialMap::BaseColor, "diffuse");
-        p.put(MaterialMap::Metalness, "Metallic Weight");
-        if (gloss.map != nullptr) {
-            p.put(MaterialMap::Roughness, gloss.map, gloss.inverted);
-        }
-        p.put(MaterialMap::SpecularMask, p.hasImage("Glossy Layered Weight") ? "Glossy Layered Weight" : "Glossy Reflectivity");
-        if (fresnelMap != nullptr) {
-            p.put(MaterialMap::SpecularColor, fresnelMap);
-        }
-        result.reading = mode == 0 ? "metallic/roughness" : mode == 1 ? "specular/glossiness" : "weighted, diffuse alone";
-    } else {
-        // --- The merge: one specular color over what is left of the diffuse. ---------------------
-        glm::vec3        specular(0.0f);
-        float            weightSum = 0.0f, roughnessSum = 0.0f;
-        const Reflector* dominant = &merged.front();
-        for (const Reflector& layer : merged) {
-            specular += layer.reflectance;
-            const float weight = luminance(layer.reflectance);
-            weightSum += weight;
-            roughnessSum += weight * layer.gloss.roughness;
-            if (weight > luminance(dominant->reflectance)) {
-                dominant = &layer;
-            }
-        }
-        if (const float weight = luminance(through * fresnel); weight > 0.0f) {
-            specular += through * fresnel;
-            weightSum += weight;
-            roughnessSum += weight * gloss.roughness;
-        }
-        specular = glm::clamp(specular, 0.0f, 1.0f);
-        const float     roughness = weightSum > 1.0e-5f ? roughnessSum / weightSum : gloss.roughness;
-        const glm::vec3 albedo = glm::clamp(diffuseShare * diffuseColor * diffuseMean, 0.0f, 1.0f);
-        m.roughness = roughness;
-        if (dominant->gloss.map != nullptr) {
-            p.put(MaterialMap::Roughness, dominant->gloss.map, dominant->gloss.inverted);
-        }
-        if (peakOf(specular) <= kDielectricCeiling && saturationOf(specular) < kCoatTintSaturation) {
-            // All of it together reflects no more than a dielectric can, and without a color: the
-            // surface stays a dielectric - its reflection white, as the layers' was - with the
-            // index (or the weight) that reflects that much.
-            m.baseColor = glm::clamp(diffuseShare * diffuseColor, 0.0f, 1.0f);
-            m.metalness = 0.0f;
-            setDielectric(m, specular, refraction > 0.0f);
-            p.put(MaterialMap::BaseColor, "diffuse");
-            result.reading = "layers as a dielectric";
-        } else {
-            // A strong or colored reflection: base color + metalness is what holds one.
-            const MetallicRoughness solved = convertSpecGloss(albedo, specular, 1.0f - roughness);
-            m.metalness = solved.metalness;
-            m.specular = 1.0f;
-            if (refraction <= 0.0f) {
-                m.ior = 1.5f;
-            }
-            if (solved.metalness >= 0.5f) {
-                // Mostly metal: the reflection's color is the surface's, and so is its map.
-                if (dominant->colorMap != nullptr) {
-                    m.baseColor = glm::clamp(solved.baseColor / glm::max(p.imageMean(dominant->colorMap), glm::vec3(1.0e-3f)), 0.0f, 1.0f);
-                    p.put(MaterialMap::BaseColor, dominant->colorMap);
-                } else {
-                    m.baseColor = solved.baseColor;
-                    if (p.hasImage("diffuse") && peakOf(albedo) > 0.02f) {
-                        p.note("Its color map lies under a reflective layer that covers most of it; the map was left out.");
-                    }
-                }
-            } else {
-                m.baseColor = glm::clamp(solved.baseColor / glm::max(diffuseMean, glm::vec3(1.0e-3f)), 0.0f, 1.0f);
-                p.put(MaterialMap::BaseColor, "diffuse");
-            }
-            result.reading = "merged";
-            p.note("It reflects through layers PoseStudio's material has no equal for (a colored or strong top coat, metallic flakes, "
-                   "or a weighted glossy layer); they were merged into the base color, Metallic and Roughness.");
+void FullSurface::direct() {
+    m.baseColor = glm::clamp(diffuseColor * diffuseShare, 0.0f, 1.0f);
+    m.metalness = metal;
+    m.roughness = gloss.roughness;
+    // (The layered weight's map is carried as the specular mask below, which scales the weight
+    // texel by texel: its mean — in `fresnel` for the decision whether this is a dielectric at
+    // all — is taken back out of the value, as the base color's is where its map is carried.)
+    setDielectric(m, fresnelMaskMean < 1.0f ? fresnel / std::max(fresnelMaskMean, 1.0e-3f) : fresnel, refraction > 0.0f);
+    p.put(MaterialMap::BaseColor, "diffuse");
+    p.put(MaterialMap::Metalness, "Metallic Weight");
+    if (gloss.map != nullptr) {
+        p.put(MaterialMap::Roughness, gloss.map, gloss.inverted);
+    }
+    p.put(MaterialMap::SpecularMask, p.hasImage("Glossy Layered Weight") ? "Glossy Layered Weight" : "Glossy Reflectivity");
+    if (fresnelMap != nullptr) {
+        p.put(MaterialMap::SpecularColor, fresnelMap);
+    }
+    result.reading = mode == 0 ? "metallic/roughness" : mode == 1 ? "specular/glossiness" : "weighted, diffuse alone";
+}
+
+void FullSurface::merge() {
+    glm::vec3        specular(0.0f);
+    float            weightSum = 0.0f, roughnessSum = 0.0f;
+    const Reflector* dominant = &merged.front();
+    for (const Reflector& layer : merged) {
+        specular += layer.reflectance;
+        const float weight = luminance(layer.reflectance);
+        weightSum += weight;
+        roughnessSum += weight * layer.gloss.roughness;
+        if (weight > luminance(dominant->reflectance)) {
+            dominant = &layer;
         }
     }
-    result.reading += trace;
+    if (const float weight = luminance(through * fresnel); weight > 0.0f) {
+        specular += through * fresnel;
+        weightSum += weight;
+        roughnessSum += weight * gloss.roughness;
+    }
+    specular = glm::clamp(specular, 0.0f, 1.0f);
+    const float     roughness = weightSum > 1.0e-5f ? roughnessSum / weightSum : gloss.roughness;
+    const glm::vec3 albedo = glm::clamp(diffuseShare * diffuseColor * diffuseMean, 0.0f, 1.0f);
+    m.roughness = roughness;
+    if (dominant->gloss.map != nullptr) {
+        p.put(MaterialMap::Roughness, dominant->gloss.map, dominant->gloss.inverted);
+    }
+    if (peakOf(specular) <= kDielectricCeiling && saturationOf(specular) < kCoatTintSaturation) {
+        // All of it together reflects no more than a dielectric can, and without a color: the
+        // surface stays a dielectric - its reflection white, as the layers' was - with the
+        // index (or the weight) that reflects that much.
+        m.baseColor = glm::clamp(diffuseShare * diffuseColor, 0.0f, 1.0f);
+        m.metalness = 0.0f;
+        setDielectric(m, specular, refraction > 0.0f);
+        p.put(MaterialMap::BaseColor, "diffuse");
+        result.reading = "layers as a dielectric";
+    } else {
+        // A strong or colored reflection: base color + metalness is what holds one.
+        const MetallicRoughness solved = convertSpecGloss(albedo, specular, 1.0f - roughness);
+        m.metalness = solved.metalness;
+        m.specular = 1.0f;
+        if (refraction <= 0.0f) {
+            m.ior = 1.5f;
+        }
+        if (solved.metalness >= 0.5f) {
+            // Mostly metal: the reflection's color is the surface's, and so is its map.
+            if (dominant->colorMap != nullptr) {
+                m.baseColor = glm::clamp(solved.baseColor / glm::max(p.imageMean(dominant->colorMap), glm::vec3(1.0e-3f)), 0.0f, 1.0f);
+                p.put(MaterialMap::BaseColor, dominant->colorMap);
+            } else {
+                m.baseColor = solved.baseColor;
+                if (p.hasImage("diffuse") && peakOf(albedo) > 0.02f) {
+                    p.note("Its color map lies under a reflective layer that covers most of it; the map was left out.");
+                }
+            }
+        } else {
+            m.baseColor = glm::clamp(solved.baseColor / glm::max(diffuseMean, glm::vec3(1.0e-3f)), 0.0f, 1.0f);
+            p.put(MaterialMap::BaseColor, "diffuse");
+        }
+        result.reading = "merged";
+        p.note("It reflects through layers PoseStudio's material has no equal for (a colored or strong top coat, metallic flakes, "
+               "or a weighted glossy layer); they were merged into the base color, Metallic and Roughness.");
+    }
+}
 
-    // --- The rest of the surface ----------------------------------------------------------------
+void FullSurface::rest() {
+    result.reading += trace;
     m.diffuseRoughness = clamp01(p.num("Diffuse Roughness", 0.0f));
     p.put(MaterialMap::DiffuseRoughness, "Diffuse Roughness");
     m.anisotropy = clamp01(p.num("Glossy Anisotropy", 0.0f));
     m.anisotropyRotation = clamp01(p.num("Glossy Anisotropy Rotations", 0.0f)) * 360.0f;
     p.put(MaterialMap::Anisotropy, "Glossy Anisotropy");
     p.put(MaterialMap::AnisotropyRotation, "Glossy Anisotropy Rotations");
-    readVolume(p, m, refraction);
+    readVolume(p, m, refraction, refractionDial);
     readSheenAndFilm(p, m);
     readEmission(p, m);
     readRelief(p, m);
@@ -865,7 +897,25 @@ void readFull(const Preset& p, ShaderPresetMaterial& result) {
     m.lobe1Roughness = m.roughness;
     m.lobe2Roughness = m.roughness;
     m.lobeRatio = 1.0f;
+    // Every value within what the material can hold (materialparams.h), as the other material
+    // readers end: the steps above hold what they compute, and the tiling and offsets are the
+    // file's own numbers — any finite one, which went into the shader's UV arithmetic and the
+    // project file as it was.
+    clampMaterialParams(m);
     result.params = m;
+}
+
+void readFull(const Preset& p, ShaderPresetMaterial& result) {
+    FullSurface surface(p, result);
+    surface.coat();
+    surface.metallicFlakes();
+    surface.base();
+    if (surface.merged.empty()) {
+        surface.direct();
+    } else {
+        surface.merge();
+    }
+    surface.rest();
 }
 
 // --- A partial preset --------------------------------------------------------------------------
@@ -882,6 +932,27 @@ bool applyPartial(const Preset& p, const std::string& id, const Setting& setting
         }
     };
     const auto is = [&id](const char* name) { return id == name; };
+    // TWO DIALS FOR ONE QUANTITY (a roughness and a glossiness), BOTH named by the preset: read
+    // once, as a whole surface reads the pair (glossOf: the roughness counts only when it is
+    // above 0, has a map, or there is no glossiness) — at the pair's first call here; the second
+    // has nothing left to do. Applied one after the other in the settings' name order, the
+    // roughness came last and won: a preset that sets Glossiness 0.7 and names the roughness at
+    // its unused 0 made a mirror.
+    const auto namesToo = [&p](const char* other) {
+        const Setting* s = p.find(other);
+        return s != nullptr && (s->named || s->imageNamed);
+    };
+    const auto pairOf = [&](const char* roughnessId, const char* glossinessId, MaterialMap map, bool& valuedPair) {
+        const Setting& rough = *p.find(roughnessId);
+        const Setting& glossy = *p.find(glossinessId);
+        const Gloss    g = glossOf(p, roughnessId, glossinessId, false);
+        valuedPair = rough.named || glossy.named;
+        if (rough.imageNamed || glossy.imageNamed) {
+            const std::string image = g.map != nullptr ? p.image(g.map) : std::string();
+            result.textures.push_back({map, image, g.inverted && !image.empty()});
+        }
+        return g;
+    };
 
     if (is("Horizontal Tiles")) { if (valued) { m.uvTiling.x = p.num(key, 1.0f); } return true; }
     if (is("Vertical Tiles")) { if (valued) { m.uvTiling.y = p.num(key, 1.0f); } return true; }
@@ -892,6 +963,14 @@ bool applyPartial(const Preset& p, const std::string& id, const Setting& setting
     if (is("Bump Strength")) { if (valued) { m.bumpStrength = std::clamp(p.num(key, 1.0f), 0.0f, 7.9f); } slot(MaterialMap::Bump); return true; }
     if (is("Cutout Opacity")) { if (valued) { m.opacity = clamp01(p.num(key, 1.0f)); } slot(MaterialMap::Opacity); return true; }
     if (is("Metallic Weight")) { if (valued) { m.metalness = clamp01(p.num(key, 0.0f)); } slot(MaterialMap::Metalness); return true; }
+    if ((is("Glossy Roughness") && namesToo("Glossiness")) || (is("Glossiness") && namesToo("Glossy Roughness"))) {
+        if (is("Glossiness")) {
+            bool        valuedPair = false;
+            const Gloss g = pairOf("Glossy Roughness", "Glossiness", MaterialMap::Roughness, valuedPair);
+            if (valuedPair) { m.setRoughness(g.roughness); }
+        }
+        return true;
+    }
     if (is("Glossy Roughness")) {
         if (valued) { m.setRoughness(roughnessOf(p, p.num(key, 0.5f))); }
         slot(MaterialMap::Roughness);
@@ -913,6 +992,14 @@ bool applyPartial(const Preset& p, const std::string& id, const Setting& setting
     if (is("Translucency Weight")) { if (valued) { m.translucency = clamp01(p.num(key, 0.0f)); } slot(MaterialMap::TranslucencyWeight); return true; }
     if (is("Translucency Color")) { if (valued) { m.subsurfaceColor = p.color(key, m.subsurfaceColor); } slot(MaterialMap::Translucency); return true; }
     if (is("Top Coat Weight")) { if (valued) { m.topCoat = clamp01(p.num(key, 0.0f)); } slot(MaterialMap::CoatWeight); return true; }
+    if ((is("Top Coat Roughness") && namesToo("Top Coat Glossiness")) || (is("Top Coat Glossiness") && namesToo("Top Coat Roughness"))) {
+        if (is("Top Coat Glossiness")) {
+            bool        valuedPair = false;
+            const Gloss g = pairOf("Top Coat Roughness", "Top Coat Glossiness", MaterialMap::CoatRoughness, valuedPair);
+            if (valuedPair) { m.topCoatRoughness = g.roughness; }
+        }
+        return true;
+    }
     if (is("Top Coat Roughness")) { if (valued) { m.topCoatRoughness = roughnessOf(p, p.num(key, 0.0f)); } slot(MaterialMap::CoatRoughness); return true; }
     if (is("Top Coat Glossiness")) {
         if (valued) { m.topCoatRoughness = setting.image.empty() ? clamp01(1.0f - p.num(key, 1.0f)) : 1.0f; }
@@ -991,39 +1078,134 @@ bool readPartial(const Preset& p, const MaterialParams& standing, ShaderPresetMa
         error = "This preset changes nothing of a surface PoseStudio's material holds.";
         return false;
     }
+    clampMaterialParams(m); // (as a whole surface's values are: FullSurface::rest)
     result.partial = true;
     result.params = m;
     result.reading = "partial";
     return true;
 }
 
-/// The document's bytes as text: inflated when gzip-compressed.
-std::string textOf(const std::vector<std::uint8_t>& bytes) {
-    if (isGzip(bytes)) {
-        const std::vector<std::uint8_t> plain = gunzip(bytes.data(), bytes.size());
-        return std::string(plain.begin(), plain.end());
+// --- What a file is, by its first lines ---------------------------------------------------------
+
+/// How much of a document's TEXT is looked at to tell what it is: the asset's type is said in
+/// its first lines.
+constexpr std::size_t kSniffText = 4096;
+/// … and how much of the FILE is read for it: of a compressed document, far more than inflates
+/// to that much text.
+constexpr std::size_t kSniffFile = 64 * 1024;
+
+/// Where the DEFLATE data of a gzip stream begins (RFC 1952: the fixed header, then the optional
+/// fields its flags name — util/gzipheader.h walks it). 0 for what is no gzip stream, or one
+/// that ends inside its header or WITH it (no byte of data: nothing to inflate). No trailer is
+/// asked for: @p data may be the head of a file alone (gunzipHead).
+std::size_t gzipDataStart(const std::uint8_t* data, std::size_t size) {
+    const GzipHeader header = readGzipHeader(data, size);
+    return header.status == GzipHeaderStatus::Ok && header.payload < size ? header.payload : 0;
+}
+
+/// The first @p most bytes of what the gzip stream @p data inflates to — all of it where it is
+/// shorter — WITHOUT inflating the rest: a character preset is tens of megabytes of text, a
+/// saved scene hundreds, and what a file is stands in its first lines. @p data may be the head
+/// of a file alone (what could be inflated from it is the head of its text). Empty for what is
+/// no gzip stream or a damaged one.
+std::string gunzipHead(const std::uint8_t* data, std::size_t size, std::size_t most) {
+    const std::size_t start = gzipDataStart(data, size);
+    if (start == 0 || most == 0) {
+        return std::string();
     }
-    return std::string(bytes.begin(), bytes.end());
+    std::string        head(most, '\0');
+    tinfl_decompressor inflator;
+    tinfl_init(&inflator);
+    size_t             consumed = size - start;
+    size_t             written = most;
+    mz_uint8* const    out = reinterpret_cast<mz_uint8*>(head.data());
+    // (One call into a buffer that does not wrap. It ends with the stream — the whole text fit —,
+    // with the buffer full — the head —, or with the input used up — the head of a file's head.)
+    const tinfl_status status =
+        tinfl_decompress(&inflator, data + start, &consumed, out, out, &written, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | TINFL_FLAG_HAS_MORE_INPUT);
+    if (status < TINFL_STATUS_DONE) {
+        return std::string(); // not DEFLATE data
+    }
+    head.resize(std::min(written, most));
+    return head;
+}
+
+/// The most text a preset is read as. A shader preset is kilobytes of text, one with every
+/// setting of the shader and an image library a megabyte; and the size of a COMPRESSED stream
+/// says nothing of what it inflates to — a few kilobytes of zeros are gigabytes, which the read
+/// then held twice over (the bytes, and the text made of them) before it parsed any of it.
+constexpr std::size_t kMaxPresetText = std::size_t(256) << 20;
+
+/// What textOf throws for a document past kMaxPresetText.
+struct PresetTooLarge : std::runtime_error {
+    PresetTooLarge() : std::runtime_error("the document is too large") {}
+};
+
+/// The document's bytes as text: inflated when gzip-compressed, into the text itself and no
+/// further than kMaxPresetText. Throws for a stream that is damaged (as gunzip does) or too large.
+std::string textOf(const std::vector<std::uint8_t>& bytes) {
+    if (!isGzip(bytes)) {
+        if (bytes.size() > kMaxPresetText) {
+            throw PresetTooLarge();
+        }
+        return std::string(bytes.begin(), bytes.end());
+    }
+    // (The stream's own framing: the header gzipDataStart walks, the DEFLATE data, and a trailer
+    // of eight bytes — a checksum and a length.)
+    const std::size_t start = gzipDataStart(bytes.data(), bytes.size());
+    if (start == 0 || bytes.size() < start + 8) {
+        throw std::runtime_error("gunzip: not a gzip stream that can be read");
+    }
+    struct Sink {
+        std::string text;
+        bool        over = false;
+    } sink;
+    size_t    deflated = bytes.size() - start - 8;
+    const int inflated = tinfl_decompress_mem_to_callback(
+        bytes.data() + start, &deflated,
+        [](const void* data, int length, void* user) -> int {
+            Sink& to = *static_cast<Sink*>(user);
+            if (to.text.size() + static_cast<std::size_t>(length) > kMaxPresetText) {
+                to.over = true;
+                return 0; // stop: no more is inflated
+            }
+            to.text.append(static_cast<const char*>(data), static_cast<std::size_t>(length));
+            return 1;
+        },
+        &sink, 0 /*raw deflate*/);
+    if (sink.over) {
+        throw PresetTooLarge();
+    }
+    if (inflated == 0) {
+        throw std::runtime_error("gunzip: inflate failed");
+    }
+    return std::move(sink.text);
 }
 
 } // namespace
 
 bool isShaderPreset(const std::vector<std::uint8_t>& bytes) {
-    try {
-        // The asset's type is said in the document's first lines.
-        const std::string text = textOf(bytes);
-        return text.substr(0, 4096).find("\"preset_shader\"") != std::string::npos;
-    } catch (const std::exception&) {
-        return false;
+    // The asset's type is said in the document's first lines: those alone are looked at (and, of
+    // a compressed document, those alone inflated).
+    static constexpr std::string_view kType = "\"preset_shader\"";
+    if (isGzip(bytes)) {
+        return gunzipHead(bytes.data(), bytes.size(), kSniffText).find(kType) != std::string::npos;
     }
+    const std::string_view head(reinterpret_cast<const char*>(bytes.data()), std::min(bytes.size(), kSniffText));
+    return head.find(kType) != std::string_view::npos;
 }
 
 bool isShaderPresetFile(const std::string& path) {
-    try {
-        return isShaderPreset(readFileBytes(path));
-    } catch (const std::exception&) {
+    // The head of the file is enough (see isShaderPreset): this is asked of every `.duf` opened
+    // from a library — a figure, a scene — before the importer that reads it whole.
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
         return false;
     }
+    std::vector<std::uint8_t> head(kSniffFile);
+    file.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(std::max<std::streamsize>(file.gcount(), 0)));
+    return !head.empty() && isShaderPreset(head);
 }
 
 bool readShaderPreset(const std::vector<std::uint8_t>& bytes, const MaterialParams& standing, ShaderPresetMaterial& out, std::string& error,
@@ -1038,6 +1220,9 @@ bool readShaderPreset(const std::vector<std::uint8_t>& bytes, const MaterialPara
             text.erase(0, 3); // a byte-order mark
         }
         root = nlohmann::json::parse(text);
+    } catch (const PresetTooLarge&) {
+        error = "The file is too large to be a shader preset (it holds more than 256 MB of text).";
+        return false;
     } catch (const std::exception& e) {
         error = std::string("The file is not a preset this version can read: ") + e.what();
         return false;

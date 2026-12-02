@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+# Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+
 <#
 .SYNOPSIS
   Sends one correctly signed PoseStudio install ping, exactly as the app does, so the server
@@ -44,10 +48,19 @@ try {
   $content = [string]$resp.Content
   if ($content) { "server says: $($content.Trim())" }
 } catch {
+  # A 4xx / 5xx answer (the server in debug mode: "rejected: <reason>", "error: <message>") arrives
+  # as an exception, and where its body is depends on the PowerShell that runs this: PowerShell 7
+  # keeps it in ErrorDetails (its Response is an HttpResponseMessage, which has no
+  # GetResponseStream); Windows PowerShell 5.1 leaves it in the response's stream.
   $r = $_.Exception.Response
   if (-not $r) { throw }
-  $reader = New-Object IO.StreamReader($r.GetResponseStream())
+  $text = ''
+  if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+    $text = [string]$_.ErrorDetails.Message
+  } elseif ($r.PSObject.Methods['GetResponseStream']) {
+    $text = (New-Object IO.StreamReader($r.GetResponseStream())).ReadToEnd()
+  }
   "HTTP $([int]$r.StatusCode)   install=$Install   tampered=$($Tamper.IsPresent)"
-  "server says: $($reader.ReadToEnd().Trim())"
+  "server says: $($text.Trim())"
 }
 "body: $body"

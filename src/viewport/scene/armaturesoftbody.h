@@ -27,8 +27,7 @@ struct Breast {
     int       field = -1;        ///< A boneless breast's delta field (0 left, 1 right: m_breastFields); -1 where a bone carries it.
     int       parent = -1;       ///< The chest: the bone whose frame the mass moves in (the pectoral's parent, or the field's spine link).
     float     size = 0.0f;       ///< Its fullness: 0 (a flat chest: no motion) .. 1 (the base female) .. 3, off the skin's profile (setupBreasts) or, boneless, the chest's silhouette (BreastField::size).
-    glm::vec3 pivotBind{0.0f};   ///< The breast's base on the chest wall behind the nipple (model space at bind).
-    glm::vec3 pivotTopBind{0.0f}; ///< Its upper attachment on the chest wall, kBreastLever over the nipple: the swing's pivot.
+    glm::vec3 pivotTopBind{0.0f}; ///< Its upper attachment on the chest wall (model space at bind), kBreastLever over the nipple: the swing's pivot.
     float     protrusion = 0.0f; ///< The nipple's distance forward of the base (m).
     float     lever = 0.05f;     ///< The nipple's distance from the swing's pivot (m).
     float     side = 1.0f;       ///< +1 the left breast (outward is +x), -1 the right.
@@ -36,7 +35,8 @@ struct Breast {
     glm::vec3 vel{0.0f};
 };
 
-/// THE ACCELERATION READER the soft body's masses share (armaturebreasts.cpp, armaturebuttocks.cpp):
+/// THE ACCELERATION READER the soft body's masses share (armaturebreasts.cpp, armaturebuttocks.cpp,
+/// armaturethighs.cpp — one reader for the chest, one for the hips, one per thigh):
 /// a joint's velocity SMOOTHED before it is differenced and the acceleration smoothed after, so
 /// a millimetre of tick-to-tick tremble (a g and a half raw) reads as nothing while a jolt keeps
 /// its impulse; then the dead band and the cap.
@@ -45,6 +45,8 @@ struct SoftBodyAccelReader {
     int       samples = 0;
     void      reset() { pos = vel = accel = glm::vec3(0.0f); samples = 0; }
     /// One tick: the acceleration the mass feels (g, world) after the band and the cap, @p magOut its magnitude.
+    /// @p dt is the time the joint REALLY travelled for since the last sample — never the springs'
+    /// clamped integration step (tickSoftBody keeps the two apart).
     glm::vec3 sample(const glm::vec3& p, float dt, float velSmooth, float accelSmooth, float deadG, float maxG, float& magOut);
 };
 

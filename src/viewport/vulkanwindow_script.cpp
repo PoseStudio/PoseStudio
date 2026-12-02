@@ -18,8 +18,8 @@
  * the command families, and owns everything that WAITS for the app — a drag's ticks, a release's
  * settle, a shot's frame, a `wait` — together with `expect` and the verdict. What a command DOES
  * is in vulkanwindow_script_commands.cpp, what a metric READS in vulkanwindow_script_metrics.cpp;
- * the commands of a feature that has a translation unit of its own live there (scriptRender,
- * scriptSaveMaterial / scriptApplyMaterial, scriptLamp).
+ * the commands of a feature that has a translation unit of its own live there (scriptRender and
+ * scriptRenderCartoon, scriptSaveMaterial / scriptApplyMaterial, scriptLamp, scriptToon).
  *
  * THE LOG IS A BASELINE: every `[ikscript]` line is compared byte for byte between runs. Change a
  * line's text or a number's format only on purpose.
@@ -35,7 +35,10 @@
 #include "scene/scene.h"
 #include "vulkanwindow_script_detail.h"
 
+#include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -49,9 +52,47 @@
 #include <string>
 #include <vector>
 
+// (Last, so that its macros reach nothing but this file's own code: endScriptedRun below.)
+#ifdef Q_OS_WIN
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#endif
+
 namespace pose {
 
 using namespace scriptdetail;
+
+namespace {
+
+/// ENDS A SCRIPTED RUN'S PROCESS, here and now, with exit code @p code — no teardown (the
+/// diagnostic mode's rule: quick, and the exit code is the verdict; POSESTUDIO_IK_SCRIPT_TEARDOWN
+/// is the run that leaves through the application's own shutdown, and does not come here).
+/// What the run printed is flushed first: nothing after this line writes it out.
+///
+/// ON WINDOWS THE PROCESS IS TERMINATED, not exited. About one scripted run in 45 hung in
+/// std::_Exit under load (2026-12-01: after its "done" line, and then not to be killed). _Exit
+/// skips the destructors and the atexit handlers but still ends in ExitProcess, which ends
+/// every other thread where it stands and then runs each loaded library's detach handler under
+/// the loader lock — where a handler that waits for something one of those threads held (a
+/// graphics driver's, a runtime's worker) waits for good: the likely cause, not a proven one.
+/// TerminateProcess asks the system to end the process without notifying anything in it — which
+/// is all "no teardown" ever meant. Elsewhere std::_Exit is that already (and it follows here,
+/// should the call ever return).
+[[noreturn]] void endScriptedRun(int code) {
+    std::fflush(stdout);
+    std::fflush(stderr);
+#ifdef Q_OS_WIN
+    TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+#endif
+    std::_Exit(code);
+}
+
+} // namespace
 
 std::unique_ptr<IkScript> IkScript::fromEnvironment() {
     const QString path = qEnvironmentVariable("POSESTUDIO_IK_SCRIPT");
@@ -64,8 +105,7 @@ std::unique_ptr<IkScript> IkScript::fromEnvironment() {
         // ordinary app while its runner waits for a "done" that never comes - it did, on screen,
         // until someone noticed. The exit code is the runner's own "did not finish".)
         std::fprintf(stderr, "[ikscript] cannot read %s\n", qPrintable(path));
-        std::fflush(stderr);
-        std::_Exit(101);
+        endScriptedRun(101);
     }
     auto script = std::make_unique<IkScript>();
     QTextStream in(&file);
@@ -96,6 +136,23 @@ QString IkScript::assetPath(const QString& name) const {
     return QDir(assets.isEmpty() ? outDir : assets).filePath(name);
 }
 
+QString IkScript::runPath(const QString& name) const {
+    return QDir(outDir).filePath(name);
+}
+
+QString IkScript::absoluteRunPath(const QString& name) const {
+    return QDir(outDir).absoluteFilePath(name);
+}
+
+QString IkScript::runOrAssetPath(const QString& name) const {
+    const QString assets = qEnvironmentVariable("POSESTUDIO_IK_SCRIPT_ASSETS");
+    const QString inRun = runPath(name);
+    if (QFileInfo(inRun).isFile() || assets.isEmpty()) {
+        return inRun;
+    }
+    return QDir(assets).filePath(name);
+}
+
 /// The script's first step, once a posable figure — or, for a look at a static model alone (a
 /// splat capture), any model — exists (polled: a command-line figure imports through the
 /// progress dialog, whose event loop fires this timer mid-import).
@@ -110,7 +167,7 @@ void VulkanWindow::startScript() {
     }
     if (!ready()) {
         say("[ikscript] no figure or model: give one on the command line\n");
-        std::_Exit(2);
+        endScriptedRun(2);
     }
     say("[ikscript] %d commands, output in %s\n", static_cast<int>(s.lines.size()), qPrintable(s.outDir));
     scriptStep();
@@ -144,6 +201,9 @@ bool VulkanWindow::scriptPixelOf(const QString& spec, QPointF& px) {
 /// the next call. At the last line it prints the verdict and exits with the failure count.
 void VulkanWindow::scriptStep() {
     IkScript& s = *m_script;
+    if (s.finished) {
+        return; // (the verdict is out; under POSESTUDIO_IK_SCRIPT_TEARDOWN the application is on its way down)
+    }
     // The command families (vulkanwindow_script_commands.cpp), asked in turn for a line that is
     // none of the driver's own.
     using Family = ScriptFlow (VulkanWindow::*)(const QString&, const QStringList&, const QString&);
@@ -156,7 +216,7 @@ void VulkanWindow::scriptStep() {
         const QString     line = s.lines[s.next++];
         const QStringList w = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
         const QString     cmd = w[0].toLower();
-        const auto        num = [&](int i) { return i < w.size() ? w[i].toFloat() : 0.0f; };
+        const WordNumber  num{w};
         say("[ikscript] > %s\n", qPrintable(line));
 
         if (cmd == QLatin1String("wait")) {
@@ -175,13 +235,30 @@ void VulkanWindow::scriptStep() {
             // budget runs out (2400, forty seconds, by default: the first render on a device
             // loads its kernels, and a slower card needs a thousand ticks for a picture a fast
             // one finishes in two hundred — 900, the first default, ran out on one by a few
-            // ticks). `expect traced.done == 1` says which.
+            // ticks). `expect traced.done == 1` says which. (The lighting "as it stands" is the
+            // environment that was picked: a bake still in flight is waited for first — the
+            // Rendered mode sends the new lighting only once the bake has landed — and the mode
+            // is then given its tick at once, so that the first `traced.done` read below does not
+            // speak of the picture from BEFORE the landing: its own poll is 33 ms away.)
+            const bool bakeInFlight = m_environmentBakesInFlight > 0;
+            if (!scriptAwaitEnvironment("TRACEDWAIT", QStringLiteral("the Rendered mode's picture"))) {
+                continue;
+            }
+            if (bakeInFlight) {
+                tracedTick();
+            }
             s.waitTicks = w.size() > 1 ? std::max(1, static_cast<int>(num(1))) : 2400;
             s.waitForTraced = true;
             s.waitedTicks = 0;
             QTimer::singleShot(16, this, &VulkanWindow::scriptWaitTick);
             return;
-        } else if (cmd == QLatin1String("expect") && w.size() >= 4) {
+        } else if (cmd == QLatin1String("expect") && w.size() < 4) {
+            // An assertion that asserts nothing — `expect grab <` — is a FAILED one: logged as
+            // "ignored", as it was, it was a gate that could not fire.
+            ++s.expectations;
+            ++s.failures;
+            say("[ikscript]   EXPECT FAILED: malformed (expect <metric> <op> <value>)\n");
+        } else if (cmd == QLatin1String("expect")) {
             // expect <metric> <op> <value>: the script as a TEST. (Metrics: scriptMetric.)
             double      value = 0.0;
             const bool  known = scriptMetric(w[1], value);
@@ -221,13 +298,34 @@ void VulkanWindow::scriptStep() {
             if (flow == ScriptFlow::Wait) {
                 return; // the event that ends the wait calls scriptStep again
             }
+            // A line that did NOTHING fails the run, like a failed expectation: a mistyped command
+            // (`relase`) or one short of its words (`savematerial`) used to be logged as "ignored"
+            // and passed over, and the script went on as if the step had been made.
             if (flow == ScriptFlow::NotMine) {
-                say("[ikscript]   ignored (unknown command, or no drag in flight)\n");
+                ++s.failures;
+                say("[ikscript]   FAILED: unknown command '%s'\n", qPrintable(w[0]));
+            } else if (flow == ScriptFlow::Malformed) {
+                ++s.failures;
+                say("[ikscript]   FAILED: malformed '%s' (too few words: see tools/ikscripts/README.md)\n", qPrintable(w[0]));
+            } else if (flow == ScriptFlow::NoDrag) {
+                say("[ikscript]   ignored (no drag in flight)\n");
             }
         }
     }
     say("[ikscript] done: %d expectation(s), %d FAILED\n", s.expectations, s.failures);
-    std::_Exit(std::min(s.failures, 100)); // diagnostic mode: no teardown; the exit code is the failures
+    s.finished = true;
+    // POSESTUDIO_IK_SCRIPT_TEARDOWN=1: the run ends THROUGH THE APPLICATION'S OWN SHUTDOWN — the
+    // event loop left, every window and its Vulkan objects destroyed, the device and the instance
+    // gone — with the same exit code. By default a script ends at once (endScriptedRun), which skips all of
+    // that: quick, and blind to anything that only goes wrong on the way down (a handle the
+    // validation layer reports as leaked at vkDestroyDevice, a worker still running, a crash in
+    // a destructor). Run a script that way — under the validation layer — after a change to what
+    // the renderer owns. (exit() sends no close event: no unsaved-changes prompt comes up.)
+    if (qEnvironmentVariableIsSet("POSESTUDIO_IK_SCRIPT_TEARDOWN")) {
+        QCoreApplication::exit(std::min(s.failures, 100));
+        return;
+    }
+    endScriptedRun(std::min(s.failures, 100)); // diagnostic mode: no teardown; the exit code is the failures
 }
 
 /// One tick of a `wait` or a `tracedwait`: advances a fall or a landing bounce in flight (under a
@@ -245,12 +343,10 @@ void VulkanWindow::scriptWaitTick() {
         ++m_script->waitedTicks;
         double done = 0.0;
         if (scriptTracedMetric(QStringLiteral("traced.done"), done) && done > 0.5) {
-            std::fprintf(stderr, "[ikscript]   tracedwait: the picture was finished after %d ticks\n", m_script->waitedTicks);
-            std::fflush(stderr);
+            say("[ikscript]   tracedwait: the picture was finished after %d ticks\n", m_script->waitedTicks);
             m_script->waitTicks = 0;
         } else if (m_script->waitTicks <= 1) {
-            std::fprintf(stderr, "[ikscript]   tracedwait: NOT finished after %d ticks\n", m_script->waitedTicks);
-            std::fflush(stderr);
+            say("[ikscript]   tracedwait: NOT finished after %d ticks\n", m_script->waitedTicks);
         }
     }
     if (--m_script->waitTicks > 0) {
@@ -360,6 +456,45 @@ void VulkanWindow::scriptSettled() {
         s.awaitingSettle = false;
         QTimer::singleShot(0, this, &VulkanWindow::scriptStep);
     }
+}
+
+/// A PICTURE IS OF THE SCENE AS ITS ENVIRONMENT LIGHTS IT. A panorama is decoded and baked on a
+/// worker thread (beginEnvironmentBake) and lights the scene only once it has LANDED — hundreds
+/// of milliseconds after the pick on a quiet machine, seconds on a busy one — and until then the
+/// scene shows the environment before it: at startup the procedural studio. A script whose first
+/// command is a `shot` used to take it before the startup bake had landed about once in a few
+/// runs under load (a gold cube with no reflections), and an `environment <file>` line needed a
+/// `wait` of a guessed length after it. So every picture-taking command begins here: while a bake
+/// is in flight the application runs on — its event loop, in this call, as `toon wait` runs it —
+/// until none is. Nothing is printed for a wait that ends well (a line that depends on a worker
+/// thread's speed would make two runs' logs differ). After 20 s the command is given up as a
+/// FAILURE — counted in the exit code, said in the log — and the script goes on, as a `shot` no
+/// frame comes for is.
+bool VulkanWindow::scriptAwaitEnvironment(const char* command, const QString& subject) {
+    if (m_environmentBakesInFlight <= 0) {
+        return true;
+    }
+    constexpr qint64 kBudgetMs = 20000;
+    QElapsedTimer    clock;
+    QEventLoop       loop;
+    QTimer           poll;
+    clock.start();
+    connect(&poll, &QTimer::timeout, &loop, [&]() {
+        if (m_environmentBakesInFlight <= 0 || clock.elapsed() >= kBudgetMs) {
+            loop.quit();
+        }
+    });
+    poll.start(4);
+    loop.exec();
+    if (!m_renderer || !m_script) {
+        return false; // (the viewport went away while the application ran on: nothing to picture)
+    }
+    if (m_environmentBakesInFlight > 0) {
+        ++m_script->failures;
+        say("[ikscript]   %s FAILED: the environment was still being baked after 20 s - %s\n", command, qPrintable(subject));
+        return false;
+    }
+    return true;
 }
 
 /// A frame was presented after a `shot` line: takes the GPU capture, saves it as a PNG

@@ -48,7 +48,9 @@ GeometryData parseGeometry(const nlohmann::json& g) {
     for (const auto& v : verts) {
         // Validate before indexing: nlohmann's const operator[] past the end (or on a non-array)
         // is undefined behavior in release builds — a corrupt file must fail cleanly, not crash.
-        if (!v.is_array() || v.size() < 3) {
+        // (The numbers too: nlohmann's own "type must be number, but is string" is no message
+        // for the person whose import just failed.)
+        if (!v.is_array() || v.size() < 3 || !v[0].is_number() || !v[1].is_number() || !v[2].is_number()) {
             throw std::runtime_error("figure geometry: malformed vertex entry");
         }
         out.positions.emplace_back(v[0].get<float>(), v[1].get<float>(), v[2].get<float>());
@@ -56,7 +58,9 @@ GeometryData parseGeometry(const nlohmann::json& g) {
 
     if (const auto zonesIt = g.find("polygon_material_groups"); zonesIt != g.end()) {
         for (const auto& s : valuesArray(*zonesIt)) {
-            out.materialZones.push_back(s.get<std::string>());
+            // A zone's name that is no string is an unnamed zone — the zone itself stays, or every
+            // later zone's index would name its neighbour.
+            out.materialZones.push_back(s.is_string() ? s.get<std::string>() : std::string());
         }
     }
 
@@ -72,15 +76,22 @@ GeometryData parseGeometry(const nlohmann::json& g) {
             continue; // skip degenerate/unsupported polygons
         }
         GeometryData::Face f{};
-        f.material = p[1].get<int>();
+        // A material index that is no number: the face goes to zone 0, as one whose index names
+        // no zone does (subdivision's zoneOf) — the polygon is part of the surface either way.
+        f.material = p[1].is_number() ? p[1].get<int>() : 0;
         f.count = n;
         f.sourceIndex = polyIndex;
         bool valid = true;
         for (int i = 0; i < n; ++i) {
+            if (!p[2 + i].is_number()) {
+                throw std::runtime_error("figure geometry: a polygon's vertex index is not a number");
+            }
             f.v[i] = p[2 + i].get<uint32_t>();
             // Reject out-of-range vertex indices HERE, not downstream: the subdivision cage
             // builder indexes per-vertex adjacency vectors with these values, so a hostile or
-            // corrupt file would otherwise write out of bounds (the assembler merely clamps).
+            // corrupt file would otherwise write out of bounds. (The assembler has its own guard —
+            // an out-of-range corner gets a zero position and is left out of the normals — but
+            // it runs after the cage builder.)
             if (f.v[i] >= vertCount) valid = false;
         }
         if (!valid) continue;

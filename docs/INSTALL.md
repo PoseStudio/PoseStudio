@@ -52,7 +52,7 @@ At the end, leave **Launch PoseStudio** checked and click **Finish**.
 
 ## Step 3 — First launch
 
-PoseStudio opens under its splash screen — click anywhere to dismiss it (the first time a version starts, a **What's New** window with that version's release notes opens next). You should then see the PoseStudio window: a 3D viewport with a floor grid on the left and a side panel on the right with its tabs — **Asset Manager**, **Transform**, **Materials**, **Materials Library**, **Soft Body Physics**, **Environment** and **Lights**. Some things to try (the built-in manual — **Help → User Manual**, or **F1** — has the rest):
+PoseStudio opens under its splash screen — click anywhere to dismiss it (the first time a version starts, a **What's New** window with that version's release notes opens next). You should then see the PoseStudio window: a 3D viewport with a floor grid on the left and a side panel on the right with its tabs — **Asset Manager**, **Transform**, **Materials**, **Materials Library**, **Soft Body Physics**, **Environment**, **Lights** and **Cartoon**. Some things to try (the built-in manual — **Help → User Manual**, or **F1** — has the rest):
 
 - **Orbit the camera** — left-drag in the viewport; scroll to zoom; middle-drag to pan. Blender-style view keys: **1** / **3** / **7** for the front / right / top view (**Ctrl** for the opposite side; these are flat orthographic views — orbit to return to perspective), **9** flips the view, **5** is the Home view, **.** frames the selected object.
 - **Import a figure or model** — File → Import, or double-click an asset in the Asset Manager. The selected object wears a blue outline; click another object to select it, or empty space to clear the selection.

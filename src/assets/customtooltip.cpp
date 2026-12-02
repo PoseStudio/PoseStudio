@@ -10,7 +10,9 @@
 #include "constants.h"
 
 #include <QEnterEvent>
+#include <QGuiApplication>
 #include <QLabel>
+#include <QScreen>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -50,6 +52,25 @@ CustomToolTip::CustomToolTip(QWidget* parent) : QWidget(parent, Qt::ToolTip) {
 
 void CustomToolTip::setText(const QString& text) {
     textLabel->setText(text);
+}
+
+void CustomToolTip::showNear(const QPoint& globalPos) {
+    constexpr int kCursorGap = 15; // off the cursor, so the cursor does not instantly cover the card
+    adjustSize();                  // the card's size for the text it now holds
+    QPoint pos = globalPos + QPoint(kCursorGap, kCursorGap);
+
+    const QScreen* screen = QGuiApplication::screenAt(globalPos);
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (screen) {
+        const QRect area = screen->availableGeometry();
+        if (pos.x() + width() > area.right() + 1) pos.setX(globalPos.x() - kCursorGap - width());
+        if (pos.y() + height() > area.bottom() + 1) pos.setY(globalPos.y() - kCursorGap - height());
+        // (A card wider or taller than what is left on that side: its start is kept on the screen.)
+        pos.setX(qMax(area.left(), pos.x()));
+        pos.setY(qMax(area.top(), pos.y()));
+    }
+    move(pos);
+    show();
 }
 
 void CustomToolTip::startHideTimer(int ms) { hideTimer->start(ms); }

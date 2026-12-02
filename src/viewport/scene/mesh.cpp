@@ -213,13 +213,24 @@ Mesh::Mesh(VulkanContext& context, const MeshData& data, VkDescriptorSetLayout m
     m_softMask = m_hasOpacityMask && maskIsGradient(data.diffuseImage.get());
     m_slotTexture[idx(MaterialMap::BaseColor)] = diffuse;
     m_slotTexture[idx(MaterialMap::Opacity)] = diffuse;
-    refreshToonSource(diffuse ? data.diffuseImage : nullptr);
+    // (The cartoon map's source is the bound image for now, whatever the zone is: whether it is
+    // a masked card — which has none — depends on whether it is an eye's surface, and the Model
+    // says that only once every mesh is built. setZoneClass settles it.)
+    m_toonSource = diffuse ? data.diffuseImage : nullptr;
     const std::shared_ptr<VulkanTexture> detail = uploadShared(context, uploads, data.normalImage, /*srgb=*/false, batch);
     if (normalMode == 1) {
         m_slotTexture[idx(MaterialMap::Normal)] = detail;
         m_slotTexture[idx(MaterialMap::Bump)] = uploadShared(context, uploads, data.bumpImage, /*srgb=*/false, batch);
     } else if (normalMode == 2) {
         m_slotTexture[idx(MaterialMap::Bump)] = detail;
+    } else {
+        // A BUMP MAP WHOSE NORMAL MAP IS NOT THERE: a material with both arrives as the normal
+        // image (mode 1) and the bump image beside it, and where the normal file is missing or
+        // unreadable the decode layer leaves no normal image and mode 0 — with the bump image
+        // still decoded. The Bump slot shows it (plain(), above), so it is bound: alone, on the
+        // detail binding, at its own strength (m_normalMode below; refreshDetailMode reads the
+        // slots the same way). Unbound, the tab said "Bump: imported" over a surface drawn flat.
+        m_slotTexture[idx(MaterialMap::Bump)] = uploadShared(context, uploads, data.bumpImage, /*srgb=*/false, batch);
     }
     const std::shared_ptr<VulkanTexture> params = uploadShared(context, uploads, data.roughnessImage, /*srgb=*/false, batch);
     m_slotTexture[idx(MaterialMap::Roughness)] = params;
@@ -239,7 +250,7 @@ Mesh::Mesh(VulkanContext& context, const MeshData& data, VkDescriptorSetLayout m
     m_slotTexture[idx(MaterialMap::SheenWeight)] = layer;
     m_slotTexture[idx(MaterialMap::ThinFilmThickness)] = layer;
     m_slotTexture[idx(MaterialMap::SheenColor)] = uploadShared(context, uploads, data.sheenColorImage, /*srgb=*/true, batch);
-    m_normalMode = normalMode;
+    m_normalMode = (normalMode == 0 && m_slotTexture[idx(MaterialMap::Bump)]) ? 2 : normalMode; // (a bump alone, see above)
 
     // The canonical material: the imported values, kept as the restore target, and the values as
     // they stand, packed for the GPU (Model::uploadMaterialsIfDirty). specularWeight is the
@@ -368,11 +379,14 @@ void Mesh::packGpu() {
     // z = metalness; w = the specular (F0) weight (1 = standard 4% dielectric).
     // material.y packs the detail mode + its strength (floor = mode, fract×8 = strength) — the
     // push block's packing, kept so the shader's arithmetic is unchanged. Mode 2 (a bump map
-    // alone on the detail binding) takes the bump strength.
+    // alone on the detail binding) takes the bump strength — its MAGNITUDE: the packing has no
+    // sign (floor = the mode), and a negative strength (a height map read inverted: a MaterialX
+    // document's, a saved material's) was packed as 0, the relief gone. The sign rides
+    // emission.w, the bump strength as set, which mesh.frag's mode 2 reads for it.
     const float detailStrength = !m.geometryEnabled ? 0.0f : m_normalMode == 2 ? m.bumpStrength : m.normalStrength; // (Geometry off: the maps at rest)
     const float modePacked =
         static_cast<float>(m_normalMode) +
-        std::clamp(detailStrength, 0.0f, 7.9f) * 0.125f * (m_normalMode > 0 ? 1.0f : 0.0f);
+        std::clamp(m_normalMode == 2 ? std::abs(detailStrength) : detailStrength, 0.0f, 7.9f) * 0.125f * (m_normalMode > 0 ? 1.0f : 0.0f);
     // (The overlays' metal baked into the bound map — setMetalBaked — the map IS the metalness.)
     const float metalness = m_metalBaked >= 0.0f ? 1.0f : m.metalness;
     g.material = glm::vec4(m.roughness, modePacked, m.baseEnabled ? metalness : 0.0f, m.specularEnabled ? m.specular : 0.0f);
@@ -631,8 +645,27 @@ void Mesh::refreshToonSource(const std::shared_ptr<const DecodedImage>& boundBas
     if (!m_toonSource) {
         // Nothing to make a cartoon map of any more: the one bound was another image's.
         m_toonTexture.reset();
-        m_toonMadeOf = nullptr;
+        m_toonMadeOf.reset();
         m_toonKey = -1;
+    }
+}
+
+void Mesh::setZoneClass(const zoneclass::ZoneClass& zone) {
+    m_eyeSurface = zone.eyeSurface;
+    m_eyePart = zone.eyePart;
+    m_outlinedZone = zone.outlined;
+    m_eyeDressing = zone.eyeDressing;
+    m_lashZone = zone.lashes;
+    m_browZone = zone.brow;
+    // WHAT THE ZONE IS decides whether it is a masked card (isCutoutCard reads m_eyeSurface), and
+    // a masked card has no cartoon map: the constructor kept the bound image for every zone, and
+    // it is let go of here for the cards. (Decided in the constructor, before the Model had
+    // spoken, an eye's masked see-through surface read as a card, was given no source, and was
+    // the one surface of the eye that kept its photographed texture in a cartoon.) No cartoon
+    // map is bound yet — the Model tells its meshes before the first frame — so nothing bound
+    // goes with it.
+    if (m_toonSource && isCutoutCard()) {
+        refreshToonSource(nullptr);
     }
 }
 
@@ -657,7 +690,7 @@ void Mesh::setToonMap(const std::shared_ptr<const DecodedImage>& source, const s
         }
     }
     m_toonTexture = texture;
-    m_toonMadeOf = source.get();
+    m_toonMadeOf = source;
     m_toonKey = key;
     rebindAll();
 }

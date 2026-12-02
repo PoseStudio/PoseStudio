@@ -13,6 +13,7 @@
 #include <cmath>
 
 #include "descriptorutil.h"
+#include "fullscreenpass.h"
 #include "renderpassbuilder.h"
 #include "samplercache.h"
 #include "vulkancommon.h"
@@ -22,9 +23,7 @@
 namespace pose {
 
 namespace {
-// D32 is mandatory optimal-tiling depth-attachment support in every Vulkan implementation, so
-// no format probing is needed for an offscreen depth target.
-constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
+// (The depth format is the engine's one offscreen depth format: kDepthFormat, attachmentimage.h.)
 // The scene's coverage per texel (photoresolve.frag): quarters at 4x MSAA. R8 is a mandatory
 // color-attachment + sampled format.
 constexpr VkFormat kCoverageFormat = VK_FORMAT_R8_UNORM;
@@ -68,18 +67,6 @@ std::array<VkSubpassDependency, 2> resolveDependencies() {
     deps[1].dstStageMask = kDepthStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     deps[1].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
     return deps;
-}
-
-void setViewport(VkCommandBuffer cmd, VkExtent2D extent) {
-    VkViewport viewport{};
-    viewport.width = static_cast<float>(extent.width);
-    viewport.height = static_cast<float>(extent.height);
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    VkRect2D scissor{};
-    scissor.extent = extent;
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
 }
 
 /// photoresolve.frag's push block: x = the sample count, y = the scene texels per photo texel
@@ -322,47 +309,21 @@ void HdrTarget::recordPhotoPass(VkCommandBuffer cmd, const std::function<void()>
         std::array<VkClearValue, 2> resolveClears{}; // coverage 0 (open), depth 1.0 (the far plane)
         resolveClears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
         resolveClears[1].depthStencil = {1.0f, 0};
-        VkRenderPassBeginInfo rp{};
-        rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        rp.renderPass = m_resolvePass.get();
-        rp.framebuffer = m_resolveFramebuffer.get();
-        rp.renderArea.extent = m_photoExtent;
-        rp.clearValueCount = static_cast<uint32_t>(resolveClears.size());
-        rp.pClearValues = resolveClears.data();
-        vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-        setViewport(cmd, m_photoExtent);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_resolvePipeline->handle());
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_resolvePipeline->layout(), 0, 1,
-                                &m_resolveSet, 0, nullptr);
         const ResolvePush push{static_cast<float>(m_context.sampleCount()),
                                static_cast<float>(m_extent.width) / static_cast<float>(m_photoExtent.width), 0.0f,
                                0.0f};
-        vkCmdPushConstants(cmd, m_resolvePipeline->layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-        vkCmdEndRenderPass(cmd);
+        runFullscreenPass(cmd, m_resolvePass.get(), m_resolveFramebuffer.get(), m_photoExtent, *m_resolvePipeline,
+                          m_resolveSet, &push, sizeof(push), resolveClears.data(),
+                          static_cast<uint32_t>(resolveClears.size()));
 
         // A scaled layer: the resolve's coverage is per block. The scene's own, pixel for
         // pixel, in a pass of its own at the scene's extent (see coverageMode()).
         if (m_photoExtent.width != m_extent.width || m_photoExtent.height != m_extent.height) {
             VkClearValue open{};
             open.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
-            VkRenderPassBeginInfo cp{};
-            cp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            cp.renderPass = m_coveragePass.get();
-            cp.framebuffer = m_coverageFramebuffer.get();
-            cp.renderArea.extent = m_extent;
-            cp.clearValueCount = 1;
-            cp.pClearValues = &open;
-            vkCmdBeginRenderPass(cmd, &cp, VK_SUBPASS_CONTENTS_INLINE);
-            setViewport(cmd, m_extent);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_coveragePipeline->handle());
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_coveragePipeline->layout(), 0, 1,
-                                    &m_resolveSet, 0, nullptr);
             const ResolvePush whole{static_cast<float>(m_context.sampleCount()), 1.0f, 0.0f, 0.0f};
-            vkCmdPushConstants(cmd, m_coveragePipeline->layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(whole),
-                               &whole);
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            vkCmdEndRenderPass(cmd);
+            runFullscreenPass(cmd, m_coveragePass.get(), m_coverageFramebuffer.get(), m_extent, *m_coveragePipeline,
+                              m_resolveSet, &whole, sizeof(whole), &open, 1);
         }
     }
 
@@ -381,7 +342,7 @@ void HdrTarget::recordPhotoPass(VkCommandBuffer cmd, const std::function<void()>
     rp.clearValueCount = static_cast<uint32_t>(clears.size());
     rp.pClearValues = clears.data();
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-    setViewport(cmd, m_photoExtent);
+    setFullViewport(cmd, m_photoExtent);
     if (draw) {
         draw();
     }
@@ -390,46 +351,28 @@ void HdrTarget::recordPhotoPass(VkCommandBuffer cmd, const std::function<void()>
 }
 
 VkDescriptorImageInfo HdrTarget::depthInfo() const {
-    VkDescriptorImageInfo info{};
-    info.sampler = m_depthSampler;
-    info.imageView = m_depth.view();
-    info.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    return info;
+    return sampledImageInfo(m_depth.view(), m_depthSampler, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
 }
 
 VkDescriptorImageInfo HdrTarget::resolveInfo() const {
-    VkDescriptorImageInfo info{};
-    info.sampler = m_sampler;
     // Single-sample fallback: there is no resolve image — the color attachment itself is
     // stored (storeOp STORE, final layout SHADER_READ_ONLY) and is the sampleable result, so the
     // "resolve" descriptor aliases the color view. Callers never need to know which case holds.
-    info.imageView = m_resolve ? m_resolve.view() : m_color.view();
-    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    return info;
+    return sampledImageInfo(m_resolve ? m_resolve.view() : m_color.view(), m_sampler);
 }
 
 VkDescriptorImageInfo HdrTarget::photoInfo() const {
-    VkDescriptorImageInfo info{};
-    info.sampler = m_sampler;
-    info.imageView = m_photo.view();
-    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    return info;
+    return sampledImageInfo(m_photo.view(), m_sampler);
 }
 
 VkDescriptorImageInfo HdrTarget::coverageInfo() const {
-    VkDescriptorImageInfo info{};
-    info.sampler = m_sampler;
-    info.imageView = m_coverage ? m_coverage.view() : m_photo.view(); // (single-sample: valid, never read)
-    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    return info;
+    // (Single-sample: the photo layer — valid, never read.)
+    return sampledImageInfo(m_coverage ? m_coverage.view() : m_photo.view(), m_sampler);
 }
 
 VkDescriptorImageInfo HdrTarget::coverageFullInfo() const {
-    VkDescriptorImageInfo info{};
-    info.sampler = m_sampler;
-    info.imageView = m_coverageFull ? m_coverageFull.view() : m_photo.view(); // (single-sample: valid, never read)
-    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    return info;
+    // (Single-sample: the photo layer — valid, never read.)
+    return sampledImageInfo(m_coverageFull ? m_coverageFull.view() : m_photo.view(), m_sampler);
 }
 
 int HdrTarget::coverageMode() const {
@@ -440,11 +383,8 @@ int HdrTarget::coverageMode() const {
 }
 
 VkDescriptorImageInfo HdrTarget::specResolveInfo() const {
-    VkDescriptorImageInfo info{};
-    info.sampler = m_sampler;
-    info.imageView = m_specResolve ? m_specResolve.view() : m_spec.view(); // same aliasing as above
-    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    return info;
+    // (The same aliasing as resolveInfo: single-sample, the specular attachment is the result.)
+    return sampledImageInfo(m_specResolve ? m_specResolve.view() : m_spec.view(), m_sampler);
 }
 
 } // namespace pose

@@ -60,6 +60,56 @@ inline void blendDualQuat(const Vertex& in, const std::vector<glm::vec4>& dq, st
     dual *= invLength;
 }
 
+/// One vertex as the vertex stage skins it: model space, before the model transform.
+struct SkinnedVertex {
+    glm::vec3 position{0.0f};
+    glm::vec3 normal{0.0f};                 ///< Rotated with the skin, NOT normalized (the shader normalizes after the model transform).
+    glm::vec4 real{0.0f, 0.0f, 0.0f, 1.0f}; ///< Dual-quaternion skinning: the vertex's blended rotation ((xyz, w)) — what turns a direction with this vertex. Not set under linear skinning (see linearSkinMatrix).
+};
+
+/// THE SKINNING HALF OF THE VERTEX STAGE for one vertex — skinPoint / skinVector of skinning.glsl:
+/// @p bind and @p bindNormal are the vertex's bind position and normal AFTER the correctives'
+/// deltas (applyCorrectives is the caller's: it knows the delta table). Under linear skinning
+/// (@p linearSkinning: a rig authored for it) each joint's rigid transform is applied and the
+/// results are summed by weight; else the joints' dual quaternions are blended first
+/// (blendDualQuat) and applied once. @p jointCount must not be 0.
+inline SkinnedVertex skinVertex(const Vertex& in, const glm::vec3& bind, const glm::vec3& bindNormal, const std::vector<glm::vec4>& dq,
+                                std::size_t jointCount, bool linearSkinning) {
+    SkinnedVertex out;
+    if (linearSkinning) {
+        for (int k = 0; k < 4; ++k) {
+            const float       w = in.weights[k];
+            const std::size_t j = jointIndex(in.joints[k], jointCount);
+            out.position += w * dualQuatTransform(dq[2 * j], dq[2 * j + 1], bind);
+            out.normal += w * quatRotate(dq[2 * j], bindNormal);
+        }
+    } else {
+        glm::vec4 dual;
+        blendDualQuat(in, dq, jointCount, out.real, dual);
+        out.position = dualQuatTransform(out.real, dual, bind);
+        out.normal = quatRotate(out.real, bindNormal);
+    }
+    return out;
+}
+
+/// Linear skinning's blended ROTATION of a vertex as a matrix: the weighted sum of its joints'
+/// rotations — what turns a direction as the vertex is skinned, and whose inverse takes a posed
+/// displacement back to the bind (the fold contact's bake). Not a rotation matrix where the
+/// joints disagree: the sum of rotations shrinks.
+inline glm::mat3 linearSkinMatrix(const Vertex& in, const std::vector<glm::vec4>& dq, std::size_t jointCount) {
+    glm::mat3 m(0.0f);
+    for (int k = 0; k < 4; ++k) {
+        const float       w = in.weights[k];
+        const std::size_t j = jointIndex(in.joints[k], jointCount);
+        for (int c = 0; c < 3; ++c) {
+            glm::vec3 axis(0.0f);
+            axis[c] = 1.0f;
+            m[c] += w * quatRotate(dq[2 * j], axis);
+        }
+    }
+    return m;
+}
+
 } // namespace pose::cpuskin
 
 #endif // CPUSKINNING_H

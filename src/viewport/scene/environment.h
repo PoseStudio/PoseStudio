@@ -52,6 +52,13 @@ EnvironmentImage generateStudioEnvironment(int width = 512, int height = 256);
 /// reads the panorama's FILE itself lights by the same amount with it.
 float normalizeEnvironmentLuminance(EnvironmentImage& env, float targetAverageLuminance);
 
+/// Makes every texel of @p env that holds no light BLACK — a NaN or an infinity in any channel
+/// (an .exr written by a renderer carries them: a clipped sun, a division by nothing) — and
+/// brings a negative channel up to 0; returns how many texels it changed. One such texel
+/// otherwise turns the whole bake to NaN (see bakeEnvironment, which calls this first). A clean
+/// image is left bit for bit as it is.
+int sanitizeEnvironment(EnvironmentImage& env);
+
 /// The average luminance every environment is normalized to before it lights the viewport.
 constexpr float kEnvironmentAverageLuminance = 0.5f;
 
@@ -94,10 +101,15 @@ struct BakedEnvironment {
     float               dominantStrength = 0.0f;
     /// The factor the source image was normalized by (normalizeEnvironmentLuminance).
     float               luminanceScale = 1.0f;
+    /// How many texels of the source held no light and were made black before the bake
+    /// (sanitizeEnvironment): 0 for a clean panorama. For the caller's log — the picture is lit
+    /// by the rest of the image either way.
+    int                 sanitizedTexels = 0;
 };
 
-/// Normalizes @p env's brightness (so any HDRI lights at a consistent exposure) and bakes its SH
-/// irradiance + prefiltered specular. Pure CPU (no Vulkan, no Qt) — safe to run on a worker thread,
+/// Cleans @p env of texels that hold no light (sanitizeEnvironment), normalizes its brightness
+/// (so any HDRI lights at a consistent exposure) and bakes its SH irradiance + prefiltered
+/// specular. Pure CPU (no Vulkan, no Qt) — safe to run on a worker thread,
 /// which is how interactive HDRI switches stay off the UI thread. Takes @p env by value: it normalizes
 /// its own copy, so the caller's image (and other threads) are untouched.
 BakedEnvironment bakeEnvironment(EnvironmentImage env);

@@ -50,9 +50,9 @@ const BoneAlias kBoneAliases[] = {
     {"lEye", {"l_eye"}},
     {"lEar", {"l_ear"}},
     {"lowerJaw", {"lowerjaw"}},
-    {"head", {"head"}},
+    // (`head` and `hip` have no row: every generation spells them so, and the name itself is
+    // tried before the table.)
     {"neck", {"neckLower", "neck1"}},
-    {"hip", {"hip"}},
     {"abdomenLower", {"abdomen", "spine1"}},
     {"chest", {"chestLower", "spine3"}},
     {"chest_2", {"chestUpper", "spine4", "chest"}}, // the two-bone-chest generations: the top

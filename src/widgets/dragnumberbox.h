@@ -97,7 +97,8 @@ public:
     QSize minimumSizeHint() const override;
 
 public slots:
-    /// Clamps to the range; emits valueChanged only if the value actually changed.
+    /// Clamps to the range; emits valueChanged only if the value actually changed. A value that
+    /// is no number — a NaN, an infinity — is ignored: a listener is never handed one.
     void setValue(double value);
 
 signals:

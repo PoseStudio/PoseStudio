@@ -212,7 +212,6 @@ public:
     };
 
     void setSkeleton(std::vector<JointSolverBone> bones);
-    std::size_t boneCount() const { return m_bones.size(); }
 
     /// Forward kinematics of @p pose — the Armature's composition, in double.
     void forwardKinematics(const Pose& pose, Frames& frames) const;
@@ -272,6 +271,17 @@ private:
     void dofBounds(const Problem& problem, std::vector<double>& lo, std::vector<double>& hi) const;
     /// One Levenberg-Marquardt descent from @p pose (see solve).
     Result descend(Pose& pose, const Problem& problem, const Settings& settings) const;
+    // descend's traces, each behind its env probe (jointsolver.cpp says what each prints).
+    void traceTrialPlanes(int attempt, double cost0, double costTrial, const Pose& trial, const Problem& problem,
+                          const ComModel& com, const std::vector<JointPlaneTask>& planes,
+                          const std::vector<JointPlaneTask>& trialPlanes, const Frames& frames, const Frames& trialFrames) const;
+    void traceRows(const Pose& pose, const Pose& trial, const Problem& problem, const ComModel& com,
+                   const std::vector<JointPlaneTask>& planes, const Frames& frames, const Frames& trialFrames,
+                   const std::vector<double>& J, const std::vector<double>& q, const std::vector<double>& step, double factor,
+                   const std::vector<double>& lo, const std::vector<double>& hi, const std::vector<char>& blocked,
+                   std::size_t rows) const;
+    void traceGradient(int bone, const Pose& pose, const Problem& problem, const ComModel& com, const Frames& frames,
+                       std::vector<JointPlaneTask>& planes, const std::vector<double>& ref) const;
     /// Bone @p i's rotation in its parent's frame under @p pose: orient · euler · orient^T, the
     /// Euler channels composed in the bone's rotation order (the Armature's composition).
     glm::dmat3 localRotation(const Pose& pose, std::size_t i) const;
@@ -299,6 +309,7 @@ private:
         std::vector<std::size_t>      act;       ///< descend: the rows IN the model this pass (M and rhsAct are theirs)
         std::vector<double>           Jd, rhsAct; ///< descend: J D^-1 over the active rows; their multipliers
         std::vector<char>             rowOff, rowEntered, blocked;
+        std::vector<char>             frozen;    ///< descend: the DoFs out of the whole descent (a non-finite stiffness)
         std::vector<JointPlaneTask>   planes, trialPlanes;
         Pose                          trial;
         Pose                          kicked;    ///< solve: the fold retry's starting pose

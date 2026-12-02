@@ -102,7 +102,9 @@ layout(location = 0) out vec4 outColor;
 // outline is one line around the opacity's half contour, not a band around every hole and island
 // of a soft edge.
 float maskTap(vec2 uv) {
-    float m = texture(uOutline, uv).r;
+    // (An explicit level: the taps below are taken after outlineWeight's early return, and an
+    // implicit level of detail is undefined under a per-pixel condition. The mask has one level.)
+    float m = textureLod(uOutline, uv, 0.0).r;
     return pc.photo.z > 0.5 ? smoothstep(0.4, 0.6, m) : m;
 }
 

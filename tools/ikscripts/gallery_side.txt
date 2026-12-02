@@ -14,7 +14,7 @@ release
 reset
 
 # The head pulled back: she steps back under it, upright, the head level (the neck is the spine's
-# top — uncoupled it took the drag alone, and one generation threw its head back to the sky).
+# top â€” uncoupled it took the drag alone, and one generation threw its head back to the sky).
 press head
 dragv 0.15 -0.03 50 40
 shot 02_head_back_15
@@ -42,7 +42,7 @@ dragv -0.30 -0.10 50 40
 shot 04_bow_head
 expect grab < 3
 expect steps == 0
-# (She looks at the floor ahead of her — riding a flexed neck she stared back at her own feet, -70.)
+# (She looks at the floor ahead of her â€” riding a flexed neck she stared back at her own feet, -70.)
 expect gaze > -60
 release
 reset

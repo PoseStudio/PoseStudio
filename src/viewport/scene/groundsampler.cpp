@@ -41,123 +41,149 @@ void GroundSampler::add(const std::vector<Vertex>& vertices, const std::vector<u
     m_worldValid = false; // (the posed copy is of the samples as they were)
 }
 
-const std::vector<glm::vec3>* GroundSampler::posedSamples(const Armature& armature, const glm::vec3& origin,
-                                                          const glm::vec3& dir) const {
-    static const bool kTrace = std::getenv("POSESTUDIO_PICK_TRACE") != nullptr;
+void GroundSampler::ensurePosed(const Armature& armature) const {
     // ONE SKIN PASS A POSE: the posed positions and their box depend on the pose and the model
     // transform alone, and a click casts the same figure two to four times (the joint pick, its
     // fallback's occlusion cast, the model pick, the zone pick). They are kept until either
     // moves — Armature::skinVersion counts every change of the pose AND of the transform (both
     // end in computeSkinMatrices); the transform is compared as well, for what it costs.
-    if (!m_worldValid || m_worldSkinVersion != armature.skinVersion() || m_worldTransform != armature.transform()) {
-        // The skin as it stands: every sample CPU-skinned with the current pose (as lowestY: linear
-        // blending, which agrees with the GPU's dual quaternions to millimetres — a pick's tolerance).
-        // (A STATIC model — an OBJ, a prop — has no skeleton: its samples go through the transform
-        // alone, so a click can find its material zone as it finds a figure's.)
-        const bool        skinned = armature.hasSkeleton() && armature.boneCount() > 0;
-        const std::size_t boneCount = skinned ? armature.boneCount() : 0;
-        std::vector<glm::mat4> skin(boneCount);
-        for (std::size_t i = 0; i < boneCount; ++i) {
-            skin[i] = armature.transform() * armature.poseGlobal(i) * armature.inverseBind(i);
-        }
-        m_world.resize(m_samples.size());
-        glm::vec3 lo(std::numeric_limits<float>::max());
-        glm::vec3 hi(std::numeric_limits<float>::lowest());
-        for (std::size_t i = 0; i < m_samples.size(); ++i) {
-            const GroundSample& s = m_samples[i];
-            const glm::vec4 p(s.pos, 1.0f);
-            glm::vec3 posed(0.0f);
-            if (!skinned) {
-                posed = glm::vec3(armature.transform() * p);
-            }
-            for (int j = 0; j < 4 && skinned; ++j) {
-                const float w = s.weights[j];
-                if (w > 0.0f && s.joints[j] < skin.size()) {
-                    posed += w * glm::vec3(skin[s.joints[j]] * p);
-                }
-            }
-            m_world[i] = posed;
-            lo = glm::min(lo, posed);
-            hi = glm::max(hi, posed);
-        }
-        m_worldLo = lo;
-        m_worldHi = hi;
-        m_worldSkinVersion = armature.skinVersion();
-        m_worldTransform = armature.transform();
-        m_worldValid = true;
+    if (m_worldValid && m_worldSkinVersion == armature.skinVersion() && m_worldTransform == armature.transform()) {
+        return;
     }
-    const glm::vec3& lo = m_worldLo;
-    const glm::vec3& hi = m_worldHi;
+    // The skin as it stands: every sample CPU-skinned with the current pose's skin matrices
+    // (poseGlobal · inverseBind — the armature's poseGlobal always holds the last pose update),
+    // through the model transform. LINEAR blending, though the GPU skins with dual quaternions:
+    // the two agree to millimetres — a pick's tolerance — and exactly where the ground is
+    // found, since contact regions (feet, knees) are near-single-joint weighted. The pose
+    // correctives' deltas are ignored (they move contact regions by millimetres at most).
+    // (A STATIC model — an OBJ, a prop — has no skeleton: its samples go through the transform
+    // alone, so a click can find its material zone as it finds a figure's.)
+    const bool        skinned = armature.hasSkeleton() && armature.boneCount() > 0;
+    const std::size_t boneCount = skinned ? armature.boneCount() : 0;
+    std::vector<glm::mat4> skin(boneCount);
+    for (std::size_t i = 0; i < boneCount; ++i) {
+        skin[i] = armature.transform() * armature.poseGlobal(i) * armature.inverseBind(i);
+    }
+    // A SAMPLE NO JOINT WEIGHS (a skinned model's vertex whose weights are all zero — the native
+    // skin reader gives one to a vertex no joint's map lists — or whose joints are all past the
+    // skeleton) is NOT at the origin, where a sum of nothing leaves it: the shaders' blend of no
+    // joint normalizes a zero quaternion and leaves the vertex AT BIND (cpuskinning.h), whatever
+    // the pose. So it is put there, through the model transform, and is part of the box the
+    // casts test first (it is drawn there) — but NOT of the lowest point the ground scan reads:
+    // it does not move with the figure, so it says nothing of how high she stands. (Summed to
+    // the origin, the floor's own height, a figure lifted off the floor read "already on the
+    // floor" and the Ground button did nothing; her pick box reached from her to the origin.)
+    m_world.resize(m_samples.size());
+    glm::vec3 lo(std::numeric_limits<float>::max());
+    glm::vec3 hi(std::numeric_limits<float>::lowest());
+    float     lowest = std::numeric_limits<float>::max();
+    for (std::size_t i = 0; i < m_samples.size(); ++i) {
+        const GroundSample& s = m_samples[i];
+        const glm::vec4 p(s.pos, 1.0f);
+        glm::vec3 posed(0.0f);
+        bool      weighed = !skinned;
+        if (!skinned) {
+            posed = glm::vec3(armature.transform() * p);
+        }
+        for (int j = 0; j < 4 && skinned; ++j) {
+            const float w = s.weights[j];
+            if (w > 0.0f && s.joints[j] < skin.size()) {
+                posed += w * glm::vec3(skin[s.joints[j]] * p);
+                weighed = true;
+            }
+        }
+        if (weighed) {
+            lowest = std::min(lowest, posed.y);
+        } else {
+            posed = glm::vec3(armature.transform() * p);
+        }
+        m_world[i] = posed;
+        lo = glm::min(lo, posed);
+        hi = glm::max(hi, posed);
+    }
+    m_worldLo = lo;
+    m_worldHi = hi;
+    // (A model of nothing but unweighed samples stands where they do.)
+    m_worldLowest = lowest != std::numeric_limits<float>::max() ? lowest : lo.y;
+    m_worldSkinVersion = armature.skinVersion();
+    m_worldTransform = armature.transform();
+    m_worldValid = true;
+}
+
+const std::vector<glm::vec3>* GroundSampler::posedSamples(const Armature& armature, const glm::vec3& origin,
+                                                          const glm::vec3& dir) const {
+    static const bool kTrace = std::getenv("POSESTUDIO_PICK_TRACE") != nullptr;
+    ensurePosed(armature);
     // The posed box first: most of a click's rays miss the figure altogether.
-    float tMin = 0.0f;
-    float tMax = std::numeric_limits<float>::max();
-    for (int axis = 0; axis < 3; ++axis) {
-        if (std::abs(dir[axis]) < 1.0e-8f) {
-            if (origin[axis] < lo[axis] || origin[axis] > hi[axis]) {
-                return nullptr;
-            }
-            continue;
+    float tEnter = 0.0f;
+    if (!rayHitsBox(origin, dir, m_worldLo, m_worldHi, tEnter)) {
+        if (kTrace) {
+            std::fprintf(stderr, "[pick] box miss: lo(%.3f %.3f %.3f) hi(%.3f %.3f %.3f)\n", m_worldLo.x, m_worldLo.y, m_worldLo.z,
+                         m_worldHi.x, m_worldHi.y, m_worldHi.z);
         }
-        float t1 = (lo[axis] - origin[axis]) / dir[axis];
-        float t2 = (hi[axis] - origin[axis]) / dir[axis];
-        if (t1 > t2) {
-            std::swap(t1, t2);
-        }
-        tMin = std::max(tMin, t1);
-        tMax = std::min(tMax, t2);
-        if (tMin > tMax) {
-            if (kTrace) {
-                std::fprintf(stderr, "[pick] box miss: lo(%.3f %.3f %.3f) hi(%.3f %.3f %.3f)\n", lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
-            }
-            return nullptr;
-        }
+        return nullptr;
     }
     return &m_world;
 }
 
-void GroundSampler::nearestTriangle(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
-                                    const glm::vec3& origin, const glm::vec3& dir, float& best, int& bestTri,
-                                    float& bestU, float& bestV, const std::vector<char>* seeThrough,
-                                    bool listIsSoft, bool wantSeeThrough) {
+bool GroundSampler::hitTriangle(const PickTriangle& tri, const std::vector<glm::vec3>& world, const glm::vec3& origin,
+                                const glm::vec3& dir, float& t, float& u, float& v) {
     // Moller-Trumbore, two-sided: the mesh is drawn without back-face culling, and a click on a
     // surface seen from inside is still a click on it.
+    const glm::vec3& a = world[tri.a];
+    const glm::vec3 e1 = world[tri.b] - a;
+    const glm::vec3 e2 = world[tri.c] - a;
+    const glm::vec3 p = glm::cross(dir, e2);
+    const float det = glm::dot(e1, p);
+    if (std::abs(det) < 1.0e-12f) {
+        return false;
+    }
+    const float inv = 1.0f / det;
+    const glm::vec3 s = origin - a;
+    u = glm::dot(s, p) * inv;
+    if (u < 0.0f || u > 1.0f) {
+        return false;
+    }
+    const glm::vec3 q = glm::cross(s, e1);
+    v = glm::dot(dir, q) * inv;
+    if (v < 0.0f || u + v > 1.0f) {
+        return false;
+    }
+    t = glm::dot(e2, q) * inv;
+    return t > 1.0e-4f;
+}
+
+void GroundSampler::nearestTriangle(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
+                                    const glm::vec3& origin, const glm::vec3& dir, float& best, int& bestTri,
+                                    float& bestU, float& bestV) {
     for (std::size_t k = 0; k < triangles.size(); ++k) {
-        const PickTriangle& tri = triangles[k];
-        if (seeThrough != nullptr) {
-            const bool soft = tri.mesh >= 0 && static_cast<std::size_t>(tri.mesh) < seeThrough->size()
-                                  ? (*seeThrough)[static_cast<std::size_t>(tri.mesh)] != 0
-                                  : listIsSoft;
-            if (soft != wantSeeThrough) {
-                continue;
-            }
-        }
-        const glm::vec3& a = world[tri.a];
-        const glm::vec3 e1 = world[tri.b] - a;
-        const glm::vec3 e2 = world[tri.c] - a;
-        const glm::vec3 p = glm::cross(dir, e2);
-        const float det = glm::dot(e1, p);
-        if (std::abs(det) < 1.0e-12f) {
-            continue;
-        }
-        const float inv = 1.0f / det;
-        const glm::vec3 s = origin - a;
-        const float u = glm::dot(s, p) * inv;
-        if (u < 0.0f || u > 1.0f) {
-            continue;
-        }
-        const glm::vec3 q = glm::cross(s, e1);
-        const float v = glm::dot(dir, q) * inv;
-        if (v < 0.0f || u + v > 1.0f) {
-            continue;
-        }
-        const float t = glm::dot(e2, q) * inv;
-        if (t <= 1.0e-4f || t >= best) {
+        float t = 0.0f, u = 0.0f, v = 0.0f;
+        if (!hitTriangle(triangles[k], world, origin, dir, t, u, v) || t >= best) {
             continue;
         }
         best = t;
         bestTri = static_cast<int>(k);
         bestU = u;
         bestV = v;
+    }
+}
+
+void GroundSampler::nearestOfEachKind(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
+                                      const glm::vec3& origin, const glm::vec3& dir, const std::vector<char>& seeThrough,
+                                      bool listIsSoft, float& opaque, float& soft) {
+    for (const PickTriangle& tri : triangles) {
+        float t = 0.0f, u = 0.0f, v = 0.0f;
+        if (!hitTriangle(tri, world, origin, dir, t, u, v)) {
+            continue;
+        }
+        // By the mesh's material as it stands; a mesh beyond the flags' end, as it was imported.
+        const bool isSoft = tri.mesh >= 0 && static_cast<std::size_t>(tri.mesh) < seeThrough.size()
+                                ? seeThrough[static_cast<std::size_t>(tri.mesh)] != 0
+                                : listIsSoft;
+        float& best = isSoft ? soft : opaque;
+        if (t < best) {
+            best = t;
+        }
     }
 }
 
@@ -177,17 +203,14 @@ bool GroundSampler::pickAnySurface(const Armature& armature, const Ray& ray, con
         return false;
     }
     const std::vector<glm::vec3>& world = *posed;
+    // The nearest opaque and the nearest see-through triangle, each list walked once (a triangle
+    // is of the one kind or the other by its mesh's material as it stands).
     float opaque = std::numeric_limits<float>::max();
     float soft = std::numeric_limits<float>::max();
-    int   tri = -1;
-    float u = 0.0f, v = 0.0f;
-    // (Each list twice, half of it skipped each time: by the meshes' materials as they stand.)
-    nearestTriangle(m_triangles, world, ray.origin, dir, opaque, tri, u, v, &seeThrough, false, false);
-    nearestTriangle(m_softTriangles, world, ray.origin, dir, opaque, tri, u, v, &seeThrough, true, false);
-    nearestTriangle(m_triangles, world, ray.origin, dir, soft, tri, u, v, &seeThrough, false, true);
-    nearestTriangle(m_softTriangles, world, ray.origin, dir, soft, tri, u, v, &seeThrough, true, true);
-    if (tri < 0) {
-        return false;
+    nearestOfEachKind(m_triangles, world, ray.origin, dir, seeThrough, /*listIsSoft=*/false, opaque, soft);
+    nearestOfEachKind(m_softTriangles, world, ray.origin, dir, seeThrough, /*listIsSoft=*/true, opaque, soft);
+    if (!(opaque < std::numeric_limits<float>::max()) && !(soft < std::numeric_limits<float>::max())) {
+        return false; // the ray meets no triangle of either kind
     }
     tOut = std::min(opaque, soft);
     tOpaqueOut = opaque;
@@ -293,28 +316,12 @@ bool GroundSampler::lowestY(const Armature& armature, const glm::vec3& boundsMin
                             const glm::vec3& boundsMax, bool hasBounds, float& out) const {
     float minY = std::numeric_limits<float>::max();
     if (armature.hasSkeleton() && !m_samples.empty()) {
-        // Posed lowest point: CPU-skin every ground sample with the CURRENT pose's skin matrices
-        // (poseGlobal · inverseBind — the armature's poseGlobal always holds the last pose
-        // update) and track the world-space minimum. A one-shot ~few-ms walk; corrective deltas
-        // are ignored (they move contact regions by millimetres at most). Linear matrix blending
-        // is fine here even though the GPU skins with dual quaternions: contact regions (feet,
-        // knees) are near-single-joint weighted, where LBS and DQS agree exactly.
-        const std::size_t boneCount = armature.boneCount();
-        std::vector<glm::mat4> skin(boneCount);
-        for (std::size_t i = 0; i < boneCount; ++i) {
-            skin[i] = armature.poseGlobal(i) * armature.inverseBind(i);
-        }
-        for (const GroundSample& s : m_samples) {
-            const glm::vec4 p(s.pos, 1.0f);
-            glm::vec3 posed(0.0f);
-            for (int j = 0; j < 4; ++j) {
-                const float w = s.weights[j];
-                if (w > 0.0f && s.joints[j] < skin.size()) {
-                    posed += w * glm::vec3(skin[s.joints[j]] * p);
-                }
-            }
-            minY = std::min(minY, (armature.transform() * glm::vec4(posed, 1.0f)).y);
-        }
+        // Posed lowest point: the lowest of the posed samples a joint weighs — the floor of the
+        // posed surface's box, but for a sample that follows no joint — from the one skin pass
+        // the picks share (ensurePosed: a few milliseconds for a figure, kept until the pose
+        // moves, which under the animated drop it does every tick).
+        ensurePosed(armature);
+        minY = m_worldLowest;
     } else if (hasBounds) {
         // Static model: the bind AABB through the transform is exact (it can't pose).
         for (int i = 0; i < 8; ++i) {

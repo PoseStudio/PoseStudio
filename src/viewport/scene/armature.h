@@ -8,21 +8,33 @@
  *        pins, and the full-body-IK integration — ONE class over several translation units:
  *
  *          armature.cpp           construction, FK, pose snapshots, reset / mirror, the dump
- *          armaturedials.cpp      the Transform dials; the figure's place and heading
+ *          armaturestructure.cpp  what the skeleton IS: the structure queries (twist bones, fold and
+ *                                 locked channels, ancestry, limb segments), the FK collision stop's
+ *                                 measure, the spine chain and the hand maps found once per skeleton
+ *          armatureselection.cpp  the posing UI's state: the grab point, the group, the user pins
+ *          armaturedials.cpp      the Transform dials
+ *          armaturefigureplace.cpp  the figure's place and heading (the Transform tab's Figure group)
  *          armatureboneclass.cpp  the bone classes: what a selection selects and lights
- *          armatureik.cpp         the rig's build, the skeleton's structure queries, the group,
- *                                 the drag's lifecycle (begin / drag / settle / end), the pins
- *          armatureiksolve.cpp    the per-tick solve on scene/ik/jointsolver.h — its stages are
- *                                 armatureiksolvedrag / -posture / -pins / -cursor / -rows.cpp over
- *                                 armatureiksolvestate.h, tuned by armatureiksolvetuning.h
- *          armatureikpost.cpp     the tick's post-steps: the idle arms' hang, the head's righting
+ *          armatureik.cpp         the rig's build and the drag's lifecycle (begin / drag / settle /
+ *                                 end)
+ *          armatureiksolve.cpp    the per-tick solve on scene/ik/jointsolver.h and the tick around
+ *                                 it — its stages are armatureiksolvedrag / -posture / -pins (with
+ *                                 -pinsflatfoot / -pinscontact / -pinsfoot / -pinsknee) / -cursor /
+ *                                 -rows.cpp over armatureiksolvestate.h, tuned by
+ *                                 armatureiksolvetuning.h; its probes are armatureiksolvetrace.cpp
+ *          armatureikpost.cpp     the tick's post-steps: the map of them, and what they mean for
+ *                                 balance — the steps themselves are armatureikhang.cpp (the idle
+ *                                 arms' hang: the shoulder), armatureikhangrelax.cpp (its elbow,
+ *                                 wrist and fingers), both tuned by armatureikhang_detail.h, and
+ *                                 armatureikhead.cpp (the head's righting)
  *          armatureikdigit.cpp    the digit drag
  *          armatureikfigure.cpp   the figure move
  *          armaturelanding.cpp    the landing bounce
  *          armaturehangfeet.cpp   a lifted figure's hanging feet, back on the floor
  *          armaturesoftbody.cpp   the soft body's common entry points — its parts are
- *                                 armaturebreasts.cpp, armaturebreastfield.cpp, armaturebuttocks.cpp
- *                                 and armaturefoldcontact.cpp (a knee's and an elbow's skins pressing)
+ *                                 armaturebreasts.cpp, armaturebreastfield.cpp, armaturebuttocks.cpp,
+ *                                 armaturethighs.cpp (the thighs' jiggle) and armaturefoldcontact.cpp
+ *                                 (a knee's and an elbow's skins pressing)
  *
  *        The class's nested state types are declared in armaturetypes.h and armaturesoftbody.h.
  *
@@ -96,42 +108,9 @@ struct ArmatureBone {
 struct IkSolveScratch;
 struct IkPinRowState; // the per-tick solve's shared stage state (armatureiksolvestate.h)
 
-/// WHAT an IK drag may move (Armature::beginIkDrag). Body: the whole figure — the plain drag, with
-/// the feet planted, balance, steps and every policy of the FBIK section. Chain: the grabbed CHAIN
-/// alone — Ctrl+drag (2026-09-26): the bones from the grabbed joint up to, not including, where its
-/// limb joins the body (IkRig::limbJunction, the mass-based one: an arm to the chest with its
-/// collar, a leg to the pelvis, the head and neck to the chest, a spine joint's chain down to the
-/// pelvis, a collar by itself) plus what hangs below the grab (a planted foot under a dragged knee),
-/// and nothing else: no root translation or rotation, no balance, no step, no lift-off, no arm hang
-/// or head righting. A pelvis grab moves the pelvis and only what keeps the planted contacts planted
-/// (the legs; a planted hand's arm). The limits, the floor and the body volumes hold as ever.
-///
-/// Figure (2026-09-28): THE FIGURE, MOVED AS SHE IS POSED — the whole body follows the cursor as one
-/// rigid piece (the solve root's pose translation), lifted off the floor or carried across it: no
-/// floor contact is planted, nothing balances or steps, and no joint turns. USER PINS HOLD: a
-/// pinned limb's chain gives to keep its joint where it is pinned (and when it runs out, the body
-/// stops); a pin on the trunk holds the figure where she is. The floor itself still stops her on
-/// the way down. See armatureikfigure.cpp.
-///
-/// Part: what the app's Ctrl+drag ASKS for — resolved at the press by what was grabbed: Figure for
-/// a grab of the HIPS (the solve root, which a grab of the pelvis girdle is promoted to; from
-/// 2026-09-28 to 2026-10-28 the abdomen and the chest too — Armature::isBodyGrab, which the figure
-/// move's "a pin on the trunk holds her" still reads), Chain for anything else (a limb, the head
-/// and neck, and a spine joint: the trunk alone, down to the pelvis), and a digit's own drag for a
-/// finger or a toe.
-enum class IkScope { Body, Chain, Figure, Part };
-
-/// WHAT a bone is to the posing UI (2026-09-28; Armature::boneClass). Body: a joint of the body —
-/// selectable, dragged by the whole-body or the scoped solve. Face: a bone of the FACE RIG — every
-/// bone below the head (the jaw, the lips, the brows, the eyes, the ears, the tongue): they are for
-/// expressions, none of the IK's business, and not selectable — a click on the face selects the
-/// HEAD (Armature::posingBone). Digit: a joint of a finger or a toe — dragged, it moves its own
-/// digit alone, up to where the digit joins the hand or the foot (the DIGIT DRAG, armatureikdigit.cpp).
-/// Carpal (2026-10-28): a bone below a wrist or an ankle that is neither the limb end nor a digit —
-/// the carpals, a hand's prop anchor, the mid-foot, the ball, the heel: the hand's or the foot's
-/// own flesh, not a joint to pose — a click on one selects the HAND or the FOOT (posingBone), as a
-/// click on the face selects the head, and it lights with the selected hand or foot.
-enum class BoneClass { Body, Face, Digit, Carpal };
+// (pose::IkScope — what an IK drag may move — and pose::BoneClass — what a bone is to the posing
+// UI — are armaturetypes.h's, included above: they are what scene.h needs of this file, and a
+// header that only passes a scope along need not read the whole Armature.)
 
 /// The three TRANSFORM DIALS of a joint (the Transform tab; Armature::jointDial): the bend in the
 /// joint's natural direction, the bend in its secondary direction, and the twist about its length.
@@ -411,9 +390,9 @@ public:
     /// direction to follow there. False for an invalid dial.
     bool jointDialSweep(const JointDial& dial, JointDialSweep& sweep) const;
 
-    // --- THE FIGURE'S PLACE AND HEADING (armaturedials.cpp; the Transform tab's Figure group) ---
-    /// The rig root (the hips): the rig's root node, or without a rig the first bone with two
-    /// children or more below the anatomical root; -1 with no skeleton.
+    // --- THE FIGURE'S PLACE AND HEADING (armaturefigureplace.cpp; the Transform tab's Figure group) ---
+    /// The rig root (the hips): the rig's root node — the rig is built if it is not yet; -1 with
+    /// no skeleton.
     int       figureRoot() const;
     /// Where the figure stands: the root's pose translation, in world metres (the figure move's
     /// and the Ground button's quantity, a pose file's `@trans:` row).
@@ -448,7 +427,9 @@ public:
     /// is built — by ROLE (pairMirrorsByRole). A centre bone, or one with no twin, maps to itself.
     int mirrorBone(std::size_t index) const { return m_mirrorBone[index]; }
     /// Returns bone @p index to rest (rotation and pose translation zero); with @p subtree,
-    /// every descendant too. False without such a bone.
+    /// every descendant too. The figure's ROOT reset alone (no subtree) returns its rotation and
+    /// KEEPS its pose translation — the figure's place (figureRoot); from the root with its
+    /// subtree, the whole figure returns, as resetPose. False without such a bone.
     bool resetBone(int index, bool subtree);
     /// Returns every bone to the bind pose (rotations + translations).
     void resetPose();
@@ -513,10 +494,13 @@ public:
     /// translation — scene/ik/jointsolver.h), and the result is applied in full. Returns true if
     /// the pose changed (or is still easing). Correctives are the Model's business.
     bool dragIkTo(const glm::vec3& targetWorld);
-    /// One release tick after the button comes up. The pose already satisfies its pins, so there
-    /// is nothing to land — except a pin target still being approached (a hovering figure
-    /// healing onto the floor, a step that was in flight): that finishes here, with a placed hand
-    /// or foot held where it was let go. Call at the drag tick rate until it returns false.
+    /// One release tick after the button comes up: the drag continued under a still cursor. The
+    /// pose already satisfies its pins, so there is nothing to land — except a pin target still
+    /// being approached (a hovering figure healing onto the floor, a step that was in flight), a
+    /// post-step still turning (an idle arm on its way to hanging, the head's righting) and the soft
+    /// body's bounce, which ticks on alone once the pose is at rest: each finishes here, with a
+    /// placed hand or foot held where it was let go. Call at the drag tick rate until it returns
+    /// false (at most 120 ticks).
     bool settleIkTick();
     /// Ends the FBIK drag (the solved pose stays).
     void endIkDrag();
@@ -535,8 +519,8 @@ public:
     /// and its FAR joint (the next real joint down the main chain): the joints a click on that
     /// body may snap to (Scene::selectBoneAt). False for a leaf with no segment.
     bool segmentJoints(int bone, int& nearJoint, int& farJoint) const { return rigidSegment(bone, nearJoint, farJoint); }
-    /// The solve's DAMPING level (0 = none ... 3 = strong; process-wide, initial value
-    /// IK_JS_DAMPING or kIkDampingDefault = slight): a converged solve is instantaneous, which
+    /// The solve's DAMPING level (0 = none ... 3 = strong; process-wide, read once from
+    /// IK_JS_DAMPING, else kIkDampingDefault = slight): a converged solve is instantaneous, which
     /// reads as a touch too snappy, so (1) the POSTURE eases toward its solution over a few ticks
     /// INSIDE the solve — each channel's posture term also pulls toward the previous tick's
     /// value, which leaves every constraint row (the cursor, the pins, the floor, the body
@@ -631,16 +615,19 @@ public:
     float breastSideMm(int side) const;
     /// How far that breast has moved along the chest (mm, + up toward the head): a bow's lift, a jolt's or a landing's bounce; below 0 only by the floor's give.
     float breastUpMm(int side) const;
-    // --- THE SOFT-BODY DELTA FIELDS (armaturebuttocks.cpp, armaturebreastfield.cpp) ---
+    // --- THE SOFT-BODY DELTA FIELDS (set up and weighed in armaturesoftbody.cpp; each field's own
+    //     reading in armaturebuttocks.cpp, armaturebreastfield.cpp, armaturethighs.cpp and
+    //     armaturefoldcontact.cpp) ---
     /// Sets up the soft-body delta fields the Model bakes into its vertex data at import (the
     /// buttocks: the cheeks' apexes and the skin that may carry the field; a boneless breast: its
-    /// apex, its reach and its size); needs the rig and the body mesh. The fields exist whether or
+    /// apex, its reach and its size; the thighs: their bones and soft sides; the limb folds: which
+    /// joints fold a limb onto itself); needs the rig and the body mesh. The fields exist whether or
     /// not the preference is on; the weights read 0 off.
     void  setupSoftBodyFields();
     /// The buttocks' delta field's weight at a render vertex (its bind position and the bone that
     /// weighs most on it): 0 outside the glutes, 1 at a cheek's fullest point; @p side is the
     /// cheek (0 left, 1 right) or -1.
-    float softBodyFieldWeight(const glm::vec3& bindPos, int dominantBone, int& side) const;
+    float buttockFieldWeight(const glm::vec3& bindPos, int dominantBone, int& side) const;
     /// The boneless breasts' delta field at a render vertex: its weight for the left (@p out[0])
     /// and the right (@p out[1]) breast — 1 over the breast's core, falling to 0 at the sternum, the
     /// fold and the field's edge; both 0 on a figure whose breasts ride pectoral bones, or has none.
@@ -675,8 +662,9 @@ public:
     // (foldcontactfields.cpp), and blended by the GPU as the other soft-body fields are; what the
     // armature keeps is which joints fold, and each rung's weight in the pose as it stands.
     /// The folds' soft-body corrective indices follow the breasts': kSoftBodyFoldBase + fold *
-    /// kFoldFields + rung for a rung's PRESS (with how its crease is lit), and kFoldSamples further
-    /// on for its SPREAD — two fields, because the tab's Amount scales them apart past 100 %.
+    /// kFoldFields + rung for a rung's PRESS (with the crease's occlusion), and kFoldSamples further
+    /// on for its SWELL (the spread at the sides and the lips, with the normals the swell turns) —
+    /// two fields, because the tab's Amount scales them apart past 100 %.
     static constexpr int kSoftBodyFoldBase = kSoftBodyBreastBase + kSoftBodyBreastFields;
     static constexpr int kFoldSamples = armaturestate::FoldJoint::kMaxSamples;
     static constexpr int kFoldFields = 2 * kFoldSamples;
@@ -703,13 +691,15 @@ public:
     float foldDeg(int fold) const;
     /// Rung @p sample's weight in the pose as it stands — a hat about the rung's angle, the
     /// deepest rung held from its angle on — times the tab's Amount (softbody::foldStrength):
-    /// the rung's SPREAD takes all of the amount (0..2), its PRESS no more than 1 (past the amount
-    /// at which the skins touch, more press only opens a gap). 0 while the part is off.
-    float foldContactWeight(int fold, int sample, bool spread = false) const;
-    /// The sum of the rungs' press weights (@p spread: their spread weights): 0 while the two
-    /// skins do not touch, the amount from the first rung on (the scripts' `foldpress.<bone>` and
-    /// `foldspread.<bone>`).
-    float foldContactShare(int fold, bool spread = false) const;
+    /// the rung's SWELL (@p swell: the spread at the sides and the lips, with the normals they
+    /// turn) takes the amount up to 1 and half of what is over it (1.5 at an Amount of 200 %), its
+    /// PRESS no more than 1 (past the amount at which the skins touch, more press only opens a
+    /// gap). 0 while the part is off.
+    float foldContactWeight(int fold, int sample, bool swell = false) const;
+    /// The sum of the rungs' press weights (@p swell: their swell weights): 0 while the two skins
+    /// do not touch; from the first rung on the amount for the press (1 at most) and the swell's
+    /// own scale for the swell (the scripts' `foldpress.<bone>` and `foldspread.<bone>`).
+    float foldContactShare(int fold, bool swell = false) const;
 
 private:
     // The nested STATE TYPES — declared in armaturetypes.h and armaturesoftbody.h (namespace
@@ -737,7 +727,7 @@ private:
     /// this function's one caller.
     void translateY(float dy);
     /// Re-poses bone @p index from its accumulated Euler (m_boneEuler) in its oriented frame, then
-    /// recomputes the skin data. Shared by setBoneRotation() and nudgeSelectedBone().
+    /// recomputes the skin data. Shared by setBoneRotation() and nudgeBone().
     void applyBoneEuler(int index);
     /// Adds @p deltaEulerDegrees to bone @p bone's rotation through the FK COLLISION STOP (see
     /// fkVolumeDepth) — the body of nudgeSelectedBone, and of a transform dial, which may turn a
@@ -747,6 +737,9 @@ private:
     /// localBind · orient · R(euler, order) · orient⁻¹, translation added in the parent frame.
     /// The single composition point every pose path (FK, pose load, the IK solve) shares.
     void recomposePoseLocal(std::size_t index);
+    /// Every joint's place as the pose stands (model space), into @p out, resized to the bone count:
+    /// what the rig's per-tick queries, the volume clamp and the balance reading are handed.
+    void jointPositions(std::vector<glm::vec3>& out) const;
     /// Appends bone @p index and every descendant to @p out (anatomical hierarchy).
     void collectSubtree(int index, std::vector<int>& out) const;
     /// Re-poses every bone from its (limit-clamped) Euler + translation, then the skin data once.
@@ -775,19 +768,17 @@ private:
     /// rotation order's first axis in its orientation frame — pointing at what the joint carries.
     glm::vec3 limbDirection(int bone) const;
 
-    // --- armatureik.cpp: the rig, the skeleton's structure queries, the drag's lifecycle ---
-    /// Builds the IK rig (body tree, masses, floor clearances, roles, body volumes) from the bind
-    /// skeleton on first use — an IK drag, an FK rotation (which checks the body volumes), a
-    /// pick, a dial read — and with it the joint solver's skeleton, the role-made mirror pairs and
-    /// the bone classes. False for a boneless model.
-    bool ensureIkRig();
-    /// The mirror twins the names and the places left unpaired, by the rig standard's roles
-    /// (armatureik.cpp; after the rig is built).
-    void pairMirrorsByRole();
+    // --- armaturefigureplace.cpp ---
+    /// The LOCAL rotation of @p bone — in its own orientation frame: what its Euler channels
+    /// compose — that gives it the WORLD rotation @p world as its parent stands and the model is
+    /// placed (the figure's heading, a foot stood level under its shin).
+    glm::mat3 localRotationFor(int bone, const glm::mat3& world) const;
+
+    // --- armaturestructure.cpp: what the skeleton IS — the structure queries everyone asks ---
     /// The FK COLLISION STOP's measure: the deepest penetration (m) of any tested joint into
     /// any body volume (IkRig::bodyVolumes) among the pairs that MOVE relative to each other
     /// when @p rotatedBone turns — a joint in its subtree against a volume outside it, or the
-    /// reverse. nudgeSelectedBone bisects a rotation back to where this stops growing.
+    /// reverse. nudgeBone bisects a rotation back to where this stops growing.
     float fkVolumeDepth(int rotatedBone) const;
     /// A TWIST bone: two locked swing channels and the free one ALONG the bone (a thigh's or a
     /// forearm's twist helper) — part of its limb's rigid segment, never a joint of its own.
@@ -805,6 +796,14 @@ private:
     bool isLockedChannel(int b, int axis) const;
     /// How many of bone @p b's channels are unlocked (kLockedRangeDeg).
     int  freeChannelCount(int b) const;
+    /// The HINGE test of a fold joint (kFoldHingeOtherDeg): true when bone @p b's channels other than
+    /// @p axis, the twist excepted, each span no more than that. The solve's posture model asks it of
+    /// a fold channel before it bounds the channel at straight (the digit drag has the same loop).
+    bool isHingeAbout(int b, int axis) const;
+    /// The limb's END below fold joint @p fold — down the child with the longest bind offset, four
+    /// bones at most, to the first with two free channels (past the forearm's twist bones: the wrist
+    /// below an elbow), or -1. The elbow drag's hand and the hand maps' wrist.
+    int  limbEndBelowFold(int fold) const;
     /// True when @p node is @p ancestor or hangs below it (the solver's O(1) ancestry once the rig
     /// is built; a parent walk before). False for -1 either way.
     bool boneUnder(int node, int ancestor) const;
@@ -824,13 +823,40 @@ private:
     /// The rigid limb segment @p bone belongs to: its near joint (up past any twist bones) and
     /// its far joint (down the main child past them); false for a leaf.
     bool rigidSegment(int bone, int& nearJoint, int& farJoint) const;
+    /// The SPINE CHAIN, searched once per skeleton (m_jsSpineChain, m_jsSpineChainChest): called by
+    /// ikTrunkUnknowns and ikPosturePolicy; read by ikPostureDofs, ikSpineCoupling and the trunk's
+    /// re-base (ikRebaseContactArm) too.
+    void ensureSpineChain();
+    /// The HAND MAPS, found on first need (m_jsWristOf, m_jsHandTip): which bones are a hand's, and
+    /// each hand's fingertip. handPalmNormal (public) is their reading.
+    void ensureHandMaps() const;
+
+    // --- armatureik.cpp: the rig's build and the drag's lifecycle ---
+    /// endIkDrag() less the soft body's settle: the hanging feet recorded, the rig's drag ended,
+    /// the special drags' flags cleared. For a drag that was only a PROBE — the landing's look at
+    /// what she landed on (beginLandingBounce) — which must leave the soft body's springs as the
+    /// fall and the landing's kick have them.
+    void closeIkDrag();
+    /// Builds the IK rig (body tree, masses, floor clearances, roles, body volumes) from the bind
+    /// skeleton on first use — an IK drag, an FK rotation (which checks the body volumes), a
+    /// pick, a dial read — and with it the joint solver's skeleton, the role-made mirror pairs and
+    /// the bone classes. False for a boneless model.
+    bool ensureIkRig();
+    /// The mirror twins the names and the places left unpaired, by the rig standard's roles
+    /// (after the rig is built).
+    void pairMirrorsByRole();
     /// beginIkDrag's parts (armatureik.cpp), in the order it calls them: the drag's state reset in
     /// two halves around the grab offset's capture, then the two drag-start readings.
-    void resetContactState();                                                              ///< the seat and kneel readings, the contacts' and the flat-foot model's state
+    void resetContactState();                                                             ///< the seat and kneel readings, the contacts' and the flat-foot model's state
     void captureDragStart(const std::vector<glm::vec3>& positions, float groundOffsetY);  ///< the posture reference, every stage's state, the root's upright
     void findWeightShift();                                                                ///< THE WEIGHT SHIFT: a two-footed stance's lift takes the hips over the standing foot
     void resetFootAndHandState();                                                          ///< the balls, the eased targets, the hand slide and lay
     void findTiptoeDrag();                                                                 ///< THE TIPTOE: whether this drag is one that can lift the heels
+    /// ... and four more, each a paragraph of beginIkDrag (its comment is at its definition):
+    void setDownHoveringHangFeet(IkScope scope, std::vector<char>& hangingFeet);           ///< THE HANGING FEET found; a low hover set down at the press
+    void contactCandidates(std::vector<glm::vec3>& positions, std::vector<int>& contacts) const; ///< the pose's joints, and the candidates for ground contacts
+    int  resolveGrabNode(const std::vector<glm::vec3>& positions, bool& grabbedBody);      ///< what the drag takes hold of: the joint, or a segment's nearer joint
+    void captureGrabOffset(bool grabbedBody);                                              ///< the promoted grab's offset, fixed or measured
     /// Captures the flat-sole hold (m_ikFlatNodes/Rot/Owner) from the rig's pins: each pin and,
     /// for a contact pin, its whole subtree, at their CURRENT world orientation (a drag start)
     /// or at the REST orientation (a landing out of suspension: the feet that dangled pitched
@@ -880,8 +906,6 @@ private:
     /// for the stages; the post-steps, which have no scratch, read them here.
     glm::vec3 ikHeadingLateral() const;
     glm::vec3 ikHeadingFore() const;
-    /// Finds the hand maps on first need (m_jsWristOf, m_jsHandTip; armatureiksolvedrag.cpp).
-    void ensureHandMaps() const;
     // The solve's STAGES, in the order solveIk runs them: each is a member function over the
     // tick's shared IkSolveScratch (armatureiksolvestate.h), and begins by naming the members it
     // reads and writes. armatureiksolve.cpp's file comment is the map.
@@ -892,8 +916,9 @@ private:
     /// The TRUNK's policy for this tick: the trunk follow and the unfold, the hip sway, the hip hinge's
     /// balance, and whether the spine chain is among the unknowns.
     void ikTrunkPolicy(IkSolveScratch& s);
-    void ikLiftOffRebase(IkSolveScratch& s); ///< ... its parts, in order: the lift-off re-bases the posture references
+    void ikLiftOffRebase(IkSolveScratch& s); ///< ... its parts, in order: the lift-off re-bases the posture references (and pays the trunk's share back)
     void ikTrunkFollow(IkSolveScratch& s);   ///< ... the bow's hinge share, the lean's room, the follow, the counter, the unfold
+    void ikUnfoldShift(IkSolveScratch& s);   ///< ...   (ikTrunkFollow's last step: the hips' home under a trunk that comes more upright)
     void ikReachHinge(IkSolveScratch& s);    ///< ... reaching down, the seat's rock under a hand, the root's pitch marked
     void ikHipSway(IkSolveScratch& s);       ///< ... the hip sway's roll reference
     void ikPelvisBalance(IkSolveScratch& s); ///< ... the hip hinge's balance share and slack
@@ -909,43 +934,60 @@ private:
     /// (`plant`), the lateral reach clamp and the goal's raise.
     void ikKneeDrag(IkSolveScratch& s);
     /// An ELBOW drag: the elbow's goal on the upper arm's reach, the hand that tends to stay, a pin
-    /// below the elbow that holds.
+    /// below the elbow that holds, the girdle above the arm's socket.
     void ikElbowDrag(IkSolveScratch& s);
+    /// The DRAGGED LIMBS' classes, under any drag: the dragged joint's limb is class 1 up to its
+    /// junction (twist-priced under a foot drag), and THE GROUP's secondaries' limbs likewise.
+    void ikDraggedLimbClasses(IkSolveScratch& s);
     // --- armatureiksolveposture.cpp — the posture model that prices them ---
     /// The POSTURE MODEL: every unknown's stiffness and reference (the trunk drag, the seat roll, the
     /// sagittal lock, the kneel tilt, the rise home, the root's home).
     void ikPostureModel(IkSolveScratch& s);
-    void ensureSpineChain(); ///< The spine chain once per skeleton (m_jsSpineChain, m_jsSpineChainChest): read by ikChooseUnknowns and ikPosturePolicy
     void ikPosturePolicy(IkSolveScratch& s); ///< ... its policy: the thigh boxes, the spine chain, the weight lift, contrapposto, the trunk home, the seat roll, the sagittal lock, the kneel tilt
+    void ikDangleReferences(IkSolveScratch& s); ///< ... THE DANGLE's references for the tick (ikPostureDofs' first step)
     void ikPostureDofs(IkSolveScratch& s);   ///< ... every channel priced and referred
     void ikPostureRoot(IkSolveScratch& s);   ///< ... the root's home and translation unknowns
     /// The spine's COUPLING rows (the neck as its top, the pelvis's hinge as its base) and the posture
     /// EASING.
     void ikSpineCoupling(IkSolveScratch& s);
-    // --- armatureiksolvepins.cpp — the rows the solver satisfies: the pins ---
+    // --- armatureiksolvepins.cpp — the rows the solver satisfies: the pins (the family's map is there) ---
     /// The PIN ROWS, part one: the per-tick state the pins' rows share, reset (the eased pin targets, the
-    /// fingertip holds, the ceilings, the rise positions).
+    /// fingertip holds, the rise positions, the per-tick contact flags).
     void ikPinRowsBegin(IkSolveScratch& s);
     /// The PIN ROWS of ONE pin: a user pin's hold, a standing foot's contact model (ball, heel, sole,
     /// toes), a live contact's fading unilateral hold, a landed hand's palm and fingertip, the knee-
-    /// drag foot's release.
+    /// drag foot's release — in parts over the pin's IkPinRowState (armatureiksolvestate.h), called in
+    /// the order they are declared below.
     void ikPinRows(IkSolveScratch& s, std::size_t p);
-    /// ... in parts over the pin's IkPinRowState (armatureiksolvestate.h), in this order:
-    void ikPinRowFlatFoot(IkSolveScratch& s, IkPinRowState& st);    ///< A KNEELING FOOT LIES FLAT: the lying model's share, references, roll and unroll
-    void ikPinRowLiveContact(IkSolveScratch& s, IkPinRowState& st); ///< a live contact's unilateral hold, the ceilings, the landed hand's palm, the fade
-    void ikPinRowFootFree(IkSolveScratch& s, IkPinRowState& st);    ///< the prone release, and the place row pushed
-    void ikPinRowFootModel(IkSolveScratch& s, IkPinRowState& st);   ///< a standing foot's rows: ball, heel, sole, toes
-    void ikPinRowHold(IkSolveScratch& s, IkPinRowState& st);        ///< a user pin's hold; the seat's rock
+    void ikPinRowFootFree(IkSolveScratch& s, IkPinRowState& st);    ///< (third) the prone release, and the place row pushed
+    void ikPinRowHold(IkSolveScratch& s, IkPinRowState& st);        ///< (last, a pin with no ball) a user pin's hold; the seat's rock
+    // --- armatureiksolvepinsflatfoot.cpp ---
+    void ensureFootFlatAxis(std::size_t node, int ball);            ///< the ankle's pitch channel, its plantar limit and its tuck: found once per foot
+    void ikPinRowFlatFoot(IkSolveScratch& s, IkPinRowState& st);    ///< (first) A KNEELING FOOT LIES FLAT: the lying model's share, references, roll and unroll
+    // --- armatureiksolvepinscontact.cpp ---
+    void ikPinRowLiveContact(IkSolveScratch& s, IkPinRowState& st); ///< (second) a live contact's unilateral hold, the ceilings, the landed hand's palm, the fade
+    /// The arm of hand contact @p hand, and under a rising pelvis drag the trunk it has hold of, referred
+    /// to where the unload finds them — each tick the hold is fading (m_jsContactRebased, m_jsPostStepEuler).
+    void ikRebaseContactArm(IkSolveScratch& s, std::size_t hand);
+    // --- armatureiksolvepinsfoot.cpp ---
+    void ikPinRowFootModel(IkSolveScratch& s, IkPinRowState& st);   ///< (last, a pin with a ball) a standing foot's rows: ball, heel, sole, toes
     /// The heading a foot was found at (its lateral axis's turn about the vertical) and the standing
     /// ball offset turned to it: the flat-foot model's and the standing foot's readings.
     bool      footYawFound(std::size_t node, int ballBone, float& yaw) const;
     glm::vec3 standingBallOffset(std::size_t node, int ballBone) const;
-    /// The PIN ROWS, part three: the rows that need every pin known — the letting-go foot's spring and
-    /// hang, the elbow drag's hand hold, the knee's hanging foot.
+    // --- armatureiksolvepinsknee.cpp ---
+    /// The PIN ROWS, part three: the rows that need every pin known — the unrolling knee's ceiling, the
+    /// letting-go foot's spring and hang (one row), the elbow drag's hand hold, the knee's hanging foot —
+    /// and the tick's bookkeeping that follows the loop: the eased targets of pins that went away are
+    /// forgotten, m_jsPinsEasing is published, stale fingertip holds are dropped.
     void ikPinRowsEnd(IkSolveScratch& s);
+    /// A dragged knee's hanging foot: where it hangs from the knee's goal, and its eased target.
+    glm::vec3 ikKneeHangOffset(const IkSolveScratch& s) const;
+    glm::vec3 ikKneeHangUnder(IkSolveScratch& s);
     // --- armatureiksolvecursor.cpp — ... the dragged joint's rows ---
-    /// The CURSOR's row and its company: the hips drawn under a rising trunk, the sway's level chest, a
-    /// slid foot's sole, a hand slid along the floor, a hand laid on the body, a suspended body's hang.
+    /// The CURSOR's row and its company: THE GROUP's secondary cursors, the hips drawn under a rising
+    /// trunk, the sway's level chest, a slid foot's sole, a hand slid along the floor, a hand laid on
+    /// the body, a suspended body's hang.
     void ikCursorRows(IkSolveScratch& s);
     void ikHandSlideRows(IkSolveScratch& s); ///< ... its part: a dragged hand at the floor's height lies on its palm
     void ikHandLayRows(IkSolveScratch& s);   ///< ... its part: a dragged hand resting against a body volume lies on its palm, or its back
@@ -961,30 +1003,44 @@ private:
     void ikSolve(IkSolveScratch& s);
     /// APPLY the solved pose in full: every channel and the root's translation, then the skin matrices.
     void ikApply(IkSolveScratch& s);
-    /// The solve's TRACES (POSESTUDIO_IK_TRACE, IK_JS_JACOBIAN_CHECK, IK_JS_FAR_ROWS, IK_JS_COST_TRACE,
-    /// IK_JS_POSE_TRACE): probes only, no effect on the pose.
+    // --- armatureiksolvetrace.cpp — the solve's probes: no effect on the pose ---
+    void ikTraceStartCosts(const IkSolveScratch& s) const; ///< IK_JS_START_COST_TRACE: the rows that BEGIN a solve dear (ikSolve)
+    void ikTraceTasks(const IkSolveScratch& s) const;      ///< IK_JS_TASK_TRACE: the problem's rows by task, before the solve (ikSolve)
+    /// The solve's TRACES after the apply (POSESTUDIO_IK_TRACE, IK_JS_JACOBIAN_CHECK, IK_JS_FAR_ROWS,
+    /// IK_JS_COST_TRACE, IK_JS_POSE_TRACE).
     void ikSolveTraces(IkSolveScratch& s);
-    /// A dragged knee's hanging foot: where it hangs from the knee's goal, and its eased target.
-    glm::vec3 ikKneeHangOffset(const IkSolveScratch& s) const;
-    glm::vec3 ikKneeHangUnder(IkSolveScratch& s);
-    /// A drag tick toward the clamped model-space target: the damped follower, the rig's intent,
-    /// the solve, then live contacts / landings and the step policy on the solved pose.
+    // --- armatureiksolve.cpp — the tick around the solve ---
+    /// A drag tick toward the clamped model-space target: the damped follower, the tick's policy,
+    /// the rig's intent, the solve, the post-steps and the soft body, then live contacts / landings
+    /// and the step policy on the solved pose.
     bool dragIkTick(const glm::vec3& rawTarget);
+    /// ... its steps, in the order it calls them (the solve, the post-steps, the soft body's tick and
+    /// the step policy stay in dragIkTick itself):
+    void      ikTickPolicy(const glm::vec3& target, bool& limb, float& limbBeyondUp); ///< the yield, the rise, the kneel-up, the reach down (G1's members); out: a limb's drag, and what it cannot give upward
+    void      ikTiptoe(bool limb, float limbBeyondUp);                                 ///< THE TIPTOE: this tick's heel lift
+    glm::vec3 ikLiftEase(const glm::vec3& target, const std::vector<glm::vec3>& positions); ///< A LIFT TAKES TIME: the target the solve is given
+    void      ikContactsAfterSolve(std::vector<glm::vec3>& positions);                 ///< a landing knee re-seated, the rig's contacts updated, the hang arms' landed / released
     /// One tick of the release SETTLE: the drag continued under a still cursor (see m_jsSettleTarget).
     bool settleIkSolveTick();
 
-    // --- armatureikpost.cpp: the tick's post-steps ---
-    /// IDLE ARMS HANG (armatureikpost.cpp): after a tick's solve, turns the shoulder of every arm
+    // --- armatureikhang.cpp: IDLE ARMS HANG, the shoulder — the tick's first post-step ---
+    // (The tick's post-steps, in order: hangIdleArms, rightIdleHead, landHangFeetByFloor;
+    // armatureikpost.cpp's file comment is the map.)
+    /// IDLE ARMS HANG (armatureikhang.cpp): after a tick's solve, turns the shoulder of every arm
     /// that hung at the press — and that nothing has hold of — so it keeps hanging under the trunk
     /// as it now is. True when it moved one.
     bool hangIdleArms();
-    /// ... IDLE ARMS HANG in parts (armatureikpost.cpp), in the order hangIdleArms calls them:
+    /// ... IDLE ARMS HANG in parts, in the order hangIdleArms calls them — findHangArms,
+    /// hangArmSwings, the three relax steps (armatureikhangrelax.cpp, below), findHangTurns,
+    /// stopHangTurns, applyHangTurns:
     void               findHangArms();                                          ///< the once-per-drag search for the arms that hang
+    bool               hangArmCandidate(std::size_t e, bool firstFind, int& socket, bool& landedNow) const; ///< ... its test of one fold joint: an elbow the hang may take
+    bool               hangHandOnFloorAtPress(std::size_t e, bool landedNow, int& handAtPress) const;       ///< ... was that arm's hand on the floor at the press
+    void               hangSwingBase(HangArm& arm, bool hung);                  ///< ... THE STRIDE SWING's base for an arm it lists
     std::vector<float> hangArmSwings() const;                                   ///< THE STRIDE SWING per arm this tick
-    bool               softenHangElbows(const std::vector<float>& swings);      ///< the elbow softens near the floor, bends with the swing
-    bool               relaxLiftedWrists();                                     ///< a lifted hand's wrist eases to neutral
-    bool               relaxIdleFingers();                                      ///< IDLE HANDS RELAX; a hand coming down opens
     void               findHangTurns(const std::vector<float>& swings, std::vector<HangTurn>& turns);       ///< each arm's wanted direction and turn
+    glm::vec3          hangKeepOutward(const HangArm& arm, const glm::vec3& out, glm::vec3 wanted) const;   ///< ... its step: never asked further in where it rests against the body
+    glm::vec3          hangAvoidFloor(const HangArm& arm, const glm::mat3& parentNow, const glm::vec3& out, glm::vec3 wanted); ///< ... its step: kept off the floor (the seat's roll, the hips taken down)
     void               stopHangTurns(std::vector<HangTurn>& turns);             ///< THE STOP: at the volumes and the floor, order-independent, outward where blocked
     bool               applyHangTurns(const std::vector<HangTurn>& turns);      ///< the turns applied; the carried swing remembered
     bool               hangStanceSplit(float armSide, const glm::vec3& fore, float& split) const; ///< the stance's fore-aft split for an arm's side
@@ -993,15 +1049,35 @@ private:
     bool hangTurnFor(const HangArm& arm, const glm::vec3& wanted, HangTurn& turn, float stepDeg = -1.0f) const; // (stepDeg <= 0: the hang's pace, kArmHangStepDeg; a large value = the whole turn) ///< the least swing that points the arm at `wanted`
     float              hangTurnDepth(const HangTurn& t) const;                  ///< how deep the arm stands in the volumes / under the floor
     float              hangTurnFloorDepth(const HangTurn& t) const;             ///< ... under the floor alone (negative = clear by that much)
+    float              hangTurnDepths(const HangTurn& t, float& floorDepth) const; ///< ... both from one walk: the combined depth returned, the floor's into `floorDepth`
     void               hangTurnTo(const HangTurn& t, float fraction);           ///< the shoulder turned that far along the turn
     static float       hangTurnAllow(const HangTurn& t);                        ///< how deep a turn may leave its arm
     void               hangStopFraction(HangTurn& t);                           ///< one turn stopped at the volumes and the floor
     /// True when a pin or a floor contact of the drag sits in the arm: the solve has it, not the hang.
     bool hangArmHeld(const HangArm& arm) const;
-    /// THE HEAD STAYS UP (armatureikpost.cpp): after a tick's solve, turns the neck and the head —
+
+    // --- armatureikhangrelax.cpp: IDLE ARMS HANG below the shoulder (called by hangIdleArms) ---
+    float              handLowestOverFloor(int wrist) const;                    ///< the hand's lowest part over the floor (m): the wrist and what hangs below it, each against its clearance
+    bool               softenHangElbows(const std::vector<float>& swings);      ///< the elbow softens near the floor, bends with the swing
+    bool               relaxLiftedWrists();                                     ///< a lifted hand's wrist eases to neutral
+    bool               relaxIdleFingers();                                      ///< IDLE HANDS RELAX; a hand coming down opens
+
+    // --- armatureikhead.cpp: THE HEAD STAYS UP — the tick's second post-step ---
+    /// THE HEAD STAYS UP (armatureikhead.cpp): after a tick's solve, turns the neck and the head —
     /// when nothing has hold of them — so the head keeps most of its uprightness as the trunk
     /// tilts. True when it moved them.
     bool rightIdleHead();
+    void findHeadChain(); ///< ... its once-per-drag search: the neck's chain, its base, the press's righting undone
+
+    // --- armatureikpost.cpp: what the post-steps mean for balance ---
+    /// The rotation bone @p b had at the PRESS (m_hangHomeEuler: taken by beginIkDrag, never
+    /// re-based) — what the post-steps read their own history against: where an arm pointed, how
+    /// an elbow and the fingers were found, how the head stood on the neck. NOT m_ikStartEuler:
+    /// that is the SOLVE's posture reference, which a hips or trunk lift-off re-bases to the pose
+    /// of that tick (ikLiftOffRebase), while the press's positions and rotations the post-steps
+    /// pair it with (m_jsStartPos, m_jsStartRot) stay the press's. The two are equal until such
+    /// a re-base.
+    const glm::vec3& pressEuler(std::size_t b) const { return b < m_hangHomeEuler.size() ? m_hangHomeEuler[b] : m_ikStartEuler[b]; }
     /// True while a post-step (the arms' hang, the head's righting) has the pose away from where
     /// the limbs would ride: balancePositions() then differs from the pose's joints.
     bool balanceIsBlind() const;
@@ -1016,17 +1092,30 @@ private:
     // --- armaturehangfeet.cpp: THE HANGING FEET COME DOWN FLAT ---
     /// Remembers how the feet hang when a drag ends SUSPENDED (m_hangFootKind / Euler / Flat).
     void recordHangFeet();
+    /// MIRROR POSE / MIRROR LIMB carry that memory across with the pose: for each bone of
+    /// @p bones, what is remembered of it — whether it is a lift's, how it hangs, what flat is —
+    /// becomes its mirror twin's, the rotations by the pose's own mirror rule (x, -y, -z). The
+    /// feet are recognised by their POSE (findHangFeet: each channel on the line from flat to
+    /// hanging), so a memory left on the side the pose came from no longer matched the feet it
+    /// was mirrored onto wherever the two sides hung differently, and those landed on their toes.
+    void mirrorHangFeetMemory(const std::vector<int>& bones);
     /// The feet that still hang as the last lift left them, under a leg that points down (see
     /// beginHangFeetLanding); @p flags, when given, marks every bone of each (the rig's planting).
     void findHangFeet(std::vector<HangFoot>& out, std::vector<char>* flags) const;
     /// The ankle's rotation that stands the foot LEVEL under its shin as it is now, the heading
     /// kept, within its limits; false where the foot has no heading (its lateral axis vertical).
     bool levelFootEuler(int ankle, glm::vec3& euler) const;
-    /// The bones' rotations for @p foot posed @p hang of the way from flat to as found.
-    void hangFootEulers(const HangFoot& foot, float hang, std::vector<glm::vec3>& out) const;
+    /// What FLAT is for @p foot's ankle as its shin stands now (levelFootEuler; the flat value the
+    /// landing found where the foot has no heading): read once a foot by poseHangFeet.
+    glm::vec3 hangFootLevel(const HangFoot& foot) const;
+    /// The bones' rotations for @p foot posed @p hang of the way from flat (the ankle's: @p level)
+    /// to as found.
+    void hangFootEulers(const HangFoot& foot, float hang, const glm::vec3& level, std::vector<glm::vec3>& out) const;
     /// ... and how far its lowest part would then stand over the floor (model space, the rig's
-    /// clearances: a flat foot reads its sole's height on every joint).
-    float hangFootFloorGap(const HangFoot& foot, float hang) const;
+    /// clearances: a flat foot reads its sole's height on every joint). @p eulers and @p world are
+    /// the caller's scratch.
+    float hangFootFloorGap(const HangFoot& foot, float hang, const glm::vec3& level, std::vector<glm::vec3>& eulers,
+                           std::vector<glm::mat4>& world) const;
     /// The drag tick's post-step: a floating figure's hanging feet come flat as the floor nears.
     bool landHangFeetByFloor();
 
@@ -1034,17 +1123,19 @@ private:
     /// The WORLD direction @p world in @p bone's frame as posed (the model transform taken off, the
     /// bone's rotation normalized): gravity in the chest's frame, the landing's down in the hips'.
     glm::vec3 worldInBoneFrame(int bone, const glm::vec3& world) const;
-    /// A landing (beginLandingBounce): the breasts and the buttocks keep falling at a share of the
-    /// impact speed as the chest and the hips stop.
+    /// A landing (beginLandingBounce): the breasts, the buttocks and the thighs' flesh keep falling at
+    /// a share of the impact speed as the chest, the hips and the legs stop.
     void kickSoftBody(float impactSpeed);
     // --- armaturebreasts.cpp: SOFT BREASTS — the pectoral bones hung by gravity, by their size ---
     void      setupBreasts();
+    struct BreastReading; ///< What setupBreasts reads off one pectoral candidate's patch of skin (defined in armaturebreasts.cpp).
+    BreastReading readBreastPatch(int bone, bool left, float scale) const; ///< ... the reading of one candidate
     glm::vec3 breastGravityInChest(const Breast& b, bool effective) const; ///< Gravity (g) in the chest's frame: effective (less the chest's acceleration) or the pose's own.
     glm::vec3 breastRestDisplacement(const Breast& b, bool effective = true) const; ///< Where the mass rests under that gravity (m, chest frame): the effective one, or the pose's own.
     glm::mat4 breastSwingMatrix(const Breast& b) const;
     const Breast* breastOfSide(int side) const;            ///< The left (0) / right (1) breast while the breasts are on and set up, else null: the scripts' metrics.
     glm::vec3 breastDisplacement(const Breast& b) const;   ///< A breast's displacement as it is SHOWN: the spring's while a tick sequence runs, else its rest in the pose.
-    void      tickBreasts(float dt, bool& movingOut);
+    void      tickBreasts(float dt, float readDt, bool& movingOut); ///< (dt: the springs' step, clamped; readDt: the tick's real length, for the acceleration reader)
     void      kickBreasts(float impactSpeed);
     void      settleBreasts();
     bool      breastsMoving() const;
@@ -1054,13 +1145,13 @@ private:
     float breastFieldDisplacement(int side, int axis) const; ///< That side's field breast's displacement along a chest axis (m): the mass's, or its rest between ticks; 0 off or with no field.
     // --- armaturebuttocks.cpp: SOFT BUTTOCKS — the glutes' skin as a soft-body delta field the GPU blends ---
     void setupButtocks();
-    void tickButtocks(float dt, bool& movingOut);
+    void tickButtocks(float dt, float readDt, bool& movingOut); ///< (dt and readDt as tickBreasts')
     void kickButtocks(float impactSpeed);
     void settleButtocks();
     bool buttocksMoving() const;
     // --- armaturethighs.cpp: SOFT THIGHS — the thighs' flesh as a soft-body delta field the GPU blends ---
     void  setupThighs();
-    void  tickThighs(float dt, bool& movingOut);
+    void  tickThighs(float dt, float readDt, bool& movingOut); ///< (dt and readDt as tickBreasts')
     void  kickThighs(float impactSpeed);
     void  settleThighs();
     bool  thighsMoving() const;
@@ -1213,8 +1304,9 @@ private:
     std::vector<glm::vec3>        m_jsStartTranslation;   ///< Drag-start pose translations.
     std::vector<glm::vec3>        m_hangHomeEuler;  ///< every bone's rotation when the drag in flight began (never re-based: what the lift turned is read against it)
     // The model matrix's inverse, cached at drag start: the transform is fixed for a drag's
-    // duration (a press completes any ground fall first, and the Ground button is ignored
-    // mid-drag), and dragIkTo maps every tick's world-space target through it.
+    // duration (nothing moves a figure's model transform while she is posed — the Ground button's
+    // drop is a pose edit, shiftPoseY, since 2026-09-28 — and a figure's is the identity unless a
+    // project file restored one), and dragIkTo maps every tick's world-space target through it.
     glm::mat4                     m_ikInvTransform{1.0f};
     int                           m_ikSettleTicks = 0; ///< Animated release-settle tick budget.
     // Grab offset (model space) for a PROMOTED drag: the rig solves the real joint a small bone
@@ -1349,7 +1441,7 @@ private:
     bool                          m_jsPrevGoalValid = false;
     bool                          m_jsPinsEasing = false; ///< A pin target is still en route.
     bool                          m_jsPostStepMoving = false; ///< The last tick's post-steps (the arms' hang, the head's righting) turned something: the settle goes on (settleIkSolveTick).
-    bool                          m_jsSoftBodyMoving = false; ///< The soft breasts still bounce: the settle ticks them alone once the pose is at rest (no solve).
+    bool                          m_jsSoftBodyMoving = false; ///< The soft body (the breasts, the buttocks, the thighs) still bounces: the settle ticks it alone once the pose is at rest (no solve).
 
     // G2. The drag's start readings and the trunk (captureDragStart; ikTrunkPolicy, armatureiksolvedrag.cpp)
     /// True for a drag that BEGAN with the pelvis resting on the floor (IkRig::floorSeat as the
@@ -1385,6 +1477,16 @@ private:
     /// not a walk's: no follow after it).
     glm::vec2                     m_jsTrunkFollow{0.0f};
     bool                          m_jsWasSuspended = false;
+    /// THE TRUNK'S SHARE OF THE LIFT-OFF'S RE-BASE, PAID BACK (ikLiftOffRebase; a pelvis drag that
+    /// began standing): the trunk bones the lift-off re-based (the root, the pelvis bone, the spine
+    /// chain), the reference each returns to (the drag's own), what the re-base gave it over that
+    /// (degrees a channel), and how much of that is still owed (1 at the lift-off -> 0, at
+    /// kLiftOffTrunkPayStep a tick; 0 before a lift-off and for a drag that owes nothing). Valid
+    /// from the lift-off tick to the end of the drag.
+    std::vector<int>              m_jsLiftOffTrunk;
+    std::vector<glm::vec3>        m_jsLiftOffHome;
+    std::vector<glm::vec3>        m_jsLiftOffOwed;
+    float                         m_jsLiftOffOwedShare = 0.0f;
     glm::vec2                     m_jsUnfoldShift = glm::vec2(0.0f); ///< ... and the hips' home under a trunk that comes MORE UPRIGHT than the drag found it (x/z; the unfold, ikTrunkFollow)
     float                         m_jsTrunkCounter = 0.0f; ///< how far the pelvis's horizontal price yields to a lean that has run out of balance room (a stance that cannot walk)
     float                         m_jsTrunkWalk = 0.0f; ///< how far the stance can WALK after a followed trunk drag (0: it keeps its balance)
@@ -1438,7 +1540,7 @@ private:
     std::vector<char>             m_jsBallTargetValid;
     /// The ankle's offset from the ball as the drag found the foot (ikChooseUnknowns; the heel row is ikPinRowFootModel's).
     std::vector<glm::vec3>        m_jsHeelOffset;
-    glm::vec3                     m_jsKneeUnderEased = glm::vec3(0.0f); ///< a dragged knee's foot target (kneeHangUnder), approached at the pins' pace
+    glm::vec3                     m_jsKneeUnderEased = glm::vec3(0.0f); ///< a dragged knee's foot target (ikKneeHangUnder), approached at the pins' pace
     char                          m_jsKneeUnderValid = 0;
     float                         m_jsLyingHangY = 0.0f;   ///< THE LYING FOOT'S HANG HEIGHT, eased at the pins' pace (ikPinRowsEnd; a drawn-up knee's lying foot)
     char                          m_jsLyingHangYValid = 0;
@@ -1486,9 +1588,11 @@ private:
     glm::mat3                     m_jsHandLayFrom{1.0f};
     float                         m_jsHandLayEase = 0.0f;
     bool                          m_jsHandLayValid = false;
-    /// ... and which SIDE of the hand lies on it: +1 the palm, -1 its BACK — whichever needed the
-    /// least turn where the target entered the band (a hand behind the back rests on its back: the
-    /// forearm cannot supinate that far, and palm-in it flexed the wrist to its limit to comply).
+    /// ... and which SIDE of the hand lies on it: +1 the palm, -1 its BACK — by the forearm's TWIST
+    /// ROOM where the target entered the band (ikHandLayRows: the palm in front of the body, the back
+    /// of the hand behind it, the other side only where the preferred one is short of twist; a hand
+    /// behind the back rests on its back — the forearm cannot supinate that far, and palm-in it
+    /// flexed the wrist to its limit to comply).
     float                         m_jsHandLaySide = 1.0f;
     bool                          m_jsHandsPlanted = false;     ///< This tick: a live, non-shadow wrist contact stands (ikTrunkPolicy) — the trunk waits for it to go before it comes up.
     /// Per bone: how far GONE a live contact's hold was last tick (0..1; ikPinRowLiveContact's fade, eased).
@@ -1514,7 +1618,7 @@ private:
     /// 17cm in the air with its pin standing, and swung 144mm in a tick by the torso's volume rows.
     std::vector<char>             m_jsContactRiseUnloaded;
     /// Per node: a hand contact whose ARM is being re-based where the rise's unload finds it (the
-    /// fade block of ikPinRows, rebaseContactArm: every tick of the unload); cleared when the node
+    /// fade block of ikPinRowLiveContact, ikRebaseContactArm: every tick of the unload); cleared when the node
     /// is no live contact. Without it the fading hold let the arm snap back to its drag-start fold.
     std::vector<char>             m_jsContactRebased;
     /// Per node: a hand contact's unload by the rise, EASED in time (kHandUnloadStep a tick; the fade
@@ -1536,7 +1640,8 @@ private:
     float                         m_jsGrown = 0.0f;       ///< ... and how far it has grown, metres.
     float                         m_jsBalanceBase = -1.0f; ///< The drag-start imbalance: never asked back.
 
-    // G7. THE POST-STEPS (armatureikpost.cpp)
+    // G7. THE POST-STEPS (armatureikhang.cpp, armatureikhangrelax.cpp, armatureikhead.cpp; the
+    //     map of them is armatureikpost.cpp)
     /// The arms that hang this drag (findHangArms: found at the drag's first tick — by a landing
     /// bounce as it begins, its scoped drag running no post-step — and again for an arm whose hand
     /// lands mid-drag), and whether that first search has run.
@@ -1605,8 +1710,9 @@ private:
     std::vector<HangFoot>         m_hangFeet;       ///< THE HANGING FEET's landing in flight (armaturehangfeet.cpp; empty: none)
 
     // --- J. THE SOFT BODY: set up with the rig and the body mesh (setupBreasts, setupBreastFields,
-    //        setupButtocks) — setBodyMesh drops the set-up with the rig; the springs' state lives
-    //        from the first tickSoftBody / kickSoftBody of a sequence to settleSoftBody ---------------
+    //        setupButtocks, setupThighs, setupFoldContacts) — setBodyMesh drops the set-up with the
+    //        rig; the springs' state lives from the first tickSoftBody / kickSoftBody of a sequence
+    //        to settleSoftBody (the folds have none: a rung's weight is a function of the pose) -------
     std::vector<Breast> m_breasts;                   ///< One per side (the pectoral that carries the breast, or a boneless breast's field), or none.
     bool                m_breastsReady = false;      ///< setupBreasts ran (with the rig and the body mesh).
     bool                m_breastDynamic = false;     ///< The spring's state is in use (between ticks); else the resting swing applies.

@@ -158,11 +158,16 @@ constexpr uint32_t kFlatCanvas = 4;
 /// overlay at a tenth of its size still reads every texel of its image, near enough).
 constexpr int kMaxTaps = 8;
 
+/// From how many texels of an overlay's image per texel of the map an as-painted overlay counts
+/// as LARGER than the map, and is read through the filtered path (LayerSampler).
+constexpr float kMinifiedFrom = 1.001f;
+
 /// Reads a layer at the TARGET's texels: the kept rectangle mapped onto the target's size (the
 /// overlay and the map it is painted on may differ in resolution), texel for texel where the
 /// sizes match and bilinear — on premultiplied color, so a transparent texel's color never
-/// bleeds into an edge — where they do not. A layer that is TURNED or SCALED is read through
-/// the inverse of that placement (samplePlaced).
+/// bleeds into an edge — where the overlay is the smaller. A layer that is TURNED or SCALED is
+/// read through the inverse of that placement (samplePlaced) — and so is one LARGER than the
+/// map, as painted: that path reads every texel of the image a target texel covers.
 class LayerSampler {
 public:
     /// @p place is where the overlay is put (see Placement). Its OFFSET is a share of the target's
@@ -180,77 +185,17 @@ public:
         m_shiftX = static_cast<int64_t>(std::llround(static_cast<double>(offset.x) * targetWidth));
         m_shiftY = -static_cast<int64_t>(std::llround(static_cast<double>(offset.y) * targetHeight)); // (rows run DOWN the map)
         if (place.transformed()) {
-            // TURNED or SCALED: the general path.
-            m_placed = true;
-            const double quarter = static_cast<double>(place.rotationDeg) / 90.0;
-            if (quarter == std::floor(quarter)) {
-                // (A whole number of quarter turns: exact, so its texels land on texels.)
-                static constexpr double kCos[4] = {1.0, 0.0, -1.0, 0.0};
-                static constexpr double kSin[4] = {0.0, 1.0, 0.0, -1.0};
-                const int q = static_cast<int>(((static_cast<long long>(quarter) % 4) + 4) % 4);
-                m_cos = kCos[q];
-                m_sin = kSin[q];
-            } else {
-                const double radians = static_cast<double>(place.rotationDeg) * 3.14159265358979323846 / 180.0;
-                m_cos = std::cos(radians);
-                m_sin = std::sin(radians);
-            }
-            const double zoom = std::clamp(static_cast<double>(place.scale), 0.01, 100.0);
-            m_invZoom = 1.0 / zoom;
-            m_pivotX = std::round(static_cast<double>(place.pivot.x) * targetWidth);
-            m_pivotY = std::round(static_cast<double>(place.pivot.y) * targetHeight);
-            // Scaled down, a target texel covers several of the image's: it is read with that
-            // many sub-samples a side, so thin lines thin out instead of breaking up.
-            const double perTexel = std::max(static_cast<double>(m_scaleX), static_cast<double>(m_scaleY)) * m_invZoom;
-            m_taps = std::clamp(static_cast<int>(std::ceil(perTexel - 1.0e-3)), 1, kMaxTaps);
-            // What is walked: the kept rectangle and one image texel around it (the edge is
-            // filtered over that texel), its corners scaled and turned about the pivot and moved.
-            const double l = (static_cast<double>(image.x) - 1.0) / m_scaleX;
-            const double t = (static_cast<double>(image.y) - 1.0) / m_scaleY;
-            const double r = (static_cast<double>(image.x) + image.width + 1.0) / m_scaleX;
-            const double b = (static_cast<double>(image.y) + image.height + 1.0) / m_scaleY;
-            const double corners[4][2] = {{l, t}, {r, t}, {l, b}, {r, b}};
-            double       minX = 0.0;
-            double       minY = 0.0;
-            double       maxX = 0.0;
-            double       maxY = 0.0;
-            for (int i = 0; i < 4; ++i) {
-                const double dx = (corners[i][0] - m_pivotX) * zoom;
-                const double dy = (corners[i][1] - m_pivotY) * zoom;
-                const double x = m_pivotX + m_cos * dx - m_sin * dy + static_cast<double>(m_shiftX);
-                const double y = m_pivotY + m_sin * dx + m_cos * dy + static_cast<double>(m_shiftY);
-                minX = i == 0 ? x : std::min(minX, x);
-                maxX = i == 0 ? x : std::max(maxX, x);
-                minY = i == 0 ? y : std::min(minY, y);
-                maxY = i == 0 ? y : std::max(maxY, y);
-            }
-            const auto bound = [](double v, uint32_t size) { return static_cast<uint32_t>(std::clamp(v, 0.0, static_cast<double>(size))); };
-            x0 = bound(std::floor(minX), targetWidth);
-            y0 = bound(std::floor(minY), targetHeight);
-            x1 = std::max(x0, bound(std::ceil(maxX), targetWidth));
-            y1 = std::max(y0, bound(std::ceil(maxY), targetHeight));
-            return;
-        }
-        int64_t left = 0;
-        int64_t top = 0;
-        int64_t right = 0;
-        int64_t bottom = 0;
-        if (m_same) {
-            left = image.x;
-            top = image.y;
-            right = static_cast<int64_t>(image.x) + image.width;
-            bottom = static_cast<int64_t>(image.y) + image.height;
+            placeTurned(place, targetWidth, targetHeight);
+        } else if (!m_same && std::max(m_scaleX, m_scaleY) > kMinifiedFrom) {
+            // LARGER than the map (a 4K tattoo on a 2K or 1K skin), unturned at its own size: the
+            // general path with no turn and no zoom, which reads a target texel with as many
+            // sub-samples as it covers texels of the image. One bilinear sample a target texel —
+            // the straight path's — reads 2 x 2 of every 4 x 4 at a quarter of the size: fine
+            // linework broke up there, and came out clean at a Scale of 99 %.
+            placeTurned(place, targetWidth, targetHeight);
         } else {
-            left = static_cast<int64_t>(std::floor(static_cast<float>(image.x) / m_scaleX));
-            top = static_cast<int64_t>(std::floor(static_cast<float>(image.y) / m_scaleY));
-            right = static_cast<int64_t>(std::ceil(static_cast<float>(image.x + image.width) / m_scaleX));
-            bottom = static_cast<int64_t>(std::ceil(static_cast<float>(image.y + image.height) / m_scaleY));
+            placeStraight(targetWidth, targetHeight);
         }
-        const auto within = [](int64_t v, uint32_t size) { return static_cast<uint32_t>(std::clamp<int64_t>(v, 0, size)); };
-        x0 = within(left + m_shiftX, targetWidth);
-        y0 = within(top + m_shiftY, targetHeight);
-        x1 = std::max(x0, within(right + m_shiftX, targetWidth));
-        y1 = std::max(y0, within(bottom + m_shiftY, targetHeight));
     }
 
     /// The target rectangle the layer covers ([x0, x1) × [y0, y1)).
@@ -332,6 +277,88 @@ public:
     }
 
 private:
+    /// The set-up of a layer that is TURNED or SCALED (the general path, samplePlaced's): the
+    /// rotation's cosine and sine — exact for a whole number of quarter turns —, the pivot as a
+    /// whole target texel, how many sub-samples a target texel takes, and the target rectangle
+    /// the placed layer can reach.
+    void placeTurned(const Placement& place, uint32_t targetWidth, uint32_t targetHeight) {
+        const OverlayImage& image = m_image;
+        m_placed = true;
+        const double quarter = static_cast<double>(place.rotationDeg) / 90.0;
+        if (quarter == std::floor(quarter)) {
+            // (A whole number of quarter turns: exact, so its texels land on texels.)
+            static constexpr double kCos[4] = {1.0, 0.0, -1.0, 0.0};
+            static constexpr double kSin[4] = {0.0, 1.0, 0.0, -1.0};
+            const int q = static_cast<int>(((static_cast<long long>(quarter) % 4) + 4) % 4);
+            m_cos = kCos[q];
+            m_sin = kSin[q];
+        } else {
+            const double radians = static_cast<double>(place.rotationDeg) * 3.14159265358979323846 / 180.0;
+            m_cos = std::cos(radians);
+            m_sin = std::sin(radians);
+        }
+        const double zoom = std::clamp(static_cast<double>(place.scale), 0.01, 100.0);
+        m_invZoom = 1.0 / zoom;
+        m_pivotX = std::round(static_cast<double>(place.pivot.x) * targetWidth);
+        m_pivotY = std::round(static_cast<double>(place.pivot.y) * targetHeight);
+        // Scaled down, a target texel covers several of the image's: it is read with that
+        // many sub-samples a side, so thin lines thin out instead of breaking up.
+        const double perTexel = std::max(static_cast<double>(m_scaleX), static_cast<double>(m_scaleY)) * m_invZoom;
+        m_taps = std::clamp(static_cast<int>(std::ceil(perTexel - 1.0e-3)), 1, kMaxTaps);
+        // What is walked: the kept rectangle and one image texel around it (the edge is
+        // filtered over that texel), its corners scaled and turned about the pivot and moved.
+        const double l = (static_cast<double>(image.x) - 1.0) / m_scaleX;
+        const double t = (static_cast<double>(image.y) - 1.0) / m_scaleY;
+        const double r = (static_cast<double>(image.x) + image.width + 1.0) / m_scaleX;
+        const double b = (static_cast<double>(image.y) + image.height + 1.0) / m_scaleY;
+        const double corners[4][2] = {{l, t}, {r, t}, {l, b}, {r, b}};
+        double       minX = 0.0;
+        double       minY = 0.0;
+        double       maxX = 0.0;
+        double       maxY = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            const double dx = (corners[i][0] - m_pivotX) * zoom;
+            const double dy = (corners[i][1] - m_pivotY) * zoom;
+            const double x = m_pivotX + m_cos * dx - m_sin * dy + static_cast<double>(m_shiftX);
+            const double y = m_pivotY + m_sin * dx + m_cos * dy + static_cast<double>(m_shiftY);
+            minX = i == 0 ? x : std::min(minX, x);
+            maxX = i == 0 ? x : std::max(maxX, x);
+            minY = i == 0 ? y : std::min(minY, y);
+            maxY = i == 0 ? y : std::max(maxY, y);
+        }
+        const auto bound = [](double v, uint32_t size) { return static_cast<uint32_t>(std::clamp(v, 0.0, static_cast<double>(size))); };
+        x0 = bound(std::floor(minX), targetWidth);
+        y0 = bound(std::floor(minY), targetHeight);
+        x1 = std::max(x0, bound(std::ceil(maxX), targetWidth));
+        y1 = std::max(y0, bound(std::ceil(maxY), targetHeight));
+    }
+
+    /// The set-up of a layer that is as painted or only moved: the target rectangle its kept
+    /// rectangle maps onto (texel for texel where the sizes match), moved by the offset.
+    void placeStraight(uint32_t targetWidth, uint32_t targetHeight) {
+        const OverlayImage& image = m_image;
+        int64_t left = 0;
+        int64_t top = 0;
+        int64_t right = 0;
+        int64_t bottom = 0;
+        if (m_same) {
+            left = image.x;
+            top = image.y;
+            right = static_cast<int64_t>(image.x) + image.width;
+            bottom = static_cast<int64_t>(image.y) + image.height;
+        } else {
+            left = static_cast<int64_t>(std::floor(static_cast<float>(image.x) / m_scaleX));
+            top = static_cast<int64_t>(std::floor(static_cast<float>(image.y) / m_scaleY));
+            right = static_cast<int64_t>(std::ceil(static_cast<float>(image.x + image.width) / m_scaleX));
+            bottom = static_cast<int64_t>(std::ceil(static_cast<float>(image.y + image.height) / m_scaleY));
+        }
+        const auto within = [](int64_t v, uint32_t size) { return static_cast<uint32_t>(std::clamp<int64_t>(v, 0, size)); };
+        x0 = within(left + m_shiftX, targetWidth);
+        y0 = within(top + m_shiftY, targetHeight);
+        x1 = std::max(x0, within(right + m_shiftX, targetWidth));
+        y1 = std::max(y0, within(bottom + m_shiftY, targetHeight));
+    }
+
     /// The turned or scaled layer at a target texel: the texel taken back through the offset,
     /// the rotation and the scale into the image, and read there bilinearly on premultiplied
     /// color — m_taps × m_taps times across the texel where the layer is scaled down. What lies
@@ -395,7 +422,7 @@ private:
     float               m_scaleY = 1.0f;
     int64_t             m_shiftX = 0; ///< the overlay's offset in target texels, + right
     int64_t             m_shiftY = 0; ///< … and + DOWN (the offset's y is up)
-    bool                m_placed = false; ///< turned or scaled: samplePlaced's path
+    bool                m_placed = false; ///< turned, scaled, or larger than the map: samplePlaced's path
     double              m_cos = 1.0;      ///< of the rotation (clockwise on the map, rows down)
     double              m_sin = 0.0;
     double              m_invZoom = 1.0;  ///< 1 / the overlay's scale
@@ -607,8 +634,14 @@ float signedHeight(float value01) {
 /// A grayscale height image ADDED to the height map about mid grey, by @p strength through the
 /// image's own alpha: the map's grain (the skin's pores) stays under a scar's ridge. (The relief
 /// answers to its own image and strength alone — not the overlay's opacity, nor the opacity's map.)
-void paintHeight(DecodedImage& target, const OverlayImage& image, float strength, const Placement& place) {
+/// @p channel is where the map's height rides: a grey map's red (0), and then all three color
+/// channels take the new height, as a grey image has it; a PACKED map's own channel (a slot read
+/// from the green of another map's image) is read and written alone — the other channels are
+/// other things. (Read and written in the red whatever the channel, the composite of such a map
+/// was "the red plus the overlay" inside the overlay's rectangle: another map's height there.)
+void paintHeight(DecodedImage& target, int channel, const OverlayImage& image, float strength, const Placement& place) {
     const LayerSampler sampler(image, target.width, target.height, place);
+    const std::size_t  c = static_cast<std::size_t>(std::clamp(channel, 0, 3));
     forEachRow(sampler, [&](uint32_t y) {
         uint8_t* row = target.pixels.data() + static_cast<std::size_t>(y) * target.width * 4;
         float    src[4];
@@ -621,10 +654,14 @@ void paintHeight(DecodedImage& target, const OverlayImage& image, float strength
                 continue;
             }
             uint8_t*      d = row + static_cast<std::size_t>(x) * 4;
-            const uint8_t v = toByte(d[0] * kInv255 + delta);
-            d[0] = v;
-            d[1] = v;
-            d[2] = v;
+            const uint8_t v = toByte(d[c] * kInv255 + delta);
+            if (c == 0) {
+                d[0] = v;
+                d[1] = v;
+                d[2] = v;
+            } else {
+                d[c] = v;
+            }
         }
     });
 }
@@ -740,10 +777,13 @@ OverlayImageKind kindFor(MaterialMap map) {
 /// map's, else the first image it has that can be had), as a share of that image. One point for the whole group, so the
 /// color, the gloss and the relief stay registered whichever of them a slot shows.
 Placement placementOf(const MaterialOverlay& o, const OverlayImageSource& images) {
+    // (Finite, whatever the overlay holds: the offset becomes a count of texels and the rotation
+    // an index — of a value that is no number, undefined. The setters and the file reader keep
+    // such a value out; this is the painter's own guard.)
     Placement place;
-    place.offset = o.offset;
-    place.rotationDeg = o.rotation;
-    place.scale = o.scale;
+    place.offset = glm::vec2(std::isfinite(o.offset.x) ? o.offset.x : 0.0f, std::isfinite(o.offset.y) ? o.offset.y : 0.0f);
+    place.rotationDeg = std::isfinite(o.rotation) ? o.rotation : 0.0f;
+    place.scale = std::isfinite(o.scale) ? o.scale : 1.0f;
     if (!place.transformed() || !images) {
         return place; // (as painted, or only moved: no centre is needed, and no image fetched for one)
     }
@@ -765,6 +805,122 @@ Placement placementOf(const MaterialOverlay& o, const OverlayImageSource& images
         }
     }
     return place;
+}
+
+/// The layers that touch this slot and whose image can be had, in stack order. (For the
+/// viewport's normal map an overlay may be two: its bump image as a slope, then its normal.
+/// The color, the gloss and the metal go through the overlay's PICTURE and its SHAPE — the
+/// opacity's map — and with no picture they are a flat layer, over the map's area or the whole
+/// target. The relief goes through its own images alone.)
+struct Layer {
+    const MaterialOverlay*              overlay = nullptr;
+    std::shared_ptr<const OverlayImage> image; ///< null: a flat layer (the color, the gloss, the metal)
+    bool                                heightAsNormal = false;
+    Placement                           place;
+    std::shared_ptr<const OverlayImage> shape; ///< the opacity map (the color's, the gloss's, the metal's); null: none
+    std::shared_ptr<const OverlayImage> own;   ///< the slot's own limiting map (the metallic map); null: none
+};
+
+/// The layers of @p overlays that paint into slot @p map, in stack order — those whose images
+/// can be had (see Layer). Empty where no overlay touches the slot.
+std::vector<Layer> collectLayers(MaterialMap map, const std::vector<MaterialOverlay>& overlays, const OverlayImageSource& images,
+                                 bool bumpAsNormal) {
+    std::vector<Layer> layers;
+    for (const MaterialOverlay& o : overlays) {
+        if (!images) {
+            break;
+        }
+        const std::size_t first = layers.size();
+        const bool        shaped = map == MaterialMap::BaseColor || map == MaterialMap::Roughness || map == MaterialMap::Metalness;
+        if (bumpAsNormal && map == MaterialMap::Normal && overlayAffects(o, MaterialMap::Bump)) {
+            std::shared_ptr<const OverlayImage> image = images(o.bump, OverlayImageKind::Height);
+            if (image && !image->empty()) {
+                layers.push_back({&o, std::move(image), true, {}, nullptr, nullptr});
+            }
+        }
+        if (overlayAffects(o, map)) {
+            const std::string& source = sourceFor(o, map);
+            if (source.empty()) {
+                // (Only the color, the gloss and the metal go without an image of their own.)
+                if (shaped) {
+                    layers.push_back({&o, nullptr, false, {}, nullptr, nullptr});
+                }
+            } else {
+                // (A picture that cannot be had is no layer: it is never painted flat instead.)
+                std::shared_ptr<const OverlayImage> image = images(source, kindFor(map));
+                if (image && !image->empty()) {
+                    layers.push_back({&o, std::move(image), false, {}, nullptr, nullptr});
+                }
+            }
+        }
+        if (layers.size() == first) {
+            continue;
+        }
+        // THE OPACITY'S MAP is the overlay's shape for its color, gloss and metal, and the
+        // METALLIC MAP limits the metal within it. One that cannot be had, or that lets nothing
+        // through, takes the layer out: without it a flat color — or the metal — would flood.
+        std::shared_ptr<const OverlayImage> shape;
+        std::shared_ptr<const OverlayImage> own;
+        if (shaped && !o.opacityMap.empty()) {
+            shape = images(o.opacityMap, OverlayImageKind::Mask);
+            if (!shape || shape->empty()) {
+                layers.resize(first);
+                continue;
+            }
+        }
+        if (map == MaterialMap::Metalness && !o.metallicMap.empty()) {
+            own = images(o.metallicMap, OverlayImageKind::Mask);
+            if (!own || own->empty()) {
+                layers.resize(first);
+                continue;
+            }
+        }
+        // One placement for the overlay's layers: whatever of it this slot shows is moved,
+        // turned and scaled as the whole group is.
+        const Placement place = placementOf(o, images);
+        for (std::size_t i = first; i < layers.size(); ++i) {
+            layers[i].place = place;
+            layers[i].shape = shape;
+            layers[i].own = own;
+        }
+    }
+    return layers;
+}
+
+/// The canvas: the slot's own image, or — the zone having none — a neutral one the size of the
+/// largest layer (white: the color is the material's Base Color, the roughness its Roughness;
+/// mid grey: a level height; flat: an unperturbed normal).
+/// @p hasBase: whether @p base is an image at all.
+std::shared_ptr<DecodedImage> makeCanvas(MaterialMap map, const std::shared_ptr<const DecodedImage>& base, bool hasBase,
+                                         const std::vector<Layer>& layers) {
+    auto out = std::make_shared<DecodedImage>();
+    if (hasBase) {
+        *out = *base;
+    } else {
+        for (const Layer& layer : layers) {
+            for (const OverlayImage* image : {layer.image.get(), layer.shape.get(), layer.own.get()}) {
+                if (image != nullptr) {
+                    out->width = std::max(out->width, image->fullWidth);
+                    out->height = std::max(out->height, image->fullHeight);
+                }
+            }
+        }
+        if (out->width == 0 || out->height == 0) {
+            out->width = out->height = kFlatCanvas; // (flat layers alone: the color is the same everywhere)
+        }
+        const std::size_t texels = static_cast<std::size_t>(out->width) * out->height;
+        out->pixels.resize(texels * 4);
+        uint8_t fill[4] = {255, 255, 255, 255};
+        if (map == MaterialMap::Bump || map == MaterialMap::Displacement) {
+            fill[0] = fill[1] = fill[2] = 128;
+        } else if (map == MaterialMap::Normal) {
+            fill[0] = fill[1] = 128;
+        }
+        for (std::size_t i = 0; i < texels; ++i) {
+            std::memcpy(out->pixels.data() + i * 4, fill, 4);
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -873,114 +1029,13 @@ std::shared_ptr<OverlayImage> makeOverlayImage(const DecodedImage& image, Overla
 std::shared_ptr<DecodedImage> compositeOverlays(MaterialMap map, const std::shared_ptr<const DecodedImage>& base, int channel,
                                                 const std::vector<MaterialOverlay>& overlays, const OverlayImageSource& images,
                                                 bool bumpAsNormal, float baseScale) {
-    // The layers that touch this slot and whose image can be had, in stack order. (For the
-    // viewport's normal map an overlay may be two: its bump image as a slope, then its normal.
-    // The color, the gloss and the metal go through the overlay's PICTURE and its SHAPE — the
-    // opacity's map — and with no picture they are a flat layer, over the map's area or the whole
-    // target. The relief goes through its own images alone.)
-    struct Layer {
-        const MaterialOverlay*              overlay = nullptr;
-        std::shared_ptr<const OverlayImage> image; ///< null: a flat layer (the color, the gloss, the metal)
-        bool                                heightAsNormal = false;
-        Placement                           place;
-        std::shared_ptr<const OverlayImage> shape; ///< the opacity map (the color's, the gloss's, the metal's); null: none
-        std::shared_ptr<const OverlayImage> own;   ///< the slot's own limiting map (the metallic map); null: none
-    };
-    std::vector<Layer> layers;
-    for (const MaterialOverlay& o : overlays) {
-        if (!images) {
-            break;
-        }
-        const std::size_t first = layers.size();
-        const bool        shaped = map == MaterialMap::BaseColor || map == MaterialMap::Roughness || map == MaterialMap::Metalness;
-        if (bumpAsNormal && map == MaterialMap::Normal && overlayAffects(o, MaterialMap::Bump)) {
-            std::shared_ptr<const OverlayImage> image = images(o.bump, OverlayImageKind::Height);
-            if (image && !image->empty()) {
-                layers.push_back({&o, std::move(image), true, {}, nullptr, nullptr});
-            }
-        }
-        if (overlayAffects(o, map)) {
-            const std::string& source = sourceFor(o, map);
-            if (source.empty()) {
-                // (Only the color, the gloss and the metal go without an image of their own.)
-                if (shaped) {
-                    layers.push_back({&o, nullptr, false, {}, nullptr, nullptr});
-                }
-            } else {
-                // (A picture that cannot be had is no layer: it is never painted flat instead.)
-                std::shared_ptr<const OverlayImage> image = images(source, kindFor(map));
-                if (image && !image->empty()) {
-                    layers.push_back({&o, std::move(image), false, {}, nullptr, nullptr});
-                }
-            }
-        }
-        if (layers.size() == first) {
-            continue;
-        }
-        // THE OPACITY'S MAP is the overlay's shape for its color, gloss and metal, and the
-        // METALLIC MAP limits the metal within it. One that cannot be had, or that lets nothing
-        // through, takes the layer out: without it a flat color — or the metal — would flood.
-        std::shared_ptr<const OverlayImage> shape;
-        std::shared_ptr<const OverlayImage> own;
-        if (shaped && !o.opacityMap.empty()) {
-            shape = images(o.opacityMap, OverlayImageKind::Mask);
-            if (!shape || shape->empty()) {
-                layers.resize(first);
-                continue;
-            }
-        }
-        if (map == MaterialMap::Metalness && !o.metallicMap.empty()) {
-            own = images(o.metallicMap, OverlayImageKind::Mask);
-            if (!own || own->empty()) {
-                layers.resize(first);
-                continue;
-            }
-        }
-        // One placement for the overlay's layers: whatever of it this slot shows is moved,
-        // turned and scaled as the whole group is.
-        const Placement place = placementOf(o, images);
-        for (std::size_t i = first; i < layers.size(); ++i) {
-            layers[i].place = place;
-            layers[i].shape = shape;
-            layers[i].own = own;
-        }
-    }
+    const std::vector<Layer> layers = collectLayers(map, overlays, images, bumpAsNormal);
     if (layers.empty()) {
         return nullptr;
     }
-
-    // The canvas: the slot's own image, or — the zone having none — a neutral one the size of the
-    // largest layer (white: the color is the material's Base Color, the roughness its Roughness;
-    // mid grey: a level height; flat: an unperturbed normal).
-    auto       out = std::make_shared<DecodedImage>();
     const bool hasBase = base && base->width > 0 && base->height > 0 &&
                          base->pixels.size() >= static_cast<std::size_t>(base->width) * base->height * 4;
-    if (hasBase) {
-        *out = *base;
-    } else {
-        for (const Layer& layer : layers) {
-            for (const OverlayImage* image : {layer.image.get(), layer.shape.get(), layer.own.get()}) {
-                if (image != nullptr) {
-                    out->width = std::max(out->width, image->fullWidth);
-                    out->height = std::max(out->height, image->fullHeight);
-                }
-            }
-        }
-        if (out->width == 0 || out->height == 0) {
-            out->width = out->height = kFlatCanvas; // (flat layers alone: the color is the same everywhere)
-        }
-        const std::size_t texels = static_cast<std::size_t>(out->width) * out->height;
-        out->pixels.resize(texels * 4);
-        uint8_t fill[4] = {255, 255, 255, 255};
-        if (map == MaterialMap::Bump || map == MaterialMap::Displacement) {
-            fill[0] = fill[1] = fill[2] = 128;
-        } else if (map == MaterialMap::Normal) {
-            fill[0] = fill[1] = 128;
-        }
-        for (std::size_t i = 0; i < texels; ++i) {
-            std::memcpy(out->pixels.data() + i * 4, fill, 4);
-        }
-    }
+    std::shared_ptr<DecodedImage> out = makeCanvas(map, base, hasBase, layers);
 
     if (map == MaterialMap::Metalness && baseScale != 1.0f) {
         // The zone's Metallic VALUE into the map: what is painted on is the absolute metalness.
@@ -1004,8 +1059,8 @@ std::shared_ptr<DecodedImage> compositeOverlays(MaterialMap map, const std::shar
         case MaterialMap::Metalness:
             paintAmount(*out, hasBase ? channel : 0, layer.image.get(), -layer.overlay->metallic, layer.place, layer.shape.get(), layer.own.get());
             break;
-        case MaterialMap::Bump: paintHeight(*out, *layer.image, layer.overlay->bumpStrength, layer.place); break;
-        case MaterialMap::Displacement: paintHeight(*out, *layer.image, layer.overlay->displacementStrength, layer.place); break;
+        case MaterialMap::Bump: paintHeight(*out, hasBase ? channel : 0, *layer.image, layer.overlay->bumpStrength, layer.place); break;
+        case MaterialMap::Displacement: paintHeight(*out, hasBase ? channel : 0, *layer.image, layer.overlay->displacementStrength, layer.place); break;
         case MaterialMap::Normal:
             if (layer.heightAsNormal) {
                 paintHeightAsNormal(*out, *layer.image, layer.overlay->bumpStrength, layer.place);

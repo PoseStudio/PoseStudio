@@ -4,11 +4,16 @@
 /**
  * @file vulkanwindow_script_detail.h
  * @brief What the translation units of the scripted in-app test share: the log line, the bone
- *        lookup through the alias layer, and the step driver's vocabulary.
+ *        lookup through the alias layer, the small parsers of a script's words, and the step
+ *        driver's vocabulary.
  *
- * Private to the runner's three files — vulkanwindow_script.cpp (the step driver),
+ * For the runner's three files — vulkanwindow_script.cpp (the step driver),
  * vulkanwindow_script_commands.cpp (the command families) and vulkanwindow_script_metrics.cpp
- * (the metrics); see ikscript.h for the runner as a whole. Nothing else includes it.
+ * (the metrics) — and for a FEATURE's own translation unit that defines a script command or a
+ * metric beside what it drives (vulkanwindow_materialfile.cpp's `savematerial` /
+ * `applymaterial`): include it there for `say`, the one way a line reaches the run's log,
+ * instead of typing fprintf + fflush again. See ikscript.h for the runner as a whole (and for
+ * where a script's files are: IkScript::runPath, assetPath).
  */
 
 #ifndef VULKANWINDOW_SCRIPT_DETAIL_H
@@ -31,10 +36,15 @@ namespace pose {
 
 /// What a command family tells the step driver (VulkanWindow::scriptStep) about a script line.
 enum class ScriptFlow {
-    NotMine, ///< None of this family's commands (or one with too few words): the next family is asked.
-    Next,    ///< Done: the next line runs.
-    Wait,    ///< The line waits for the app — a drag's ticks, a release's settle, a shot's frame:
-             ///< scriptStep returns, and the event that ends the wait calls it again.
+    NotMine,   ///< None of this family's commands: the next family is asked. A line NO family takes
+               ///< is an unknown command, and FAILS the run.
+    Next,      ///< Done: the next line runs.
+    Wait,      ///< The line waits for the app — a drag's ticks, a release's settle, a shot's frame:
+               ///< scriptStep returns, and the event that ends the wait calls it again.
+    Malformed, ///< One of this family's commands with too few words to do anything: nothing was
+               ///< done, and the run FAILS (a line that silently does nothing is a test that cannot fail).
+    NoDrag,    ///< `drag` / `dragw` / `dragv` / `wheel` / `release` with no drag in flight — what follows
+               ///< a `press` that began none: logged, not a failure (the press has already said so).
 };
 
 namespace scriptdetail {
@@ -71,11 +81,64 @@ inline std::vector<glm::vec3> jointPositions(const Armature* arm) {
     return out;
 }
 
+/// ONE FAMILY'S READING OF A LINE'S COMMAND. `is(name, words)` is true when the line's first
+/// word is @p name and the line has at least @p words words, the command counted — and remembers
+/// a line that names the command with FEWER: unclaimed() is then ScriptFlow::Malformed instead of
+/// NotMine, which is what a family answers for a line none of its branches took. So a command's
+/// name and the least it needs are said once, where the command is, and a short line cannot fall
+/// through as "not mine".
+class CommandWord {
+public:
+    CommandWord(const QString& cmd, const QStringList& words) : m_cmd(cmd), m_words(words.size()) {}
+    bool is(const char* name, int words = 1) {
+        if (m_cmd != QLatin1String(name)) {
+            return false;
+        }
+        if (m_words < words) {
+            m_short = true;
+            return false;
+        }
+        return true;
+    }
+    ScriptFlow unclaimed() const { return m_short ? ScriptFlow::Malformed : ScriptFlow::NotMine; }
+
+private:
+    const QString& m_cmd;
+    qsizetype      m_words;
+    bool           m_short = false;
+};
+
+/// The Transform tab's dial a script names (`dial`, `modal`, `dial.<kind>`): `forward` or `bend`
+/// 0, `sideways` or `side` 1, `twist` 2 — the code's names and the tab's. False for any other
+/// name (it used to read as the twist).
+inline bool dialByName(const QString& name, int& dial) {
+    if (name == QLatin1String("forward") || name == QLatin1String("bend")) {
+        dial = 0;
+    } else if (name == QLatin1String("sideways") || name == QLatin1String("side")) {
+        dial = 1;
+    } else if (name == QLatin1String("twist")) {
+        dial = 2;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 /// `num(i)`: word @p i of a script line as a number — 0 where the line has no such word.
 struct WordNumber {
     const QStringList& w;
     float operator()(int i) const { return i < w.size() ? w[i].toFloat() : 0.0f; }
 };
+
+/// A color channel by its letter, as the metrics name one (`mat.color.g`, `maticon.a.50.50`):
+/// r 0, g 1, b 2, a 3 — and -1 for anything else (the caller says what an unknown one means).
+inline int channelIndex(const QString& letter) {
+    return letter == QLatin1String("r")   ? 0
+           : letter == QLatin1String("g") ? 1
+           : letter == QLatin1String("b") ? 2
+           : letter == QLatin1String("a") ? 3
+                                          : -1;
+}
 
 } // namespace scriptdetail
 

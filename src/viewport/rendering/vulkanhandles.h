@@ -79,6 +79,7 @@ using UniqueDescriptorSetLayout = UniqueDeviceHandle<VkDescriptorSetLayout, vkDe
 using UniqueDescriptorPool      = UniqueDeviceHandle<VkDescriptorPool, vkDestroyDescriptorPool>;
 using UniquePipelineLayout      = UniqueDeviceHandle<VkPipelineLayout, vkDestroyPipelineLayout>;
 using UniquePipeline            = UniqueDeviceHandle<VkPipeline, vkDestroyPipeline>;
+using UniquePipelineCache       = UniqueDeviceHandle<VkPipelineCache, vkDestroyPipelineCache>;
 using UniqueRenderPass          = UniqueDeviceHandle<VkRenderPass, vkDestroyRenderPass>;
 using UniqueFramebuffer         = UniqueDeviceHandle<VkFramebuffer, vkDestroyFramebuffer>;
 using UniqueImageView           = UniqueDeviceHandle<VkImageView, vkDestroyImageView>;

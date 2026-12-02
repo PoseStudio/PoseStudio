@@ -10,8 +10,10 @@
  * each material into the one material model: Kd / map_Kd as the base color and its map, the MTL
  * PBR extension (Pr, Pm, Pc, Ps, aniso, norm and their maps) and the classic channels (Ks as the
  * specular weight, Ns as the roughness, d / map_d, map_bump, disp, Ke, Ni, Tf) — the mapping is
- * described at the material block in objimporter.cpp. Texture names are resolved against the
- * .obj's folder. Pure data + std + GLM — no Vulkan, no Qt. The tinyobjloader implementation is
+ * described at the material block in objimporter.cpp. A texture the MTL names is FOUND
+ * (import/texturefinder.h): as written, relative to the .obj or to the folder above it, then by
+ * its file name beside the .obj and under it; one that is nowhere leaves its slot empty, with a
+ * note. Pure data + std + GLM — no Vulkan, no Qt. The tinyobjloader implementation is
  * compiled in objimporter.cpp (the project's single TINYOBJLOADER translation unit).
  */
 

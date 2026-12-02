@@ -33,7 +33,7 @@ namespace AssetLibraries {
 /// One registered library folder.
 struct Library {
     int     id = 0;          ///< AssetLibraryID (the stable key for removal)
-    QString path;            ///< Absolute folder path as stored (cleanPath form)
+    QString path;            ///< Absolute folder path as stored: clean form (add() cleans it)
     bool    builtIn = false; ///< True for the shipped built-in library
 };
 
@@ -54,7 +54,10 @@ QStringList enabledPaths();
 /// re-add of an existing folder looks like a silent failure to the user.
 enum class AddResult { Added, AlreadyRegistered, Failed };
 
-/// Registers `path` as a new user library (never built-in). Does not refresh any UI.
+/// Registers `path` as a new user library (never built-in). The path is stored in its clean
+/// form (core/pathrules.h: forward slashes, no trailing separator), and a folder that is a
+/// library already — the same path in any spelling or case, the built-in library's folder
+/// included — is AlreadyRegistered. An empty path is Failed. Does not refresh any UI.
 AddResult add(const QString& path);
 
 /// Removes the library with the given AssetLibraryID. Returns false (logged) on a query error.

@@ -8,7 +8,7 @@
 
 #include "textureuploadcache.h"
 
-#include "modeldata.h"
+#include "decodedimage.h"
 #include "vulkanimage.h"
 
 namespace pose {

@@ -17,9 +17,9 @@
  * Model (foldcontactfields.cpp) folds each joint through a ladder of angles from its limit down to
  * where the two segments no longer touch, solves the contact at each rung on the skin as the
  * shaders would pose it (the pose correctives in, then the skinning), and keeps each answer as
- * bind-space delta fields — two more soft-body correctives a rung, its press and its spread,
- * blended by the GPU before skinning exactly as the buttocks' and the boneless breasts' fields
- * are (correctiveset.h). At run time all that is left is this file's foldContactWeight: a rung's
+ * bind-space delta fields — two more soft-body correctives a rung, its press and its swell (the
+ * spread at the sides and the lips beside the contact's edge), blended by the GPU before skinning
+ * exactly as the buttocks' and the boneless breasts' fields are (correctiveset.h). At run time all that is left is this file's foldContactWeight: a rung's
  * weight is a hat about its angle — rising from the rung below, falling to the rung above — so
  * the skin moves linearly from one solved contact to the next as the joint turns, and holds the
  * deepest one at the limit; times THE AMOUNT (softbody::foldStrength, the tab's dial, 0-200 %:
@@ -46,7 +46,6 @@
 #include "softbodysettings.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -178,7 +177,7 @@ int Armature::foldOfBone(int bone) const {
     return -1;
 }
 
-float Armature::foldContactWeight(int fold, int sample, bool spread) const {
+float Armature::foldContactWeight(int fold, int sample, bool swell) const {
     if (!softbody::foldContact() || fold < 0 || static_cast<std::size_t>(fold) >= m_folds.size()) {
         return 0.0f;
     }
@@ -197,7 +196,7 @@ float Armature::foldContactWeight(int fold, int sample, bool spread) const {
     // thigh like a wing, seen from behind, while from the side one and a half already reads as
     // deeply pressed.
     const float amount = softbody::foldStrength();
-    const float strength = spread ? (amount <= 1.0f ? amount : 1.0f + kFoldOverShare * (amount - 1.0f)) : std::min(amount, 1.0f);
+    const float strength = swell ? (amount <= 1.0f ? amount : 1.0f + kFoldOverShare * (amount - 1.0f)) : std::min(amount, 1.0f);
     const float deg = f.sign * m_boneEuler[static_cast<std::size_t>(f.bone)][f.axis];
     const float here = f.sampleDeg[sample];
     const float below = sample == 0 ? f.onsetDeg : f.sampleDeg[sample - 1];
@@ -214,14 +213,14 @@ float Armature::foldContactWeight(int fold, int sample, bool spread) const {
     return deg >= above ? 0.0f : strength * (above - deg) / (above - here);
 }
 
-float Armature::foldContactShare(int fold, bool spread) const {
+float Armature::foldContactShare(int fold, bool swell) const {
     if (fold < 0 || static_cast<std::size_t>(fold) >= m_folds.size()) {
         return 0.0f;
     }
     const FoldJoint& f = m_folds[static_cast<std::size_t>(fold)];
     float            sum = 0.0f;
     for (int k = 0; k < f.samples; ++k) {
-        sum += foldContactWeight(fold, k, spread);
+        sum += foldContactWeight(fold, k, swell);
     }
     return sum;
 }

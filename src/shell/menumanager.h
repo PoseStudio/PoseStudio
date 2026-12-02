@@ -57,8 +57,12 @@ public:
     /// libraries, since a root of its own is resolved through them (the user's library).
     void addLibraryBrowser(AssetManagerWidget *widget);
 
-    /// Gives the File → Import actions a viewport to load models into. Must be called before the
-    /// user can import (from main.cpp, once the viewport exists).
+    /// Registers the viewport every File → Import / pose entry and every Edit / View / Render
+    /// action drives, and wires what follows it: View → Show Skeleton and VR Mode kept in step
+    /// with the viewport's own buttons, the Turn Joint entries enabled with the selected joint's
+    /// motions, and the viewport's own requests for the Preferences dialog and the Render window
+    /// (the strip's buttons, the scripted test). Until it is called (from main.cpp, once the
+    /// viewport exists) those actions do nothing.
     void setViewportWidget(pose::ViewportWidget *viewport);
 
     /// Opens the Preferences dialog, jumping straight to `initialTab` if given (e.g. "Assets"),
@@ -77,13 +81,27 @@ public:
     /// Cycles engine.
     void renderImage(bool start, RenderWith with = RenderWith::ViewportMode);
 
+    /// Applies the pose file at @p path onto the figure being posed — what File → Load Pose does
+    /// with the file its dialog returns, and what a library tab asks for a `.pose` opened in it
+    /// (AssetManagerWidget::applyPoseRequested). Says so where there is no figure to pose, or the
+    /// file is no pose file PoseStudio can read.
+    void applyPoseFile(const QString &path);
+
 private:
+    /// setupMenus()'s parts, one per menu, called in the order the menus stand in the bar. Each
+    /// adds its menu to the main window's menu bar and builds its entries; the ones that need
+    /// the viewport are wired later, in setViewportWidget().
+    void buildFileMenu();
+    void buildEditMenu();
+    void buildViewMenu();
+    void buildRenderMenu();
+    void buildHelpMenu();
 
     /// One File → Import entry: asks for a file under @p title and @p filter, starting in the
     /// folder the last import came from, and hands it to the viewport through @p route —
     /// importObj for a static model, importSplat for a Gaussian splat scene, importFigure for a
     /// native figure and for a rigged character in an interchange format (it dispatches by
-    /// extension). The entries themselves are a table in setupMenus().
+    /// extension). The entries themselves are a table in buildFileMenu().
     using ImportRoute = void (pose::ViewportWidget::*)(const QString &);
     void importWithDialog(const QString &title, const QString &filter, ImportRoute route);
 
@@ -100,6 +118,13 @@ private:
     // Edit → Turn Joint with Mouse → Bend / Side-Side / Twist (B / S / T); wired and kept
     // enabled-with-the-selection in setViewportWidget.
     QAction *m_turnJointActions[3] = {nullptr, nullptr, nullptr};
+    // Edit → the pose utilities, enabled with what they act on (setViewportWidget): the three
+    // that need a selected joint, and the two that need a posable figure.
+    QAction *m_resetJointAction = nullptr;
+    QAction *m_resetLimbAction = nullptr;
+    QAction *m_mirrorLimbAction = nullptr;
+    QAction *m_resetPoseAction = nullptr;
+    QAction *m_mirrorPoseAction = nullptr;
 
     /// View → VR Mode (checkable) and Recenter VR View; wired in setViewportWidget.
     QAction *m_vrModeAction = nullptr;

@@ -29,7 +29,7 @@ const QString kCollectionMimeType = QStringLiteral("application/x-posestudio-col
 /// yields every folder it visited; a collection check yields just that collection).
 using HitStates = QHash<QString, AssetScan::HitState>;
 
-const QColor kNoHitTextColor(110, 110, 110);
+const QColor kNoHitTextColor(kMutedTextColorName);
 }
 
 AssetFolderProxyModel::AssetFolderProxyModel(QAbstractItemModel* source, QObject* parent)

@@ -9,6 +9,7 @@
 #include "builtinlibrary.h"
 
 #include "constants.h"
+#include "pathrules.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -17,9 +18,7 @@
 
 namespace {
 
-QString cleaned(const QString& path) {
-    return QDir::cleanPath(QDir::fromNativeSeparators(path));
-}
+using PathRules::cleanedPath; // (how paths are compared: core/pathrules.h)
 
 /// The folder a build's location file names ("" if there is no file, or the folder it names is
 /// not there — a build folder copied to another machine falls back to the installed layout).
@@ -33,7 +32,7 @@ QString locationFileFolder(const QString& appDir) {
     if (line.isEmpty()) {
         return {};
     }
-    const QString folder = cleaned(line);
+    const QString folder = cleanedPath(line);
     return QFileInfo(folder).isDir() ? folder : QString();
 }
 
@@ -49,12 +48,12 @@ const BuiltInLibrary::Location& location() {
 
 BuiltInLibrary::Location BuiltInLibrary::locate(const QString& appDir, const QString& lever) {
     if (!lever.isEmpty()) {
-        return {cleaned(lever), true};
+        return {cleanedPath(lever), true};
     }
     if (const QString source = locationFileFolder(appDir); !source.isEmpty()) {
         return {source, true};
     }
-    return {cleaned(QDir(appDir).filePath(QLatin1String(Constants::BUILTIN_LIBRARY_DIRNAME))), false};
+    return {cleanedPath(QDir(appDir).filePath(QLatin1String(Constants::BUILTIN_LIBRARY_DIRNAME))), false};
 }
 
 QString BuiltInLibrary::root() {
@@ -78,19 +77,14 @@ QString BuiltInLibrary::materialsDirectory() {
 }
 
 bool BuiltInLibrary::isRoot(const QString& path) {
-    return !path.isEmpty() && cleaned(path).compare(root(), Qt::CaseInsensitive) == 0;
+    return !path.isEmpty() && PathRules::samePath(path, root());
 }
 
 bool BuiltInLibrary::contains(const QString& path) {
-    if (path.isEmpty()) {
-        return false;
-    }
-    const QString wanted = cleaned(path);
-    const QString base = root();
     // (Case-insensitive, as every path comparison of the library browsers is on Windows and
-    // macOS; on Linux a folder that differs from the library's only by case is not worth a miss.)
-    return wanted.compare(base, Qt::CaseInsensitive) == 0
-        || wanted.startsWith(base + QLatin1Char('/'), Qt::CaseInsensitive);
+    // macOS; on Linux a folder that differs from the library's only by case is not worth a miss:
+    // PathRules.)
+    return PathRules::isOrUnder(path, root());
 }
 
 bool BuiltInLibrary::readOnly(const QString& path) {

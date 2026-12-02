@@ -45,7 +45,18 @@ void fillCameraUbo(CameraUbo& ubo, const Camera& camera, const LightingSettings&
     ubo.viewProj = camera.viewProjection();
     ubo.view = camera.view();
     ubo.lightViewProj = lightViewProj; // fitted by the shadow pass earlier this frame
-    ubo.cameraPos = glm::vec4(camera.position(), 1.0f);
+    // THE EYE, as the shading's view vector reads it (mesh.frag: normalize(cameraPos.xyz -
+    // worldPos × cameraPos.w)): a point in a perspective view (w = 1) — and in an ORTHOGRAPHIC
+    // one, which looks along one direction from everywhere, the unit direction TO the eye with
+    // w = 0, so every pixel's view vector is that direction. Taken from the eye point there, as
+    // it was until 2026-12-01, highlights, Fresnel and the rims were shaded as if seen from a
+    // point one orbit distance away — up to ten degrees off at the edge of a framed figure.
+    if (camera.projectionIsOrthographic()) {
+        const glm::mat4 view = camera.view();
+        ubo.cameraPos = glm::vec4(glm::normalize(glm::vec3(view[0][2], view[1][2], view[2][2])), 0.0f);
+    } else {
+        ubo.cameraPos = glm::vec4(camera.position(), 1.0f);
+    }
     ubo.lightDir = glm::vec4(keyDir, 0.0f);
     ubo.lightColor = glm::vec4(1.0f, 0.96f, 0.9f, 0.0f);
     ubo.fillDir = kFillDir;
@@ -107,8 +118,9 @@ void fillCameraUboToon(CameraUbo& ubo, const ToonSettings& toon, const Camera& c
     // is flat (they look for where it is NOT: toonedge.frag). In a perspective view that is
     // 1 / distance, which the rasterizer has as gl_FragCoord.w; in an orthographic view the
     // distance itself is, and mesh.frag records 2 - distance × this scale — the camera's own
-    // distance as the unit, so "a step of one percent" means the same in both.
-    const float orthoScale = camera.orthographic() ? 1.0f / std::max(camera.distance(), 1.0e-3f) : 0.0f;
+    // distance as the unit, so "a step of one percent" means the same in both. (The scale is the
+    // camera's to say — Camera::orthoDepthScale — because the line passes decode with it too.)
+    const float orthoScale = camera.orthoDepthScale();
     ubo.toonA = glm::vec4(toon.cartoon, std::clamp(std::round(toon.steps), 1.0f, 5.0f), toon.shadowSize, toon.softness);
     ubo.toonB = glm::vec4(toon.shadowTint, toon.shadowStrength);
     ubo.toonC = glm::vec4(toon.castShadows, toon.highlights, toon.rim, toon.saturation);

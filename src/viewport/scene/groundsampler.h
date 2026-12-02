@@ -81,8 +81,9 @@ public:
                         float& tOpaqueOut) const;
 
     /// The world height of the CURRENT pose's lowest point: positive = hovering that far above
-    /// the floor, negative = sunk into it. With samples, CPU-skins every sample with
-    /// @p armature's live pose; without (a static model), uses the bind AABB (@p boundsMin /
+    /// the floor, negative = sunk into it. With samples, the floor of the posed surface's box
+    /// (every sample CPU-skinned with @p armature's live pose, once per pose: the picks' own
+    /// pass); without (a static model), uses the bind AABB (@p boundsMin /
     /// @p boundsMax, valid when @p hasBounds) through the transform, which is exact for a model
     /// that can't pose. False when there is nothing to measure.
     bool lowestY(const Armature& armature, const glm::vec3& boundsMin, const glm::vec3& boundsMax,
@@ -102,11 +103,17 @@ private:
     std::vector<PickTriangle> m_triangles; ///< The pickable surface (pickSurface).
     std::vector<PickTriangle> m_softTriangles; ///< The see-through meshes' triangles (pickAnySurface alone).
 
-    /// Every sample as the current pose (or, for a static model, the transform alone) has it, in
-    /// world space — or null when @p dir from @p origin misses their box: most of a click's rays
-    /// miss the model altogether. The positions are computed once per pose and kept (m_world):
-    /// the two to four casts of one click, and every click until the pose moves, share one skin
-    /// pass. Valid until the next call after the pose or the transform has moved.
+    /// THE SURFACE AS POSED, the one definition of it: fills m_world (every sample as the current
+    /// pose — or, for a static model, the transform alone — has it, in world space) and its box
+    /// (m_worldLo / m_worldHi) unless they are of this pose and transform already. Computed once
+    /// per pose and kept: the two to four casts of one click, every click until the pose moves,
+    /// and the ground scan share one skin pass. A skinned model's sample that NO joint weighs
+    /// stands at its bind position, as the shaders draw it: part of the box, and no part of
+    /// m_worldLowest (it does not move with the figure, so it says nothing of how high she is).
+    void ensurePosed(const Armature& armature) const;
+    /// The posed samples (ensurePosed) — or null when @p dir from @p origin misses their box:
+    /// most of a click's rays miss the model altogether. Valid until the next call after the
+    /// pose or the transform has moved.
     const std::vector<glm::vec3>* posedSamples(const Armature& armature, const glm::vec3& origin,
                                                const glm::vec3& dir) const;
     // The posed samples and their box, for the pose (Armature::skinVersion) and the model
@@ -115,19 +122,29 @@ private:
     mutable std::vector<glm::vec3> m_world;
     mutable glm::vec3              m_worldLo{0.0f};
     mutable glm::vec3              m_worldHi{0.0f};
+    mutable float                  m_worldLowest = 0.0f; ///< The lowest y of the samples a joint weighs (lowestY).
     mutable std::uint64_t          m_worldSkinVersion = 0;
     mutable glm::mat4              m_worldTransform{1.0f};
     mutable bool                   m_worldValid = false;
-    /// The nearest triangle of @p triangles along the ray (Moller-Trumbore, two-sided), nearer
-    /// than @p best on entry: @p best, @p bestTri (an index into @p triangles) and the hit's
+    /// One triangle against the ray (Moller-Trumbore, two-sided): true where the ray meets it
+    /// more than a tenth of a millimetre along, with the distance @p t and the hit's barycentric
+    /// @p u / @p v. The one triangle test of both casts.
+    static bool hitTriangle(const PickTriangle& tri, const std::vector<glm::vec3>& world, const glm::vec3& origin,
+                            const glm::vec3& dir, float& t, float& u, float& v);
+    /// pickSurface's walk: the nearest triangle of @p triangles along the ray, nearer than
+    /// @p best on entry: @p best, @p bestTri (an index into @p triangles) and the hit's
     /// barycentric @p bestU / @p bestV are updated on a nearer hit, else left as they were.
-    /// With @p seeThrough (pickAnySurface's per-mesh flags) only the triangles of meshes that
-    /// are — @p wantSeeThrough — or are not see-through are cast; @p listIsSoft is what a mesh
-    /// beyond the flags' end counts as (the list it was imported into).
     static void nearestTriangle(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
                                 const glm::vec3& origin, const glm::vec3& dir, float& best, int& bestTri,
-                                float& bestU, float& bestV, const std::vector<char>* seeThrough = nullptr,
-                                bool listIsSoft = false, bool wantSeeThrough = false);
+                                float& bestU, float& bestV);
+    /// pickAnySurface's walk, one pass over @p triangles: the nearest hit among the triangles of
+    /// OPAQUE meshes into @p opaque and among those of SEE-THROUGH meshes into @p soft (each
+    /// updated only by a nearer hit). @p seeThrough says which mesh is which as its material
+    /// stands; @p listIsSoft is what a mesh beyond the flags' end counts as (the list it was
+    /// imported into).
+    static void nearestOfEachKind(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
+                                  const glm::vec3& origin, const glm::vec3& dir, const std::vector<char>& seeThrough,
+                                  bool listIsSoft, float& opaque, float& soft);
 };
 
 } // namespace pose

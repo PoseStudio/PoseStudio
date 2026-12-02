@@ -1,4 +1,7 @@
 <?php
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * PoseStudio install-ping endpoint — served at https://www.posestudio.io/ping
  *
@@ -18,9 +21,17 @@
  * thousand pings from one id are one install — plus one row per accepted ping (ping_log) for
  * launches-per-day. Raw addresses are never stored: only a daily-rotating keyed hash, used to cap
  * how many NEW install ids one address may create per day (the one attack a leaked key allows).
+ * That hash is keyed with a secret that never leaves the server (POSESTUDIO_IP_HASH_KEY); the
+ * ping key is compiled into every release and so is no secret from whoever reads the tables.
  *
- * Setup (see README.md): run schema.sql, then define the shared key in ../includes/posestudio_inc.php:
+ * ONE CLOCK: every day boundary here is a UTC day — the hash's rotation (gmdate) and, because the
+ * database session is put on UTC (pingDb), MySQL's NOW() and CURDATE() in the quotas and the
+ * stored times. On a server whose MySQL runs on local time the two used to disagree for part of
+ * every day, and one address then got its daily quota of new ids two or three times over.
+ *
+ * Setup (see README.md): run schema.sql, then define the two keys in ../includes/posestudio_inc.php:
  *     define('POSESTUDIO_PING_KEY', '<the same value as the GitHub secret>');
+ *     define('POSESTUDIO_IP_HASH_KEY', '<a second random value, given to nobody and to no build>');
  * dbConnect() (mysqli) and getUserIP() come from that include as well.
  *
  * Troubleshooting a deployment: add  define('POSESTUDIO_PING_DEBUG', true);  to that include and
@@ -34,7 +45,16 @@ ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT); // failed queries throw; caught at the bottom
 
-include_once '../includes/posestudio_inc.php';
+// The site's include (the keys, dbConnect(), getUserIP()), found from where THIS FILE is: a
+// relative include path is resolved against the process's working directory, which is the
+// script's folder under the usual web server setups and nothing one can count on under another
+// (a command-line run, a front controller in another folder). The working-directory spelling
+// stays as the fallback, so a deployment that relied on it keeps working.
+$pingInclude = __DIR__ . '/../includes/posestudio_inc.php';
+if (!is_file($pingInclude)) {
+    $pingInclude = '../includes/posestudio_inc.php';
+}
+include_once $pingInclude;
 
 // Debug mode (POSESTUDIO_PING_DEBUG in the include): answer with the outcome instead of a silent 204.
 define('PING_DEBUG', defined('POSESTUDIO_PING_DEBUG') && (bool) POSESTUDIO_PING_DEBUG);
@@ -57,14 +77,25 @@ header('Cache-Control: no-store');
 
 $pingKey  = defined('POSESTUDIO_PING_KEY') ? (string) POSESTUDIO_PING_KEY : '';
 $clientIp = function_exists('getUserIP') ? (string) getUserIP() : (string) ($_SERVER['REMOTE_ADDR'] ?? '');
-// Daily-rotating keyed hash of the address: not reversible, different tomorrow, so the tables hold
-// no personal data — just enough to enforce the per-address quota within one day.
-$ipHash = hash_hmac('sha256', $clientIp, $pingKey . gmdate('Y-m-d'));
+// Daily-rotating keyed hash of the address: different tomorrow (a UTC day), and not reversible —
+// as long as its key is a secret. The PING key is not one: it is compiled into every release
+// executable, and with it anyone who can read the tables recovers an IPv4 address by trying all
+// 2^32 of them for the day. So the hash has a key of its own, POSESTUDIO_IP_HASH_KEY, defined in
+// the include and given to no build. Until a deployment defines it, the ping key stands in (as
+// before: the endpoint keeps working without a configuration change, with the weaker promise).
+$hashKey = (defined('POSESTUDIO_IP_HASH_KEY') && (string) POSESTUDIO_IP_HASH_KEY !== '')
+    ? (string) POSESTUDIO_IP_HASH_KEY
+    : $pingKey;
+$ipHash = hash_hmac('sha256', $clientIp, $hashKey . gmdate('Y-m-d'));
 
 function pingDb(): mysqli {
     static $db = null;
     if ($db === null) {
         $db = dbConnect();
+        // ONE CLOCK (the file comment): NOW() and CURDATE() are the SESSION's time zone, which is
+        // the server's local one unless said otherwise; the address hash rotates on gmdate()'s
+        // UTC day. On UTC both mean the same day.
+        $db->query("SET time_zone = '+00:00'");
     }
     return $db;
 }
@@ -121,7 +152,14 @@ try {
     if (strncmp($contentType, 'application/json', 16) !== 0) {
         pingReject('content_type', $ipHash, $contentType);
     }
-    $raw = (string) file_get_contents('php://input');
+    // (Read one byte past the limit and no further: a sender must not be able to make the
+    // endpoint hold megabytes in memory only to be told "too large".)
+    $input = fopen('php://input', 'rb');
+    $raw = '';
+    if ($input !== false) {
+        $raw = (string) stream_get_contents($input, PING_MAX_BODY_BYTES + 1);
+        fclose($input);
+    }
     if ($raw === '') {
         pingReject('empty_body', $ipHash);
     }
@@ -134,7 +172,7 @@ try {
         pingReject('no_key_configured', $ipHash);
     }
     $signature = strtolower(trim((string) ($_SERVER['HTTP_X_POSESTUDIO_SIGNATURE'] ?? '')));
-    if (!preg_match('/^[0-9a-f]{64}$/', $signature)) {
+    if (!preg_match('/^[0-9a-f]{64}\z/', $signature)) {
         pingReject('no_signature', $ipHash, $raw);
     }
     if (!hash_equals(hash_hmac('sha256', $raw, $pingKey), $signature)) {
@@ -147,14 +185,18 @@ try {
     if (!is_array($ping)) {
         pingReject('bad_json', $ipHash, $raw);
     }
+    //    Each pattern ends in \z, the very end of the value, and not in $ — which in PCRE also
+    //    matches BEFORE a final line break: "0.4.4\n" passed as a version (a second "0.4.4" in the
+    //    version breakdown), and an install id with a line break after it counted as a NEW
+    //    install, past the per-install daily cap.
     $rules = [
-        'install'    => '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', // QUuid::createUuid() = v4
-        'version'    => '/^\d{1,3}\.\d{1,3}\.\d{1,3}$/',      // Constants::APP_VERSION (CMake's project VERSION); pipeline-test builds ship keyless, so they never get here
-        'os'         => '/^[a-z0-9_.-]{1,32}$/',              // QSysInfo::productType(): windows, macos, ubuntu, opensuse-leap...
-        'os_version' => '/^[^\x00-\x1f\x7f]{1,64}$/u',         // QSysInfo::prettyProductName()
-        'arch'       => '/^[a-z0-9_]{1,16}$/',                // x86_64, arm64
-        'kind'       => '/^(installer|portable)$/',
-        'qt'         => '/^\d{1,2}\.\d{1,3}(\.\d{1,3})?$/',
+        'install'    => '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/', // QUuid::createUuid() = v4
+        'version'    => '/^\d{1,3}\.\d{1,3}\.\d{1,3}\z/',     // Constants::APP_VERSION (CMake's project VERSION); pipeline-test builds ship keyless, so they never get here
+        'os'         => '/^[a-z0-9_.-]{1,32}\z/',             // QSysInfo::productType(): windows, macos, ubuntu, opensuse-leap...
+        'os_version' => '/^[^\x00-\x1f\x7f]{1,64}\z/u',        // QSysInfo::prettyProductName()
+        'arch'       => '/^[a-z0-9_]{1,16}\z/',               // x86_64, arm64
+        'kind'       => '/^(installer|portable)\z/',
+        'qt'         => '/^\d{1,2}\.\d{1,3}(\.\d{1,3})?\z/',
     ];
     foreach ($rules as $field => $pattern) {
         if (!isset($ping[$field]) || !is_string($ping[$field]) || !preg_match($pattern, $ping[$field])) {

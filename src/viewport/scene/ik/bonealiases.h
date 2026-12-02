@@ -11,6 +11,10 @@
  * `chest_2`, `lThighTwist` — and are rig-agnostic gestures; every other generation calls the same
  * joints something else (`l_hand` / `spine4` / `l_thightwist1` on the newest, `chestUpper` on the
  * previous). Each tool used to carry its own copy of this table, and the copies drifted. Qt-free.
+ *
+ * (Test-tool support that lives in the IK library on purpose — both tools link `posestudio_ik` —
+ * and the one file of scene/ik that reaches UP to the Armature (scene/armature.h): it resolves a
+ * name on an Armature, and builds that Armature's rig when only the roles can answer.)
  */
 
 #ifndef BONE_ALIASES_H

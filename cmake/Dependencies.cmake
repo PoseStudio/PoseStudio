@@ -28,7 +28,9 @@
 if(WIN32 AND NOT DEFINED ENV{VULKAN_SDK})
     file(GLOB _vulkan_sdk_candidates "C:/VulkanSDK/*")
     if(_vulkan_sdk_candidates)
-        list(SORT _vulkan_sdk_candidates ORDER DESCENDING)
+        # (NATURAL: the folders are version numbers, and as plain strings "1.4.99.0" sorts above
+        # "1.4.350.0" — the older SDK of two would be taken.)
+        list(SORT _vulkan_sdk_candidates COMPARE NATURAL ORDER DESCENDING)
         list(GET _vulkan_sdk_candidates 0 _vulkan_sdk_root)
         set(ENV{VULKAN_SDK} "${_vulkan_sdk_root}")
     endif()
@@ -117,10 +119,13 @@ FetchContent_Declare(tinyexr
 # ufbx: the FBX reader (binary and ASCII FBX from version 3000, skinning, blend shapes, the whole
 # node transform stack, axis and unit conversion, embedded textures). Single-source C (ufbx.c +
 # ufbx.h), MIT or public domain; compiled into the target like miniz. Pinned to a release tag.
+# (Its repository has no CMakeLists.txt at its root today; the no-configure line keeps a later
+# tag that gains one from being configured — we consume the two files, never its build.)
 FetchContent_Declare(ufbx
     GIT_REPOSITORY https://github.com/ufbx/ufbx.git
     GIT_TAG        v0.23.1
     GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  headers-only-do-not-configure
 )
 # cgltf: the glTF 2.0 reader behind the GLB / glTF character importer (import/gltf/) — a single
 # C header (cgltf.h, MIT) that parses the JSON and the GLB container, loads the buffers (external
@@ -176,6 +181,12 @@ FetchContent_MakeAvailable(lightusd)
 # warning per header, nothing more; the library has no Qt in it.)
 if(TARGET lightusd_static)
     set_target_properties(lightusd_static PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    # The include directories the library hands to whoever links it are a third party's headers:
+    # SYSTEM ones to our targets, so that the project's warning level (cmake/CompilerSettings.cmake)
+    # reports nothing from them. (CMake does this by itself for an IMPORTED target; one built in
+    # this tree has to be told.)
+    set_property(TARGET lightusd_static APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        $<TARGET_PROPERTY:lightusd_static,INTERFACE_INCLUDE_DIRECTORIES>)
 endif()
 
 # OpenXR: the loader behind VR Mode (src/viewport/vr/). Unlike the header-only libraries above
@@ -200,4 +211,10 @@ if(TARGET OpenXR::openxr_loader)
     set(POSESTUDIO_OPENXR_TARGET OpenXR::openxr_loader)
 else()
     set(POSESTUDIO_OPENXR_TARGET openxr_loader)
+endif()
+# (As for LightUSD above: the loader's headers are SYSTEM ones to the targets that link it. The
+# property is set on the real target — OpenXR::openxr_loader is an alias of it.)
+if(TARGET openxr_loader)
+    set_property(TARGET openxr_loader APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+        $<TARGET_PROPERTY:openxr_loader,INTERFACE_INCLUDE_DIRECTORIES>)
 endif()

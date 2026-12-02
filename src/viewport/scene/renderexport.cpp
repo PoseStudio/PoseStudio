@@ -45,6 +45,8 @@ constexpr float kDefaultScatterRadius = 0.005f;
 // at all to a renderer, and over the second a body is wax.
 constexpr float kMinScatterRadius = 0.0001f;
 constexpr float kMaxScatterRadius = 0.02f;
+// The least the Diffuse dial counts as while the backdrop is ON (renderEnvironment says why).
+constexpr float kLeastBackdropLight = 1.0e-4f;
 
 /// How far light DIFFUSES under the surface before it comes back out, per channel, in metres —
 /// what a renderer's skin-type subsurface takes for its radius.
@@ -161,12 +163,21 @@ renderapi::Material renderMaterial(const MaterialParams& m, const MaterialParams
 
 renderapi::Camera renderCamera(const Camera& camera) {
     renderapi::Camera out;
-    const glm::mat4   cameraToWorld = glm::inverse(camera.view());
+    glm::mat4         cameraToWorld = glm::inverse(camera.view());
+    out.nearClip = camera.nearPlane();
+    out.farClip = camera.farPlane();
+    if (const float behind = camera.orthoBehind(); behind > 0.0f) {
+        // A zoomed-in orthographic view's clip volume begins BEHIND the eye plane
+        // (Camera::orthoBehind: zooming in must not cut the subject open). Start the engine's
+        // camera as far back along its own axis — a slide along the view changes nothing in a
+        // parallel picture — and let it see as far: the render then cuts what the viewport cuts,
+        // which is nothing of the subject, where it clipped the figure at the eye plane.
+        cameraToWorld[3] += cameraToWorld[2] * behind; // (the camera looks down its -Z)
+        out.farClip += behind;
+    }
     std::copy(glm::value_ptr(cameraToWorld), glm::value_ptr(cameraToWorld) + 16, out.cameraToWorld);
     out.fovY = camera.fovY();
     out.orthoHeight = camera.orthographic() ? camera.orthographicHeight() : 0.0f;
-    out.nearClip = camera.nearPlane();
-    out.farClip = camera.farPlane();
     return out;
 }
 
@@ -205,15 +216,51 @@ renderapi::Light renderLight(const SceneLight& light) {
     return out;
 }
 
+LightingSettings renderLightingDials(const LightingSettings& lighting) {
+    const LightingSettings defaults;
+    LightingSettings       read = lighting;
+    read.specularIntensity = defaults.specularIntensity;
+    read.rimIntensity = defaults.rimIntensity;
+    read.shadowIntensity = defaults.shadowIntensity;
+    read.shadowReach = defaults.shadowReach;
+    read.backdropBlur = defaults.backdropBlur;
+    read.domeRadius = defaults.domeRadius;
+    read.tonemap = defaults.tonemap;
+    read.subsurface = defaults.subsurface;
+    // The backdrop is on or off to a render (the Dome is drawn as the Environment), and its
+    // Brightness is read only while it is on (renderEnvironment).
+    read.backdropMode = lighting.backdropMode != 0 ? 1 : 0;
+    if (read.backdropMode == 0) {
+        read.backdropBrightness = defaults.backdropBrightness;
+    }
+    // No sun is handed over for a key light dialed out (renderKeyLight's strength 0): where it
+    // stood and how soft it was say nothing then.
+    if (!(lighting.keyIntensity > 0.0f)) {
+        read.keyIntensity = 0.0f;
+        read.keyAzimuthDeg = defaults.keyAzimuthDeg;
+        read.keyElevationDeg = defaults.keyElevationDeg;
+        read.shadowSoftness = defaults.shadowSoftness;
+    }
+    return read;
+}
+
 void renderEnvironment(const LightingSettings& lighting, float luminanceScale, renderapi::Environment& environment) {
     const float diffuse = std::max(lighting.diffuseIntensity, 0.0f);
     environment.strength = diffuse * luminanceScale;
     environment.ambient = std::max(lighting.ambientFill, 0.0f);
     environment.rotation = glm::radians(lighting.environmentRotationDeg);
     if (lighting.backdropMode != 0) {
-        // The viewport draws the backdrop at its Brightness, whatever the Diffuse dial says.
+        // The viewport draws the backdrop at its Brightness, whatever the Diffuse dial says — and
+        // the interface gives the backdrop as the environment's strength × backdropStrength. So
+        // with the Diffuse dial at (or all but at) 0 — the panorama kept as the picture's
+        // background while the key light and the light objects alone light the scene — the
+        // strength is held a hair above nothing: the environment then lights by a ten-thousandth
+        // of its radiance, which no picture shows, and the product is the backdrop the viewport
+        // draws. (Zeroed, as it was, the render's backdrop came out black under a lit viewport.)
+        const float lit = std::max(diffuse, kLeastBackdropLight);
+        environment.strength = lit * luminanceScale;
         environment.backdrop = 1;
-        environment.backdropStrength = diffuse > 1.0e-4f ? lighting.backdropBrightness / diffuse : 0.0f;
+        environment.backdropStrength = lighting.backdropBrightness / lit;
     } else {
         // No backdrop: the viewport's own grey, which its composite puts through the tonemap
         // like the rest of the frame — so it is given as the radiance that IS that grey under

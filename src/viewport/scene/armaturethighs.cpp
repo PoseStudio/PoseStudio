@@ -48,6 +48,7 @@
 
 #include "ikrig.h"
 #include "rigroles.h"
+#include "smoothstep.h" // smooth01
 #include "softbodysettings.h"
 
 #include <glm/gtc/constants.hpp>
@@ -80,21 +81,19 @@ constexpr float kThighSubstepHz = 480.0f;     ///< The spring is integrated in s
 constexpr float kThighDetune = 0.985f;        ///< The right thigh's frequency against the left's: the two never move quite together.
 constexpr float kThighImpactShareDefault = 0.09f; ///< THE LANDING'S KICK: the share of the impact speed the flesh keeps as the leg stops (0.3, three quarters of a cheek's, slid it 21 mm down the leg from a 50 cm drop: too far for a thigh; 0.15 until the user's first look).
 constexpr float kThighJoltShare = 0.7f;       ///< The share of the thigh's acceleration the mass feels (the cheeks').
-constexpr float kThighVelSmooth = 0.4f;       ///< The reader's numbers are the cheeks' (armaturebuttocks.cpp): the velocity low-passed by this a tick ...
+// THE READER'S NUMBERS (SoftBodyAccelReader, armaturesoftbody.h) are the thighs' OWN, typed here
+// and not shared: they began as the cheeks' (armaturebuttocks.cpp) on 2026-11-30 and nothing ties
+// the two — retune either part and the other stays as it was looked at.
+constexpr float kThighVelSmooth = 0.4f;       ///< The velocity low-passed by this a tick ...
 constexpr float kThighAccelSmooth = 0.3f;     ///< ... the acceleration by this ...
 constexpr float kThighAccelDeadG = 0.15f;     ///< ... accelerations under this (g) read as none: a trembling hand moves nothing ...
 constexpr float kThighAccelMaxG = 1.5f;       ///< ... and they are read up to this.
 
-const float kThighAcross = softBodyEnv("POSESTUDIO_THIGH_ACROSS", kThighAcrossDefault * 1000.0f) / 1000.0f;
-const float kThighAlong = softBodyEnv("POSESTUDIO_THIGH_ALONG", kThighAlongDefault * 1000.0f) / 1000.0f;
-const float kThighHz = softBodyEnv("POSESTUDIO_THIGH_HZ", kThighHzDefault);
-const float kThighCap = softBodyEnv("POSESTUDIO_THIGH_CAP", kThighCapDefault * 1000.0f) / 1000.0f;
-const float kThighImpactShare = softBodyEnv("POSESTUDIO_THIGH_IMPACT", kThighImpactShareDefault);
-
-float smoothShare(float from, float to, float x) {
-    const float t = glm::clamp((x - from) / (to - from), 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-}
+const float kThighAcross = envNonEmptyOr("POSESTUDIO_THIGH_ACROSS", kThighAcrossDefault * 1000.0f) / 1000.0f;
+const float kThighAlong = envNonEmptyOr("POSESTUDIO_THIGH_ALONG", kThighAlongDefault * 1000.0f) / 1000.0f;
+const float kThighHz = envNonEmptyOr("POSESTUDIO_THIGH_HZ", kThighHzDefault);
+const float kThighCap = envNonEmptyOr("POSESTUDIO_THIGH_CAP", kThighCapDefault * 1000.0f) / 1000.0f;
+const float kThighImpactShare = envNonEmptyOr("POSESTUDIO_THIGH_IMPACT", kThighImpactShareDefault);
 
 } // namespace
 
@@ -180,7 +179,7 @@ float Armature::thighFieldWeight(const glm::vec3& bindPos, const glm::uvec4& joi
     const glm::vec3 rel = bindPos - thigh.hipBind;
     const float     along = glm::dot(rel, thigh.axisBind);
     const float     t = along / thigh.length;
-    const float     axial = smoothShare(kThighFrom0, kThighFrom1, t) * (1.0f - smoothShare(kThighTo0, kThighTo1, t));
+    const float     axial = smooth01(kThighFrom0, kThighFrom1, t) * (1.0f - smooth01(kThighTo0, kThighTo1, t));
     if (axial <= 0.0f) {
         return 0.0f;
     }
@@ -192,10 +191,10 @@ float Armature::thighFieldWeight(const glm::vec3& bindPos, const glm::uvec4& joi
         round = glm::mix(kThighFirm, 1.0f, 0.5f + 0.5f * glm::dot(radial / r, thigh.softBind));
     }
     side = s;
-    return axial * smoothShare(kThighShare0, kThighShare1, share[s]) * round;
+    return axial * smooth01(kThighShare0, kThighShare1, share[s]) * round;
 }
 
-void Armature::tickThighs(float dt, bool& movingOut) {
+void Armature::tickThighs(float dt, float readDt, bool& movingOut) {
     if (!softbody::thighMotion() || !m_thighsReady || m_thighs.empty()) {
         return;
     }
@@ -207,7 +206,7 @@ void Armature::tickThighs(float dt, bool& movingOut) {
         }
     }
     const float strength = softbody::thighStrength();
-    const int   substeps = std::max(4, static_cast<int>(std::ceil(dt * kThighSubstepHz)));
+    const int   substeps = softBodySubsteps(dt, kThighSubstepHz, 4); // (the tick in seconds, kThighSubstepHz a second)
     const float h = dt / static_cast<float>(substeps);
     bool        moving = false;
     for (Thigh& t : m_thighs) {
@@ -221,7 +220,8 @@ void Armature::tickThighs(float dt, bool& movingOut) {
         const glm::vec3 hip(m_transform * m_poseGlobal[static_cast<std::size_t>(t.bone)][3]);
         const glm::vec3 knee(m_transform * m_poseGlobal[static_cast<std::size_t>(t.knee)][3]);
         float           mag = 0.0f;
-        const glm::vec3 felt = t.reader.sample(0.5f * (hip + knee), dt, kThighVelSmooth, kThighAccelSmooth, kThighAccelDeadG, kThighAccelMaxG, mag);
+        const glm::vec3 felt = t.reader.sample(0.5f * (hip + knee), readDt, kThighVelSmooth, kThighAccelSmooth, kThighAccelDeadG, // (readDt: the tick's real length — tickSoftBody)
+                                               kThighAccelMaxG, mag);
         // Into the thigh's frame: the rest the mass is drawn to is the acceleration's alone — it
         // lags behind the leg — across the bone and along it.
         const glm::vec3 a = worldInBoneFrame(t.bone, felt) * kThighJoltShare;
@@ -229,16 +229,13 @@ void Armature::tickThighs(float dt, bool& movingOut) {
         const glm::vec3 rest = (-(kThighAcross * across) - kThighAlong * (t.axisBind * glm::dot(a, t.axisBind))) * strength;
         const float     omega = glm::two_pi<float>() * kThighHz * (t.side < 0.0f ? kThighDetune : 1.0f);
         for (int k = 0; k < substeps; ++k) {
-            const glm::vec3 excursion = t.disp - rest;
-            const float     stiffen = std::min(kThighStiffenMax, 1.0f + glm::dot(excursion, excursion) / (kThighCap * kThighCap));
-            t.vel += (omega * omega * stiffen * (rest - t.disp) - 2.0f * kThighDamping * omega * t.vel) * h;
-            t.disp += t.vel * h;
+            softBodyStiffenedStep(t.disp, t.vel, rest, omega, kThighDamping, kThighCap, kThighStiffenMax, h);
         }
         if (!std::isfinite(t.disp.x + t.disp.y + t.disp.z + t.vel.x + t.vel.y + t.vel.z)) {
             t.disp = glm::vec3(0.0f);
             t.vel = glm::vec3(0.0f);
         }
-        if (glm::length(rest - t.disp) > kSoftBodyRestDistance || glm::length(t.vel) > kSoftBodyRestSpeed) {
+        if (!softBodyAtRest(rest - t.disp, t.vel)) {
             moving = true;
         }
         if (kSoftBodyTickTrace && t.side > 0.0f) {
@@ -285,7 +282,7 @@ bool Armature::thighsMoving() const {
         return false;
     }
     for (const Thigh& t : m_thighs) {
-        if (glm::length(t.disp) > kSoftBodyRestDistance || glm::length(t.vel) > kSoftBodyRestSpeed) {
+        if (!softBodyAtRest(t.disp, t.vel)) {
             return true;
         }
     }

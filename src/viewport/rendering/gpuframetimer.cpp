@@ -28,6 +28,12 @@ GpuFrameTimer::GpuFrameTimer(VulkanContext& context, uint32_t slotCount)
         return; // a queue without timestamps: the readouts print no GPU numbers
     }
     m_periodNs = props.limits.timestampPeriod;
+    // A timestamp counts in timestampValidBits bits (36 to 64: the bits above are zero) and wraps
+    // at 2^bits — every hour and a half on a queue with 36 bits at an 83 ns tick. A difference of
+    // two stamps is therefore taken modulo 2^bits (read()): unmasked, a frame that straddles the
+    // wrap read as 2^64 ticks less a little, a frame time of years.
+    const uint32_t bits = families[family].timestampValidBits;
+    m_mask = bits >= 64 ? ~0ull : ((1ull << bits) - 1ull);
     VkQueryPoolCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
     info.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -91,13 +97,15 @@ void GpuFrameTimer::read(uint32_t slot, GpuTimings& into) {
     if (!available(0) || !available(kQueries - 1)) {
         return; // the frame's own stamps are not both in (a frame still running): keep the last reading
     }
+    // (Ticks from one stamp to a later one, modulo the counter's width — see the constructor.)
+    auto span = [&](uint32_t from, uint32_t to) { return (value(to) - value(from)) & m_mask; };
     const double toMs = static_cast<double>(m_periodNs) * 1.0e-6;
-    into.frameMs = static_cast<double>(value(kQueries - 1) - value(0)) * toMs;
+    into.frameMs = static_cast<double>(span(0, kQueries - 1)) * toMs;
     into.splatMs = 0.0;
     for (uint32_t pass = 0; pass < kSplatPasses; ++pass) {
         const uint32_t b = 1 + 2 * pass;
         if (available(b) && available(b + 1)) {
-            into.splatMs += static_cast<double>(value(b + 1) - value(b)) * toMs;
+            into.splatMs += static_cast<double>(span(b, b + 1)) * toMs;
         }
     }
     into.valid = true;

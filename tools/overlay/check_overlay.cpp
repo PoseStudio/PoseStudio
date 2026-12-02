@@ -26,8 +26,11 @@
 
 #include "overlaycompositor.h"
 
+#include "checktool.h"
+
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -41,14 +44,7 @@ using pose::OverlayImageKind;
 
 namespace {
 
-int failures = 0;
-
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
+using checktool::check;
 
 bool approx(float a, float b, float eps = 0.004f) {
     return std::abs(a - b) <= eps;
@@ -249,6 +245,115 @@ void checkColorComposite() {
     out = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {quarter}, library.source());
     check(out && out->width == 64 && is(*out, 48, 16, 0, 0, 0) && is(*out, 16, 16, 200, 150, 120, 0) && is(*out, 48, 48, 200, 150, 120, 0),
           "size: a larger overlay is mapped onto the map's texels");
+    check(out && is(*out, 32, 16, 0, 0, 0) && is(*out, 31, 16, 200, 150, 120, 0) && is(*out, 63, 0, 0, 0, 0) && is(*out, 48, 31, 0, 0, 0) && is(*out, 48, 32, 200, 150, 120, 0),
+          "size: ... to the texel at its edges where the sizes divide evenly");
+
+    // FOUR times the map's size, with linework a texel wide: every texel of the image is read.
+    // (One bilinear sample a target texel read two of every four columns: these lines, which lie
+    // on the other two, were not painted at all — and their neighbours came out solid.)
+    const auto white = solid(64, 64, 255, 255, 255, 255);
+    auto       lines = solid(256, 256, 0, 0, 0, 0);
+    for (uint32_t x = 0; x < 256; x += 4) {
+        block(*lines, x, 0, x + 1, 256, 0, 0, 0, 255); // a black hairline on every fourth column
+    }
+    library.files["lines.png"] = lines;
+    MaterialOverlay hatch;
+    hatch.color = "lines.png";
+    hatch.blend = OverlayBlend::Normal;
+    out = pose::compositeOverlays(MaterialMap::BaseColor, white, 0, {hatch}, library.source());
+    bool quarter4 = out != nullptr;
+    for (uint32_t x = 1; out && x < 63; ++x) {
+        quarter4 = quarter4 && std::abs(at(*out, x, 30)[0] - 191) <= 1;
+    }
+    check(quarter4, "size: hairlines four texels apart at a quarter of the size are an even quarter grey (every texel is read)");
+    auto solidLines = solid(256, 256, 0, 0, 0, 0);
+    for (uint32_t x = 1; x < 256; x += 4) {
+        block(*solidLines, x, 0, x + 2, 256, 0, 0, 0, 255); // the two middle columns of every four
+    }
+    library.files["lines2.png"] = solidLines;
+    hatch.color = "lines2.png";
+    out = pose::compositeOverlays(MaterialMap::BaseColor, white, 0, {hatch}, library.source());
+    check(out && std::abs(at(*out, 20, 30)[0] - 128) <= 1 && std::abs(at(*out, 40, 10)[0] - 128) <= 1,
+          "size: ... and lines two texels of four wide are half grey, not solid");
+    // The same image at Scale 99 % was always read so; as painted it now matches it closely.
+    MaterialOverlay scaled = hatch;
+    scaled.scale = 0.99f;
+    const auto nearly = pose::compositeOverlays(MaterialMap::BaseColor, white, 0, {scaled}, library.source());
+    check(out && nearly && std::abs(at(*out, 32, 32)[0] - at(*nearly, 32, 32)[0]) <= 12, "size: as painted and at a Scale of 99 % read alike (they were black and grey)");
+    // A larger opacity map limits through the same reading.
+    MaterialOverlay flat;
+    flat.tint = glm::vec3(0.0f);
+    flat.blend = OverlayBlend::Normal;
+    flat.opacityMap = "lines.png";
+    out = pose::compositeOverlays(MaterialMap::BaseColor, white, 0, {flat}, library.source());
+    check(out && std::abs(at(*out, 20, 30)[0] - 191) <= 1, "size: a larger opacity map is read the same way");
+    // A SMALLER overlay is magnified as before (bilinear), and one of the map's size is exact.
+    auto small = solid(32, 32, 0, 0, 0, 0);
+    block(*small, 8, 8, 24, 24, 0, 0, 0, 255);
+    library.files["small.png"] = small;
+    hatch.color = "small.png";
+    out = pose::compositeOverlays(MaterialMap::BaseColor, white, 0, {hatch}, library.source());
+    check(out && is(*out, 32, 32, 0, 0, 0, 0) && is(*out, 8, 8, 255, 255, 255, 0) && is(*out, 20, 32, 0, 0, 0, 0), "size: a smaller overlay is enlarged onto the map as it was");
+}
+
+/// The smallest images there are.
+void checkTinyImages() {
+    Library    library;
+    const auto skin = solid(64, 64, 200, 150, 120, 255);
+    library.files["dot.png"] = solid(1, 1, 0, 0, 0, 255);
+    library.files["clear.png"] = solid(1, 1, 0, 0, 0, 0);
+    library.files["pair.png"] = solid(2, 1, 0, 0, 0, 255);
+    MaterialOverlay dot;
+    dot.color = "dot.png";
+    dot.blend = OverlayBlend::Normal;
+    auto out = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {dot}, library.source());
+    bool all = out != nullptr;
+    for (uint32_t i = 0; out && i < 64; ++i) {
+        all = all && is(*out, i, i, 0, 0, 0, 0) && is(*out, 63 - i, i, 0, 0, 0, 0);
+    }
+    check(all, "tiny: an image of one texel covers the map it is painted on (it is the whole UV square)");
+    dot.color = "clear.png";
+    check(!pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {dot}, library.source()), "tiny: ... and a clear one paints nothing");
+    dot.color = "pair.png";
+    dot.rotation = 37.0f;
+    dot.scale = 0.5f;
+    out = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {dot}, library.source());
+    // (Turned or scaled, a layer's edge is filtered over one texel of ITS image — here half the
+    // map: the two texels are a soft blot, darkest where they lie.)
+    check(out && is(*out, 32, 32, 0, 0, 0, 4) && at(*out, 0, 0)[0] > 150 && at(*out, 63, 63)[0] > 150 && at(*out, 24, 32)[0] < at(*out, 4, 32)[0],
+          "tiny: two texels turned and scaled are a blot about the map's middle, fading outward");
+    // A map of one texel under an ordinary overlay, and under one larger than it by far.
+    const auto      one = solid(1, 1, 200, 150, 120, 255);
+    MaterialOverlay ink;
+    ink.color = "ink64.png";
+    ink.blend = OverlayBlend::Normal;
+    auto picture = solid(64, 64, 0, 0, 0, 0);
+    block(*picture, 0, 0, 64, 32, 0, 0, 0, 255); // the upper half black
+    library.files["ink64.png"] = picture;
+    out = pose::compositeOverlays(MaterialMap::BaseColor, one, 0, {ink}, library.source());
+    check(out && out->width == 1 && out->height == 1 && at(*out, 0, 0)[0] > 60 && at(*out, 0, 0)[0] < 200,
+          "tiny: a map of one texel takes the overlay's mean over it (64 x 64 texels in one)");
+
+    // AN IMAGE THAT IS NO IMAGE: no size, or fewer pixels than its size says (a decode that
+    // failed part way — the window's cache hands these functions whatever a file decoded to). No
+    // layer comes of one; a MAP that is one is no base, and the overlay is painted on a canvas of
+    // its own size; and nothing is read past the pixels' end.
+    const DecodedImage noSize;
+    const auto         cut = solid(16, 16, 0, 0, 0, 255);
+    cut->pixels.resize(100);
+    check(pose::makeOverlayImage(noSize, OverlayImageKind::Color)->empty() && pose::makeOverlayImage(*cut, OverlayImageKind::Color)->empty() &&
+              pose::makeOverlayImage(*cut, OverlayImageKind::Mask)->empty() && pose::makeOverlayImage(*cut, OverlayImageKind::Height)->empty(),
+          "no image: one of no size, or of fewer pixels than its size says, is no layer");
+    library.files["cut.png"] = cut;
+    MaterialOverlay broken;
+    broken.color = "cut.png";
+    broken.blend = OverlayBlend::Normal;
+    const auto cutBase = solid(64, 64, 200, 150, 120, 255);
+    cutBase->pixels.resize(static_cast<std::size_t>(64) * 32 * 4); // (half its rows)
+    out = pose::compositeOverlays(MaterialMap::BaseColor, cutBase, 0, {ink}, library.source());
+    check(!pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {broken}, library.source()) && out && out->width == 64 && out->height == 64 &&
+              out->pixels.size() == static_cast<std::size_t>(64) * 64 * 4 && is(*out, 32, 8, 0, 0, 0, 0) && is(*out, 32, 56, 255, 255, 255, 0),
+          "no image: an overlay that names one paints nothing, and a map that is one is no base (the overlay on a canvas of its own)");
 }
 
 void checkGloss() {
@@ -296,6 +401,20 @@ void checkRelief() {
     scar.displacement = "ridge.png";
     out = pose::compositeOverlays(MaterialMap::Displacement, bump, 0, {scar}, library.source());
     check(out && is(*out, 10, 10, 228, 228, 228, 1), "displacement: composited like a height, for an export");
+
+    // A PACKED height: the map's height rides in GREEN (a slot read from another map's channel);
+    // red and blue are other things, and stay.
+    const std::shared_ptr<const DecodedImage> packed = solid(32, 32, 40, 100, 200, 255);
+    scar.displacementStrength = 1.0f;
+    out = pose::compositeOverlays(MaterialMap::Displacement, packed, 1, {scar}, library.source());
+    check(out && std::abs(at(*out, 10, 10)[1] - 228) <= 1 && at(*out, 20, 10)[1] == 100 && at(*out, 2, 2)[1] == 100,
+          "displacement: over a packed map the height is added in the map's own channel");
+    check(out && at(*out, 10, 10)[0] == 40 && at(*out, 10, 10)[2] == 200 && at(*out, 10, 10)[3] == 255, "displacement: ... and the map's other channels are left alone");
+    scar.bumpStrength = 1.0f;
+    out = pose::compositeOverlays(MaterialMap::Bump, packed, 2, {scar}, library.source());
+    check(out && at(*out, 10, 10)[2] == 255 && at(*out, 10, 10)[0] == 40 && at(*out, 10, 10)[1] == 100, "bump: the same in a packed map's blue");
+    out = pose::compositeOverlays(MaterialMap::Displacement, nullptr, 1, {scar}, library.source());
+    check(out && is(*out, 2, 2, 128, 128, 128, 0) && is(*out, 10, 10, 255, 255, 255, 0), "displacement: with no map the canvas is grey in every channel, whatever channel is named");
 
     auto slope = solid(32, 32, 128, 128, 255, 0);
     block(*slope, 8, 8, 16, 16, 218, 128, 218, 255); // tilted toward +x
@@ -611,6 +730,41 @@ void checkTurn() {
     const bool set = o.rotation == 37.5f && pose::overlayFieldByName("rotation", byName) && byName == pose::OverlayField::Rotation;
     pose::setOverlayField(o, pose::OverlayField::Rotation, -500.0f);
     check(set && o.rotation == -180.0f && !(o == MaterialOverlay()), "turn: the field reads degrees, half a turn either way at most");
+}
+
+/// A MAP THAT IS NOT SQUARE. Every placement above is on a map as wide as it is high, where the
+/// map's width taken for its height — the pivot, the offset's share, the layer's rectangle —
+/// reads the same. On a map of 128 x 64 the square marks image lies over the WHOLE map (each of
+/// its texels two of the map's across), and a turn is a turn of the map's TEXELS, as an image
+/// editor showing the map would turn the layer: the marks' diamond, 64 x 32 texels as painted,
+/// stands 32 x 64 after a quarter turn. (So on such a map a turned overlay keeps its shape in the
+/// picture, not in UV space.)
+void checkWideMap() {
+    Library library;
+    library.files["marks.png"] = fourMarks();
+    const std::shared_ptr<const DecodedImage> skin = solid(128, 64, 200, 150, 120, 255);
+    const auto bare = [](const DecodedImage& image, uint32_t x, uint32_t y) { return is(image, x, y, 200, 150, 120, 1); };
+    const auto red = [](const DecodedImage& image, uint32_t x, uint32_t y) { return is(image, x, y, 255, 0, 0, 1); };
+    const auto green = [](const DecodedImage& image, uint32_t x, uint32_t y) { return is(image, x, y, 0, 255, 0, 1); };
+    const auto blue = [](const DecodedImage& image, uint32_t x, uint32_t y) { return is(image, x, y, 0, 0, 255, 1); };
+    const auto yellow = [](const DecodedImage& image, uint32_t x, uint32_t y) { return is(image, x, y, 255, 255, 0, 1); };
+
+    MaterialOverlay marks;
+    marks.color = "marks.png";
+    marks.blend = OverlayBlend::Normal;
+    auto out = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {marks}, library.source());
+    check(out && out->width == 128 && out->height == 64 && red(*out, 64, 18) && green(*out, 92, 32) && blue(*out, 64, 46) && yellow(*out, 36, 32) &&
+              bare(*out, 64, 32) && bare(*out, 20, 32) && bare(*out, 108, 32),
+          "a map twice as wide as high: the overlay lies over the whole map (its marks at the map's shares)");
+    marks.rotation = 90.0f;
+    out = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {marks}, library.source());
+    check(out && red(*out, 78, 32) && green(*out, 64, 60) && blue(*out, 50, 32) && yellow(*out, 64, 4) && bare(*out, 64, 32) && bare(*out, 64, 18) &&
+              bare(*out, 92, 32) && bare(*out, 36, 32),
+          "... and a quarter turn is a quarter turn of the map's texels, about the map's middle (the top mark goes to the right)");
+    marks.offset = glm::vec2(0.125f, -0.125f); // an eighth of the map each way: 16 texels right, 8 down
+    out = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {marks}, library.source());
+    check(out && red(*out, 94, 40) && blue(*out, 66, 40) && yellow(*out, 80, 12) && bare(*out, 78, 32) && bare(*out, 50, 32),
+          "... and the offset is a share of the map's own width and height");
 }
 
 void checkScale() {
@@ -929,9 +1083,52 @@ void checkMask() {
           "opacity map: an element of the overlay, by name");
 }
 
+/// A control set to what is NO NUMBER, and an overlay that holds one all the same.
+void checkNoNumber() {
+    const float     nan = std::nanf("");
+    const float     inf = std::numeric_limits<float>::infinity();
+    MaterialOverlay o;
+    o.opacity = 0.5f;
+    o.rotation = 30.0f;
+    o.scale = 2.0f;
+    o.offset = glm::vec2(0.25f, -0.5f);
+    const MaterialOverlay before = o;
+    for (int f = 0; f < static_cast<int>(pose::OverlayField::Count); ++f) {
+        for (const float v : {nan, inf, -inf}) {
+            pose::setOverlayField(o, static_cast<pose::OverlayField>(f), v);
+        }
+    }
+    check(o == before, "no number: a control set to nan or inf is left as it is, every control");
+
+    // Painted with a placement that is no number (a value that got past the setters): as if it
+    // were not placed at all — and nothing read or written out of range.
+    Library library;
+    auto    ink = solid(64, 64, 0, 0, 0, 0);
+    block(*ink, 16, 16, 32, 32, 0, 0, 0, 255);
+    library.files["ink.png"] = ink;
+    const auto      skin = solid(64, 64, 200, 150, 120, 255);
+    MaterialOverlay plain;
+    plain.color = "ink.png";
+    MaterialOverlay broken = plain;
+    broken.offset = glm::vec2(nan, inf);
+    broken.rotation = nan;
+    broken.scale = -inf;
+    const auto wanted = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {plain}, library.source());
+    const auto got = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {broken}, library.source());
+    check(wanted && got && got->pixels == wanted->pixels, "no number: an overlay whose place is nan or inf is painted where it was painted, unmoved");
+    broken = plain;
+    broken.rotation = nan; // (turned by "nan" alone: the turned path's own arithmetic)
+    broken.scale = 2.0f;
+    plain.scale = 2.0f;
+    const auto scaled = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {plain}, library.source());
+    const auto mended = pose::compositeOverlays(MaterialMap::BaseColor, skin, 0, {broken}, library.source());
+    check(scaled && mended && mended->pixels == scaled->pixels, "no number: ... and a rotation of nan on a scaled one is no rotation");
+}
+
 void checkNames() {
-    // A new overlay is "Overlay N": one past the highest such name in the stack, so a name is not
-    // handed out twice and an overlay keeps its own when the stack is reordered.
+    // A new overlay is "Overlay N", N being its PLACE in the stack (the stack's size plus one) or,
+    // where an overlay of the stack already carries that name, the next number none carries: a
+    // name is not handed out twice, whatever the others have been renamed to.
     std::vector<MaterialOverlay> stack;
     const bool                   first = pose::nextOverlayNumber(stack, "Overlay") == 1;
     for (const char* name : {"Overlay 1", "Overlay 3", "Lipstick", "Overlay x", "Overlay 12abc", "Overlays 9", "Overlay", ""}) {
@@ -958,7 +1155,7 @@ void checkNames() {
     for (const MaterialMap map : {MaterialMap::BaseColor, MaterialMap::Roughness, MaterialMap::Metalness, MaterialMap::Bump, MaterialMap::Normal}) {
         sameMaps = sameMaps && pose::overlaySignature({o}, map, true) == pose::overlaySignature({renamed}, map, true);
     }
-    check(pose::overlayTitle(o).empty() && pose::overlayTitle(renamed) == "Dragon, left thigh" && !(o == renamed) && sameMaps,
+    check(o.name.empty() && renamed.name == "Dragon, left thigh" && !(o == renamed) && sameMaps,
           "name: the overlay's title, an edit of its own, and no part of what is painted");
 }
 
@@ -1012,9 +1209,8 @@ void checkMetal() {
     out = metal(nullptr, 0, gold, 0.0f);
     check(out && at(*out, 40, 20)[0] == 255 && at(*out, 20, 20)[0] == 0 && at(*out, 60, 20)[0] == 0,
           "metal: the metallic map limits it within the picture");
-    auto color = pose::compositeOverlays(MaterialMap::BaseColor, solid(64, 64, 10, 10, 10, 255), 0, {gold}, source);
     gold.blend = OverlayBlend::Normal;
-    color = pose::compositeOverlays(MaterialMap::BaseColor, solid(64, 64, 10, 10, 10, 255), 0, {gold}, source);
+    const auto color = pose::compositeOverlays(MaterialMap::BaseColor, solid(64, 64, 10, 10, 10, 255), 0, {gold}, source);
     check(color && is(*color, 20, 20, 200, 160, 40, 0) && is(*color, 40, 20, 200, 160, 40, 0), "metal: ... and leaves the color whole");
     gold.metallicMap.clear();
     gold.opacityMap = "half.png";
@@ -1153,22 +1349,31 @@ void checkSignatures() {
           "signature: a disabled overlay touches nothing");
 }
 
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioOverlayCheck    the checks of the overlay compositor (CTest overlay-check); it takes no arguments\n";
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {}, kUsage); code >= 0) {
+        return code;
+    }
     checkBlends();
     checkAdjustments();
     checkCrop();
     checkColorComposite();
+    checkTinyImages();
     checkGloss();
     checkRelief();
     checkOffset();
     checkTurn();
+    checkWideMap();
     checkScale();
     checkMask();
+    checkNoNumber();
     checkNames();
     checkMetal();
     checkSignatures();
-    std::printf("\n%d failure(s)\n", failures);
-    return failures;
+    return checktool::finish();
 }

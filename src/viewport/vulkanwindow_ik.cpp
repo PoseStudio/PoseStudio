@@ -19,8 +19,8 @@
 #include "vulkanwindow.h"
 
 #include "ikdiagnostics.h"
-#include "ikscript.h"
 #include "rendering/vulkanrenderer.h"
+#include "scene/model.h"
 #include "scene/scene.h"
 
 #include <QTimer>
@@ -129,6 +129,7 @@ bool VulkanWindow::beginIkDrag(bool scoped) {
     // begin is the bracket's, and whether the begin posed is remembered for a drag that ends
     // without a settle (abortIkDrag).
     PoseSnapshot before = scene().capturePose();
+    m_ik.byMouse = false; // (the mouse's press says so itself, once the drag has begun)
     m_ik.dragging = scene().beginBoneIkDrag(scoped ? IkScope::Part : IkScope::Body) &&
                     scene().ikGrabPointWorld(m_ik.planePoint);
     if (m_ik.dragging) {
@@ -140,6 +141,16 @@ bool VulkanWindow::beginIkDrag(bool scoped) {
             m_diag->dragBegan();
         }
         m_ikTimer->start();
+    } else if (scene().capturePose() != before) {
+        // The armature's begin POSED and then could not begin: its set-down of a figure hovering
+        // on hanging feet runs before the rig is asked, and the rig refuses a joint that is no
+        // part of the body it solves (IkRig::beginDrag: a bone above the solve root, a merged
+        // follower's own node). The figure has moved with no drag to commit it — one pose edit,
+        // here, or it had no undo entry and the document did not know it had changed.
+        m_preEditPose = std::move(before);
+        scene().finalizePose();
+        commitPoseUndo();
+        requestUpdate();
     }
     return m_ik.dragging;
 }
@@ -150,6 +161,30 @@ void VulkanWindow::beginIkRelease() {
     m_ik.settling = true; // the timer keeps ticking through the animated settle
 }
 
+void VulkanWindow::releaseIkDrag() {
+    if (!m_ik.dragging) {
+        return;
+    }
+    if (!m_ik.poseChanged) {
+        // A CLICK on a joint: it was selected but no solve ever moved the pose — end the
+        // drag with no settle and no undo (the settle would still walk a hovering
+        // figure onto its ground-healed pins, turning a mere selection into an edit).
+        abortIkDrag();
+        if (m_ik.groupClickBone >= 0) {
+            // A Shift+CLICK on a member of THE GROUP removes it (the press had made it the
+            // primary, for the drag that never came).
+            scene().removeGroupBone(m_ik.groupClickBone);
+            m_ik.groupClickBone = -1;
+        }
+    } else {
+        // IK release: hand off to the ANIMATED settle — the timer keeps ticking, each
+        // tick relaxing the body onto its pins so hovering feet visibly land instead of
+        // popping in one frame. The settled-pose hook + the undo commit run when it
+        // finishes (finishIkSettle).
+        beginIkRelease();
+    }
+}
+
 void VulkanWindow::abortIkDrag() {
     if (!m_ik.dragging) {
         return;
@@ -158,6 +193,7 @@ void VulkanWindow::abortIkDrag() {
     m_ik.dragging = false;
     m_ik.hasTarget = false;
     m_ikTimer->stop();
+    forgetVrDrag(); // (a controller that was carrying this drag carries nothing now)
     // The drag DID move the pose — by a solve, or already by its begin (posedAtPress) — and no
     // settle will run: the edit stays, so it must be undoable (a stale drag used to lose its
     // entry; a click that set a hovering figure down had none). NOT for a press that changed
@@ -178,6 +214,7 @@ void VulkanWindow::finishIkSettle() {
     }
     m_ik.settling = false;
     m_ikTimer->stop();
+    forgetVrDrag(); // (… nor one whose drag the MOUSE's release sent to its settle)
     if (m_renderer) {
         scene().endBoneIkDrag();
         scene().finalizePose(); // the settled-pose hook, deferred through drag AND settle
@@ -216,13 +253,21 @@ glm::vec3 VulkanWindow::steppedPlanePoint(const glm::vec3& planePoint, float not
     const glm::mat4 view = camera.view();
     const glm::vec3 towardCamera(view[0][2], view[1][2], view[2][2]);
     const float     distance = glm::dot(planePoint - camera.position(), -towardCamera);
-    // The plane may never come closer than 10cm to the camera: pulled through (or behind) it,
-    // the cursor ray could no longer hit it and the drag would go dead. The step is scaled by
-    // the CURRENT distance (floored at the same 10cm so a plane already at the limit can still
-    // be pushed away), and a pull is clamped so the plane stops exactly at the limit.
+    // The plane may never come closer than 10cm to WHERE THE CURSOR'S RAY BEGINS: pulled through
+    // (or behind) it, the cursor ray could no longer hit it and the drag would go dead. The step
+    // is scaled by the CURRENT distance from the eye (floored at the same 10cm so a plane already
+    // at the limit can still be pushed away), and a pull is clamped so the plane stops exactly at
+    // the limit.
+    // The ray begins at the eye — except in an orthographic view zoomed in past the camera's
+    // near reach, where it begins Camera::orthoBehind() BEHIND the eye plane, so that what stands
+    // there is seen and can be grabbed (Camera::kOrthoNearReach). The limit is measured from
+    // there: measured from the eye, the first notch — either way — threw a joint grabbed behind
+    // the eye plane to 10cm in front of it (the near hand 21cm into the body, in a side view
+    // zoomed onto the abdomen), and no notch brought it back. Everywhere else orthoBehind() is 0.
     constexpr float kMinPlaneDistance = 0.10f;
+    const float     fromRayOrigin = distance + camera.orthoBehind();
     float push = notches * kIkDepthPerWheelNotch * std::max(distance, kMinPlaneDistance);
-    push = std::max(push, kMinPlaneDistance - distance);
+    push = std::max(push, kMinPlaneDistance - fromRayOrigin);
     return planePoint - towardCamera * push;
 }
 
@@ -261,6 +306,24 @@ void VulkanWindow::groundFigure() {
     // the joint mouse mode) first: the drop takes m_preEditPose for its own bracket below, and
     // would have overwritten the snapshot under an edit still open.
     closeSettlingEdits();
+    // A PROP is the selection — an OBJ, a Gaussian splat scene: IT is set on the floor, its
+    // lowest point (its bounds') on y = 0, in one step. Until 2026-12-01 the button did nothing
+    // here, silently: it asked for the active FIGURE, which there is none of while a static model
+    // is selected. A static model has no pose, so this is its model transform — no fall, and no
+    // undo entry, like its rows on the Transform tab — but it is saved with the project.
+    // (jointTransform().figure.isStatic is the Transform tab's own test for it: a static model is
+    // the selection and no figure is the posing target.)
+    if (jointTransform().figure.isStatic) {
+        const int sel = scene().selectedModelIndex();
+        Model*    prop = sel >= 0 ? scene().modelAt(static_cast<std::size_t>(sel)) : nullptr;
+        float     low = 0.0f;
+        if (prop != nullptr && prop->groundGap(low) && std::abs(low) > 1e-4f) {
+            prop->translateY(-low);
+            markProjectDirty();
+            requestUpdate();
+        }
+        return;
+    }
     float lowestY = 0.0f;
     if (!scene().figureGroundGap(lowestY)) {
         return; // nothing to ground
@@ -398,11 +461,6 @@ void VulkanWindow::onFallTick() {
             commitGroundDrop();
         }
     }
-}
-
-void VulkanWindow::applySoftBodySettings() {
-    withRenderer([](VulkanRenderer& r) { r.scene().applySoftBodySettings(); });
-    requestUpdate();
 }
 
 void VulkanWindow::commitGroundDrop() {

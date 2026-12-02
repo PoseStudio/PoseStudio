@@ -77,6 +77,7 @@ private:
     VulkanContext&    m_context;
     bool              m_enabled = false;        ///< false on a queue without timestamps
     float             m_periodNs = 0.0f;        ///< nanoseconds per timestamp tick
+    uint64_t          m_mask = ~0ull;           ///< the valid bits of a timestamp (a count wraps at 2^bits)
     UniqueQueryPool   m_pool;
     std::vector<bool> m_written;                ///< per slot: a frame has stamped it
     uint32_t          m_slot = 0;               ///< the slot the frame being recorded stamps

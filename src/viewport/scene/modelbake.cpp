@@ -16,7 +16,7 @@
 
 #include "model.h"
 
-#include "cpuskinning.h" // quatRotate, dualQuatTransform, blendDualQuat: skinning.glsl on the CPU
+#include "cpuskinning.h" // skinVertex, quatRotate: skinning.glsl on the CPU
 #include "parallelfor.h"
 
 #include <glm/glm.hpp>
@@ -26,7 +26,6 @@
 
 namespace pose {
 
-using cpuskin::dualQuatTransform;
 using cpuskin::quatRotate;
 
 bool Model::bakePosedMesh(std::size_t i, PosedMesh& out) {
@@ -58,7 +57,6 @@ bool Model::bakePosedMesh(std::size_t i, PosedMesh& out) {
         return count != 0;
     }
 
-    const auto joint = [&](uint32_t index) { return std::min<std::size_t>(index, jointCount - 1); };
     constexpr std::size_t kChunk = 4096;
     const int             chunks = static_cast<int>((count + kChunk - 1) / kChunk);
     parallelFor(chunks, [&](int chunk) {
@@ -70,58 +68,27 @@ bool Model::bakePosedMesh(std::size_t i, PosedMesh& out) {
             // applyCorrectives: the bind position plus the vertex's weighted deltas — and the
             // bind normal's, where a field says how its moved skin is lit (a fold's contact). The
             // occlusion entries are the viewport's alone: a path tracer finds a crease's shadow itself.
-            glm::vec3      bind = in.pos;
-            glm::vec3      bindNormal = in.normal;
-            glm::vec3      normalDelta(0.0f);
-            const uint32_t deltaCount = in.correctiveRange & 0xFFu;
-            const uint32_t deltaFirst = in.correctiveRange >> 8;
-            for (uint32_t k = 0; k < deltaCount; ++k) {
-                const std::size_t e = static_cast<std::size_t>(deltaFirst) + k;
-                if (e >= entries.size()) {
-                    continue;
-                }
-                const uint32_t index = correctiveIndex(entries[e].corrective);
-                if (index >= weights.size()) {
-                    continue;
-                }
-                switch (correctiveKind(entries[e].corrective)) {
-                    case CorrectiveKind::Position:
-                        bind += weights[index] * entries[e].delta;
-                        break;
-                    case CorrectiveKind::Normal:
-                        normalDelta += weights[index] * entries[e].delta;
-                        break;
-                    case CorrectiveKind::Occlusion:
-                        break;
-                }
-            }
+            glm::vec3       normalDelta(0.0f);
+            const glm::vec3 bind = correctedBind(in.pos, in.correctiveRange, entries, weights, &normalDelta);
+            glm::vec3       bindNormal = in.normal;
             if (normalDelta != glm::vec3(0.0f)) {
                 bindNormal = glm::normalize(in.normal + normalDelta);
             }
 
-            glm::vec3 position;
-            glm::vec3 normal;
-            glm::vec3 tangent;
+            // skinPoint / skinVector (cpuskinning.h: the dual-quaternion blend, sign-aligned and
+            // normalized, or each joint's rigid transform summed by weight) — and the tangent
+            // turned the way the normal is.
+            const cpuskin::SkinnedVertex skinned = cpuskin::skinVertex(in, bind, bindNormal, dq, jointCount, linearSkinning);
+            glm::vec3                    tangent(0.0f);
             if (linearSkinning) {
-                position = glm::vec3(0.0f);
-                normal = glm::vec3(0.0f);
-                tangent = glm::vec3(0.0f);
                 for (int k = 0; k < 4; ++k) {
-                    const float       w = in.weights[k];
-                    const std::size_t j = joint(in.joints[k]);
-                    position += w * dualQuatTransform(dq[2 * j], dq[2 * j + 1], bind);
-                    normal += w * quatRotate(dq[2 * j], bindNormal);
-                    tangent += w * quatRotate(dq[2 * j], glm::vec3(in.tangent));
+                    tangent += in.weights[k] * quatRotate(dq[2 * cpuskin::jointIndex(in.joints[k], jointCount)], glm::vec3(in.tangent));
                 }
             } else {
-                // blendDualQuat: sign-align against the first joint's hemisphere, then normalize.
-                glm::vec4 real;
-                glm::vec4 dual;
-                cpuskin::blendDualQuat(in, dq, jointCount, real, dual);
-                position = dualQuatTransform(real, dual, bind);
-                normal = quatRotate(real, bindNormal);
-                tangent = quatRotate(real, glm::vec3(in.tangent));
+                tangent = quatRotate(skinned.real, glm::vec3(in.tangent));
             }
+            const glm::vec3& position = skinned.position;
+            const glm::vec3& normal = skinned.normal;
 
             out.positions[v] = glm::vec3(model * glm::vec4(position, 1.0f));
             const glm::vec3 worldNormal = linear * normal;

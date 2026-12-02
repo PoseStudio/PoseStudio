@@ -55,12 +55,15 @@ public:
     /// @p window is both the owner (see InstallPing::scheduleAtStartup for why the owner must
     /// die before the QApplication) and the parent of any prompt.
     explicit UpdateCheck(QWidget* window);
+    ~UpdateCheck() override;
 
     /// Arms the startup check: it runs once, a few seconds after this call, and prompts only
     /// when a newer, not-skipped release exists. Silent otherwise.
     static void scheduleAtStartup(QWidget* window);
 
-    /// Help → Check for Updates…: runs the check now and always reports the outcome.
+    /// Help → Check for Updates…: runs the check now and always reports the outcome. The
+    /// pointer shows the busy arrow until the reply is in; a call made while a check is
+    /// still out does nothing (its outcome is that check's).
     static void checkNow(QWidget* window);
 
     /// Whether the startup check is switched on (Preferences → General; default on).
@@ -79,9 +82,11 @@ public:
 private:
     void handleReply(QNetworkReply* reply, bool interactive);
     void promptNewer(const QString& version, const QUrl& page);
+    void endBusyCursor(); ///< Puts the pointer back, if this check made it busy (checkNow).
 
     QPointer<QWidget>      m_window;
     QNetworkAccessManager* m_network = nullptr; // created on first check, off the startup path
+    bool                   m_busyCursor = false; // this check set the application's busy pointer
 };
 
 #endif // UPDATECHECK_H

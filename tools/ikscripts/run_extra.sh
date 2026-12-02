@@ -1,0 +1,143 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+# Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+#
+# Runs the SUBFOLDER scripts — materials/, library/, softbody/, splats/, render/ — which
+# run_all.sh leaves out because each needs a scene or assets of its own. This script makes those
+# assets (the generators under tools/materials, tools/assets and tools/splat; no vendor content)
+# and starts every script on the scene its header names.
+#
+#   POSESTUDIO_TEST_FIGURE=<figure preset> tools/ikscripts/run_extra.sh <outdir> [group ...]
+#
+# <outdir>/<group>_<script> is each script's folder (run.sh's rules apply to it); the generated
+# assets go to <outdir>/assets, <outdir>/assets_smoothing and <outdir>/assets_library. With no
+# group named, all five run; `render` needs a build with the render engine (the scripts fail
+# their engine expectations without one). Needs Python with Pillow.
+#
+# One line a script is printed and kept in <outdir>/summary.txt. The exit code is the number of
+# scripts that failed an expectation or did not finish.
+#
+# TO ADD A SCRIPT: put it in its subfolder and add its row to the table in `scene_of` below — a
+# script with no row is reported as "no row in run_extra.sh" and counts as failed, so a new one
+# cannot be forgotten.
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/_common.sh"
+python="$(ik_python)"
+tools="$here/.."
+if [ -z "${POSESTUDIO_TEST_FIGURE:-}" ]; then
+    echo "set POSESTUDIO_TEST_FIGURE to a figure preset" >&2
+    exit 2
+fi
+if [ $# -lt 1 ]; then
+    echo "usage: run_extra.sh <outdir> [materials|library|softbody|splats|render ...]" >&2
+    exit 2
+fi
+out="$1"; shift
+groups=("$@")
+if [ ${#groups[@]} -eq 0 ]; then groups=(materials library softbody splats render); fi
+figure="$POSESTUDIO_TEST_FIGURE"
+
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+assets="$out/assets"
+smoothing="$out/assets_smoothing"
+library="$out/assets_library"
+
+# --- the assets, made once per output folder ---------------------------------------------------
+# generate <marker file> <generator.py> <its argument>: runs one generator unless its marker is
+# there, and writes the marker only when the generator ENDED WELL. (The test used to be "its
+# first file is there": a generator stopped half way — it writes dozens of files — left a folder
+# the next run took for complete, and the scripts that read the later files failed for no
+# visible reason.) The marker is a dot file inside the folder it speaks for, so the two are
+# removed together.
+generate() {
+    local marker="$1" generator="$2" argument="$3"
+    if [ -e "$marker" ]; then return 0; fi
+    mkdir -p "$(dirname "$marker")"
+    "$python" "$tools/$generator" "$argument" >> "$out/assets.log" 2>&1 \
+        || { echo "$generator failed: see $out/assets.log" >&2; exit 2; }
+    : > "$marker"
+}
+make_assets() {
+    generate "$assets/.made-test-assets"      materials/make_test_assets.py      "$assets"
+    generate "$assets/.made-test-scene"       splat/make_test_scene.py           "$assets/test_scene.ply"
+    generate "$smoothing/.made-smoothing"     materials/make_smoothing_assets.py "$smoothing"
+    generate "$library/.made-test-library"    assets/make_test_library.py        "$library"
+}
+
+# --- the table: what each script starts on -----------------------------------------------------
+# Sets `scene` (the file on the command line) and `extra` (NAME=value arguments for run.sh) for
+# the script <group>/<name>; returns 1 for a script that has no row. $dir is the script's folder.
+scene_of() {
+    local key="$1" dir="$2"
+    scene=""; extra=()
+    case "$key" in
+        materials/ext_cube)          scene="$assets/ext_cube.gltf" ;;
+        materials/obj_cube)          scene="$assets/pbr_cube.obj" ;;
+        materials/sg_cube)           scene="$assets/sg_scalar.gltf" ;;
+        materials/textured_cube)     scene="$assets/sg_textured.gltf" ;;
+        materials/showcase)          scene="$assets/showcase.gltf"; extra=("SHEET_COLS=3") ;;
+        materials/materialx|materials/save|materials/store|materials/shaderpreset)
+                                     scene="$assets/showcase.gltf"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
+        materials/normal_convention) scene="$assets/wall.obj"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets" "POSESTUDIO_TAB=Materials") ;;
+        materials/smoothing)         scene="$smoothing/smooth_faceted.obj"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$smoothing") ;;
+        materials/overlays|materials/textures)
+                                     scene="$figure"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
+        materials/overlays_header)   scene="$figure"; extra=("POSESTUDIO_TAB=Materials") ;;
+        library/file_operations)     scene="$assets/showcase.gltf"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets"
+                                            "POSESTUDIO_MATERIALS_DIR=$dir/lib"
+                                            "POSESTUDIO_TAB=Materials Library") ;;
+        library/materials_library)   scene="$library/triangle.obj"
+                                     extra=("POSESTUDIO_MATERIALS_DIR=$library/Materials"
+                                            "POSESTUDIO_TAB=Materials Library") ;;
+        softbody/boneless)           scene="$figure"; extra=("POSESTUDIO_BREAST_AS_FIELD=1") ;;
+        softbody/folds|softbody/thighs)
+                                     scene="$figure" ;;
+        splats/edge|splats/pick)     scene="$figure"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
+        render/button|render/figure|render/rendered_mode)
+                                     scene="$figure" ;;
+        render/splats)               scene="$figure"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
+        render/displacement)         scene="$assets/showcase.gltf"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
+        render/normal_convention)    scene="$assets/wall.obj"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+make_assets
+failed=0
+: > "$out/summary.txt"
+for group in "${groups[@]}"; do
+    if [ ! -d "$here/$group" ]; then
+        echo "run_extra.sh: no such group: $group" >&2
+        failed=$((failed + 1))
+        continue
+    fi
+    echo "=== $group" | tee -a "$out/summary.txt"
+    for script in "$here/$group"/*.txt; do
+        name="$(basename "$script" .txt)"
+        dir="$out/${group}_$name"
+        if ! scene_of "$group/$name" "$dir"; then
+            echo "  $name: no row in run_extra.sh" | tee -a "$out/summary.txt"
+            failed=$((failed + 1))
+            continue
+        fi
+        # (ik_run_one, _common.sh: sets ran, verdict and passed — a folder run.sh refused is
+        # NOT RUN, whatever verdict an earlier run left in it.)
+        POSESTUDIO_TEST_FIGURE="$scene" ik_run_one "$script" "$dir" "$dir.runlog" ${extra[@]+"${extra[@]}"}
+        if [ "$passed" -ne 1 ]; then failed=$((failed + 1)); fi
+        echo "  $name: $verdict" | tee -a "$out/summary.txt"
+    done
+done
+exit $failed

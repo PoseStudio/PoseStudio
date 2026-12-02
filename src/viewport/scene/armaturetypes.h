@@ -3,11 +3,14 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file armaturetypes.h
- * @brief The Armature's nested STATE TYPES (namespace pose::armaturestate): a runtime bone, an arm
- *        that hangs and its turn of one tick, the landing bounce in flight, a hanging foot being
- *        landed, a pin the figure move holds. Plain data; the class names them as its own (`using`,
- *        in armature.h), so the Armature's code reads Bone, HangArm ... as it always did. The soft
- *        body's state types are in armaturesoftbody.h. Qt-free (std + GLM).
+ * @brief The Armature's small types that stand on their own: the two enums its callers pass and
+ *        read without needing the class (namespace pose: IkScope, BoneClass — the Scene's header
+ *        includes this file for them, not armature.h), and its nested STATE TYPES (namespace
+ *        pose::armaturestate): a runtime bone, an arm that hangs and its turn of one tick, the
+ *        landing bounce in flight, a hanging foot being landed, a pin the figure move holds.
+ *        Plain data; the class names the state types as its own (`using`, in armature.h), so the
+ *        Armature's code reads Bone, HangArm ... as it always did. The soft body's state types
+ *        are in armaturesoftbody.h. Qt-free (std + GLM).
  */
 
 #ifndef ARMATURE_TYPES_H
@@ -18,6 +21,47 @@
 #include <cstddef>
 #include <string>
 #include <vector>
+
+namespace pose {
+
+/// WHAT an IK drag may move (Armature::beginIkDrag). Body: the whole figure — the plain drag, with
+/// the feet planted, balance, steps and every policy of the FBIK section. Chain: the grabbed CHAIN
+/// alone — Ctrl+drag (2026-09-26): the bones from the grabbed joint up to, not including, where its
+/// limb joins the body (IkRig::limbJunction, the mass-based one: an arm to the chest with its
+/// collar, a leg to the pelvis, the head and neck to the chest, a spine joint's chain down to the
+/// pelvis, a collar by itself) plus what hangs below the grab (a planted foot under a dragged knee),
+/// and nothing else: no root translation or rotation, no balance, no step, no lift-off, no arm hang
+/// or head righting. A pelvis grab moves the pelvis and only what keeps the planted contacts planted
+/// (the legs; a planted hand's arm). The limits, the floor and the body volumes hold as ever.
+///
+/// Figure (2026-09-28): THE FIGURE, MOVED AS SHE IS POSED — the whole body follows the cursor as one
+/// rigid piece (the solve root's pose translation), lifted off the floor or carried across it: no
+/// floor contact is planted, nothing balances or steps, and no joint turns. USER PINS HOLD: a
+/// pinned limb's chain gives to keep its joint where it is pinned (and when it runs out, the body
+/// stops); a pin on the trunk holds the figure where she is. The floor itself still stops her on
+/// the way down. See armatureikfigure.cpp.
+///
+/// Part: what the app's Ctrl+drag ASKS for — resolved at the press by what was grabbed: Figure for
+/// a grab of the HIPS (the solve root, which a grab of the pelvis girdle is promoted to; from
+/// 2026-09-28 to 2026-10-28 the abdomen and the chest too — Armature::isBodyGrab, which the figure
+/// move's "a pin on the trunk holds her" still reads), Chain for anything else (a limb, the head
+/// and neck, and a spine joint: the trunk alone, down to the pelvis), and a digit's own drag for a
+/// finger or a toe.
+enum class IkScope { Body, Chain, Figure, Part };
+
+/// WHAT a bone is to the posing UI (2026-09-28; Armature::boneClass). Body: a joint of the body —
+/// selectable, dragged by the whole-body or the scoped solve. Face: a bone of the FACE RIG — every
+/// bone below the head (the jaw, the lips, the brows, the eyes, the ears, the tongue): they are for
+/// expressions, none of the IK's business, and not selectable — a click on the face selects the
+/// HEAD (Armature::posingBone). Digit: a joint of a finger or a toe — dragged, it moves its own
+/// digit alone, up to where the digit joins the hand or the foot (the DIGIT DRAG, armatureikdigit.cpp).
+/// Carpal (2026-10-28): a bone below a wrist or an ankle that is neither the limb end nor a digit —
+/// the carpals, a hand's prop anchor, the mid-foot, the ball, the heel: the hand's or the foot's
+/// own flesh, not a joint to pose — a click on one selects the HAND or the FOOT (posingBone), as a
+/// click on the face selects the head, and it lights with the selected hand or foot.
+enum class BoneClass { Body, Face, Digit, Carpal };
+
+} // namespace pose
 
 namespace pose::armaturestate {
 // One runtime skeleton joint. localBind is its rest transform relative to its parent;
@@ -87,10 +131,12 @@ struct HangArm {
 /// One hanging arm's turn this tick (hangIdleArms' parts: found, stopped, applied in that order).
 struct HangTurn {
     const HangArm* arm = nullptr;
-    std::size_t    s;
-    glm::vec3      before;
-    glm::vec3      delta;
-    glm::vec3      wanted;
+    // (The next four are filled by hangTurnFor when it returns true; a turn it refused is never
+    // read. Initialised all the same: a bare HangTurn must not carry garbage.)
+    std::size_t    s = 0;
+    glm::vec3      before{0.0f};
+    glm::vec3      delta{0.0f};
+    glm::vec3      wanted{0.0f};
     glm::vec3      out{0.0f}; // the arm's outward axis (levelled lateral, toward its side), or zero
     glm::vec3      unswung{0.0f}; // the wanted direction before THE STRIDE SWING's tilt (see m_hangSwingDeg)
     glm::vec3      fore{0.0f};    // the trunk's fore axis now, or zero

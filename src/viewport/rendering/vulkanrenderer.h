@@ -16,13 +16,33 @@
  * selection OUTLINE mask (only with a selection) -> the offscreen HDR SCENE pass at the context's
  * MSAA count (backdrop, meshes, grid, overlays, resolved to a sampleable RGBA16F image plus a
  * separate specular image) -> the PHOTO pass (Gaussian splats, single-sample, over the resolved
- * scene depth) -> the screen-space SSS blur and BLOOM (PBR mode only) -> the single-sample
- * swapchain pass, whose sole draw is the fullscreen COMPOSITE (tonemap + bloom + the photo layer
- * + outline). Two variants replace the middle of that: the RENDERED mode draws the render
- * engine's path-traced picture as the scene pass's content (recordTracedPasses), and in VR Mode
- * the scene passes run once per eye into eye-sized targets (drawVrFrame) while the desktop frame
- * only composites a MIRROR of the left eye. Sync is per frame-in-flight (kMaxFramesInFlight) for
- * the acquire semaphore and fence, per swapchain image for the render-finished semaphore.
+ * scene depth) -> in the PBR mode the screen-space SSS blur and BLOOM, in the CARTOON SHADED mode
+ * the cartoon LINES (found in what the scene pass recorded, blended into its color) and the Glow
+ * (the bloom chain from a lower threshold) -> the single-sample swapchain pass, whose sole draw
+ * is the fullscreen COMPOSITE (tonemap + bloom + the photo layer + outline). Three variants
+ * replace part of that: the RENDERED mode draws the render engine's path-traced picture as the
+ * scene pass's content (recordTracedPasses); in VR Mode the scene passes run once per eye into
+ * eye-sized targets (drawVrFrame) while the desktop frame only composites a MIRROR of the left
+ * eye; and an OFFSCREEN render (renderSplatLayers, renderCartoon) records the same passes into
+ * throwaway targets of the picture's own size and reads the result back. Sync is per
+ * frame-in-flight (kMaxFramesInFlight) for the acquire semaphore and fence, per swapchain image
+ * for the render-finished semaphore.
+ *
+ * ONE CLASS, THREE TRANSLATION UNITS (the project's convention for a class this size):
+ *   vulkanrenderer.cpp            construction and destruction, the frame loop (drawFrame, the
+ *                                 swapchain rebuild, the frame capture) and THE FRAME GRAPH:
+ *                                 recordCommandBuffer, recordScenePasses, recordPhotoLayer,
+ *                                 recordTracedPasses; the small setters.
+ *   vulkanrenderer_vr.cpp         VR Mode: beginVr / endVr / setVrSplatScale / drawVrFrame.
+ *   vulkanrenderer_offscreen.cpp  the pictures read back from the GPU: renderSplatLayers,
+ *                                 renderCartoon.
+ *   vulkanrenderer_detail.h       what the three share (private: nothing else includes it) — the
+ *                                 nested VrTargets / SceneTargets, the builders of a post chain's
+ *                                 inputs, beginScenePass.
+ *
+ * THREADING: every member is called on ONE thread (the GUI thread, by VulkanWindow), and the
+ * calls that record or submit — drawFrame, drawVrFrame, the offscreen renders, beginVr / endVr,
+ * addModel / deleteModel — are never nested in one another.
  *
  * Like the rest of rendering/, this is intentionally Qt-free — it takes a plain
  * std::string shader directory — so the only Qt coupling in the whole viewport lives in
@@ -42,7 +62,6 @@
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace pose {
@@ -52,6 +71,7 @@ class VulkanSwapchain;
 class HdrTarget;
 class OutlineMask;
 class PostProcess;
+class ToonLines;
 class ShaderLibrary;
 class TracedView;
 struct SplatData;
@@ -118,6 +138,11 @@ public:
     /// beyond the level plane at @p floorHeight: what lies under that plane is the floor the
     /// render's shadows fall on, and belongs to the plate. False without a splat scene. Throws
     /// VulkanError when the device cannot hold targets of that size.
+    /// THE CONTRACT OF AN OFFSCREEN RENDER (this and renderCartoon): call it on the GUI thread,
+    /// BETWEEN frames — never from inside drawFrame / drawVrFrame, never while a frame is being
+    /// recorded. It waits for the device to go idle first, and for its length FRAME SLOT 0's
+    /// camera block, pose buffers and splat order are the picture's (the next frame writes its
+    /// own again); it builds targets of the picture's size and frees them before it returns.
     bool renderSplatLayers(uint32_t width, uint32_t height, bool cutAtFloor, float floorHeight, SplatLayers& out);
 
     /// A CARTOON RENDER (toonsettings.h): the scene as the cartoon renderer draws it — the
@@ -125,6 +150,8 @@ public:
     /// no grid lines, no overlays, no selection marks. Tightly packed LINEAR RGBA floats, top
     /// row first; with a transparent background the color is premultiplied by the coverage in
     /// alpha (the backdrop left out; the floor's shadow kept as coverage), else alpha is 1.
+    /// A Glow is in the color and never in the alpha: where it spills past the figure it is
+    /// light ADDED over whatever the picture is laid on (color above 0 at a coverage of 0).
     struct CartoonImage {
         uint32_t           width = 0;
         uint32_t           height = 0;
@@ -138,7 +165,10 @@ public:
     /// shadow's pattern) scales with the picture, so a render has the viewport's proportions at
     /// any size. Where the device cannot hold targets of the supersampled size the factor is
     /// lowered (@p out.supersample says to what); throws VulkanError when it cannot at 1 either.
-    /// False for an empty size.
+    /// False for an empty size. An offscreen render: renderSplatLayers' contract applies (the GUI
+    /// thread, between frames; the device is waited for; frame slot 0 is the picture's). The
+    /// scene is put into the cartoon mode and a clean frame for the picture's length and put
+    /// back, whatever the outcome.
     bool renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out);
 
     /// Records the new physical-pixel size; the actual swapchain rebuild is deferred to
@@ -223,7 +253,6 @@ public:
                  float splatScale = 1.0f);
     /// Leaves VR (waits for the device, frees the eye targets); the desktop view is its own again.
     void endVr();
-    bool vrActive() const { return m_vr != nullptr; }
     /// The eyes' photo layer scale as drawn now (HdrTarget::setPhotoScale: free to change between
     /// frames) — VR Mode's dynamic scale (vulkanwindow_vr.cpp) moves it with the GPU's time.
     void setVrSplatScale(float scale);
@@ -251,16 +280,21 @@ private:
     void recreateSwapchain();
     /// Records the whole frame graph for one frame — see the file banner and the definition.
     void recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageIndex, VkBuffer captureInto);
+    /// The chain of targets one view of the scene is drawn through — a scene target, an outline
+    /// mask, the post chain over them and the cartoon lines beside it (vulkanrenderer_detail.h).
+    struct SceneTargets;
     /// The view-dependent half of the frame graph (steps 2-5 of recordCommandBuffer: the outline
-    /// mask, the HDR scene pass, the photo pass, SSS + bloom) for @p camera into the given
-    /// targets, writing frame slot @p frameSlot's UBOs. Shared by the desktop frame and each VR
-    /// eye. Returns whether the outline mask was drawn (the composite paints no outline otherwise).
+    /// mask, the HDR scene pass, the photo pass, then the cartoon mode's lines and Glow or the
+    /// PBR mode's SSS + bloom) for @p camera into @p targets, writing frame slot @p frameSlot's
+    /// UBOs. Shared by the desktop frame, each VR eye and a Cartoon render. Returns whether the
+    /// outline mask was drawn (the composite paints no outline otherwise).
+    /// @p postEffects off skips the SSS blur and the bloom / Glow (VR Mode's reduced effects);
     /// @p picture: a clean frame of a render — no outline mask, no grid lines (the floor's shadow
     /// alone), no GPU timing; @p clearOverride: the scene pass's clear color in place of the
     /// mode's own (a transparent render draws the scene over black and over white).
-    bool recordScenePasses(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot, HdrTarget& hdr,
-                           OutlineMask& outline, PostProcess& post, VkExtent2D extent,
-                           bool postEffects = true, bool asyncSplatSort = false, bool picture = false,
+    bool recordScenePasses(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot,
+                           const SceneTargets& targets, VkExtent2D extent, bool postEffects = true,
+                           bool asyncSplatSort = false, bool picture = false,
                            const glm::vec3* clearOverride = nullptr);
     /// renderCartoon at one supersampling factor (throws where the device cannot hold it).
     void renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out);
@@ -280,9 +314,10 @@ private:
 
     VulkanContext& m_context;
 
-    std::unique_ptr<ShaderLibrary>   m_shaders; // kept: the VR post chain is built later from it
+    std::unique_ptr<ShaderLibrary>   m_shaders; // kept: VR Mode's chain and the offscreen renders' are built later from it
 
-    /// The eye-sized targets + the headset composite of VR Mode (beginVr .. endVr).
+    /// The eye-sized targets + the headset composite of VR Mode (beginVr .. endVr); defined in
+    /// vulkanrenderer_detail.h.
     struct VrTargets;
     std::unique_ptr<VrTargets> m_vr;
 
@@ -290,6 +325,7 @@ private:
     std::unique_ptr<HdrTarget>       m_hdrTarget;   // offscreen HDR scene target (see hdrtarget.h)
     std::unique_ptr<OutlineMask>     m_outlineMask; // the selected model's silhouette coverage (see outlinemask.h)
     std::unique_ptr<PostProcess>     m_postProcess; // SSS + bloom + the tonemapping composite (+ the outline)
+    std::unique_ptr<ToonLines>       m_toonLines;   // the cartoon mode's line passes (see toonlines.h)
     std::unique_ptr<Scene>           m_scene; // every scene pass: shadow map, outline mask, the HDR
                                               // scene (backdrop, meshes, overlays) — see scene.h
     std::unique_ptr<Grid>            m_grid;  // floor grid overlay (drawn into the HDR pass after the scene)

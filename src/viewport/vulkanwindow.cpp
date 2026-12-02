@@ -275,8 +275,9 @@ void VulkanWindow::initializeVulkan() {
 }
 
 void VulkanWindow::failDevice(const char* stage, const VulkanError& error) {
-    // Every device-loss site (init, the environment upload's queued slot, a frame's VK_CHECK
-    // after a driver reset/TDR) ends here: the interaction state machines must reset with the
+    // Every device-loss site (init, a frame's VK_CHECK after a driver reset/TDR, the environment
+    // upload's queued slot, a cartoon map's upload, a VR frame) ends here: the interaction state
+    // machines must reset with the
     // renderer they acted on, or a drag/settle/fall/joint mouse mode outlives its figure and the
     // mode's badge stays lit over a dead viewport.
     releaseVulkan();
@@ -369,11 +370,30 @@ bool VulkanWindow::runImport(const PendingImport& import, bool showProgress) {
     return ok;
 }
 
+VulkanWindow::PendingImport::Kind VulkanWindow::importKindOf(const QString& path) {
+    switch (ImportFormats::routeOf(path)) {
+    case ImportFormats::Route::Splat:
+        return PendingImport::Kind::Splat;
+    case ImportFormats::Route::Model:
+        return PendingImport::Kind::Obj;
+    default:
+        return PendingImport::Kind::Figure;
+    }
+}
+
 void VulkanWindow::importOrQueue(PendingImport import) {
     if (m_deviceFailed) {
         qWarning() << "[viewport] Ignoring import; Vulkan is unavailable:" << import.path;
         return;
     }
+    // ABSOLUTE from here on, for every route (the menus and the Asset Manager hand over absolute
+    // paths; the command line may not: `PoseStudio hero.fbx`). A relative path has no folder to
+    // the readers, so the textures lying right beside the file were "not found" (the texture
+    // search starts in the file's own folder), and the path was saved into the project as
+    // written — a project that opened only from that working directory.
+    // (A path that is absolute already is left exactly as it was handed over: the import
+    // services' own rule, ImportFormats::absolutePath.)
+    import.path = ImportFormats::absolutePath(import.path);
     if (!m_renderer) {
         m_deferred.imports.push_back(std::move(import)); // loaded once initializeVulkan() builds the renderer
         return;
@@ -434,6 +454,12 @@ void VulkanWindow::setShowSkeleton(bool on) {
 
 bool VulkanWindow::showSkeleton() const {
     return m_deferred.showSkeleton;
+}
+
+void VulkanWindow::applySoftBodySettings() {
+    // (The Soft Body Physics tab has written the engine's switches and dials already
+    // (scene/softbodysettings.h): every figure is re-posed with them.)
+    withRenderer([](VulkanRenderer& r) { r.scene().applySoftBodySettings(); });
 }
 
 void VulkanWindow::exposeEvent(QExposeEvent*) {

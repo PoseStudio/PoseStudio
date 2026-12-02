@@ -71,6 +71,23 @@ expect matfile.ok == 1
 expect matfile.written == 1
 expect matfile.copied == 0
 expect exists..textures/plastic/plastic_roughness.png == 1
+# Told NOT to copy, it is written all the same: the preset's gloss.png cannot be NAMED for the
+# Roughness slot — a named file is read as it is, and this one is the glossiness. (Until
+# 2026-12-01 the file was named and counted as linked, and the material came back glossy where
+# the preset is matt.) Applied to another sphere, the slot reads the written file.
+savematerial linked/plastic.psm noicon link
+expect matfile.ok == 1
+expect matfile.written == 1
+expect matfile.linked == 0
+expect exists.linked/.textures/plastic/plastic_roughness.png == 1
+zone Velvet
+applymaterial linked/plastic.psm
+expect matfile.ok == 1
+expect matfile.missing == 0
+expect mattex.roughness == 2
+expect matstore.roughness == 1
+undo
+zone Chalk
 
 # --- 3. Partial presets: only what they name changes ----------------------------------------------
 applymaterial preset_library/Shader Presets/Test/Tile 4x4.duf

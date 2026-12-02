@@ -45,8 +45,10 @@ void main() {
     for (int i = 1; i <= 4; ++i) {
         float t = float(i) * 0.25; // tap distance fraction: 0.25 .. 1.0
         vec3 w = exp(-t * t * kFalloff);
-        vec4 s1 = texture(uSrc, vUv + stepUv * t);
-        vec4 s2 = texture(uSrc, vUv - stepUv * t);
+        // (Explicit level 0: these taps follow the early return above — a per-pixel condition,
+        // under which an implicit level of detail is undefined. The source has one level.)
+        vec4 s1 = textureLod(uSrc, vUv + stepUv * t, 0.0);
+        vec4 s2 = textureLod(uSrc, vUv - stepUv * t, 0.0);
         vec3 w1 = w * s1.a; // taps weighted by THEIR mask: no pulling from non-skin
         vec3 w2 = w * s2.a;
         sum += s1.rgb * w1 + s2.rgb * w2;

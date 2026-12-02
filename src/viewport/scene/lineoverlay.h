@@ -7,8 +7,11 @@
  *        objects' markers, and the orthographic side views' floor line — one host-mapped line
  *        buffer, one draw.
  *
- * Everything drawn as lines over the scene goes through here, at the end of the main pass, so
- * the Scene records exactly one overlay draw per frame whatever is showing. The skeleton is
+ * Everything drawn as lines over the scene goes through here — one draw, recorded by the Scene
+ * in the main pass AFTER THE FLOOR GRID (Scene::recordLineOverlay, which the renderer calls once
+ * the grid is in, so a marker stands over the grid's lines and its contact shadow; in the
+ * Rendered mode Scene::recordOverlays, over the path-traced picture) — so there is exactly one
+ * overlay draw per frame whatever is showing. The skeleton is
  * hidden by default — joints are grabbed directly on the figure, so the character isn't
  * cluttered with a bone cage — and picking never depends on it (bonepicker.h hit-tests the joints
  * regardless). The pin markers, by contrast, always show: a user pin persists across drags and
@@ -81,7 +84,9 @@ public:
     /// none); user pins are drawn on EVERY figure in @p models; every light of @p lights gets
     /// its marker (@p selectedLight's in the selection color, with what its numbers say — a
     /// spot's cone, an area light's rectangle — drawn out). The caller has begun the main
-    /// render pass.
+    /// render pass. The buffer holds a fixed number of vertices (lineoverlay.cpp,
+    /// kMaxOverlayVerts): in a scene that would overflow it the shapes emitted last — the light
+    /// markers — are left out whole, the selected light's never.
     void record(VkCommandBuffer cmd, const Camera& camera, VkDescriptorSet cameraSet,
                 const std::vector<std::unique_ptr<Model>>& models, const Model* activeFigure,
                 const std::vector<SceneLight>& lights, int selectedLight, uint32_t frameIndex);

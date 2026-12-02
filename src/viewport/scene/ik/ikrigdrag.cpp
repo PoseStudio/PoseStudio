@@ -14,8 +14,13 @@
  * the figure across the floor. The order of the decisions matters and is documented inline — in
  * particular the effector is PROMOTED (a carpal grab drives the hand, a girdle joint the pelvis)
  * before anything that classifies the gesture reads it. plantContacts is shared with a LANDING
- * mid-drag. See ikrig.cpp for the TU layout; the constants come from ikrig_constants.h.
- * Qt-free (std + GLM).
+ * mid-drag (IkRig::landAt) and reads as its five steps, each a function below it:
+ * selectPlantedFeet (which contacts are planted feet, or she is in the air), pinPlantedFeet (one
+ * pin a limb, ground-healed and leashed), addUserPins, resetStanceState (the per-pin arrays, the
+ * hull, suspension and the stepper back to a fresh stance) and captureFootprintsAndStance (each
+ * foot's footprint and its place in the stance); the airborne root pin, the pose's own contacts
+ * and the start imbalance stay in plantContacts itself. See ikrig.cpp for the TU layout; the
+ * constants come from ikrig_constants.h. Qt-free (std + GLM).
  */
 
 #include "ikrig.h"
@@ -178,6 +183,17 @@ bool IkRig::beginDrag(int effectorNode, const std::vector<glm::vec3>& positions,
             m_secAncestorLen.push_back(std::move(chainLen));
         }
     }
+    // PER DRAG, NOT PER STANCE: how far the stance has walked since this drag began, and in how
+    // many steps. They are reset HERE and not in plantContacts, which a landing shares (landAt): a
+    // landing begins a new STANCE in the same drag, and the Armature reads stanceShift() as an
+    // offset from ITS drag-start root for the whole drag. Until 2026-12-01 plantContacts zeroed
+    // both, so a figure that had WALKED (landStep moves m_startPose and m_stanceShift together),
+    // then lifted off and landed, kept the walk in m_startPose and lost it from the shift: the
+    // root's posture home and the hip sway's stance stood the walked distance back toward where
+    // the drag began, under feet planted where she landed (and a second landing in one drag lost
+    // the first one's re-base the same way).
+    m_stepsTaken = 0;
+    m_stanceShift = glm::vec3(0.0f);
     // Ground contacts -> pins, the support polygon, the stepping state and the drag-start
     // reference (shared with a LANDING out of suspension — see plantContacts).
     plantContacts(contactNodes, positions, userPins, /*dragStart=*/true);
@@ -189,9 +205,24 @@ float IkRig::airborneHeight() const {
     return kAirborneHeight * m_sizeScale;
 }
 
-void IkRig::plantContacts(const std::vector<int>& contactNodes,
-                          const std::vector<glm::vec3>& positions,
-                          const std::vector<int>* userPins, bool dragStart) {
+int IkRig::footTop(int node, bool held) const {
+    int top = node;
+    for (int cur = m_parents[static_cast<std::size_t>(node)];
+         cur >= 0 && m_bodyNode[static_cast<std::size_t>(cur)] && descendsFromPelvis(cur) && isFootClass(cur) &&
+         (!held || (!isEffector(cur) && !liftedByDrag(cur)));
+         cur = m_parents[static_cast<std::size_t>(cur)]) {
+        top = cur;
+    }
+    return top;
+}
+
+// ---- plantContacts' five steps, in its order (each a block of the one function it was until the
+// refactoring round of 2026-12-01, verbatim; what a block shared with its neighbours is a parameter).
+
+// 1. WHICH OF THE LOW JOINTS ARE PLANTED FEET — or whether she is IN THE AIR instead (@p airborne:
+//    the floating rule cleared the planted feet, or they are a lift's hanging feet).
+void IkRig::selectPlantedFeet(const std::vector<int>& contactNodes, const std::vector<glm::vec3>& positions,
+                              bool dragStart, std::vector<int>& planted, bool& airborne) const {
     const int n = m_graph.nodeCount();
     // A contact must DESCEND FROM THE PELVIS (the anatomical body tree). Merged follower
     // figures' scene nodes are appended as SIBLINGS of the pelvis under the figure node and sit
@@ -213,7 +244,7 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
     // floor. Within ONE drag a kneel had always ended differently: the feet pinned, the knees
     // LIVE contacts over them (unilateral: they lift off when the body rises). A drag now
     // starts in the state the last one ended in — seedPoseContacts, below.
-    std::vector<int> planted;
+    planted.clear();
     bool hangingFeet = false; // (a foot a lift left hanging was among the low joints: she floats)
     for (const int c : contactNodes) {
         if (c >= 0 && c < n && !isEffector(c) && m_bodyNode[static_cast<std::size_t>(c)] &&
@@ -238,18 +269,8 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
     // while another foot of the figure STANDS; with no foot standing the whole figure hovers,
     // and healing it is the point. At a drag's start only: a landing out of a lift plants what
     // comes down.
-    bool airborne = hangingFeet && planted.empty(); // (the floating rule below cleared the planted feet — or they hang: setHangingFeet)
+    airborne = hangingFeet && planted.empty(); // (the floating rule below cleared the planted feet — or they hang: setHangingFeet)
     if (dragStart && !planted.empty()) {
-        const auto footOf = [&](int node) {
-            int top = node;
-            for (int cur = m_parents[static_cast<std::size_t>(node)];
-                 cur >= 0 && m_bodyNode[static_cast<std::size_t>(cur)] && descendsFromPelvis(cur) &&
-                 isFootClass(cur);
-                 cur = m_parents[static_cast<std::size_t>(cur)]) {
-                top = cur;
-            }
-            return top;
-        };
         std::vector<int> foot(planted.size());
         std::vector<int> feet;
         std::vector<float> lift;
@@ -260,7 +281,7 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
             return k;
         };
         for (std::size_t i = 0; i < planted.size(); ++i) {
-            foot[i] = footOf(planted[i]);
+            foot[i] = footTop(planted[i], /*held=*/false);
             const float over = positions[static_cast<std::size_t>(planted[i])].y -
                                (m_bindPos[static_cast<std::size_t>(planted[i])].y + m_groundOffsetY);
             const std::size_t k = footIndex(foot[i]);
@@ -301,23 +322,22 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
             planted.swap(kept);
         }
     }
+}
 
-    // The solve traverses the ANATOMICAL hierarchy (rooted at the pelvis: the body graph is rooted
-    // there once, at build) so every constraint is evaluated in its owning parent-side frame;
-    // ground anchoring is the pins' job. The pelvis root FLOATS, held by the planted limbs — its
-    // solved displacement becomes the Armature's root pose translation — except when nothing is
-    // planted (an airborne figure): then the root is pinned at its current position, the classic
-    // anchored-pelvis fallback.
-
+// 2. ONE PIN PER PLANTED FOOT, ground-healed and leashed; @p support collects every planted
+//    contact's point (the support polygon spans them all), @p snapSum / @p snapCount how far the
+//    ground healing moved them (a hovering figure heals: resetStanceState, plantContacts' tail).
+void IkRig::pinPlantedFeet(const std::vector<int>& planted, const std::vector<glm::vec3>& positions, bool dragStart,
+                           std::vector<glm::vec2>& support, float& snapSum, int& snapCount) {
     // Only the MOST PROXIMAL planted contact of each limb becomes a pin (the ankle — a contact
     // none of whose ancestors are themselves planted): pinning every toe/metatarsal joint
     // individually made the solver BEND the foot and toe joints to hold their pins whenever the
     // ankle shifted a few millimeters — visible toe curling and tiptoeing on gentle drags. With
     // only the ankle pinned, the foot and toes stay off the active set and ride along rigidly,
     // keeping their shape. The support polygon still spans ALL contacts (toes give the real
-    // footprint). Each pin carries its reach-leash radius (see IkEffector::leashRadius): the DRAG-START
-    // root-to-pin distance — a stance the figure provably held — with fractional path-length
-    // headroom so a bent-leg start may still extend.
+    // footprint). Each pin carries its reach-leash radius (see IkEffector::leashRadius): the
+    // SOCKET-to-pin distance of the pose it is planted in (socketLeash) — a stance the figure
+    // provably holds — with fractional path-length headroom so a bent-leg start may still extend.
     m_pins.clear();
     // (The seat is an INDEX into the pins: it is found again below, with the user pins. At a
     // drag's start beginDrag has just cleared it; at a LANDING it still named a place in the
@@ -325,10 +345,10 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
     // of the pinned hips the index named that foot — whose orientation hold then got the
     // seat's free pitch while the real seat was held in full.)
     m_seatPin = -1;
-    std::vector<glm::vec2> support;
+    support.clear();
     support.reserve(planted.size());
-    float snapSum = 0.0f;
-    int snapCount = 0;
+    snapSum = 0.0f;
+    snapCount = 0;
     for (const int c : planted) {
         // GROUND-HEALING pin targets: a contact hovering NEAR its natural floor height is pinned
         // AT that height (bind y), not where it currently hangs — every drag then re-plants
@@ -345,13 +365,10 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
         }
         support.emplace_back(target.x, target.z);
         bool ancestorPlanted = false;
-        for (int cur = m_parents[static_cast<std::size_t>(c)]; cur >= 0 && !ancestorPlanted;
-             cur = m_parents[static_cast<std::size_t>(cur)]) {
-            for (const int other : planted) {
-                if (other == cur) {
-                    ancestorPlanted = true;
-                    break;
-                }
+        for (const int other : planted) {
+            if (isUnder(c, other)) {
+                ancestorPlanted = true;
+                break;
             }
         }
         if (ancestorPlanted) {
@@ -364,14 +381,7 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
         // under the contact height and was pinned anyway; on four other generations it rises
         // past it, the pin went to the TOES joint — no ball, no heel row, nothing to bring the
         // heel down — and a figure got up out of a kneel onto heels 2-4cm in the air.
-        int pinNode = c;
-        for (int cur = m_parents[static_cast<std::size_t>(c)];
-             cur >= 0 && !isEffector(cur) && m_bodyNode[static_cast<std::size_t>(cur)] && descendsFromPelvis(cur) &&
-             isFootClass(cur) &&
-             !liftedByDrag(cur);
-             cur = m_parents[static_cast<std::size_t>(cur)]) {
-            pinNode = cur;
-        }
+        const int pinNode = footTop(c, /*held=*/true);
         if (pinNode != c) {
             bool have = false;
             for (const IkEffector& existing : m_pins) {
@@ -387,9 +397,14 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
             }
         }
         IkEffector pin{pinNode, target, 1.0f, -1.0f};
-        pin.leashRadius = socketLeash(pinNode, target, positions, pin.leashOffset);
+        pin.leashRadius = socketLeash(pinNode, target, positions);
         m_pins.push_back(pin);
     }
+}
+
+// 3. THE USER'S PINS, hard, and the SEAT among them. Returns how many hold in this drag.
+std::size_t IkRig::addUserPins(const std::vector<int>* userPins, const std::vector<glm::vec3>& positions) {
+    const int n = m_graph.nodeCount();
     // USER pins: joints the user explicitly pinned are held exactly where they are — no ground
     // healing (the pin is wherever the user left it), no lift-reach release, and they are never
     // stepped (a pinned foot is intent, even when it stands on the ground). A pin on the
@@ -424,13 +439,7 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
                 if (m_scoped && eff == m_effector && effectorIsTrunk()) {
                     return false;
                 }
-                for (int cur = m_parents[static_cast<std::size_t>(u)]; cur >= 0;
-                     cur = m_parents[static_cast<std::size_t>(cur)]) {
-                    if (cur == eff) {
-                        return true;
-                    }
-                }
-                return false;
+                return isUnder(u, eff);
             };
             static const bool kFixedHoldReach = std::getenv("IK_PIN_HOLD_FIXED_REACH") != nullptr; // A/B probe
             const float limbLength = pathLenToRoot(u) - pathLenToRoot(limbJunction(u));
@@ -447,7 +456,7 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
             }
             const glm::vec3& held = positions[static_cast<std::size_t>(u)];
             IkEffector userPin{u, held, 1.0f, -1.0f};
-            userPin.leashRadius = socketLeash(u, held, positions, userPin.leashOffset);
+            userPin.leashRadius = socketLeash(u, held, positions);
             userPin.hard = true; // held in full, and harder than any contact (IkEffector::hard)
             bool replaced = false;
             for (std::size_t p = 0; p < m_pins.size(); ++p) {
@@ -473,35 +482,25 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
             ++userPinCount;
         }
     }
-    // Airborne fallback: nothing planted AND nothing user-pinned — pin the root in place (a
-    // user-pinned hand is an anchor in its own right; the body may swing from it).
-    const bool rootFallback = planted.empty() && userPinCount == 0 && m_effector != m_pelvis;
-    if (rootFallback && !airborne) {
-        m_pins.push_back({m_pelvis, positions[static_cast<std::size_t>(m_pelvis)], 1.0f});
-        m_pinUser.push_back(0);
-    }
+    return userPinCount;
+}
+
+// 4. THE PER-STANCE STATE back at rest for the pins just made: no live contact yet, the support
+//    polygon of the planted feet (@p support), no balance effort and no start imbalance, no
+//    suspension, no intent, no step in flight. Shared by a drag's start and a LANDING, which
+//    begins a new stance — what is per DRAG (the steps taken, the stance's walk) is NOT reset
+//    here, nor anywhere in plantContacts: see beginDrag.
+void IkRig::resetStanceState(std::vector<glm::vec2> support, float snapSum, int snapCount) {
     // Live contacts (updateContacts) start empty: nothing here was detected mid-drag.
     m_pinLive.assign(m_pins.size(), 0);
     m_liveErrTicks.assign(m_pins.size(), 0);
     m_liveSpan.assign(m_pins.size(), 0.0f);
-    m_contactBlocked.assign(static_cast<std::size_t>(n), 0);
+    m_contactBlocked.assign(static_cast<std::size_t>(m_graph.nodeCount()), 0);
     m_supportHull = BalanceController::supportPolygon(std::move(support));
     m_balanceCorrection = glm::vec2(0.0f);
     // The imbalance the pose BEGINS with is the user's (see m_startImbalance): a landing out of a
-    // lift begins a new stance, and owes none.
+    // lift begins a new stance, and owes none. (plantContacts measures a drag's own, after this.)
     m_startImbalance = 0.0f;
-    static const bool kNoStartImbalance = std::getenv("IK_NO_START_IMBALANCE") != nullptr;             // A/B probe
-    static const bool kStartImbalanceFeetOnly = std::getenv("IK_START_IMBALANCE_FEET_ONLY") != nullptr; // A/B probe: against the FEET alone, before the pose's contacts are seeded (below)
-    // (How far outside the support, as it stands when this is called, the pose's centre of mass is.)
-    const auto imbalanceNow = [&]() {
-        glm::vec2 need(0.0f);
-        BalanceController::balanceCorrection(positions, m_parents, m_masses, m_supportHull,
-                                             kBalanceMargin * m_sizeScale, need);
-        return glm::length(need);
-    };
-    if (dragStart && !kNoStartImbalance && kStartImbalanceFeetOnly && !m_supportHull.empty() && positions.size() == m_parents.size()) {
-        m_startImbalance = imbalanceNow();
-    }
     m_suspended = false;
     m_suspendTicks = 0;
     m_suspendStrainLast = 0.0f;
@@ -510,17 +509,18 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
     m_lastApplied.clear();
     // Pins snapped DOWN (bind below current => negative snap sum): a hovering figure heals.
     m_healing = snapCount > 0 && snapSum < -0.005f;
-
-    // Stepping state (see updateStepping): per-pin footprints (each planted contact's XZ offset
-    // from its owning pin — the pin it, or its nearest planted ancestor, resolved to), which
-    // pins are steppable standing feet, and the stance SHAPE (each steppable pin's offset from
-    // the stance center) that a step re-centers on the CoM.
+    // No step in flight, no trigger half confirmed.
     m_stepPin = -1;
     m_stepTick = 0;
     m_stepTotal = 0;
     m_imbalanceTicks = 0;
-    m_stepsTaken = 0;
-    m_stanceShift = glm::vec3(0.0f);
+}
+
+// 5. THE STEPPING STATE (see updateStepping): per-pin footprints (each planted contact's XZ offset
+//    from its owning pin — the pin it, or its nearest planted ancestor, resolved to), which
+//    pins are steppable standing feet, and the stance SHAPE (each steppable pin's offset from
+//    the stance center) that a step re-centers on the CoM.
+void IkRig::captureFootprintsAndStance(const std::vector<int>& planted, const std::vector<glm::vec3>& positions) {
     m_pinFootprint.assign(m_pins.size(), {});
     for (const int c : planted) {
         int owner = -1;
@@ -602,8 +602,48 @@ void IkRig::plantContacts(const std::vector<int>& contactNodes,
             m_pinSteppable.assign(m_pins.size(), 0);
         }
     }
+}
 
-    // The contacts the POSE made (see the top of this function), as live pins — after every
+void IkRig::plantContacts(const std::vector<int>& contactNodes,
+                          const std::vector<glm::vec3>& positions,
+                          const std::vector<int>* userPins, bool dragStart) {
+    // The pelvis root FLOATS, held by the planted limbs — its solved displacement becomes the
+    // Armature's root pose translation; ground anchoring is the pins' job — except when nothing is
+    // planted and nothing pinned: then the root is pinned at its current position, the classic
+    // anchored-pelvis fallback (below). (History: under the position-space solver, replaced
+    // 2026-09-18, the solve traversed the anatomical hierarchy from the pelvis so that every
+    // constraint was evaluated in its owning parent-side frame.)
+    std::vector<int> planted;
+    bool             airborne = false;
+    selectPlantedFeet(contactNodes, positions, dragStart, planted, airborne);
+    std::vector<glm::vec2> support;
+    float                  snapSum = 0.0f;
+    int                    snapCount = 0;
+    pinPlantedFeet(planted, positions, dragStart, support, snapSum, snapCount);
+    const std::size_t userPinCount = addUserPins(userPins, positions);
+    // Airborne fallback: nothing planted AND nothing user-pinned — pin the root in place (a
+    // user-pinned hand is an anchor in its own right; the body may swing from it).
+    const bool rootFallback = planted.empty() && userPinCount == 0 && m_effector != m_pelvis;
+    if (rootFallback && !airborne) {
+        m_pins.push_back({m_pelvis, positions[static_cast<std::size_t>(m_pelvis)], 1.0f});
+        m_pinUser.push_back(0);
+    }
+    resetStanceState(std::move(support), snapSum, snapCount);
+    static const bool kNoStartImbalance = std::getenv("IK_NO_START_IMBALANCE") != nullptr;             // A/B probe
+    static const bool kStartImbalanceFeetOnly = std::getenv("IK_START_IMBALANCE_FEET_ONLY") != nullptr; // A/B probe: against the FEET alone, before the pose's contacts are seeded (below)
+    // (How far outside the support, as it stands when this is called, the pose's centre of mass is.)
+    const auto imbalanceNow = [&]() {
+        glm::vec2 need(0.0f);
+        BalanceController::balanceCorrection(positions, m_parents, m_masses, m_supportHull,
+                                             kBalanceMargin * m_sizeScale, need);
+        return glm::length(need);
+    };
+    if (dragStart && !kNoStartImbalance && kStartImbalanceFeetOnly && !m_supportHull.empty() && positions.size() == m_parents.size()) {
+        m_startImbalance = imbalanceNow();
+    }
+    captureFootprintsAndStance(planted, positions);
+
+    // The contacts the POSE made (see the top of selectPlantedFeet), as live pins — after every
     // per-pin array above exists (addLivePin appends to them all), before the active set.
     seedPoseContacts(positions);
     // THE FLOATING FIGURE'S ROOT PIN WAITS FOR THE POSE'S CONTACTS (2026-11-07): her feet off the

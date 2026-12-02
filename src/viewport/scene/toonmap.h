@@ -21,7 +21,7 @@
  * to haze — a neighbourhood read through mips is a mixture, and a contour drawn per fragment has
  * nothing to keep it smooth.
  *
- * THE FILTER has two halves (toonmap.cpp has each pass's reasoning, and what was tried and
+ * THE FILTER has two halves (toonmapfilter.cpp has each pass's reasoning, and what was tried and
  * thrown out):
  *   - AN EDGE-AVOIDING SMOOTHING, in passes of growing reach: each reading weighs in by how NEAR
  *     ITS COLOR is to the texel's own, so the average is of the texel's own area alone — within
@@ -34,9 +34,10 @@
  *     contours.
  * "Near" and "really differ" are one setting: the Cartoon tab's COLOR MERGE.
  *
- * TWO THINGS A DRAWING DOES BESIDES, each read off the map's LOCAL TONE — what a texel's
- * surroundings are at a wide scale with the features in them left out (the skin a brow is drawn
- * on, the white of an eye round its iris):
+ * THREE THINGS A DRAWING DOES BESIDES, the first two read off the map's LOCAL TONE — what a
+ * texel's surroundings are at a wide scale with the features in them left out (the skin a brow is
+ * drawn on, the white of an eye round its iris; toonmaptone.cpp) — and the third an eye's alone
+ * (toonmapeye.cpp):
  *   - BOLD FEATURES: what is clearly darker than its surroundings — an eyebrow, a lash line, a
  *     tattoo, a mole — is darkened further: drawn in. Soft shading (the tone round an eye) is not
  *     "clearly darker" and stays as it is.
@@ -67,6 +68,8 @@ struct DecodedImage;
 /// no fine detail to lose — its borders are a texel wide at any size — and a quarter of the
 /// texels is a quarter of the work and of the graphics memory.
 constexpr uint32_t kToonMapMaxSize = 2048;
+/// The least ToonMapOptions::maxSize: a preview smaller than this shows nothing of the map.
+constexpr uint32_t kToonMapMinSize = 64;
 
 /// What a cartoon map is made with, besides its source image.
 struct ToonMapOptions {
@@ -82,12 +85,20 @@ struct ToonMapOptions {
     /// values, 0..1) in place of the color their texture gives them. An eye's map only.
     bool  irisCustom = false;
     float irisColor[3] = {0.25f, 0.5f, 0.8f};
+    /// The longest side the map is made at (texels; held to kToonMapMinSize .. kToonMapMaxSize): a
+    /// larger source is reduced to it first. Under kToonMapMaxSize the map is a PREVIEW: the
+    /// filter's reach is a share of the image, so a map made at a quarter of the size is the same
+    /// picture — softer by its fewer texels — in a sixteenth of the work: what a caller may show
+    /// while a dial that re-makes the maps is being scrubbed, and replace by the full map (another
+    /// key: toonMapKey) once the setting stands (the viewport does: VulkanWindow::syncToonMaps).
+    uint32_t maxSize = kToonMapMaxSize;
 };
 
 /// WHAT AN EYE'S MAP HOLDS WHERE, as the model itself says: a mask over the UV square (v down,
 /// as the image's rows) of the texels each PART of the eyeball draws from — rasterized from the
-/// UV triangles of the model's eye zones (Model::eyePartsOf). Empty where the model has one zone
-/// for the whole eyeball: the map is then read by its picture alone.
+/// UV triangles of the model's eye zones (Model::eyePartsOf; addEyePartTriangle below has the
+/// rules). Empty where the model has one zone for the whole eyeball: the map is then read by its
+/// picture alone.
 struct ToonEyeParts {
     static constexpr uint8_t kUnknown = 0; ///< No part's texels (or a part the model does not name).
     static constexpr uint8_t kWhite = 1;   ///< The white of the eye (a sclera zone).
@@ -98,7 +109,7 @@ struct ToonEyeParts {
     bool empty() const { return size <= 0 || cells.size() != static_cast<std::size_t>(size) * static_cast<std::size_t>(size); }
 };
 
-/// The size ToonEyeParts masks are made at: the grid an eye's map is reduced on (toonmap.cpp).
+/// The size ToonEyeParts masks are made at: the grid an eye's map is reduced on (toonmapeye.cpp).
 constexpr int kToonEyePartCells = 512;
 
 /// One cartoon map WANTED, or MADE: the base color image it is of, whether it is the map of an
@@ -117,28 +128,31 @@ float toonMergeDistance(float colorMerge);
 
 /// Everything that decides a cartoon map besides its source image (and, for an eye's map, the
 /// model's parts, which are the model's own), as one number: two maps of one image made with the
-/// same key are the same map. Never negative (-1 is "none" to the meshes).
+/// same key are the same map. Never negative (-1 is "none" to the meshes). A map at the full
+/// working size (the default maxSize) has the key it had before there were previews.
 using ToonMapKey = std::int64_t;
 ToonMapKey toonMapKey(const ToonMapOptions& options);
 
 /// The cartoon map of @p source (RGBA8, display-referred — a base color map as it is uploaded):
-/// RGBA8 again, at most kToonMapMaxSize a side; opaque, but for an eye's map, whose alpha carries
+/// RGBA8 again, at most kToonMapMaxSize a side (ToonMapOptions::maxSize, for a preview: less); opaque, but for an eye's map, whose alpha carries
 /// its catchlights (0 = the dot). @p parts: for an eye's map, what the model says is where (null
 /// or empty: read off the picture). Runs across the cores (parallelFor) and is safe to call off
 /// the GUI thread; null for an empty image.
 std::shared_ptr<DecodedImage> makeToonMap(const DecodedImage& source, const ToonMapOptions& options, const ToonEyeParts* parts = nullptr);
 
-/// The two above for a plain map at Color Merge @p colorMerge: no bold features, no eye.
-inline ToonMapKey toonMapKey(float colorMerge) {
-    ToonMapOptions options;
-    options.colorMerge = colorMerge;
-    return toonMapKey(options);
-}
-inline std::shared_ptr<DecodedImage> makeToonMap(const DecodedImage& source, float colorMerge) {
-    ToonMapOptions options;
-    options.colorMerge = colorMerge;
-    return makeToonMap(source, options);
-}
+/// THE MASK'S RASTERIZER: marks, as @p part (ToonEyeParts::kWhite / kIris / kPupil), the cells of
+/// @p parts that the UV triangle (a, b, c) draws from — (u, v) each, v down as the image's rows.
+/// The mask is made (kToonEyePartCells a side, every cell kUnknown) at the first triangle. The
+/// rules are the cartoon map's own, which is why they are here and not with the model:
+///   - a triangle on a TILE of its own (an atlas numbered by tiles) is the image all the same: it
+///     is taken back as a whole by the tile its least corner lies in;
+///   - a cell is the triangle's if its middle lies in it OR WITHIN HALF A CELL of it (a
+///     conservative edge), so a sliver thinner than a cell still marks the cells it runs through;
+///   - a later call takes a cell from an earlier one: the caller adds the white's triangles
+///     first, the iris's over them, the pupil's last (where two zones' triangles share a texel
+///     the inner part has it).
+/// A triangle with no area, or a corner that is not a number, marks nothing.
+void addEyePartTriangle(ToonEyeParts& parts, uint8_t part, float au, float av, float bu, float bv, float cu, float cv);
 
 } // namespace pose
 

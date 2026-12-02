@@ -125,6 +125,12 @@ crash_dumps/
 # ------------------------------------------
 *.skel
 *.skel.mesh
+# ... and as the character sweep names them (tools/ikharness/sweep/dump.sh writes
+# skeleton_<slug>.txt, its .mesh sidecar and a dump_<slug>.log into the folder it is given):
+# a sweep folder made inside the tree must never be committed either.
+skeleton_*.txt
+skeleton_*.txt.mesh
+dump_*.log
 
 # ------------------------------------------
 # The Gaussian-splat test files tools/splat/make_test_scene.py and make_test_capture.py
@@ -133,5 +139,5 @@ crash_dumps/
 /test_scene.ply
 /person_disc.ply
 
-# (resources/assets — the stock content: Reflex, Materials, HDRI — IS committed, all of it:
+# (resources/assets — the stock content: Reflex, Materials, HDRIs — IS committed, all of it:
 # it syncs with the repository like everything else. Nothing of it belongs in this file.)

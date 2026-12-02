@@ -3,14 +3,16 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file materialxfile.cpp
- * @brief Implementation of the MaterialX material reader (materialxfile.h): a small XML reader,
- *        the tracing of a shading node's inputs to values and image files, and the mapping of
- *        the four standard shading models onto MaterialParams.
+ * @brief Implementation of the MaterialX material reader (materialxfile.h): the tracing of a
+ *        shading node's inputs to values and image files, and the mapping of the four standard
+ *        shading models onto MaterialParams. (The document is read into a tree by the small
+ *        XML reader of materialxml.h.)
  */
 
 #include "materialxfile.h"
 
 #include "colorcurves.h"
+#include "materialxml.h"
 
 #include <glm/glm.hpp>
 
@@ -23,243 +25,13 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace pose {
 
 namespace {
-
-// ============================================================================
-// A SMALL XML READER — elements and attributes, which is all a MaterialX document is made of.
-// Comments, processing instructions, a doctype and character data are passed over.
-// ============================================================================
-
-struct Xml {
-    std::string                                      name;
-    std::vector<std::pair<std::string, std::string>> attributes;
-    std::vector<std::unique_ptr<Xml>>                children;
-    const Xml*                                       parent = nullptr;
-
-    const std::string* find(const char* key) const {
-        for (const auto& attribute : attributes) {
-            if (attribute.first == key) {
-                return &attribute.second;
-            }
-        }
-        return nullptr;
-    }
-    std::string get(const char* key, const std::string& fallback = std::string()) const {
-        const std::string* value = find(key);
-        return value != nullptr ? *value : fallback;
-    }
-};
-
-bool isSpace(char c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-}
-
-std::string decodeEntities(const std::string& text) {
-    if (text.find('&') == std::string::npos) {
-        return text;
-    }
-    std::string out;
-    out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        if (text[i] != '&') {
-            out += text[i];
-            continue;
-        }
-        const std::size_t end = text.find(';', i);
-        if (end == std::string::npos || end - i > 10) {
-            out += '&';
-            continue;
-        }
-        const std::string entity = text.substr(i + 1, end - i - 1);
-        if (entity == "amp") {
-            out += '&';
-        } else if (entity == "lt") {
-            out += '<';
-        } else if (entity == "gt") {
-            out += '>';
-        } else if (entity == "quot") {
-            out += '"';
-        } else if (entity == "apos") {
-            out += '\'';
-        } else if (entity.size() > 1 && entity[0] == '#') {
-            const bool hex = entity[1] == 'x' || entity[1] == 'X';
-            const long code = std::strtol(entity.c_str() + (hex ? 2 : 1), nullptr, hex ? 16 : 10);
-            // Only a character XML can hold: a tab, a line end, or anything from the space up
-            // that is not half of a surrogate pair. Anything else (0, a negative number, a
-            // surrogate, a value past the last code point) would put a NUL or bytes that are
-            // not UTF-8 into a name or a path: it stays as written.
-            const bool character = code == 0x9 || code == 0xA || code == 0xD || (code >= 0x20 && code < 0xD800) ||
-                                   (code >= 0xE000 && code <= 0x10FFFF);
-            // (UTF-8: a path may hold any character.)
-            if (!character) {
-                out += text.substr(i, end - i + 1);
-            } else if (code < 0x80) {
-                out += static_cast<char>(code);
-            } else if (code < 0x800) {
-                out += static_cast<char>(0xC0 | (code >> 6));
-                out += static_cast<char>(0x80 | (code & 0x3F));
-            } else if (code < 0x10000) {
-                out += static_cast<char>(0xE0 | (code >> 12));
-                out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
-                out += static_cast<char>(0x80 | (code & 0x3F));
-            } else {
-                out += static_cast<char>(0xF0 | (code >> 18));
-                out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
-                out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
-                out += static_cast<char>(0x80 | (code & 0x3F));
-            }
-        } else {
-            out += text.substr(i, end - i + 1); // an entity this reader does not know: as written
-        }
-        i = end;
-    }
-    return out;
-}
-
-/// How deep the elements of a document may nest (the nameless document node counted).
-constexpr std::size_t kMaxXmlDepth = 64;
-
-/// Parses @p text into a tree under a nameless document node. Null with @p error on malformed
-/// markup (an unclosed tag, a closing tag that closes nothing, an attribute without its quotes,
-/// elements nested past kMaxXmlDepth).
-std::unique_ptr<Xml> parseXml(const std::string& text, std::string& error) {
-    auto                document = std::make_unique<Xml>();
-    std::vector<Xml*>   open{document.get()};
-    const std::size_t   size = text.size();
-    std::size_t         i = 0;
-    const auto          fail = [&](std::size_t at, const std::string& what) {
-        const long line = 1 + static_cast<long>(std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(std::min(at, size)), '\n'));
-        error = "line " + std::to_string(line) + ": " + what;
-        return std::unique_ptr<Xml>();
-    };
-    while (i < size) {
-        const std::size_t tag = text.find('<', i);
-        if (tag == std::string::npos) {
-            break;
-        }
-        i = tag;
-        if (text.compare(i, 4, "<!--") == 0) {
-            const std::size_t end = text.find("-->", i + 4);
-            if (end == std::string::npos) {
-                return fail(i, "a comment is not closed");
-            }
-            i = end + 3;
-            continue;
-        }
-        if (text.compare(i, 9, "<![CDATA[") == 0) {
-            const std::size_t end = text.find("]]>", i + 9);
-            if (end == std::string::npos) {
-                return fail(i, "a CDATA section is not closed");
-            }
-            i = end + 3;
-            continue;
-        }
-        if (text.compare(i, 2, "<?") == 0 || text.compare(i, 2, "<!") == 0) {
-            const std::size_t end = text.find('>', i + 2);
-            if (end == std::string::npos) {
-                return fail(i, "a declaration is not closed");
-            }
-            i = end + 1;
-            continue;
-        }
-        if (text.compare(i, 2, "</") == 0) {
-            const std::size_t end = text.find('>', i + 2);
-            if (end == std::string::npos) {
-                return fail(i, "a closing tag is not closed");
-            }
-            std::string name = text.substr(i + 2, end - i - 2);
-            while (!name.empty() && isSpace(name.back())) {
-                name.pop_back();
-            }
-            if (open.size() < 2 || open.back()->name != name) {
-                return fail(i, "</" + name + "> closes nothing");
-            }
-            open.pop_back();
-            i = end + 1;
-            continue;
-        }
-        // An element: its name, its attributes, and whether it stays open.
-        std::size_t p = i + 1;
-        const std::size_t nameStart = p;
-        while (p < size && !isSpace(text[p]) && text[p] != '/' && text[p] != '>') {
-            ++p;
-        }
-        if (p == nameStart) {
-            return fail(i, "a tag has no name");
-        }
-        auto element = std::make_unique<Xml>();
-        element->name = text.substr(nameStart, p - nameStart);
-        element->parent = open.back();
-        bool stays = false;
-        for (;;) {
-            while (p < size && isSpace(text[p])) {
-                ++p;
-            }
-            if (p >= size) {
-                return fail(i, "<" + element->name + "> is not closed");
-            }
-            if (text[p] == '>') {
-                ++p;
-                stays = true;
-                break;
-            }
-            if (text[p] == '/' && p + 1 < size && text[p + 1] == '>') {
-                p += 2;
-                break;
-            }
-            const std::size_t keyStart = p;
-            while (p < size && !isSpace(text[p]) && text[p] != '=' && text[p] != '>' && text[p] != '/') {
-                ++p;
-            }
-            if (p == keyStart) {
-                return fail(p, "unexpected '" + std::string(1, text[p]) + "' in <" + element->name + ">");
-            }
-            const std::string key = text.substr(keyStart, p - keyStart);
-            while (p < size && isSpace(text[p])) {
-                ++p;
-            }
-            if (p >= size || text[p] != '=') {
-                element->attributes.emplace_back(key, std::string());
-                continue;
-            }
-            ++p;
-            while (p < size && isSpace(text[p])) {
-                ++p;
-            }
-            if (p >= size || (text[p] != '"' && text[p] != '\'')) {
-                return fail(p, "the value of " + key + " in <" + element->name + "> is not quoted");
-            }
-            const char        quote = text[p];
-            const std::size_t end = text.find(quote, p + 1);
-            if (end == std::string::npos) {
-                return fail(p, "the value of " + key + " in <" + element->name + "> is not closed");
-            }
-            element->attributes.emplace_back(key, decodeEntities(text.substr(p + 1, end - p - 1)));
-            p = end + 1;
-        }
-        Xml* raw = element.get();
-        open.back()->children.push_back(std::move(element));
-        if (stays) {
-            // (A MaterialX document nests four deep. The tree is torn down by its destructors,
-            // one call per level: without a limit a file of a hundred thousand unclosed tags
-            // overflowed the stack on its way to the "is not closed" error.)
-            if (open.size() > kMaxXmlDepth) {
-                return fail(i, "the document is nested too deeply");
-            }
-            open.push_back(raw);
-        }
-        i = p;
-    }
-    if (open.size() > 1) {
-        return fail(size, "<" + open.back()->name + "> is not closed");
-    }
-    return document;
-}
 
 // ============================================================================
 // WHAT AN INPUT IS — a value, or an image file (with how it is read and placed).
@@ -273,6 +45,7 @@ struct Signal {
     // Texture:
     std::string file;
     int         channel = -1;   ///< The channel it is read from; -1 = the image as it is.
+    bool        inverted = false; ///< It is read INVERTED (1 - the image), before the factor.
     glm::vec4   factor{1.0f};   ///< A constant the document multiplies the image by.
     bool        hasUv = false;  ///< It names a placement of its own:
     glm::vec2   tiling{1.0f};
@@ -283,7 +56,13 @@ struct Signal {
     float       strength = 1.0f;   ///< … of this strength.
 };
 
+using colorcurves::clamp01;
 using colorcurves::srgbToLinear;
+// (The document as a tree: materialxml.h.)
+using xml::inherited;
+using xml::isSpace;
+using xml::parseXml;
+using xml::Xml;
 
 std::string lowered(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -313,8 +92,10 @@ std::vector<float> numbersOf(const std::string& text) {
         } else {
             char*       end = nullptr;
             const float number = std::strtof(token.c_str(), &end);
-            if (end == token.c_str()) {
-                return {}; // not a number: a string, a file name
+            if (end == token.c_str() || *end != '\0') {
+                // Not a number: a string, a file name — also one that only BEGINS like a number
+                // ("2k_wood.png" is no 2, "0.5x" no 0.5: strtof stops where it likes).
+                return {};
             }
             if (!std::isfinite(number)) {
                 return {}; // "nan", "inf", 1e40: no value a material can hold
@@ -325,25 +106,21 @@ std::vector<float> numbersOf(const std::string& text) {
     return numbers;
 }
 
-/// The nearest value of an attribute that elements INHERIT (fileprefix, colorspace): the
-/// element's own, else its parent's, and so on up to the document.
-std::string inherited(const Xml& from, const char* key) {
-    for (const Xml* at = &from; at != nullptr; at = at->parent) {
-        if (const std::string* value = at->find(key)) {
-            return *value;
-        }
-    }
-    return std::string();
-}
-
 /// A node's input by name: <input> (1.38), <parameter> (1.36) or a shaderref's <bindinput>.
 const Xml* portOf(const Xml& node, const char* name) {
     for (const auto& child : node.children) {
-        if ((child->name == "input" || child->name == "parameter" || child->name == "bindinput") && child->get("name") == name) {
+        if ((child->name == "input" || child->name == "parameter" || child->name == "bindinput") && child->is("name", name)) {
             return child.get();
         }
     }
     return nullptr;
+}
+
+/// A document's number as a small whole one (a channel's index, a mode), cut off toward zero;
+/// -1 — no channel, no mode the reader knows — for one that is none (a float past what an int
+/// holds has no defined conversion: `index="1e30"`).
+int smallInt(float value) {
+    return std::abs(value) <= 1000.0f ? static_cast<int>(value) : -1;
 }
 
 int channelOf(const std::string& output) {
@@ -363,12 +140,80 @@ int channelOf(const std::string& output) {
 /// graph is a handful of nodes deep; the limit ends a chain of nodes that never does.)
 constexpr int kMaxTraceDepth = 48;
 
+/// THE NODES OF A DOCUMENT BY NAME. A connection names its node (`nodename="..."`), which is
+/// looked for among the elements of the scope the connection is made in and then among the
+/// document's own. Found by walking those children for every connection, a library document of
+/// thousands of nodes was read in quadratic time; here each scope's children are indexed once,
+/// when a connection in it is first followed. One index serves a whole document (every material
+/// of it), and holds while the tree is not changed.
+class NodeIndex {
+public:
+    explicit NodeIndex(const Xml& root) : m_root(root) {}
+
+    const Xml& root() const { return m_root; }
+
+    /// The node named @p name in @p scope, else in the document: the first of that name in the
+    /// file's order (an <output> or an <input> is no node). Null where there is none.
+    const Xml* find(const Xml& scope, const std::string& name) const {
+        for (const Xml* at : {&scope, &m_root}) {
+            const std::unordered_map<std::string, const Xml*>& byName = of(*at);
+            if (const auto found = byName.find(name); found != byName.end()) {
+                return found->second;
+            }
+        }
+        return nullptr;
+    }
+
+private:
+    const std::unordered_map<std::string, const Xml*>& of(const Xml& scope) const {
+        const auto [entry, fresh] = m_scopes.try_emplace(&scope);
+        if (fresh) {
+            for (const auto& candidate : scope.children) {
+                if (candidate->name != "output" && candidate->name != "input") {
+                    entry->second.emplace(candidate->get("name"), candidate.get()); // (the first of a name stands)
+                }
+            }
+        }
+        return entry->second;
+    }
+
+    const Xml& m_root;
+    mutable std::unordered_map<const Xml*, std::unordered_map<std::string, const Xml*>> m_scopes; ///< each scope's nodes, made on first use
+};
+
 class Tracer {
 public:
-    Tracer(const Xml& root, std::vector<std::string>& notes) : m_root(root), m_notes(notes) {}
+    Tracer(const NodeIndex& nodes, std::vector<std::string>& notes) : m_nodes(nodes), m_root(nodes.root()), m_notes(notes) {}
 
-    /// What the input (or a nodegraph's output) @p in is, its `nodename` looked up in @p scope.
+    /// What the input (or a nodegraph's output) @p in is, its `nodename` looked up in @p scope —
+    /// and of that, the channel the input itself picks: MaterialX 1.38 lets an INPUT say
+    /// `channels="g"` of what it is connected to (the extract and separate nodes took that over
+    /// in 1.39), which is how a packed occlusion / roughness / metalness image is wired there.
+    /// Passed over, both slots read the image's red, and nothing was said.
     Signal input(const Xml& in, const Xml& scope, int depth = 0) {
+        Signal             s = inputAsConnected(in, scope, depth);
+        const std::string* channels = in.find("channels");
+        if (channels == nullptr || channels->empty() || s.kind == Signal::Kind::None) {
+            return s;
+        }
+        // (The channels in their own order — "rgb" of a four-channel image — are the image as it is.)
+        if (channels->size() > 1 && (std::string("rgba").rfind(*channels, 0) == 0 || std::string("xyzw").rfind(*channels, 0) == 0)) {
+            return s;
+        }
+        const int channel = channels->size() == 1 ? channelOf(*channels) : -1;
+        if (channel >= 0 && s.kind == Signal::Kind::Texture) {
+            s.channel = channel;
+        } else if (channel >= 0 && s.kind == Signal::Kind::Constant && channel < s.components) {
+            s.value = glm::vec4(s.value[channel]);
+            s.components = 1;
+        } else if (channel < 0 && s.kind == Signal::Kind::Texture) {
+            note("An input reorders an image's channels (\"" + *channels + "\"), which is not carried: the image is used as it is.");
+        }
+        return s;
+    }
+
+    /// What @p in is connected to, before the input's own choice of a channel (input()).
+    Signal inputAsConnected(const Xml& in, const Xml& scope, int depth) {
         if (depth > kMaxTraceDepth) {
             return {};
         }
@@ -383,7 +228,7 @@ public:
             const std::string wanted = in.get("output");
             const Xml*        out = nullptr;
             for (const auto& candidate : graph->children) {
-                if (candidate->name == "output" && (wanted.empty() || candidate->get("name") == wanted)) {
+                if (candidate->name == "output" && (wanted.empty() || candidate->is("name", wanted))) {
                     out = candidate.get();
                     break;
                 }
@@ -403,16 +248,7 @@ public:
         return {};
     }
 
-    const Xml* findNode(const Xml& scope, const std::string& name) const {
-        for (const Xml* at : {&scope, &m_root}) {
-            for (const auto& candidate : at->children) {
-                if (candidate->name != "output" && candidate->name != "input" && candidate->get("name") == name) {
-                    return candidate.get();
-                }
-            }
-        }
-        return nullptr;
-    }
+    const Xml* findNode(const Xml& scope, const std::string& name) const { return m_nodes.find(scope, name); }
 
     void note(const std::string& text) {
         if (std::find(m_notes.begin(), m_notes.end(), text) == m_notes.end()) {
@@ -423,7 +259,7 @@ public:
 private:
     static const Xml* child(const Xml& parent, const char* element, const std::string& name) {
         for (const auto& candidate : parent.children) {
-            if (candidate->name == element && candidate->get("name") == name) {
+            if (candidate->name == element && candidate->is("name", name)) {
                 return candidate.get();
             }
         }
@@ -539,171 +375,237 @@ private:
         return traced;
     }
 
+    /// One input of @p node by its name, traced (nothing where the node has no such input).
+    Signal arg(const Xml& node, const char* name, int depth) {
+        const Xml* port = portOf(node, name);
+        return port != nullptr ? input(*port, *node.parent, depth + 1) : Signal();
+    }
+
+    /// What output @p output of @p node is, by the node's kind: an image, what makes a map a
+    /// relief, the choice of a channel, a value worked out of others, or a node passed through.
     Signal traceNodeOnce(const Xml& node, const std::string& output, int depth) {
         if (depth > kMaxTraceDepth || node.parent == nullptr) {
             return {};
         }
-        const Xml&         scope = *node.parent;
         const std::string& kind = node.name;
-        const auto         arg = [&](const char* name) {
-            const Xml* port = portOf(node, name);
-            return port != nullptr ? input(*port, scope, depth + 1) : Signal();
-        };
-        const glm::vec4 one(1.0f);
-
-        // --- an image file ---
         if (kind == "image" || kind == "tiledimage" || kind == "gltf_image" || kind == "gltf_colorimage" || kind == "gltf_normalmap" ||
             kind == "UsdUVTexture") {
-            const Xml*        file = portOf(node, "file");
-            const std::string name = file != nullptr ? file->get("value") : std::string();
-            if (name.empty()) {
-                return {};
-            }
-            Signal s;
-            s.kind = Signal::Kind::Texture;
-            s.file = inherited(*file, "fileprefix") + name;
-            if (kind == "tiledimage") {
-                // uv' = uv * uvtiling - uvoffset
-                const glm::vec4 tiling = numberOf(node, "uvtiling", one, depth);
-                const glm::vec4 offset = numberOf(node, "uvoffset", glm::vec4(0.0f), depth);
-                s.tiling = glm::vec2(tiling.x, tiling.y);
-                s.offset = glm::vec2(0.0f) - glm::vec2(offset.x, offset.y);
-                s.hasUv = s.tiling != glm::vec2(1.0f) || s.offset != glm::vec2(0.0f);
-            }
-            for (const char* uvPort : {"texcoord", "st"}) {
-                if (const Xml* port = portOf(node, uvPort)) {
-                    placement(*port, scope, s, depth + 1);
-                }
-            }
-            if (kind == "gltf_colorimage") {
-                const glm::vec4 color = numberOf(node, "color", one, depth);
-                s.factor = glm::vec4(color.x, color.y, color.z, numberOf(node, "alpha", one, depth).x);
-                if (output == "outa") {
-                    s.channel = 3;
-                }
-            } else if (kind == "gltf_image") {
-                s.factor = numberOf(node, "factor", one, depth);
-            } else if (kind == "gltf_normalmap") {
-                s.normalMap = true;
-            } else if (kind == "UsdUVTexture") {
-                s.factor = numberOf(node, "scale", one, depth);
-                if (output == "r" || output == "g" || output == "b" || output == "a") {
-                    s.channel = channelOf(output);
-                }
-            }
-            return s;
+            return traceImage(node, output, depth);
         }
+        if (kind == "normalmap" || kind == "bump" || kind == "heighttonormal") {
+            return traceRelief(node, depth);
+        }
+        if (kind == "extract" || kind == "swizzle" || kind.rfind("separate", 0) == 0) {
+            return traceChannel(node, output, depth);
+        }
+        if (kind == "constant") {
+            return arg(node, "value", depth);
+        }
+        if (kind == "multiply" || kind == "add" || kind == "subtract" || kind == "divide") {
+            return traceArithmetic(node, depth);
+        }
+        if (kind == "mix") {
+            return traceMix(node, depth);
+        }
+        if (kind == "invert") {
+            return traceInvert(node, depth);
+        }
+        return tracePassThrough(node, depth);
+    }
 
-        // --- which slot, and how strong ---
+    /// AN IMAGE FILE: its name under the nearest file prefix, the placement it names, and — the
+    /// glTF and USD texture nodes — the factor it is multiplied by and the channel an output is.
+    Signal traceImage(const Xml& node, const std::string& output, int depth) {
+        const Xml&         scope = *node.parent;
+        const std::string& kind = node.name;
+        const glm::vec4    one(1.0f);
+        const Xml*        file = portOf(node, "file");
+        std::string       name = file != nullptr ? file->get("value") : std::string();
+        // The file's name may be an input of the enclosing nodegraph (`interfacename`): the
+        // graph's own input then says it, under the prefix that holds THERE.
+        if (name.empty() && file != nullptr) {
+            if (const std::string* interfaceName = file->find("interfacename")) {
+                if (const Xml* own = portOf(scope, interfaceName->c_str()); own != nullptr && own != file) {
+                    file = own;
+                    name = own->get("value");
+                }
+            }
+        }
+        if (name.empty()) {
+            // (Said, like everything else the reader cannot carry: the map is simply not there.)
+            note("An image node names no file (\"" + node.get("name") + "\"): that input keeps its default.");
+            return {};
+        }
+        Signal s;
+        s.kind = Signal::Kind::Texture;
+        s.file = inherited(*file, "fileprefix") + name;
+        if (kind == "tiledimage") {
+            // uv' = uv * uvtiling - uvoffset
+            const glm::vec4 tiling = numberOf(node, "uvtiling", one, depth);
+            const glm::vec4 offset = numberOf(node, "uvoffset", glm::vec4(0.0f), depth);
+            s.tiling = glm::vec2(tiling.x, tiling.y);
+            s.offset = glm::vec2(0.0f) - glm::vec2(offset.x, offset.y);
+            s.hasUv = s.tiling != glm::vec2(1.0f) || s.offset != glm::vec2(0.0f);
+        }
+        for (const char* uvPort : {"texcoord", "st"}) {
+            if (const Xml* port = portOf(node, uvPort)) {
+                placement(*port, scope, s, depth + 1);
+            }
+        }
+        if (kind == "gltf_colorimage") {
+            const glm::vec4 color = numberOf(node, "color", one, depth);
+            s.factor = glm::vec4(color.x, color.y, color.z, numberOf(node, "alpha", one, depth).x);
+            if (output == "outa") {
+                s.channel = 3;
+            }
+        } else if (kind == "gltf_image") {
+            s.factor = numberOf(node, "factor", one, depth);
+        } else if (kind == "gltf_normalmap") {
+            s.normalMap = true;
+        } else if (kind == "UsdUVTexture") {
+            s.factor = numberOf(node, "scale", one, depth);
+            if (output == "r" || output == "g" || output == "b" || output == "a") {
+                s.channel = channelOf(output);
+            }
+        }
+        return s;
+    }
+
+    /// WHICH SLOT, AND HOW STRONG: a normal-map node's image is the normal map, a bump node's (or
+    /// a height turned into a normal) the bump map, each at the node's scale.
+    Signal traceRelief(const Xml& node, int depth) {
+        const std::string& kind = node.name;
+        const glm::vec4    one(1.0f);
         if (kind == "normalmap") {
-            Signal s = arg("in");
+            Signal s = arg(node, "in", depth);
             s.normalMap = true;
             s.strength = numberOf(node, "scale", one, depth).x;
             return s;
         }
         if (kind == "bump" || kind == "heighttonormal") {
-            Signal s = arg(kind == "bump" ? "height" : "in");
+            Signal s = arg(node, kind == "bump" ? "height" : "in", depth);
             s.bump = true;
             s.strength = numberOf(node, "scale", one, depth).x;
             return s;
         }
+        return {}; // (not reached: the dispatcher sends these three kinds alone)
+    }
 
-        // --- which channel ---
-        if (kind == "extract" || kind == "swizzle" || kind.rfind("separate", 0) == 0) {
-            Signal s = arg("in");
-            int    channel = -1;
-            if (kind == "extract") {
-                channel = static_cast<int>(numberOf(node, "index", glm::vec4(0.0f), depth).x);
-            } else if (kind == "swizzle") {
-                const Xml*        port = portOf(node, "channels");
-                const std::string channels = port != nullptr ? port->get("value") : std::string();
-                channel = channels.size() == 1 ? channelOf(channels) : -1;
+    /// WHICH CHANNEL: an extract's index, a swizzle of one letter, a separate node's output.
+    Signal traceChannel(const Xml& node, const std::string& output, int depth) {
+        const std::string& kind = node.name;
+        Signal s = arg(node, "in", depth);
+        int    channel = -1;
+        if (kind == "extract") {
+            channel = smallInt(numberOf(node, "index", glm::vec4(0.0f), depth).x);
+        } else if (kind == "swizzle") {
+            const Xml*        port = portOf(node, "channels");
+            const std::string channels = port != nullptr ? port->get("value") : std::string();
+            channel = channels.size() == 1 ? channelOf(channels) : -1;
+        } else {
+            channel = channelOf(output);
+        }
+        if (channel >= 0 && channel < 4) {
+            if (s.kind == Signal::Kind::Texture) {
+                s.channel = channel;
+            } else if (s.kind == Signal::Kind::Constant && channel < s.components) {
+                s.value = glm::vec4(s.value[channel]);
+                s.components = 1;
+            }
+        }
+        return s;
+    }
+
+    /// A VALUE worked out of two: constants are computed; an image times a constant is the
+    /// image with that factor; anything else of an image is said and the image used as it is.
+    Signal traceArithmetic(const Xml& node, int depth) {
+        const std::string& kind = node.name;
+        const Signal a = arg(node, "in1", depth);
+        const Signal b = arg(node, "in2", depth);
+        if (a.kind == Signal::Kind::Constant && b.kind == Signal::Kind::Constant) {
+            Signal s = a;
+            s.components = std::max(a.components, b.components);
+            const glm::vec4 x = a.components == 1 ? glm::vec4(a.value.x) : a.value;
+            const glm::vec4 y = b.components == 1 ? glm::vec4(b.value.x) : b.value;
+            if (kind == "multiply") {
+                s.value = x * y;
+            } else if (kind == "add") {
+                s.value = x + y;
+            } else if (kind == "subtract") {
+                s.value = x - y;
             } else {
-                channel = channelOf(output);
-            }
-            if (channel >= 0 && channel < 4) {
-                if (s.kind == Signal::Kind::Texture) {
-                    s.channel = channel;
-                } else if (s.kind == Signal::Kind::Constant && channel < s.components) {
-                    s.value = glm::vec4(s.value[channel]);
-                    s.components = 1;
+                for (int i = 0; i < 4; ++i) {
+                    s.value[i] = y[i] != 0.0f ? x[i] / y[i] : x[i];
                 }
             }
             return s;
         }
+        const Signal& image = a.kind == Signal::Kind::Texture ? a : b;
+        const Signal& other = a.kind == Signal::Kind::Texture ? b : a;
+        if (image.kind != Signal::Kind::Texture) {
+            return a.kind != Signal::Kind::None ? a : b; // one side is unknown: the other stands
+        }
+        Signal s = image;
+        if (other.kind == Signal::Kind::Constant && kind == "multiply") {
+            s.factor *= other.components == 1 ? glm::vec4(other.value.x) : other.value;
+        } else if (other.kind == Signal::Kind::Texture) {
+            note("Two images are combined by a \"" + kind + "\" node; the first one is used.");
+        } else if (other.kind == Signal::Kind::Constant) {
+            note("An image is adjusted by a \"" + kind + "\" node, which is not carried: the image is used as it is.");
+        }
+        return s;
+    }
 
-        // --- a value ---
-        if (kind == "constant") {
-            return arg("value");
-        }
-        if (kind == "multiply" || kind == "add" || kind == "subtract" || kind == "divide") {
-            const Signal a = arg("in1");
-            const Signal b = arg("in2");
-            if (a.kind == Signal::Kind::Constant && b.kind == Signal::Kind::Constant) {
-                Signal s = a;
-                s.components = std::max(a.components, b.components);
-                const glm::vec4 x = a.components == 1 ? glm::vec4(a.value.x) : a.value;
-                const glm::vec4 y = b.components == 1 ? glm::vec4(b.value.x) : b.value;
-                if (kind == "multiply") {
-                    s.value = x * y;
-                } else if (kind == "add") {
-                    s.value = x + y;
-                } else if (kind == "subtract") {
-                    s.value = x - y;
-                } else {
-                    for (int i = 0; i < 4; ++i) {
-                        s.value[i] = y[i] != 0.0f ? x[i] / y[i] : x[i];
-                    }
-                }
-                return s;
-            }
-            const Signal& image = a.kind == Signal::Kind::Texture ? a : b;
-            const Signal& other = a.kind == Signal::Kind::Texture ? b : a;
-            if (image.kind != Signal::Kind::Texture) {
-                return a.kind != Signal::Kind::None ? a : b; // one side is unknown: the other stands
-            }
-            Signal s = image;
-            if (other.kind == Signal::Kind::Constant && kind == "multiply") {
-                s.factor *= other.components == 1 ? glm::vec4(other.value.x) : other.value;
-            } else if (other.kind == Signal::Kind::Texture) {
-                note("Two images are combined by a \"" + kind + "\" node; the first one is used.");
-            } else if (other.kind == Signal::Kind::Constant) {
-                note("An image is adjusted by a \"" + kind + "\" node, which is not carried: the image is used as it is.");
-            }
+    /// A MIX of two inputs: computed for constants; of images, one is used and it is said.
+    Signal traceMix(const Xml& node, int depth) {
+        const Signal fg = arg(node, "fg", depth);
+        const Signal bg = arg(node, "bg", depth);
+        const Signal amount = arg(node, "mix", depth);
+        if (fg.kind == Signal::Kind::Constant && bg.kind == Signal::Kind::Constant && amount.kind == Signal::Kind::Constant) {
+            Signal s = fg;
+            s.components = std::max(fg.components, bg.components);
+            const glm::vec4 x = fg.components == 1 ? glm::vec4(fg.value.x) : fg.value;
+            const glm::vec4 y = bg.components == 1 ? glm::vec4(bg.value.x) : bg.value;
+            s.value = glm::mix(y, x, amount.value.x);
             return s;
         }
-        if (kind == "mix") {
-            const Signal fg = arg("fg");
-            const Signal bg = arg("bg");
-            const Signal amount = arg("mix");
-            if (fg.kind == Signal::Kind::Constant && bg.kind == Signal::Kind::Constant && amount.kind == Signal::Kind::Constant) {
-                Signal s = fg;
-                s.components = std::max(fg.components, bg.components);
-                const glm::vec4 x = fg.components == 1 ? glm::vec4(fg.value.x) : fg.value;
-                const glm::vec4 y = bg.components == 1 ? glm::vec4(bg.value.x) : bg.value;
-                s.value = glm::mix(y, x, amount.value.x);
-                return s;
-            }
-            note("Two inputs are blended by a \"mix\" node; one of them is used.");
-            if (fg.kind == Signal::Kind::Texture) {
-                return fg;
-            }
-            if (bg.kind == Signal::Kind::Texture) {
-                return bg;
-            }
-            return fg.kind != Signal::Kind::None ? fg : bg;
+        note("Two inputs are blended by a \"mix\" node; one of them is used.");
+        if (fg.kind == Signal::Kind::Texture) {
+            return fg;
         }
-        if (kind == "invert") {
-            Signal s = arg("in");
-            if (s.kind == Signal::Kind::Constant) {
-                const glm::vec4 amount = numberOf(node, "amount", one, depth);
-                s.value = amount - s.value;
-            } else if (s.kind == Signal::Kind::Texture) {
-                note("An image is inverted in the file (\"" + s.file + "\"), which is not carried: it is used as it is.");
-            }
-            return s;
+        if (bg.kind == Signal::Kind::Texture) {
+            return bg;
         }
-        // --- a node that passes its input on (a conversion, a clamp, a color correction) ---
+        return fg.kind != Signal::Kind::None ? fg : bg;
+    }
+
+    /// AN INVERSION: computed for a constant. An image inverted whole (1 - the image: the usual
+    /// way a glossiness map is made the roughness) is that image READ INVERTED, which a slot's
+    /// source can say; any other inversion of an image — from another amount than 1, or of an
+    /// image the document has already scaled — is said, and the image used as it is.
+    Signal traceInvert(const Xml& node, int depth) {
+        const glm::vec4 one(1.0f);
+        Signal s = arg(node, "in", depth);
+        const glm::vec4 amount = numberOf(node, "amount", one, depth);
+        if (s.kind == Signal::Kind::Constant) {
+            s.value = amount - s.value;
+        } else if (s.kind == Signal::Kind::Texture) {
+            const bool whole = amount.x == 1.0f && amount.y == 1.0f && amount.z == 1.0f && s.factor == one;
+            if (whole) {
+                s.inverted = !s.inverted; // (twice over is the image again)
+            } else {
+                note("An image is inverted in the file (\"" + s.file + "\") in a way that is not carried: it is used as it is.");
+            }
+        }
+        return s;
+    }
+
+    /// A NODE THAT PASSES ITS INPUT ON (a conversion, a clamp, a color correction) — and, with no
+    /// input to pass on, a node that has no image to name: a procedural pattern, or a node this
+    /// reader does not know.
+    Signal tracePassThrough(const Xml& node, int depth) {
+        const Xml&         scope = *node.parent;
+        const std::string& kind = node.name;
         if (const Xml* through = portOf(node, "in")) {
             static const char* const kPlain[] = {"convert", "dot", "clamp", "normalize", "absval", "luminance"};
             const bool               plain = std::any_of(std::begin(kPlain), std::end(kPlain), [&](const char* name) { return kind == name; });
@@ -717,6 +619,7 @@ private:
         return {};
     }
 
+    const NodeIndex&          m_nodes;
     const Xml&                m_root;
     std::vector<std::string>& m_notes;
     std::map<std::pair<const Xml*, std::string>, Signal> m_traced;  ///< traceNode's results
@@ -830,7 +733,7 @@ struct Build {
                 return;
             }
         }
-        material.textures.push_back({slot, s.file, s.channel < 0 ? 0 : s.channel});
+        material.textures.push_back({slot, s.file, s.channel < 0 ? 0 : s.channel, s.inverted});
         // The material has ONE placement for all its maps: the base color's, else the first map's.
         if (s.hasUv && (!placed || slot == MaterialMap::BaseColor)) {
             p().uvTiling = s.tiling;
@@ -967,7 +870,7 @@ struct Build {
             break;
         case Target::EmissionNits:
             if (constant) {
-                emissionWeight = x / 1000.0f; // (1000 cd/m2 is the material's luminance factor 1)
+                emissionWeight = x / kNitsPerEmissionUnit; // (1000 cd/m2 is the material's luminance factor 1)
                 emissionWeightGiven = true;
             }
             break;
@@ -985,7 +888,7 @@ struct Build {
         case Target::Alpha: alpha = s; break;
         case Target::AlphaMode:
             if (constant) {
-                alphaMode = static_cast<int>(x);
+                alphaMode = smallInt(x);
             }
             break;
         case Target::Normal:
@@ -1007,10 +910,6 @@ struct Build {
         }
     }
 };
-
-float clamp01(float v) {
-    return std::min(std::max(v, 0.0f), 1.0f);
-}
 
 /// A `displacement` shader's map and scale, onto the material @p build is putting together —
 /// the SAME build as its surface: the displacement map is one more of the material's maps, so
@@ -1041,10 +940,11 @@ void addDisplacement(const Xml& displacement, const Xml& root, Build& build) {
 
 /// The material of the shading node @p shader (its inputs looked up in the shader's own scope),
 /// with the map and scale of its `displacement` shader @p displacement where it has one.
-bool buildMaterial(const Xml& shader, Model model, const std::string& name, const Xml& root, const Xml* displacement, MaterialXMaterial& out) {
+bool buildMaterial(const Xml& shader, Model model, const std::string& name, const NodeIndex& nodes, const Xml* displacement, MaterialXMaterial& out) {
     out = MaterialXMaterial();
     out.name = name;
-    Tracer tracer(root, out.notes);
+    const Xml& root = nodes.root();
+    Tracer     tracer(nodes, out.notes);
     Build  build{out, tracer};
 
     // Each model's own defaults (an input the file leaves out has its model's value, not the
@@ -1154,12 +1054,29 @@ bool buildMaterial(const Xml& shader, Model model, const std::string& name, cons
 /// eighth times over.)
 constexpr int kMaxIncludes = 256;
 
+/// Whether an include's @p href names its document by itself: from a root, a drive, or by a scheme.
+bool isAbsoluteHref(const std::string& href) {
+    return !href.empty() && (href[0] == '/' || href[0] == '\\' || (href.size() > 1 && href[1] == ':') || href.find("://") != std::string::npos);
+}
+
+/// The folder part of @p href, with its last separator ("" for a bare file name).
+std::string folderOfHref(const std::string& href) {
+    const std::size_t slash = href.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : href.substr(0, slash + 1);
+}
+
 /// Splices the documents named by xi:include elements into @p root (their top-level elements
 /// become its own), a few levels deep and no more than @p budget documents in all (counted
 /// down; an include past it is passed over, like one that cannot be had). What an included
 /// document's root says for all its elements — a `fileprefix`, a `colorspace` — goes onto each
 /// element that does not say its own, since the root itself is left behind.
-void spliceIncludes(Xml& root, const MaterialXInclude& include, int depth, int& budget) {
+/// @p base is the folder of the document @p root came from, relative to the read document's
+/// ("" for the read document itself): an `href` is written relative to the document it stands
+/// in, and the caller's reader resolves against the READ document's folder alone — handed a
+/// nested include's href as written, it looked for "shared.mtlx" beside the first document
+/// where it lies beside the second, did not find it, and the materials that needed it read as
+/// none or lost their inputs, in silence.
+void spliceIncludes(Xml& root, const MaterialXInclude& include, int depth, int& budget, const std::string& base) {
     if (!include || depth > 8) {
         return;
     }
@@ -1169,9 +1086,11 @@ void spliceIncludes(Xml& root, const MaterialXInclude& include, int depth, int& 
             merged.push_back(std::move(child));
             continue;
         }
-        std::string text;
-        std::string error;
-        if (budget <= 0 || !include(child->get("href"), text)) {
+        std::string       text;
+        std::string       error;
+        const std::string written = child->get("href");
+        const std::string href = isAbsoluteHref(written) ? written : base + written;
+        if (budget <= 0 || !include(href, text)) {
             continue;
         }
         --budget;
@@ -1183,7 +1102,7 @@ void spliceIncludes(Xml& root, const MaterialXInclude& include, int depth, int& 
             if (top->name != "materialx") {
                 continue;
             }
-            spliceIncludes(*top, include, depth + 1, budget);
+            spliceIncludes(*top, include, depth + 1, budget, folderOfHref(href));
             for (auto& element : top->children) {
                 for (const char* key : {"fileprefix", "colorspace"}) {
                     if (const std::string* value = top->find(key); value != nullptr && element->find(key) == nullptr) {
@@ -1222,9 +1141,10 @@ bool readMaterialXText(const std::string& text, MaterialXDocument& out, std::str
     }
     out.version = root->get("version");
     int includeBudget = kMaxIncludes;
-    spliceIncludes(*root, include, 0, includeBudget);
+    spliceIncludes(*root, include, 0, includeBudget, std::string());
 
-    std::vector<std::string> unknown; // shading models met that this reader does not read
+    const NodeIndex          nodes(*root); // (made once the includes are in: the tree does not change from here on)
+    std::vector<std::string> unknown;      // shading models met that this reader does not read
     const auto               taken = [&out](const std::string& name) {
         return std::any_of(out.materials.begin(), out.materials.end(), [&](const MaterialXMaterial& m) { return m.name == name; });
     };
@@ -1237,12 +1157,11 @@ bool readMaterialXText(const std::string& text, MaterialXDocument& out, std::str
             return;
         }
         MaterialXMaterial material;
-        if (taken(name) || !buildMaterial(shader, model, name, *root, displacement, material)) {
+        if (taken(name) || !buildMaterial(shader, model, name, nodes, displacement, material)) {
             return;
         }
         out.materials.push_back(std::move(material));
     };
-    Tracer lookup(*root, unknown); // (for its node lookup alone)
 
     // 1. Materials as the current form names them: a surfacematerial node and its shader.
     for (const auto& child : root->children) {
@@ -1250,13 +1169,13 @@ bool readMaterialXText(const std::string& text, MaterialXDocument& out, std::str
             continue;
         }
         const Xml* port = portOf(*child, "surfaceshader");
-        const Xml* shader = port != nullptr && port->find("nodename") != nullptr ? lookup.findNode(*root, port->get("nodename")) : nullptr;
+        const Xml* shader = port != nullptr && port->find("nodename") != nullptr ? nodes.find(*root, port->get("nodename")) : nullptr;
         if (shader == nullptr) {
             continue;
         }
         const Xml* displacementPort = portOf(*child, "displacementshader");
         const Xml* displacement = displacementPort != nullptr && displacementPort->find("nodename") != nullptr
-                                      ? lookup.findNode(*root, displacementPort->get("nodename"))
+                                      ? nodes.find(*root, displacementPort->get("nodename"))
                                       : nullptr;
         addFrom(*shader, shader->name, child->get("name", shader->get("name")), displacement);
     }

@@ -91,8 +91,7 @@ Model* Scene::selectedStaticModel() {
     if (figureModel() != nullptr) {
         return nullptr;
     }
-    const int sel = selectedModelIndex();
-    Model*    model = sel >= 0 ? modelAt(static_cast<std::size_t>(sel)) : nullptr;
+    Model* model = modelOrNull(selectedModelIndex());
     return (model != nullptr && !model->hasSkeleton()) ? model : nullptr;
 }
 
@@ -293,34 +292,34 @@ bool Scene::figureGroundGap(float& lowestY) const {
 }
 
 void Scene::translateModelY(int index, float dy) {
-    if (index >= 0 && static_cast<std::size_t>(index) < m_models.size()) {
-        m_models[static_cast<std::size_t>(index)]->translateY(dy);
+    if (Model* model = modelOrNull(index)) {
+        model->translateY(dy);
     }
 }
 
 bool Scene::beginLandingBounce(int index, float impactSpeed) {
-    return index >= 0 && static_cast<std::size_t>(index) < m_models.size() &&
-           m_models[static_cast<std::size_t>(index)]->hasSkeleton() &&
-           m_models[static_cast<std::size_t>(index)]->beginLandingBounce(impactSpeed);
+    Model* model = modelOrNull(index);
+    return model != nullptr && model->hasSkeleton() && model->beginLandingBounce(impactSpeed);
 }
 
 bool Scene::landingBounceTick(int index, float seconds) {
-    return index >= 0 && static_cast<std::size_t>(index) < m_models.size() &&
-           m_models[static_cast<std::size_t>(index)]->landingBounceTick(seconds);
+    Model* model = modelOrNull(index);
+    return model != nullptr && model->landingBounceTick(seconds);
 }
 
 bool Scene::tickSoftBody(int index, float dt) {
-    return index >= 0 && static_cast<std::size_t>(index) < m_models.size() && m_models[static_cast<std::size_t>(index)]->hasSkeleton() &&
-           m_models[static_cast<std::size_t>(index)]->tickSoftBody(dt);
+    Model* model = modelOrNull(index);
+    return model != nullptr && model->hasSkeleton() && model->tickSoftBody(dt);
 }
 
 bool Scene::softBodyMoving(int index) const {
-    return index >= 0 && static_cast<std::size_t>(index) < m_models.size() && m_models[static_cast<std::size_t>(index)]->softBodyMoving();
+    const Model* model = modelOrNull(index);
+    return model != nullptr && model->softBodyMoving();
 }
 
 void Scene::settleSoftBody(int index) {
-    if (index >= 0 && static_cast<std::size_t>(index) < m_models.size()) {
-        m_models[static_cast<std::size_t>(index)]->settleSoftBody();
+    if (Model* model = modelOrNull(index)) {
+        model->settleSoftBody();
     }
 }
 
@@ -368,32 +367,31 @@ foldcontact::Report Scene::foldOverlap(int fold, bool bare) {
 }
 
 void Scene::endLandingBounce(int index) {
-    if (index >= 0 && static_cast<std::size_t>(index) < m_models.size()) {
-        m_models[static_cast<std::size_t>(index)]->endLandingBounce();
+    if (Model* model = modelOrNull(index)) {
+        model->endLandingBounce();
     }
 }
 
 bool Scene::beginHangFeetLanding(int index) {
-    return index >= 0 && static_cast<std::size_t>(index) < m_models.size() &&
-           m_models[static_cast<std::size_t>(index)]->hasSkeleton() &&
-           m_models[static_cast<std::size_t>(index)]->beginHangFeetLanding();
+    Model* model = modelOrNull(index);
+    return model != nullptr && model->hasSkeleton() && model->beginHangFeetLanding();
 }
 
 void Scene::poseHangFeet(int index, float hang) {
-    if (index >= 0 && static_cast<std::size_t>(index) < m_models.size()) {
-        m_models[static_cast<std::size_t>(index)]->poseHangFeet(hang);
+    if (Model* model = modelOrNull(index)) {
+        model->poseHangFeet(hang);
     }
 }
 
 void Scene::poseHangFeetForFall(int index, float remaining, float total) {
-    if (index >= 0 && static_cast<std::size_t>(index) < m_models.size()) {
-        m_models[static_cast<std::size_t>(index)]->poseHangFeetForFall(remaining, total);
+    if (Model* model = modelOrNull(index)) {
+        model->poseHangFeetForFall(remaining, total);
     }
 }
 
 void Scene::endHangFeetLanding(int index) {
-    if (index >= 0 && static_cast<std::size_t>(index) < m_models.size()) {
-        m_models[static_cast<std::size_t>(index)]->endHangFeetLanding();
+    if (Model* model = modelOrNull(index)) {
+        model->endHangFeetLanding();
     }
 }
 

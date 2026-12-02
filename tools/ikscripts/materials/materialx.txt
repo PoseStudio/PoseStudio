@@ -122,3 +122,16 @@ undo
 applymaterial broken.mtlx
 expect matfile.ok == 0
 expect mattex.basecolor == 0
+
+# --- 5. An image the document inverts (a glossiness map as the roughness) is read INVERTED ---------
+# The slot's source carries the mark, so — as with a channel — the saved material's map is WRITTEN
+# as a file of its own, already turned over: a plain file would have been copied (written 0).
+applymaterial inverted.mtlx
+expect matfile.ok == 1
+expect matfile.notes == 0
+expect mattex.roughness == 2
+expect mat.roughness == 100
+savematerial lib4/Inverted.psm noicon
+expect matfile.written == 1
+expect matfile.copied == 0
+undo

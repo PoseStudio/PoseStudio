@@ -25,7 +25,8 @@ struct ModelData;
 /// Gives every vertex without a normal (a zero vector, or one that is not a number) the smooth
 /// normal of the triangles around it; authored normals are left alone. Sets
 /// MeshData::normalsGenerated when EVERY vertex lacked one — a file with no normals at all, which
-/// the import then smooths by angle (smoothnormals.h).
+/// the import then smooths by angle (smoothnormals.h). Every index must name a vertex of the mesh
+/// (each reader guarantees it: this does not check).
 void fillMissingNormals(MeshData& mesh);
 
 /// Takes out every vertex whose position is not finite — a NaN or an infinity, which a binary

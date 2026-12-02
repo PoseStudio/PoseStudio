@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+/**
+ * @file vulkanrenderer_offscreen.cpp
+ * @brief VulkanRenderer's OFFSCREEN renders — pictures drawn by the viewport's own passes into
+ *        throwaway targets and read back from the GPU: the Gaussian splat layers of a render
+ *        (renderSplatLayers) and a Cartoon render (renderCartoon). See vulkanrenderer.h.
+ *
+ * Both follow one pattern: wait for the device (no frame is in flight while they run, so frame
+ * slot 0's camera block, pose buffers and splat order are the picture's for its length), build
+ * targets of the picture's own size — every scene pipeline is render-pass-compatible with them,
+ * as with VR Mode's — record the frame's passes into ONE blocking submit that ends in a copy to
+ * a host buffer, and unpack the half floats on the CPU. Call them on the GUI thread, between
+ * frames.
+ */
+
+#include "vulkanrenderer.h"
+
+#include "vulkanrenderer_detail.h"
+
+#include "attachmentimage.h"
+#include "renderpassbuilder.h"
+#include "vulkanbuffer.h"
+#include "vulkancommands.h"
+
+#include "parallelfor.h"
+
+#include "scene.h"
+#include "toonsettings.h"
+
+#include <glm/gtc/packing.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace pose {
+
+using namespace rendererdetail;
+
+namespace {
+
+/// The image a Cartoon render's composite draws into and a copy then reads back — the picture's
+/// stand-in for the swapchain image: one linear RGBA16F attachment, overwritten (DONT_CARE) and
+/// left a copy SOURCE, with the pass and the framebuffer that draw into it. Members in reverse
+/// destruction order.
+struct PictureTarget {
+    UniqueRenderPass  pass;
+    AttachmentImage   image;
+    UniqueFramebuffer framebuffer;
+};
+
+PictureTarget makePictureTarget(VulkanContext& context, VkExtent2D extent) {
+    const VkDevice device = context.device();
+    PictureTarget  picture;
+    std::array<VkSubpassDependency, 2> deps{};
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL; // an earlier copy out of the image, before it is drawn again
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].srcSubpass = 0; // … and the drawing, before the copy reads it
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    picture.pass = RenderPassBuilder()
+                       .color(HdrTarget::kColorFormat, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                              VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                       .dependencies(deps)
+                       .build(device);
+    picture.image = AttachmentImage(context, HdrTarget::kColorFormat, extent, VK_SAMPLE_COUNT_1_BIT,
+                                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                    VK_IMAGE_ASPECT_COLOR_BIT);
+    const VkImageView view = picture.image.view();
+    picture.framebuffer = createFramebuffer(device, picture.pass.get(), &view, 1, extent);
+    return picture;
+}
+
+/// A Cartoon render's read-back, AVERAGED DOWN into the picture: @p overBlack is the scene as
+/// drawn — half-float RGBA, @p width × @p factor by @p height × @p factor, top row first — and
+/// each pixel of @p rgba (resized here: @p width × @p height RGBA floats) the mean of its
+/// @p factor × @p factor block of samples, in linear light; the rows across the cores.
+/// @p overWhite, when given, is the same scene drawn over a WHITE backdrop where @p overBlack
+/// was drawn over black: what the two differ by is how much of the backdrop shows through, so
+/// alpha = 1 − the mean difference, and the color (over black) is already premultiplied by it.
+/// Without it alpha is 1.
+void averageDown(const uint16_t* overBlack, const uint16_t* overWhite, uint32_t width, uint32_t height,
+                 uint32_t factor, std::vector<float>& rgba) {
+    rgba.assign(static_cast<std::size_t>(width) * height * 4u, 0.0f);
+    const float       share = 1.0f / static_cast<float>(factor * factor);
+    const std::size_t stride = static_cast<std::size_t>(width * factor) * 4u; // (the drawn picture's row)
+    parallelFor(static_cast<int>(height), [&](int y) {
+        float* row = rgba.data() + static_cast<std::size_t>(y) * width * 4u;
+        for (uint32_t x = 0; x < width; ++x) {
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            float through = 0.0f; // how much of the backdrop shows (a transparent picture)
+            for (uint32_t sy = 0; sy < factor; ++sy) {
+                const std::size_t at = (static_cast<std::size_t>(y) * factor + sy) * stride +
+                                       static_cast<std::size_t>(x) * factor * 4u;
+                for (uint32_t sx = 0; sx < factor; ++sx) {
+                    const uint16_t* p = overBlack + at + static_cast<std::size_t>(sx) * 4u;
+                    const float     r = glm::unpackHalf1x16(p[0]);
+                    const float     g = glm::unpackHalf1x16(p[1]);
+                    const float     b = glm::unpackHalf1x16(p[2]);
+                    sum[0] += r;
+                    sum[1] += g;
+                    sum[2] += b;
+                    if (overWhite != nullptr) {
+                        const uint16_t* q = overWhite + at + static_cast<std::size_t>(sx) * 4u;
+                        through += (glm::unpackHalf1x16(q[0]) - r + glm::unpackHalf1x16(q[1]) - g + glm::unpackHalf1x16(q[2]) - b) /
+                                   3.0f;
+                    }
+                }
+            }
+            row[x * 4u + 0] = sum[0] * share;
+            row[x * 4u + 1] = sum[1] * share;
+            row[x * 4u + 2] = sum[2] * share;
+            row[x * 4u + 3] = overWhite != nullptr ? std::clamp(1.0f - through * share, 0.0f, 1.0f) : 1.0f;
+        }
+    });
+}
+
+} // namespace
+
+bool VulkanRenderer::renderSplatLayers(uint32_t width, uint32_t height, bool cutAtFloor, float floorHeight,
+                                       SplatLayers& out) {
+    if (!m_scene->hasSplats() || width == 0 || height == 0) {
+        return false;
+    }
+    // No frame is in flight while this runs: frame slot 0's camera block, pose buffers and splat
+    // order are this picture's for its length, and the next frame writes its own again.
+    vkDeviceWaitIdle(m_context.device());
+    const uint32_t   slot = 0;
+    const VkExtent2D extent{width, height};
+
+    // Scene targets of the picture's own size, for these two draws alone: the same passes the
+    // viewport's splats are drawn by (every scene pipeline is render-pass-compatible with them,
+    // as with VR Mode's), freed when the layers have been read.
+    ShaderLibrary& shaders = *m_shaders;
+    HdrTarget      target(m_context, extent, shaders.get("fullscreen.vert"), shaders.get("photoresolve.frag"), 1.0f);
+
+    // The viewport's view through the picture's shape (the camera's height is the render's).
+    Camera camera = m_camera;
+    camera.setViewportSize(static_cast<float>(width), static_cast<float>(height));
+    m_scene->writeCameraUbo(camera, slot);
+    const glm::vec4 cut = cutAtFloor ? glm::vec4(floorHeight, camera.position().y >= floorHeight ? 1.0f : -1.0f, 0.0f, 0.0f)
+                                     : glm::vec4(0.0f);
+
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(width) * height * 4u * sizeof(uint16_t);
+    VulkanBuffer       allBuffer = makeReadbackBuffer(m_context, bytes);
+    VulkanBuffer       frontBuffer = makeReadbackBuffer(m_context, bytes);
+
+    submitImmediate(m_context, [&](VkCommandBuffer cmd) {
+        // The scene pass, for its DEPTH alone (its color is never read here): cleared — nothing
+        // stands in front of the plate — or filled with the scene's surfaces as occluders of
+        // the front layer.
+        const auto scenePass = [&](bool occluders) {
+            beginScenePass(cmd, target, extent);
+            if (occluders) {
+                m_scene->recordSplatOccluders(cmd, slot, /*opaque=*/true, /*fine=*/true);
+            }
+            vkCmdEndRenderPass(cmd);
+        };
+        const auto copyLayer = [&](VkBuffer into) {
+            const VkImageSubresourceRange range = wholeImageRange(VK_IMAGE_ASPECT_COLOR_BIT);
+            transitionImage(cmd, target.photoImage(), range, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {width, height, 1};
+            vkCmdCopyImageToBuffer(cmd, target.photoImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, into, 1, &region);
+            transitionImage(cmd, target.photoImage(), range, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        };
+
+        scenePass(false);
+        target.recordPhotoPass(cmd, [&] { m_scene->recordSplats(cmd, camera, slot, /*asyncSort=*/false); });
+        copyLayer(allBuffer.handle());
+
+        scenePass(true);
+        target.recordPhotoPass(cmd, [&] { m_scene->recordSplats(cmd, camera, slot, /*asyncSort=*/false, cut); });
+        copyLayer(frontBuffer.handle());
+    });
+
+    // Half floats to floats, the rows across the cores.
+    out.width = width;
+    out.height = height;
+    const std::size_t values = static_cast<std::size_t>(width) * height * 4u;
+    out.all.resize(values);
+    out.front.resize(values);
+    const auto unpack = [&](const VulkanBuffer& from, std::vector<float>& into) {
+        const auto* halves = static_cast<const uint16_t*>(from.mappedData());
+        parallelFor(static_cast<int>(height), [&](int y) {
+            const std::size_t row = static_cast<std::size_t>(y) * width * 4u;
+            for (std::size_t i = row; i < row + static_cast<std::size_t>(width) * 4u; ++i) {
+                into[i] = glm::unpackHalf1x16(halves[i]);
+            }
+        });
+    };
+    unpack(allBuffer, out.all);
+    unpack(frontBuffer, out.front);
+    return true;
+}
+
+bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out) {
+    if (width == 0 || height == 0) {
+        return false;
+    }
+    // No frame is in flight while this runs: frame slot 0's camera block and pose buffers are this
+    // picture's for its length, and the next frame writes its own again.
+    vkDeviceWaitIdle(m_context.device());
+
+    // The scene as a PICTURE in the cartoon mode, whatever the viewport shows — put back when the
+    // picture is made (or could not be).
+    struct PictureState {
+        Scene& scene;
+        int    mode;
+        ~PictureState() {
+            scene.setCleanFrame(false);
+            scene.setShadeMode(mode);
+        }
+    } restore{*m_scene, m_scene->shadeMode()};
+    m_scene->setShadeMode(cartoonShadeMode());
+    m_scene->setCleanFrame(true);
+
+    // The supersampling the device can hold: never over its largest image, nor over 40 million
+    // samples a picture (a 4K picture at 2x is 33) — and one lower again wherever the targets
+    // themselves cannot be had.
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(m_context.physicalDevice(), &properties);
+    const uint32_t largest = properties.limits.maxImageDimension2D;
+    if (width > largest || height > largest) {
+        throw VulkanError("The picture is larger than this graphics device can draw.");
+    }
+    int factor = std::clamp(supersample, 1, 4);
+    while (factor > 1 && (width * static_cast<uint32_t>(factor) > largest || height * static_cast<uint32_t>(factor) > largest ||
+                          static_cast<double>(width) * height * factor * factor > 40.0e6)) {
+        --factor;
+    }
+    for (;; --factor) {
+        try {
+            renderCartoonAt(width, height, factor, transparent, out);
+            return true;
+        } catch (const VulkanError&) {
+            if (factor <= 1) {
+                throw;
+            }
+            vkDeviceWaitIdle(m_context.device()); // (nothing of the failed attempt is left in flight)
+        }
+    }
+}
+
+void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent,
+                                     CartoonImage& out) {
+    const uint32_t   slot = 0;
+    const uint32_t   factor = static_cast<uint32_t>(supersample);
+    const VkExtent2D extent{width * factor, height * factor};
+    ShaderLibrary&   shaders = *m_shaders;
+
+    // 1. THE PICTURE'S OWN TARGETS, for this render alone: the scene targets every scene pipeline
+    // is render-pass-compatible with (as VR Mode's and the splat layers' are), the image the
+    // composite draws into — where the viewport composites into its swapchain — and a post chain
+    // and line passes over them.
+    // (The outline mask is the viewport's: a valid image the composite never reads here — a
+    // picture has no selection outline.)
+    HdrTarget     target(m_context, extent, shaders.get("fullscreen.vert"), shaders.get("photoresolve.frag"), 1.0f);
+    PictureTarget picture = makePictureTarget(m_context, extent);
+    PostProcess   post(m_context, picture.pass.get(), postSources(target, *m_outlineMask), extent, postShaders(shaders));
+    ToonLines     toon(m_context, post.targetPass(), toonSources(target, post), extent, toonShaders(shaders, m_context));
+
+    // The viewport's view through the picture's shape (the camera's height is the render's).
+    Camera camera = m_camera;
+    camera.setViewportSize(static_cast<float>(extent.width), static_cast<float>(extent.height));
+
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(extent.width) * extent.height * 4u * sizeof(uint16_t);
+    // A TRANSPARENT picture is the scene drawn twice, over black and over white: what the two
+    // differ by is what of the backdrop shows through — exactly, for every kind of drawing there
+    // is (an antialiased edge, a line, the floor's shadow, glass, a blended lash) that is LINEAR
+    // in the backdrop. THE GLOW IS NOT: the bloom's bright-extract knows no "backdrop", so a white
+    // one blooms (it is over the threshold) where a black one does not, and its blur reaches into
+    // the figure's silhouette — which the difference then counted as backdrop showing through
+    // her (measured on a 1024-pixel picture of a standing figure, until 2026-12-01: at a Glow of
+    // 100 % the two pixels inside every outline read an alpha of 0.94 on average and 0.81 at the
+    // least, at 25 % 0.99 and 0.95 — a band about four pixels deep, so whatever is thinner than
+    // that is opaque nowhere). So the glow is extracted ONCE, from the draw over black — the
+    // figure's own glow, with no backdrop in it — and the draw over white adds that same bloom
+    // target: the two pictures differ by the backdrop alone again.
+    VulkanBuffer first = makeReadbackBuffer(m_context, bytes);
+    VulkanBuffer second;
+    if (transparent) {
+        second = makeReadbackBuffer(m_context, bytes);
+    }
+
+    // 2. THE DRAWS: the frame's own passes into those targets, composited into the picture and
+    // copied out — once, or once per backdrop.
+    submitImmediate(m_context, [&](VkCommandBuffer cmd) {
+        m_scene->recordShadowPass(cmd, slot);
+        // @p extractGlow: this draw renders the bloom chain's targets (in the cartoon mode that is
+        // all `postEffects` gates); without it the composite below adds what an earlier draw left
+        // in them — nothing writes the bloom target in between.
+        const auto draw = [&](const glm::vec3* backdrop, VkBuffer into, bool extractGlow) {
+            recordScenePasses(cmd, camera, slot, SceneTargets{target, *m_outlineMask, post, toon}, extent,
+                              /*postEffects=*/extractGlow, /*asyncSplatSort=*/false, /*picture=*/true, backdrop);
+            VkRenderPassBeginInfo pass{};
+            pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            pass.renderPass = picture.pass.get();
+            pass.framebuffer = picture.framebuffer.get();
+            pass.renderArea.extent = extent;
+            vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
+            setFullViewport(cmd, extent);
+            PostProcess::CompositeOptions options; // (no sRGB encode: the picture is read back linear)
+            target.photoUvScale(options.photoUvScale);
+            options.edgeMode = kSplatEdgeBlend ? target.coverageMode() : 0;
+            const bool bloom = sceneBloom(true, options.bloomStrength);
+            post.recordComposite(cmd, /*tonemap=*/false, bloom, /*outlineWidthPx=*/0.0f, options);
+            vkCmdEndRenderPass(cmd);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {extent.width, extent.height, 1};
+            vkCmdCopyImageToBuffer(cmd, picture.image.image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, into, 1, &region);
+        };
+        if (transparent) {
+            const glm::vec3 black(0.0f);
+            const glm::vec3 white(1.0f);
+            draw(&black, first.handle(), /*extractGlow=*/true);
+            draw(&white, second.handle(), /*extractGlow=*/false);
+        } else {
+            draw(nullptr, first.handle(), /*extractGlow=*/true);
+        }
+    });
+
+    // 3. THE AVERAGE: the samples of each pixel's block, in linear light.
+    const auto* overBlack = static_cast<const uint16_t*>(first.mappedData());
+    const auto* overWhite = transparent ? static_cast<const uint16_t*>(second.mappedData()) : nullptr;
+    if (overBlack == nullptr || (transparent && overWhite == nullptr)) {
+        throw VulkanError("The picture could not be read back from the graphics device.");
+    }
+    out.width = width;
+    out.height = height;
+    out.supersample = supersample;
+    averageDown(overBlack, overWhite, width, height, factor, out.rgba);
+}
+
+} // namespace pose

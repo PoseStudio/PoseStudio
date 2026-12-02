@@ -29,9 +29,12 @@
 // It also gives the band its color: the line color, taken by the tint toward the darkened color
 // of the surface it lies on (as toonedge.frag does for the first family).
 //
-// Pass:    PostProcess::recordToonLines, into the second scratch target.
+// Pass:    ToonLines::record (rendering/toonlines.h), into the second scratch target.
 // Inputs:  set 0.0 toonfeature.frag's target, 0.1 the scene's color; push: ToonPush.
 // Outputs: location 0 -> rgb = the line's color × its strength, a = its strength.
+
+#extension GL_GOOGLE_include_directive : enable
+#include "toon_record.glsl" // the record's layout, and how it is read
 
 layout(set = 0, binding = 0) uniform sampler2D uField;
 layout(set = 0, binding = 1) uniform sampler2D uColor;
@@ -47,14 +50,12 @@ layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    const vec2 kDirs[4] = vec2[4](vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.70710678, 0.70710678),
-                                  vec2(0.70710678, -0.70710678));
     const vec4 field = textureLod(uField, vUv, 0.0);
     float strength = field.r;
     if (field.g > 1.0) {
         const int   dir = clamp(int(field.b + 1.0e-3), 0, 3);
         const float reach = fract(field.b) * 64.0;
-        const vec2  unit = kDirs[dir] * pc.texel.xy;
+        const vec2  unit = kToonDirs[dir] * pc.texel.xy;
         const vec2  stride = unit * max(pc.texel.z, 1.0);
         const float here = field.a;
         const float ahead = textureLod(uField, vUv + stride, 0.0).a;
@@ -74,8 +75,7 @@ void main() {
     }
     vec3 color = pc.lineColor.rgb;
     if (pc.lineColor.a > 0.0) {
-        const vec3 surfaceColor = clamp(textureLod(uColor, vUv, 0.0).rgb, vec3(0.0), vec3(1.0));
-        color = mix(color, surfaceColor * surfaceColor * 0.45, pc.lineColor.a);
+        color = toonLineColor(color, pc.lineColor.a, textureLod(uColor, vUv, 0.0).rgb);
     }
     outColor = vec4(color * strength, strength);
 }

@@ -8,10 +8,11 @@
 
 #include "shadowpass.h"
 
+#include "fullscreenpass.h" // setFullViewport
 #include "mesh.h" // ShadowPushConstants
 #include "model.h"
 #include "shadowmap.h"
-#include "vertex.h"
+#include "vertexlayout.h" // how a pipeline reads a Vertex: its vertex-input binding and attributes
 #include "vulkanpipeline.h"
 
 #include <glm/gtc/matrix_transform.hpp> // lookAt / ortho for the shadow frustum
@@ -37,8 +38,8 @@ ShadowPass::ShadowPass(VulkanContext& context, VkDescriptorSetLayout poseSetLayo
     shadowConfig.depthBiasSlope = 1.9f;
     // No culling: imported winding is inconsistent (same as the main pass) — PipelineConfig's
     // default.
-    const VkVertexInputBindingDescription binding = Vertex::bindingDescription();
-    const auto attrs = Vertex::attributeDescriptions();
+    const VkVertexInputBindingDescription binding = vertexBindingDescription();
+    const auto attrs = vertexAttributeDescriptions();
     shadowConfig.vertexBindings.assign(1, binding);
     shadowConfig.vertexAttributes.assign(attrs.begin(), attrs.end());
     shadowConfig.descriptorSetLayouts = {poseSetLayout};
@@ -103,8 +104,9 @@ bool ShadowPass::fit(const std::vector<std::unique_ptr<Model>>& models, const gl
         return false;
     }
 
-    // Ortho frustum around the fitted bounding sphere (padded ~10%: bind-pose bounds understate a
-    // posed figure's reach a little).
+    // Ortho frustum around the fitted bounding sphere (padded ~10%: the bounds are the posed
+    // JOINTS' with a flesh margin — Model::posedBounds — and the flesh beyond the joints reaches a
+    // little past them).
     const glm::vec3 center = 0.5f * (mn + mx);
     const float radius = 0.55f * glm::length(mx - mn) + 0.05f;
     const glm::vec3 eye = center + dir * (radius + 0.25f);
@@ -131,15 +133,7 @@ void ShadowPass::record(VkCommandBuffer cmd, const std::vector<std::unique_ptr<M
     rp.pClearValues = &clear;
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
-    VkViewport viewport{};
-    viewport.width = static_cast<float>(m_shadowMap->size());
-    viewport.height = static_cast<float>(m_shadowMap->size());
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    VkRect2D scissor{};
-    scissor.extent = {m_shadowMap->size(), m_shadowMap->size()};
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    setFullViewport(cmd, {m_shadowMap->size(), m_shadowMap->size()}); // (the map's own extent)
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->handle());
     for (const std::unique_ptr<Model>& model : models) {

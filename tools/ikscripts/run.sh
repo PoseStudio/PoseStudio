@@ -1,16 +1,22 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+# Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 # Runs one in-app posing script and builds a contact sheet of its shots.
 #   POSESTUDIO_TEST_FIGURE=<figure preset> tools/ikscripts/run.sh <script.txt> <outdir> [NAME=value ...]
 # Extra NAME=value arguments are passed to the app as environment (IK_… probes for an A/B).
-# POSESTUDIO_EXE overrides the executable (default: build/Release/PoseStudio.exe).
+# POSESTUDIO_EXE overrides the executable (default: the build tree's — build/Release/PoseStudio.exe,
+# else build/PoseStudio, else build/Release/PoseStudio); PYTHON the Python that builds the sheet.
 #
 # <outdir> is the RUN's folder, and a run starts from an empty one: what an earlier run left
 # there is removed first — its ui/ and render/ pictures, the projects and materials a script
 # saved, a texture store — or this run's file checks (`exists.`, `count.`, `matfile.copied`)
-# would read the last run's files. Only an earlier run's folder is emptied (it holds a log.txt):
-# a folder that is not empty and is no run's is REFUSED and left as it is, and so is one that
-# holds what this run reads (the figure, the script, POSESTUDIO_IK_SCRIPT_ASSETS). Keep a
-# script's inputs in the assets folder, never in the output folder.
+# would read the last run's files. Only an earlier run's folder is emptied — one that holds the
+# marker this script writes (.ikscript-run), or, made before the marker, a log.txt of nothing
+# but `[ikscript]` lines: a folder that is not empty and is no run's is REFUSED and left as it
+# is, and so is one that holds what this run reads (the figure, the script,
+# POSESTUDIO_IK_SCRIPT_ASSETS). Keep a script's inputs in the assets folder, never in the
+# output folder.
 #
 # The exit code is the app's — the number of `expect` lines that failed — when the script reached
 # its end. A run that did NOT reach it never exits 0: the app's own code where it has one (a
@@ -18,7 +24,9 @@
 # output folder was refused and nothing was run.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
-exe="${POSESTUDIO_EXE:-$here/../../build/Release/PoseStudio.exe}"
+. "$here/_common.sh"
+exe="${POSESTUDIO_EXE:-$(ik_default_exe "$here")}"
+python="$(ik_python)"
 if [ -z "${POSESTUDIO_TEST_FIGURE:-}" ]; then
     echo "set POSESTUDIO_TEST_FIGURE to a figure preset" >&2
     exit 2
@@ -32,6 +40,16 @@ canon() { ( cd "$1" 2>/dev/null && pwd -P | tr '[:upper:]' '[:lower:]' ); }
 # Whether folder $1 is, or holds, folder $2 (both as canon gives them).
 holds() { [ -n "$2" ] && case "$2/" in "$1"/*) return 0 ;; esac; return 1; }
 is_empty() { [ -z "$(ls -A "$1" 2>/dev/null)" ]; }
+# Whether folder $1 is an EARLIER RUN's, and so this script's to empty: it holds the marker a run
+# writes — or, for a folder made before the marker (2026-12-01), a log.txt that can only be a
+# run's: not empty, and every line of it an `[ikscript]` line. (Any file NAMED log.txt, raw.txt
+# or unfinished.txt used to do. Those are everyday names: pointed by mistake at a project folder
+# that happens to hold some tool's log.txt, this script would have emptied it.)
+marker=".ikscript-run"
+is_run_folder() {
+    [ -e "$1/$marker" ] && return 0
+    [ -s "$1/log.txt" ] && ! grep -qv '\[ikscript\]' "$1/log.txt"
+}
 refuse() {
     echo "run.sh: $1" >&2
     echo "run.sh: ${2:-nothing was run, and nothing in $out was changed.}" >&2
@@ -39,8 +57,8 @@ refuse() {
 }
 mkdir -p "$out"
 if ! is_empty "$out"; then
-    if [ ! -e "$out/log.txt" ] && [ ! -e "$out/unfinished.txt" ] && [ ! -e "$out/raw.txt" ]; then
-        refuse "$out is not empty and no earlier run made it (it holds no log.txt). A run starts from an empty folder: name another, or empty this one."
+    if ! is_run_folder "$out"; then
+        refuse "$out is not empty and no earlier run made it (it holds no $marker, and no log.txt of a run's own lines). A run starts from an empty folder: name another, or empty this one."
     fi
     folder="$(canon "$out")"
     case "$folder" in
@@ -66,8 +84,13 @@ if ! is_empty "$out"; then
     fi
 fi
 
+# (From here on the folder is this run's: the next run may empty it.)
+: > "$out/$marker"
+
+# (QT_FORCE_STDERR_LOGGING is what puts the application's own Qt log lines into the file on a
+# current Qt; QT_LOGGING_TO_CONSOLE is its deprecated name, kept for an older one.)
 env "$@" POSESTUDIO_IK_SCRIPT="$script" POSESTUDIO_IK_SCRIPT_OUT="$out" POSESTUDIO_NO_PING=1 \
-    POSESTUDIO_NO_UPDATE_CHECK=1 QT_LOGGING_TO_CONSOLE=1 "$exe" "$POSESTUDIO_TEST_FIGURE" > "$out/raw.txt" 2>&1
+    POSESTUDIO_NO_UPDATE_CHECK=1 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_TO_CONSOLE=1 "$exe" "$POSESTUDIO_TEST_FIGURE" > "$out/raw.txt" 2>&1
 code=$?
 grep -E "\[ikscript\]" "$out/raw.txt" > "$out/log.txt"
 if grep -q "\[ikscript\] done" "$out/log.txt"; then
@@ -81,6 +104,6 @@ else
     # through Qt, with 0. An unfinished run is never a pass.)
     if [ "$code" -eq 0 ]; then code=101; fi
 fi
-grep -E "\]   \[|EXPECT|picked|began no drag|unknown|NOT SAVED|SHOT FAILED|\] done" "$out/log.txt"
-python "$here/montage.py" "$out" "$out/sheet.png" "${SHEET_COLS:-4}" "${SHEET_CROP:-0.42}"
+grep -E "\]   \[|EXPECT|picked|began no drag|unknown|NOT SAVED|FAILED:|\] done" "$out/log.txt"
+"$python" "$here/montage.py" "$out" "$out/sheet.png" "${SHEET_COLS:-4}" "${SHEET_CROP:-0.42}"
 exit $code

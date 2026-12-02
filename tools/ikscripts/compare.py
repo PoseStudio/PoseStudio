@@ -8,7 +8,8 @@ usage: compare.py <outdir> <refdir> [--accept]
 Per shot: the mean absolute difference (0-255) and the share of pixels that changed by more than
 a threshold. A shot over the limits is listed as CHANGED and goes into <outdir>/changes.png — the
 reference beside the new frame — so there is one image to look at, holding only what moved.
---accept copies the run's shots over the references (after you have looked).
+--accept copies the run's shots over the references (after you have looked) and removes the
+references this run has no shot for — a shot a script no longer makes — saying which.
 
 The references are renders of a figure preset you own the rights to look at, not to publish:
 keep them OUTSIDE the repository.
@@ -46,6 +47,13 @@ def main():
         for name, path in new.items():
             shutil.copyfile(path, os.path.join(ref, name))
         print('accepted %d shot(s) into %s' % (len(new), ref))
+        # A reference this run made no shot for is a shot the script no longer makes (renamed,
+        # dropped): left in the folder, every later run would list it as MISSING until somebody
+        # deleted the file by hand. (run_all.sh accepts only a script that PASSED — one that
+        # stopped half way cannot prune the shots it did not get to.)
+        for name in sorted(set(old) - set(new)):
+            os.remove(old[name])
+            print('  dropped the reference %s (this run has no such shot)' % name)
         return
     changed = []
     for name in sorted(new):

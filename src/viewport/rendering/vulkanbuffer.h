@@ -5,7 +5,7 @@
  * @file vulkanbuffer.h
  * @brief A thin RAII wrapper over a VMA-allocated buffer, plus the creation helpers the scene
  *        needs (a staged device-local buffer — blocking or batched — a persistently-mapped
- *        uniform buffer, and a zeroed host-mapped storage buffer).
+ *        uniform buffer, a zeroed host-mapped storage buffer, and a read-back buffer).
  *
  * Like the rest of rendering/, this is Qt-free (plain Vulkan + VMA + std). VulkanBuffer owns its
  * VkBuffer + VmaAllocation and frees both on destruction; it is move-only so it can live in a
@@ -73,6 +73,11 @@ VulkanBuffer createMappedUniformBuffer(VulkanContext& context, VkDeviceSize size
 /// the per-frame pose-corrective weight buffers, and the placeholder bound where a model has no
 /// correctives so its descriptor set stays complete.
 VulkanBuffer makeZeroedHostStorageBuffer(VulkanContext& context, VkDeviceSize bytes);
+
+/// A host-mapped buffer of @p bytes an image is COPIED INTO and then read on the CPU through
+/// mappedData() — the frame capture, the splat layers and the Cartoon render (vulkanrenderer*.cpp).
+/// Read it only once the copy's submit has completed; no invalidate is owed (HOST_COHERENT).
+VulkanBuffer makeReadbackBuffer(VulkanContext& context, VkDeviceSize bytes);
 
 } // namespace pose
 

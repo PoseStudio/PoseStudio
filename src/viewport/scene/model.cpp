@@ -3,9 +3,17 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file model.cpp
- * @brief Model construction (upload, correctives, armature, descriptors), the record paths, the
- *        bounds and picking/grounding queries, and the zones' materials, texture slots and
- *        smoothing (the Materials tab's Model side). See model.h.
+ * @brief Model construction (the armature and its rig, the soft-body and corrective fields, the
+ *        upload, the zones' classes for the cartoon renderer, the descriptors), the per-frame
+ *        pose and material uploads, the record paths, and the bounds and picking / grounding
+ *        queries. See model.h.
+ *
+ * The rest of the class is in its other translation units: modelmaterials.cpp (the Materials
+ * tab's side: the zones' materials, texture slots, overlays and smoothing, and the cartoon
+ * maps' binding), modelbake.cpp (bakePosedMesh) and foldcontactfields.cpp (foldOverlap). What
+ * the constructor only CALLS lives beside it: zoneclass.h (what each zone is to the cartoon
+ * renderer, by its name), softbodyfields.h (the body mesh sample and the soft-body delta
+ * fields), foldcontactfields.h (the fold contacts' bake).
  */
 
 #include "model.h"
@@ -17,8 +25,7 @@
 #include "ikrig.h"
 #include "modeldata.h"
 #include "ray.h"
-#include "smoothnormals.h"
-#include "tangentgen.h"
+#include "softbodyfields.h" // bodyMeshOf, softBodyFieldsOf: the armature's per-vertex import data
 #include "textureuploadcache.h"
 #include "vertex.h"
 #include "vulkancommands.h"
@@ -35,166 +42,6 @@
 namespace pose {
 
 namespace {
-
-/// The joint that weighs most on vertex @p v — whose skin it is, for the body mesh sample and
-/// the soft-body fields — or -1 for an unweighted vertex or a joint index past @p boneCount.
-// A zone's name as lowercase words: cut at everything that is no letter and where a lowercase
-// letter meets an uppercase one ("Std_Eye_L" -> std eye l, "EyeMoisture" -> eye moisture,
-// "Eyelashes" -> eyelashes).
-std::vector<std::string> wordsOf(const std::string& name) {
-    std::vector<std::string> words;
-    std::string              word;
-    char                     previous = 0;
-    for (const char c : name) {
-        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-        const bool upper = c >= 'A' && c <= 'Z';
-        if (!letter || (upper && previous >= 'a' && previous <= 'z')) {
-            if (!word.empty()) {
-                words.push_back(word);
-                word.clear();
-            }
-        }
-        if (letter) {
-            word.push_back(upper ? static_cast<char>(c - 'A' + 'a') : c);
-        }
-        previous = c;
-    }
-    if (!word.empty()) {
-        words.push_back(word);
-    }
-    return words;
-}
-
-// WHICH MESHES ARE AN EYEBALL'S SURFACES (Mesh::isEyeSurface): a zone whose skin rides an EYE
-// bone (the rig standard's role: @p ridesEyeBone) — the white, the iris, the pupil, the clear
-// shells — unless its name says it is something BESIDE the eye that a rig may hang on the same
-// bone (lashes, a tear line); or, where no rig says (a static model, a rig with no eye bones), a
-// zone NAMED as one: an anatomical word of the eye, or "eye" itself with no word that makes it
-// something else (an eye socket's skin, an eyelid, eye shadow, a pair of glasses).
-bool isEyeSurfaceZone(const std::string& name, bool ridesEyeBone) {
-    static const char* const kBeside[] = {"lash", "lashes", "eyelash", "eyelashes", "brow", "brows", "eyebrow", "eyebrows", "lid", "lids",
-                                          "eyelid", "eyelids", "socket", "sockets", "shadow", "liner", "occlusion", "tear", "tearline",
-                                          "glass", "glasses", "wear", "patch", "makeup", "bag", "bags", "reflection", "reflections"};
-    static const char* const kOfTheEye[] = {"sclera", "scleras", "iris", "irises", "pupil", "pupils", "cornea", "corneas", "eyeball",
-                                            "eyeballs"};
-    const std::vector<std::string> words = wordsOf(name);
-    const auto has = [&](const char* const* list, std::size_t count) {
-        for (const std::string& word : words) {
-            for (std::size_t i = 0; i < count; ++i) {
-                if (word == list[i]) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-    if (has(kBeside, std::size(kBeside))) {
-        return false;
-    }
-    if (ridesEyeBone || has(kOfTheEye, std::size(kOfTheEye))) {
-        return true;
-    }
-    static const char* const kEye[] = {"eye", "eyes"};
-    return has(kEye, std::size(kEye));
-}
-
-// WHICH PART OF THE EYEBALL A ZONE IS (Mesh::eyePart), by the zone's name: ToonEyeParts'
-// kWhite / kIris / kPupil, or kUnknown.
-int eyePartZone(const std::string& name) {
-    static const char* const kWhite[] = {"sclera", "scleras", "sclerae"};
-    static const char* const kIris[] = {"iris", "irises"};
-    static const char* const kPupil[] = {"pupil", "pupils"};
-    for (const std::string& word : wordsOf(name)) {
-        for (const char* iris : kIris) {
-            if (word == iris) {
-                return ToonEyeParts::kIris;
-            }
-        }
-        for (const char* pupil : kPupil) {
-            if (word == pupil) {
-                return ToonEyeParts::kPupil;
-            }
-        }
-        for (const char* white : kWhite) {
-            if (word == white) {
-                return ToonEyeParts::kWhite;
-            }
-        }
-    }
-    return ToonEyeParts::kUnknown;
-}
-
-// WHICH ZONES ARE AN EYE'S DRESSING (Mesh::isEyeDressing), by the zone's name: the lids' shadow
-// on the eyeball and the tear line.
-bool isEyeDressingZone(const std::string& name) {
-    // (... and a painted REFLECTION: older figures wear a shell over the eye with a window's
-    // reflection painted on it — cut solid in a cartoon it is white blots across the iris, and a
-    // drawn eye has its catchlight.)
-    static const char* const kDressing[] = {"occlusion", "tearline", "tear", "tears", "reflection", "reflections"};
-    for (const std::string& word : wordsOf(name)) {
-        for (const char* dressing : kDressing) {
-            if (word == dressing) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-// A zone named as the eye's clear front: a cornea.
-bool isCorneaZone(const std::string& name) {
-    for (const std::string& word : wordsOf(name)) {
-        if (word == "cornea" || word == "corneas") {
-            return true;
-        }
-    }
-    return false;
-}
-
-// WHICH ZONES ARE LASHES, AND WHICH A BROW (Mesh::isLashZone / isBrowZone), by the zone's name:
-// 0 neither, 1 lashes, 2 a brow.
-int drawnHairZone(const std::string& name) {
-    static const char* const kLashes[] = {"lash", "lashes", "eyelash", "eyelashes"};
-    static const char* const kBrows[] = {"brow", "brows", "eyebrow", "eyebrows"};
-    for (const std::string& word : wordsOf(name)) {
-        for (const char* lash : kLashes) {
-            if (word == lash) {
-                return 1;
-            }
-        }
-        for (const char* brow : kBrows) {
-            if (word == brow) {
-                return 2;
-            }
-        }
-    }
-    return 0;
-}
-
-// WHICH ZONES A DRAWING OUTLINES AS FEATURES (Mesh::isOutlinedZone): the ones a figure's
-// materials set apart from the skin and a pen goes round — lips, a nipple. By the zone's name:
-// where a model has no such zone the feature is found in the texture instead, if at all.
-bool isOutlinedZone(const std::string& name) {
-    static const char* const kOutlined[] = {"lip", "lips", "nipple", "nipples", "areola", "areolae", "areolas"};
-    for (const std::string& word : wordsOf(name)) {
-        for (const char* outlined : kOutlined) {
-            if (word == outlined) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-int dominantJointOf(const Vertex& v, std::size_t boneCount) {
-    int best = 0;
-    for (int j = 1; j < 4; ++j) {
-        if (v.weights[j] > v.weights[best]) {
-            best = j;
-        }
-    }
-    return (v.weights[best] > 0.0f && v.joints[best] < boneCount) ? static_cast<int>(v.joints[best]) : -1;
-}
 
 /// The importer's bones as the armature takes them. Bind transforms are translation-only, so
 /// each bone's local rest offset is the difference of the global rest positions.
@@ -220,101 +67,6 @@ std::vector<ArmatureBone> armatureBonesOf(const ModelData& data) {
         dst.roleHint = src.roleHint;
     }
     return armatureBones;
-}
-
-/// The BODY MESH SAMPLE for the self-collision volumes (bodymesh.h): every skinned vertex's
-/// bind position with the bone that weighs most on it.
-std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data) {
-    std::vector<BodyMeshPoint> bodyMesh;
-    for (const MeshData& meshData : data.meshes) {
-        if (meshData.indices.empty()) {
-            continue;
-        }
-        for (const Vertex& v : meshData.vertices) {
-            const int bone = dominantJointOf(v, data.bones.size());
-            if (bone >= 0) {
-                bodyMesh.push_back({v.pos, bone});
-            }
-        }
-    }
-    return bodyMesh;
-}
-
-/// THE SOFT-BODY DELTA FIELDS: per cheek two correctives (armaturebuttocks.cpp) — a delta of
-/// the field's weight along the lateral axis and one along the trunk — per BONELESS BREAST
-/// three (armaturebreastfield.cpp: sideways, along the chest, out along the tether; none on a
-/// figure whose breasts ride pectoral bones) and per THIGH three (armaturethighs.cpp: along the
-/// bind's x, y and z, the thigh bone's own frame), on every render vertex the field reaches,
-/// blended by the GPU at the mass's displacement. The indices are the armature's (softBodyWeight).
-/// Per non-empty mesh of @p data (@p meshCount of them, in the Model's order); empty when no
-/// field reaches a vertex. @p armature has its rig and its body mesh sample by now.
-std::vector<SoftBodyField> softBodyFieldsOf(const ModelData& data, const Armature& armature, uint32_t meshCount) {
-    std::vector<SoftBodyField> softFields;
-    constexpr std::size_t kButtockFields = Armature::kSoftBodyButtockFields;
-    constexpr std::size_t kBreastBase = Armature::kSoftBodyBreastBase;
-    // (The thighs' six stand after the breasts' in this list; their soft indices are the
-    // armature's own range, after the folds'.)
-    const std::size_t kThighFirst = kButtockFields + Armature::kSoftBodyBreastFields;
-    softFields.resize(kThighFirst + Armature::kSoftBodyThighFields);
-    for (std::size_t f = 0; f < softFields.size(); ++f) {
-        softFields[f].softIndex = static_cast<int>(f);
-        if (f < kButtockFields) {
-            softFields[f].id = std::string("softbody:buttock_") + (f < 2 ? "l_" : "r_") + (f % 2 == 0 ? "x" : "y");
-        } else if (f < kThighFirst) {
-            const std::size_t b = f - kBreastBase;
-            softFields[f].id = std::string("softbody:breast_") + (b < 3 ? "l_" : "r_") + "xyz"[b % 3];
-        } else {
-            const std::size_t t = f - kThighFirst;
-            softFields[f].id = std::string("softbody:thigh_") + (t < 3 ? "l_" : "r_") + "xyz"[t % 3];
-            softFields[f].softIndex = Armature::kSoftBodyThighBase + static_cast<int>(t);
-        }
-        softFields[f].perMesh.resize(meshCount);
-    }
-    uint32_t k = 0;
-    bool     any = false;
-    for (const MeshData& meshData : data.meshes) {
-        if (meshData.indices.empty()) {
-            continue;
-        }
-        for (uint32_t lv = 0; lv < meshData.vertices.size(); ++lv) {
-            const Vertex& v = meshData.vertices[lv];
-            const int     bone = dominantJointOf(v, data.bones.size());
-            int           side = -1;
-            const float   w = armature.softBodyFieldWeight(v.pos, bone, side);
-            if (w > 1e-3f && side >= 0) {
-                softFields[static_cast<std::size_t>(side) * 2].perMesh[k].push_back({lv, glm::vec3(w, 0.0f, 0.0f)});
-                softFields[static_cast<std::size_t>(side) * 2 + 1].perMesh[k].push_back({lv, glm::vec3(0.0f, w, 0.0f)});
-                any = true;
-            }
-            int         thigh = -1;
-            const float thighWeight = armature.thighFieldWeight(v.pos, v.joints, v.weights, thigh);
-            if (thighWeight > 1e-3f && thigh >= 0) {
-                for (int axis = 0; axis < 3; ++axis) {
-                    glm::vec3 delta(0.0f);
-                    delta[axis] = thighWeight;
-                    softFields[kThighFirst + static_cast<std::size_t>(thigh) * 3 + static_cast<std::size_t>(axis)].perMesh[k].push_back({lv, delta});
-                }
-                any = true;
-            }
-            float breast[2] = {0.0f, 0.0f};
-            armature.breastFieldWeights(v.pos, bone, breast);
-            for (std::size_t s = 0; s < 2; ++s) {
-                if (breast[s] > 1e-3f) {
-                    for (int axis = 0; axis < 3; ++axis) {
-                        glm::vec3 delta(0.0f);
-                        delta[axis] = breast[s];
-                        softFields[kBreastBase + s * 3 + static_cast<std::size_t>(axis)].perMesh[k].push_back({lv, delta});
-                    }
-                    any = true;
-                }
-            }
-        }
-        ++k;
-    }
-    if (!any) {
-        softFields.clear();
-    }
-    return softFields;
 }
 
 } // namespace
@@ -462,40 +214,37 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
                          static_cast<int>(mi));
         }
     }
-    m_correctives.createBuffers(context, correctiveEntries, batch);
+    m_correctives.createBuffers(context, std::move(correctiveEntries), batch);
     batch.submitAndWait();
 
-    // The eyeballs' surfaces, the zones outlined as features, the lashes and the brows, for the
-    // cartoon renderer (isEyeSurfaceZone, isOutlinedZone and drawnHairZone above).
+    // WHAT EACH ZONE IS TO THE CARTOON RENDERER — an eyeball's surface and its part, a feature
+    // a drawing outlines, lashes, a brow, an eye's dressing — by the rig's Eye role and the
+    // zone's name (zoneclass.h has the rules): each zone by itself first, then the rules that
+    // take the whole model, then the meshes are told.
     const IkRig* rig = m_armature.ikRig();
-    for (Mesh& mesh : m_meshes) {
-        const int  joint = static_cast<int>(mesh.dominantJoint());
-        const bool ridesEyeBone = skinned && rig != nullptr && joint < static_cast<int>(data.bones.size()) &&
-                                  rig->roles().tag(joint).role == RigRole::Eye;
-        mesh.setEyeSurface(isEyeSurfaceZone(mesh.name(), ridesEyeBone));
-        mesh.setOutlinedZone(!mesh.isEyeSurface() && isOutlinedZone(mesh.name()));
-        const int drawnHair = mesh.isEyeSurface() ? 0 : drawnHairZone(mesh.name());
-        mesh.setLashZone(drawnHair == 1);
-        mesh.setBrowZone(drawnHair == 2);
-        mesh.setEyeDressing(!mesh.isEyeSurface() && mesh.isTransparent() && isEyeDressingZone(mesh.name()));
-        // (... and a CORNEA that is a masked card and no clear shell — older figures lay one over
-        // the iris, opaque where its mask says, for a photoreal highlight: cut solid in a cartoon
-        // it shows the photographed iris over the drawn one. It is left out with the dressing.)
-        if (mesh.isEyeSurface() && mesh.hasOpacityMask() && !mesh.isTransmissive() && isCorneaZone(mesh.name())) {
-            mesh.setEyeDressing(true);
-        }
-        // An eyeball's PART, where the zone names one — a solid surface's only (a clear shell
-        // over the eye is no part of what is drawn under it).
-        const bool solidEye = mesh.isEyeSurface() && !mesh.isTransmissive() && mesh.material().opacity >= 0.9f;
-        mesh.setEyePart(solidEye ? eyePartZone(mesh.name()) : static_cast<int>(ToonEyeParts::kUnknown));
+    // (WHERE a zone is can only be asked of a rig that knows its head: a static model has no
+    // bones to say, and on a skeleton whose head the standard's roles did not find every zone
+    // would read "not on the head" — there the names decide alone, as for a static model.)
+    const bool rigKnowsHead = skinned && rig != nullptr && rig->roles().find(RigRole::Head) >= 0;
+    std::vector<zoneclass::ZoneClass> zones;
+    zones.reserve(m_meshes.size());
+    for (const Mesh& mesh : m_meshes) {
+        const int     joint = static_cast<int>(mesh.dominantJoint());
+        const RigRole role = (skinned && rig != nullptr && joint < static_cast<int>(data.bones.size())) ? rig->roles().tag(joint).role
+                                                                                                         : RigRole::None;
+        const bool ridesEyeBone = role == RigRole::Eye;
+        const bool onHead = !rigKnowsHead || role == RigRole::Eye || role == RigRole::Head || role == RigRole::Face || role == RigRole::Jaw;
+        zoneclass::ZoneSurface surface;
+        surface.transparent = mesh.isTransparent();
+        surface.hasOpacityMask = mesh.hasOpacityMask();
+        surface.transmissive = mesh.isTransmissive();
+        surface.opacity = mesh.material().opacity;
+        zones.push_back(zoneclass::classifyZone(mesh.name(), ridesEyeBone, onHead, surface));
     }
-    // (THE WHITE is taken at its zone's word only where the model also has a zone for the IRIS:
-    // a model with a "sclera" and no iris zone may well paint the iris on the sclera.)
-    const bool namesIris = std::any_of(m_meshes.begin(), m_meshes.end(), [](const Mesh& mesh) { return mesh.eyePart() == ToonEyeParts::kIris; });
-    for (Mesh& mesh : m_meshes) {
-        if (!namesIris && mesh.eyePart() == ToonEyeParts::kWhite) {
-            mesh.setEyePart(ToonEyeParts::kUnknown);
-        }
+    zoneclass::settleModelZones(zones);
+    for (std::size_t i = 0; i < m_meshes.size(); ++i) {
+        Mesh& mesh = m_meshes[i];
+        mesh.setZoneClass(zones[i]);
         // POSESTUDIO_TOON_TRACE=1: what the cartoon renderer takes each zone for.
         if (std::getenv("POSESTUDIO_TOON_TRACE")) {
             static const char* const kParts[] = {"", "the-white ", "the-iris ", "the-pupil "};
@@ -624,12 +373,6 @@ void Model::uploadJointsIfDirty(uint32_t frameIndex) {
         std::min(quats.size(), std::size_t{2} * m_jointCount) * sizeof(glm::vec4);
     std::memcpy(dst, quats.data(), bytes);
     m_jointUploaded[frameIndex] = m_armature.skinVersion();
-}
-
-void Model::setBoneRotation(const std::string& boneName, const glm::vec3& eulerDegrees) {
-    if (m_armature.setBoneRotation(boneName, eulerDegrees)) {
-        refreshCorrectives();
-    }
 }
 
 void Model::applyPose(const std::vector<std::pair<std::string, glm::vec3>>& pose) {
@@ -948,292 +691,6 @@ bool Model::pickExact(const Ray& ray, ModelHit& hit) const {
         seeThrough[i] = m_meshes[i].isTransparent() ? 1 : 0;
     }
     return m_ground.pickAnySurface(m_armature, ray, seeThrough, hit.t, hit.tSolid);
-}
-
-// --- THE MATERIALS TAB: the zones' editable materials ---------------------------------------------
-
-void Model::repartitionMeshes() {
-    m_opaqueMeshes.clear();
-    m_transparentMeshes.clear();
-    for (const Mesh& mesh : m_meshes) {
-        (mesh.isTransparent() ? m_transparentMeshes : m_opaqueMeshes).push_back(&mesh);
-    }
-}
-
-std::string Model::zoneKey(std::size_t i) const {
-    if (i >= m_meshes.size()) {
-        return std::string();
-    }
-    const std::string& name = m_meshes[i].name();
-    return name.empty() ? "#" + std::to_string(i) : name;
-}
-
-bool Model::setMeshMaterial(std::size_t i, const MaterialParams& params) {
-    if (i >= m_meshes.size()) {
-        return false;
-    }
-    Mesh&      mesh = m_meshes[i];
-    const bool wasTransparent = mesh.isTransparent();
-    if (!mesh.setMaterial(params)) {
-        return false;
-    }
-    if (mesh.isTransparent() != wasTransparent) {
-        repartitionMeshes(); // (the pointers are unchanged; only the lists' membership moves)
-    }
-    ++m_materialRevision;
-    return true;
-}
-
-int Model::eyeSurfaceCount() const {
-    int count = 0;
-    for (const Mesh& mesh : m_meshes) {
-        count += mesh.isEyeSurface() ? 1 : 0;
-    }
-    return count;
-}
-
-ToonEyeParts Model::eyePartsOf(const std::shared_ptr<const DecodedImage>& source) const {
-    ToonEyeParts parts;
-    if (!source) {
-        return parts;
-    }
-    const int   size = kToonEyePartCells;
-    const float scale = static_cast<float>(size);
-    // The white first, the iris over it, the pupil over both: where two zones' triangles share
-    // a texel the inner part has it.
-    for (int part = ToonEyeParts::kWhite; part <= ToonEyeParts::kPupil; ++part) {
-        for (const Mesh& mesh : m_meshes) {
-            if (!mesh.isEyeSurface() || mesh.eyePart() != part || mesh.toonSource() != source) {
-                continue;
-            }
-            const MaterialParams& material = mesh.material();
-            if (material.uvTiling != glm::vec2(1.0f) || material.uvOffset != glm::vec2(0.0f) || material.uvRotation != 0.0f) {
-                continue; // (a layout the material moves: its texels are not where its UVs say)
-            }
-            if (parts.cells.empty()) {
-                parts.size = size;
-                parts.cells.assign(static_cast<std::size_t>(size) * static_cast<std::size_t>(size), ToonEyeParts::kUnknown);
-            }
-            const std::vector<Vertex>&   vertices = mesh.cpuVertices();
-            const std::vector<uint32_t>& indices = mesh.cpuIndices();
-            for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
-                if (indices[t] >= vertices.size() || indices[t + 1] >= vertices.size() || indices[t + 2] >= vertices.size()) {
-                    continue;
-                }
-                glm::vec2 a = vertices[indices[t]].uv;
-                glm::vec2 b = vertices[indices[t + 1]].uv;
-                glm::vec2 c = vertices[indices[t + 2]].uv;
-                // (A tile of its own — an atlas numbered by tiles — is the image all the same: the
-                // triangle is taken back as a whole by the tile its least corner lies in.)
-                const glm::vec2 tile = glm::floor(glm::min(a, glm::min(b, c)));
-                a = (a - tile) * scale;
-                b = (b - tile) * scale;
-                c = (c - tile) * scale;
-                const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-                if (!std::isfinite(area) || std::abs(area) < 1.0e-9f) {
-                    continue;
-                }
-                const int x0 = std::clamp(static_cast<int>(std::floor(std::min(a.x, std::min(b.x, c.x)))), 0, size - 1);
-                const int x1 = std::clamp(static_cast<int>(std::ceil(std::max(a.x, std::max(b.x, c.x)))), 0, size - 1);
-                const int y0 = std::clamp(static_cast<int>(std::floor(std::min(a.y, std::min(b.y, c.y)))), 0, size - 1);
-                const int y1 = std::clamp(static_cast<int>(std::ceil(std::max(a.y, std::max(b.y, c.y)))), 0, size - 1);
-                // A cell is the triangle's if its middle lies in it, or within half a cell of it
-                // (the edge functions over the edge's length: a distance in cells).
-                const float sign = area > 0.0f ? 1.0f : -1.0f;
-                const auto  edge = [sign](const glm::vec2& p, const glm::vec2& q, float x, float y) {
-                    const float length = std::max(glm::length(q - p), 1.0e-6f);
-                    return sign * ((q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x)) / length;
-                };
-                for (int y = y0; y <= y1; ++y) {
-                    for (int x = x0; x <= x1; ++x) {
-                        const float px = static_cast<float>(x) + 0.5f;
-                        const float py = static_cast<float>(y) + 0.5f;
-                        if (edge(a, b, px, py) >= -0.5f && edge(b, c, px, py) >= -0.5f && edge(c, a, px, py) >= -0.5f) {
-                            parts.cells[static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x)] = static_cast<uint8_t>(part);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return parts;
-}
-
-int Model::setToonMap(const std::shared_ptr<const DecodedImage>& source, bool eye, const std::shared_ptr<const DecodedImage>& map, std::int64_t key) {
-    int taken = 0;
-    for (Mesh& mesh : m_meshes) {
-        if (source && mesh.toonSource() == source && mesh.isEyeSurface() == eye) {
-            mesh.setToonMap(source, map, key, &m_slotUploads);
-            ++taken;
-        }
-    }
-    return taken;
-}
-
-bool Model::setMeshTexture(std::size_t i, MaterialMap map, const std::shared_ptr<const DecodedImage>& plain, int channel,
-                           const std::shared_ptr<const DecodedImage>& gpuImage, const std::string& source) {
-    if (i >= m_meshes.size()) {
-        return false;
-    }
-    Mesh&      mesh = m_meshes[i];
-    const bool wasTransparent = mesh.isTransparent();
-    mesh.setSlotImage(map, plain, channel, gpuImage, source, &m_slotUploads);
-    if (mesh.isTransparent() != wasTransparent) {
-        repartitionMeshes();
-    }
-    ++m_materialRevision;
-    return true;
-}
-
-void Model::setMeshMetalBaked(std::size_t i, float scalar) {
-    if (i >= m_meshes.size() || m_meshes[i].metalBaked() == scalar) {
-        return;
-    }
-    m_meshes[i].setMetalBaked(scalar);
-    ++m_materialRevision;
-}
-
-void Model::setMeshNormalFlipBaked(std::size_t i, int flip) {
-    if (i < m_meshes.size()) {
-        m_meshes[i].setNormalFlipBaked(flip); // (a record: the binding itself changed through setMeshTexture)
-    }
-}
-
-bool Model::setMeshOverlays(std::size_t i, const std::vector<MaterialOverlay>& overlays) {
-    if (i >= m_meshes.size() || !m_meshes[i].setOverlays(overlays)) {
-        return false;
-    }
-    ++m_materialRevision;
-    return true;
-}
-
-bool Model::smoothingPending() const {
-    for (const Mesh& mesh : m_meshes) {
-        if (mesh.smoothingPending()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool Model::applySmoothing() {
-    if (!smoothingPending()) {
-        return false;
-    }
-    // Every zone that is to be smooth, from its file geometry (kept apart first: the lists below
-    // point into the meshes).
-    for (Mesh& mesh : m_meshes) {
-        if (mesh.material().smoothByAngle) {
-            mesh.prepareFileGeometry();
-        }
-    }
-    std::vector<SmoothMesh> zones(m_meshes.size());
-    for (std::size_t i = 0; i < m_meshes.size(); ++i) {
-        const Mesh& mesh = m_meshes[i];
-        zones[i].vertices = &mesh.fileVertices();
-        zones[i].indices = &mesh.fileIndices();
-        zones[i].smooth = mesh.material().smoothByAngle;
-        zones[i].angleDeg = mesh.material().smoothAngle;
-    }
-    std::vector<SmoothedMesh> smoothed = smoothByAngle(zones);
-    static_assert(sizeof(Vertex) == 88, "Vertex is compared bytewise here: no padding");
-    bool changed = false;
-    for (std::size_t i = 0; i < m_meshes.size(); ++i) {
-        Mesh&       mesh = m_meshes[i];
-        const float angle = mesh.material().smoothAngle;
-        if (!mesh.material().smoothByAngle) {
-            if (mesh.smoothingApplied()) {
-                mesh.restoreFileGeometry();
-                changed = true;
-            }
-            continue;
-        }
-        SmoothedMesh& made = smoothed[i];
-        if (made.indices.size() != mesh.fileIndices().size()) {
-            mesh.markSmoothed(angle); // (nothing to smooth: a mesh with no triangle)
-            continue;
-        }
-        computeTangents(made.vertices, made.indices);
-        const bool same = made.indices == mesh.cpuIndices() && made.vertices.size() == mesh.cpuVertices().size() &&
-                          std::memcmp(made.vertices.data(), mesh.cpuVertices().data(), made.vertices.size() * sizeof(Vertex)) == 0;
-        if (same) {
-            mesh.markSmoothed(angle);
-        } else {
-            mesh.setSmoothedGeometry(std::move(made.vertices), std::move(made.indices), angle);
-            changed = true;
-        }
-    }
-    if (changed) {
-        ++m_materialRevision;
-    }
-    return changed;
-}
-
-std::vector<int> Model::overlayZones(std::size_t i) const {
-    std::vector<int> zones;
-    if (i >= m_meshes.size()) {
-        return zones;
-    }
-    // The zones painted on mesh i's color map: those IMPORTED with the same base-color image
-    // (the decode shares one image between the zones of one map, so identity is the test; the
-    // imported image, so a map replaced on the tab does not break the group apart).
-    const std::shared_ptr<const DecodedImage> map = m_meshes[i].slotImage(MaterialMap::BaseColor, /*imported=*/true);
-    for (std::size_t k = 0; k < m_meshes.size(); ++k) {
-        if (k == i || (map && m_meshes[k].slotImage(MaterialMap::BaseColor, /*imported=*/true) == map)) {
-            zones.push_back(static_cast<int>(k));
-        }
-    }
-    return zones;
-}
-
-std::vector<MaterialParams> Model::captureMaterials() const {
-    std::vector<MaterialParams> out;
-    out.reserve(m_meshes.size());
-    for (const Mesh& mesh : m_meshes) {
-        out.push_back(mesh.material());
-    }
-    return out;
-}
-
-void Model::applyMaterials(const std::vector<MaterialParams>& materials) {
-    const std::size_t n = std::min(materials.size(), m_meshes.size());
-    for (std::size_t i = 0; i < n; ++i) {
-        setMeshMaterial(i, materials[i]);
-    }
-}
-
-std::vector<Model::MaterialOverride> Model::materialOverrides() const {
-    std::vector<MaterialOverride> out;
-    for (std::size_t i = 0; i < m_meshes.size(); ++i) {
-        const Mesh& mesh = m_meshes[i];
-        if (mesh.material() == mesh.importedMaterial()) {
-            continue;
-        }
-        MaterialOverride o;
-        o.zone = zoneKey(i);
-        o.params = mesh.material();
-        for (int m = 0; m < kMaterialMapCount; ++m) {
-            const std::string& now = mesh.material().maps[static_cast<std::size_t>(m)].source;
-            if (now != mesh.importedMaterial().maps[static_cast<std::size_t>(m)].source) {
-                o.textures.emplace_back(materialMapName(static_cast<MaterialMap>(m)), now);
-            }
-        }
-        out.push_back(std::move(o));
-    }
-    return out;
-}
-
-bool Model::applyMaterialOverride(const std::string& zone, const MaterialParams& params, const std::vector<std::string>* named) {
-    bool any = false;
-    for (std::size_t i = 0; i < m_meshes.size(); ++i) {
-        if (zoneKey(i) == zone) {
-            // The values the file named, over the zone's own (materialparams.h): what the file
-            // says nothing of — a value newer than the file — stays the zone's.
-            const MaterialParams next = named != nullptr ? materialWithNamedValues(m_meshes[i].material(), params, *named) : params;
-            any = setMeshMaterial(i, next) || any;
-        }
-    }
-    return any;
 }
 
 } // namespace pose

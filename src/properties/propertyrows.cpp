@@ -15,20 +15,29 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QImageReader>
 #include <QLabel>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QStringList>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace pose::propertyrows {
 
 ScrollColumn makeScrollColumn(QWidget* panel, const QString& contentName, int spacing) {
     auto* outer = new QVBoxLayout(panel);
     outer->setContentsMargins(0, 0, 0, 0);
+
+    // (Before the panel is first polished: an attribute selector is matched when the style sheet
+    // is applied to the widget.)
+    panel->setProperty("propertyTab", true);
 
     ScrollColumn out;
     out.scroll = new QScrollArea(panel);
@@ -38,6 +47,7 @@ ScrollColumn makeScrollColumn(QWidget* panel, const QString& contentName, int sp
 
     out.content = new QWidget;
     out.content->setObjectName(contentName);
+    out.content->setProperty("propertyTab", true);
     out.column = new QVBoxLayout(out.content);
     out.column->setContentsMargins(12, 12, 12, 12);
     out.column->setSpacing(spacing);
@@ -140,9 +150,26 @@ ScrubRow makeScrubRow(const QString& label, const QString& tip, double min, doub
     return row;
 }
 
-void stylePickerField(QPushButton* button) {
+void setRowEnabled(const ScrubRow& row, bool enabled) {
+    if (row.box == nullptr) {
+        return;
+    }
+    // (The box first: disabling it mid-gesture ends the gesture, which closes the owner's edit.)
+    row.box->setEnabled(enabled);
+    row.label->setEnabled(enabled);
+    row.restore->setEnabled(enabled);
+}
+
+void styleHint(QLabel* label) {
+    label->setObjectName(QStringLiteral("PropertyHint"));
+}
+
+void stylePickerField(QPushButton* button, bool inset) {
     button->setObjectName(QStringLiteral("EnvironmentHdriButton"));
     button->setCursor(Qt::PointingHandCursor);
+    if (!inset) {
+        return;
+    }
     // (Icon + icon/text spacing come to about a 16 px indent of the caption.)
     QPixmap spacer(10, 10);
     spacer.fill(Qt::transparent);
@@ -164,6 +191,45 @@ void alignLabelColumn(const std::vector<QLabel*>& labels) {
             label->setMinimumWidth(widest);
         }
     }
+}
+
+void LabelColumn::add(QLabel* label) {
+    if (label != nullptr) {
+        m_labels.push_back(label);
+    }
+}
+
+void LabelColumn::alignOnce() {
+    if (!m_aligned) {
+        m_aligned = true;
+        alignLabelColumn(m_labels);
+    }
+}
+
+QString imageFileFilter() {
+    // The formats textures are published in, in the order the dialogs have always listed them.
+    static const char* const kTextureFormats[] = {"png", "jpg", "jpeg", "tif", "tiff", "bmp", "tga", "webp", "gif"};
+    const QList<QByteArray> readable = QImageReader::supportedImageFormats(); // (lower case)
+    QStringList             patterns;
+    for (const char* format : kTextureFormats) {
+        if (readable.contains(QByteArray(format))) {
+            patterns << QStringLiteral("*.") + QString::fromLatin1(format);
+        }
+    }
+    if (patterns.isEmpty()) {
+        return QObject::tr("All files (*)");
+    }
+    return QObject::tr("Images (%1);;All files (*)").arg(patterns.join(QLatin1Char(' ')));
+}
+
+void scrollToFraction(QScrollArea* scroll, float fraction) {
+    if (scroll == nullptr) {
+        return;
+    }
+    QTimer::singleShot(0, scroll, [scroll, fraction]() {
+        QScrollBar* bar = scroll->verticalScrollBar();
+        bar->setValue(static_cast<int>(std::lround(std::clamp(fraction, 0.0f, 1.0f) * static_cast<float>(bar->maximum()))));
+    });
 }
 
 } // namespace pose::propertyrows

@@ -9,7 +9,9 @@
  *
  * Each was written out at three or four sites of the rows; here once, with the operations in the
  * order every copy had them (the harness compares the solve's output byte for byte). Private to
- * the solve's row files (armatureiksolvepins.cpp, armatureiksolvecursor.cpp). Qt-free (std + GLM).
+ * the Armature's IK files: the solve's row files (armatureiksolvepins*.cpp, armatureiksolvecursor.cpp),
+ * and — for wrapEulerNear and handBindFrame — armatureik.cpp, armatureiksolvedrag.cpp,
+ * armatureiksolveposture.cpp and armaturestructure.cpp. Qt-free (std + GLM).
  */
 
 #ifndef ARMATURE_IK_SOLVE_GEOMETRY_H
@@ -24,6 +26,21 @@
 #include <cmath>
 
 namespace pose {
+
+/// An Euler triple (degrees) brought, channel by channel, to within 180 degrees of @p reference: the
+/// branch of a rotation read back off a matrix (eulerFromMatrix) that lies nearest the channels it is
+/// a reference for — the root's upright pose at the press, the hip sway's and CONTRAPPOSTO's rolls.
+inline glm::vec3 wrapEulerNear(glm::vec3 euler, const glm::vec3& reference) {
+    for (int a = 0; a < 3; ++a) {
+        while (euler[a] - reference[a] > 180.0f) {
+            euler[a] -= 360.0f;
+        }
+        while (euler[a] - reference[a] < -180.0f) {
+            euler[a] += 360.0f;
+        }
+    }
+    return euler;
+}
 
 /// The frame a per-axis orientation row about a bone's LATERAL axis is measured in: (lateral, the
 /// vertical made square to it, their cross) — right-handed like (x, y, z), so the row's weights

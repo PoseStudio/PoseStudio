@@ -13,6 +13,7 @@
  */
 
 #include "armature.h"
+#include "armatureiksolvegeometry.h" // wrapEulerNear
 #include "armatureiksolvestate.h"
 #include "armatureiksolvetuning.h"
 
@@ -50,55 +51,6 @@ void Armature::ikPostureModel(IkSolveScratch& s) {
     ikPosturePolicy(s);
     ikPostureDofs(s);
     ikPostureRoot(s);
-}
-
-/// The SPINE chain, searched ONCE per skeleton (m_jsSpineChain; cleared with the rig): from the
-/// root up through the child with the biggest foot-free subtree to the first bone three big
-/// branches leave — the chest junction, where the collars and the neck branch — eight bones at
-/// most. m_jsSpineChainChest is that last bone when the chain ended there (the sway's level
-/// chest), -1 when it ran out first. Read by ikPosturePolicy and ikChooseUnknowns, which
-/// rebuilt the search every tick until 2026-10-29.
-void Armature::ensureSpineChain() {
-    if (!m_jsSpineChain.empty()) {
-        return;
-    }
-    const IkRig&      rig = *m_ikRig;
-    const std::size_t n = m_bones.size();
-    const int         root = rig.rootNode();
-    m_jsSpineChainChest = -1;
-    std::vector<int> size(n, 1);
-    std::vector<char> hasFoot(n, 0);
-    for (std::size_t i = n; i-- > 0;) { // children follow parents
-        hasFoot[i] = hasFoot[i] || rig.isFootClass(static_cast<int>(i));
-        const int par = m_bones[i].parent;
-        if (par >= 0) {
-            size[static_cast<std::size_t>(par)] += size[i];
-            hasFoot[static_cast<std::size_t>(par)] = hasFoot[static_cast<std::size_t>(par)] || hasFoot[i];
-        }
-    }
-    m_jsSpineChain.push_back(-1); // (searched: an empty chain stays "searched")
-    for (int cur = root, depth = 0; depth < 8; ++depth) {
-        int next = -1;
-        for (const int c : m_children[static_cast<std::size_t>(cur)]) {
-            if (!hasFoot[static_cast<std::size_t>(c)] &&
-                (next < 0 || size[static_cast<std::size_t>(c)] > size[static_cast<std::size_t>(next)])) {
-                next = c;
-            }
-        }
-        if (next < 0) {
-            break;
-        }
-        m_jsSpineChain.push_back(next);
-        int branches = 0;
-        for (const int c : m_children[static_cast<std::size_t>(next)]) {
-            branches += size[static_cast<std::size_t>(c)] >= 4 ? 1 : 0;
-        }
-        if (branches >= 3) {
-            m_jsSpineChainChest = next; // (the chain ended at the chest junction: ikChooseUnknowns' sway chest)
-            break;
-        }
-        cur = next;
-    }
 }
 
 /// The posture POLICY of the tick: the planted thighs' abduction boxes, the spine chain, the weight lift
@@ -164,9 +116,8 @@ void Armature::ikPosturePolicy(IkSolveScratch& s) {
             if (m_jsTwistAxis[static_cast<std::size_t>(thigh)] == a) {
                 continue;
             }
-            const float range = tb.rotLimited[a] ? tb.rotMax[a] - tb.rotMin[a] : 360.0f;
-            if (range < kLockedRangeDeg) {
-                continue; // locked
+            if (isLockedChannel(thigh, a)) {
+                continue;
             }
             const float fore = std::abs(glm::vec3(tb.orient[a]).z);
             if (best < 0 || fore > bestFore) {
@@ -313,20 +264,18 @@ void Armature::ikPosturePolicy(IkSolveScratch& s) {
         }
         const glm::mat3 parentRot = rb.parent >= 0 ? glm::mat3(m_poseGlobal[static_cast<std::size_t>(rb.parent)]) : glm::mat3(1.0f);
         const glm::mat3 local = glm::mat3(rb.invOrient) * glm::transpose(parentRot) * turn * m_jsStartRot[static_cast<std::size_t>(root)] * glm::mat3(rb.orient);
-        swayEuler = eulerFromMatrix(local, rb.rotationOrder);
-        for (int a = 0; a < 3; ++a) {
-            while (swayEuler[a] - m_ikStartEuler[static_cast<std::size_t>(root)][a] > 180.0f) {
-                swayEuler[a] -= 360.0f;
-            }
-            while (swayEuler[a] - m_ikStartEuler[static_cast<std::size_t>(root)][a] < -180.0f) {
-                swayEuler[a] += 360.0f;
-            }
-        }
+        swayEuler = wrapEulerNear(eulerFromMatrix(local, rb.rotationOrder), m_ikStartEuler[static_cast<std::size_t>(root)]);
         swayValid = true;
         if (contrappostoOn) {
             s.contrapposto = std::max(m_jsWeightLift, kContrappostoFloor); // (the price's share: frozen at the floor until the lift)
         }
         dofBone[static_cast<std::size_t>(root)] = 1;
+        // (The chest kept level here is the chain's LAST link, whatever it is; THE HIP SWAY's — a pelvis
+        // drag, ikTrunkUnknowns — is m_jsSpineChainChest, the chest JUNCTION, and none where the chain
+        // ran out before one. The two are the same bone on every rig whose spine chain ends at a bone
+        // three big branches leave — every rig seen. On one where it does not (the eight-bone cap hit,
+        // or no such junction) CONTRAPPOSTO and the stride level the last spine link found and the sway
+        // levels nothing: not reconciled, since either change would move such a rig alone.)
         s.swayChest = m_jsSpineChain.size() > 1 ? m_jsSpineChain.back() : -1;
         for (std::size_t k = 1; k < m_jsSpineChain.size(); ++k) {
             dofBone[static_cast<std::size_t>(m_jsSpineChain[k])] = 1;
@@ -444,7 +393,7 @@ void Armature::ikPosturePolicy(IkSolveScratch& s) {
                 // getting-up for three ticks and let go of it in one, 14cm. A trunk that lies back
                 // and is taken up is a SIT-UP, and the roll's.)
                 const float startTilt = std::acos(glm::clamp(from.y / lever, -1.0f, 1.0f));
-                const float upright = 1.0f - glm::smoothstep(glm::radians(25.0f), glm::radians(45.0f), startTilt);
+                const float upright = 1.0f - glm::smoothstep(glm::radians(kTrunkUprightFromDeg), glm::radians(kTrunkUprightGoneDeg), startTilt);
                 const float takenUp = glm::smoothstep(0.0f, 0.05f * rig.sizeScale(), goalPoint->y - m_jsStartTarget.y);
                 seatRollDeg = static_cast<double>(glm::degrees(swept) * told * (1.0f - rising) * (1.0f - upright * takenUp)) * kShare;
                 seatRollDeg = glm::clamp(seatRollDeg, -kSeatRollMaxDeg, kSeatRollMaxDeg);
@@ -467,11 +416,9 @@ void Armature::ikPosturePolicy(IkSolveScratch& s) {
     }
     s.sagittalLock = 1.0;
     double& sagittalLock = s.sagittalLock;
-    glm::vec3 lateralAxis(1.0f, 0.0f, 0.0f);
     if (trunkDrag && goalPoint != nullptr) {
-        lateralAxis = s.lateral;
         const glm::vec3 travel = *goalPoint - m_jsStartTarget;
-        const float sideways = std::abs(glm::dot(travel, lateralAxis)) / std::max(glm::length(travel), 0.03f * rig.sizeScale());
+        const float sideways = std::abs(glm::dot(travel, s.lateral)) / std::max(glm::length(travel), 0.03f * rig.sizeScale());
         static const double kLock = envOr("IK_JS_SAGITTALLOCK", kSagittalLock);
         sagittalLock = glm::mix(kLock, 1.0, static_cast<double>(glm::smoothstep(0.10f, 0.35f, sideways)));
     }
@@ -536,60 +483,12 @@ void Armature::ikPosturePolicy(IkSolveScratch& s) {
     }
 }
 
-/// Every unknown CHANNEL priced and referred: the stiffness classes, the root's rotation under its hinges
-/// and rolls, the rise home, the lying foot, the fold bounds, the collar's and the thigh's boxes.
-void Armature::ikPostureDofs(IkSolveScratch& s) {
+/// THE DANGLE's references for this tick (m_jsDangleRef, m_jsDangleValid — a bit per channel that has
+/// one), read by ikPostureDofs' channel loop: the hanging thighs plumb, the knees soft, the feet pointed.
+void Armature::ikDangleReferences(IkSolveScratch& s) {
     IkRig& rig = s.rig;
-    const std::vector<char>& neckLift = s.neckLift;
-    const float neckLiftShare = s.neckLiftShare;
-    const std::vector<char>& hangArmDof = s.hangArmDof; // (a released hang arm's bones under the prone: the limb's price)
     const std::size_t n = s.n;
     const int root = s.root;
-    const int effector = s.effector;
-    std::vector<char>& dofBone = s.dofBone;
-    const float& rising = s.rising;
-    const float& risen = s.risen;
-    const bool& rootTurns = s.rootTurns;
-    bool& swayValid = s.swayValid;
-    glm::vec3& swayEuler = s.swayEuler;
-    const float& contrapposto = s.contrapposto;
-    const float& strideYaw = s.strideYaw; // THE STRIDE TURNS THE HIPS: the pelvis's heading channel's share (0: no stride)
-    const double strideYawDeg = s.strideYawDeg; // ... and the yaw itself (degrees): the planted thigh's and the spine's twist references go with it
-    // THE STRIDE TURNS THE HIPS: the spine's twist channels counter the pelvis's yaw by their share of the
-    // chain's twist range, so the shoulders stay square (below); the chain's total twist range, once a tick.
-    double spineTwistRangeSum = 0.0;
-    if (strideYaw > 1.0e-3f) {
-        for (std::size_t k = 1; k < m_jsSpineChain.size(); ++k) {
-            const Bone& link = m_bones[static_cast<std::size_t>(m_jsSpineChain[k])];
-            for (int a = 0; a < 3; ++a) {
-                const float range = link.rotMax[a] - link.rotMin[a];
-                if ((!link.rotLimited[a] || range >= kLockedRangeDeg) && std::abs(glm::vec3(link.orient[a]).y) >= 0.7f) {
-                    spineTwistRangeSum += link.rotLimited[a] ? static_cast<double>(range) : kFreeRangeDeg;
-                }
-            }
-        }
-    }
-    std::vector<char>& cls = s.cls;
-    std::vector<char>& twistPriced = s.twistPriced;
-    std::vector<char>& landedArm = s.landedArm;
-    std::vector<char>& pinJunction = s.pinJunction;
-    std::vector<char>& pinNode = s.pinNode;
-    std::vector<char>& homeLimb = s.homeLimb;
-    std::vector<char>& girdle = s.girdle;
-    const std::vector<int>& handCollars = s.handCollars; // (each dragged arm's collar and its ELEVATION channel: capped at kCollarElevationMaxDeg)
-    const std::vector<int>& handCollarAxes = s.handCollarAxes;
-    std::vector<char>& kneeLegBone = s.kneeLegBone;
-    float& plant = s.plant;
-    JointSolver::Problem& problem = s.problem;
-    const bool& trunkDrag = s.trunkDrag;
-    std::vector<char>& inSpine = s.inSpine;
-    const std::vector<char>& active = s.active;
-    double& seatRollDeg = s.seatRollDeg;
-    double& sagittalLock = s.sagittalLock;
-    double& kneelTilt = s.kneelTilt;
-    std::vector<char>& plantedThigh = s.plantedThigh;
-    std::vector<int>& abductAxis = s.abductAxis;
-    std::vector<int>& flexAxis = s.flexAxis;
 
     // THE DANGLE (kDangle*, 2026-11-02; m_jsDangle eases in dragIkTick): a body lifted off the floor
     // hangs from the held hand — the legs come together and hang PLUMB from the hips, a little
@@ -674,6 +573,65 @@ void Armature::ikPostureDofs(IkSolveScratch& s) {
             }
         }
     }
+}
+
+/// Every unknown CHANNEL priced and referred: the stiffness classes, the root's rotation under its hinges
+/// and rolls, the rise home, the lying trunk and foot, THE DANGLE's references (ikDangleReferences),
+/// the stride's twist references, AKIMBO's shoulder, the fold bounds, the collar's and the thigh's boxes.
+void Armature::ikPostureDofs(IkSolveScratch& s) {
+    IkRig& rig = s.rig;
+    const std::vector<char>& neckLift = s.neckLift;
+    const float neckLiftShare = s.neckLiftShare;
+    const std::vector<char>& hangArmDof = s.hangArmDof; // (a released hang arm's bones under the prone: the limb's price)
+    const std::size_t n = s.n;
+    const int root = s.root;
+    const int effector = s.effector;
+    std::vector<char>& dofBone = s.dofBone;
+    const float& rising = s.rising;
+    const float& risen = s.risen;
+    const bool& rootTurns = s.rootTurns;
+    bool& swayValid = s.swayValid;
+    glm::vec3& swayEuler = s.swayEuler;
+    const float& contrapposto = s.contrapposto;
+    const float& strideYaw = s.strideYaw; // THE STRIDE TURNS THE HIPS: the pelvis's heading channel's share (0: no stride)
+    const double strideYawDeg = s.strideYawDeg; // ... and the yaw itself (degrees): the planted thigh's and the spine's twist references go with it
+    // THE STRIDE TURNS THE HIPS: the spine's twist channels counter the pelvis's yaw by their share of the
+    // chain's twist range, so the shoulders stay square (below); the chain's total twist range, once a tick.
+    double spineTwistRangeSum = 0.0;
+    if (strideYaw > 1.0e-3f) {
+        for (std::size_t k = 1; k < m_jsSpineChain.size(); ++k) {
+            const Bone& link = m_bones[static_cast<std::size_t>(m_jsSpineChain[k])];
+            for (int a = 0; a < 3; ++a) {
+                const float range = link.rotMax[a] - link.rotMin[a];
+                if ((!link.rotLimited[a] || range >= kLockedRangeDeg) && std::abs(glm::vec3(link.orient[a]).y) >= 0.7f) {
+                    spineTwistRangeSum += link.rotLimited[a] ? static_cast<double>(range) : kFreeRangeDeg;
+                }
+            }
+        }
+    }
+    std::vector<char>& cls = s.cls;
+    std::vector<char>& twistPriced = s.twistPriced;
+    std::vector<char>& landedArm = s.landedArm;
+    std::vector<char>& pinJunction = s.pinJunction;
+    std::vector<char>& pinNode = s.pinNode;
+    std::vector<char>& homeLimb = s.homeLimb;
+    std::vector<char>& girdle = s.girdle;
+    const std::vector<int>& handCollars = s.handCollars; // (each dragged arm's collar and its ELEVATION channel: capped at kCollarElevationMaxDeg)
+    const std::vector<int>& handCollarAxes = s.handCollarAxes;
+    std::vector<char>& kneeLegBone = s.kneeLegBone;
+    float& plant = s.plant;
+    JointSolver::Problem& problem = s.problem;
+    const bool& trunkDrag = s.trunkDrag;
+    std::vector<char>& inSpine = s.inSpine;
+    const std::vector<char>& active = s.active;
+    double& seatRollDeg = s.seatRollDeg;
+    double& sagittalLock = s.sagittalLock;
+    double& kneelTilt = s.kneelTilt;
+    std::vector<char>& plantedThigh = s.plantedThigh;
+    std::vector<int>& abductAxis = s.abductAxis;
+    std::vector<int>& flexAxis = s.flexAxis;
+
+    ikDangleReferences(s); // (THE DANGLE: m_jsDangleRef / m_jsDangleValid for this tick)
 
     for (std::size_t b = 0; b < n; ++b) {
         if (!dofBone[b]) {
@@ -835,7 +793,7 @@ void Armature::ikPostureDofs(IkSolveScratch& s) {
                 dof.reference = m_jsPostStepEuler[b][a];
             }
             // (The trunk's HOME is measured from where a hand's unload RE-BASED it, where one did —
-            // rebaseContactArm in armatureiksolvepins.cpp — else from the drag-start value.)
+            // ikRebaseContactArm in armatureiksolvepinscontact.cpp — else from the drag-start value.)
             const float homeBase = (b < m_jsPostStepTurned.size() && m_jsPostStepTurned[b]) ? m_jsPostStepEuler[b][a] : m_ikStartEuler[b][a];
             if (static_cast<int>(b) == root && rising > 0.0f) {
                 // (... at the trunk's PACED share once the trunk comes up with the rise, 2026-10-28
@@ -904,7 +862,7 @@ void Armature::ikPostureDofs(IkSolveScratch& s) {
             }
             if (strideYaw > 1.0e-3f && cls[b] == 2 && twistPriced[b] && m_jsTwistAxis[b] == a && std::abs(strideYawDeg) > 1.0e-6) {
                 const int  par = m_bones[b].parent;
-                const bool thighSegment = plantedThigh[b] || (par >= 0 && plantedThigh[static_cast<std::size_t>(par)] && isTwistBone(b));
+                const bool thighSegment = plantedThigh[b] || (par >= 0 && plantedThigh[static_cast<std::size_t>(par)] && isTwistBone(static_cast<int>(b)));
                 const float along = glm::vec3(bone.orient[a]).y; // the twist axis's share along the vertical at bind (a thigh hangs down)
                 if (thighSegment && std::abs(along) > 0.5f) {
                     dof.reference += static_cast<float>(-strideYawDeg) * (along > 0.0f ? 1.0f : -1.0f);
@@ -987,14 +945,7 @@ void Armature::ikPostureDofs(IkSolveScratch& s) {
             // degrees instead, and the foot pivoted a centimetre on its ball (found by the
             // weight shift, 2026-09-25; the six other generations author 20-26 degrees there).
             static const bool kFoldByRangeAlone = std::getenv("IK_JS_FOLD_RANGE_ONLY") != nullptr; // A/B probe
-            bool hinge = true;
-            for (int o = 0; o < 3 && hinge && !kFoldByRangeAlone; ++o) {
-                if (o == a || m_jsTwistAxis[b] == o) {
-                    continue;
-                }
-                const float otherRange = bone.rotLimited[o] ? bone.rotMax[o] - bone.rotMin[o] : 360.0f;
-                hinge = otherRange <= kFoldHingeOtherDeg;
-            }
+            const bool hinge = kFoldByRangeAlone || isHingeAbout(static_cast<int>(b), a);
             if (hinge && isFoldChannel(static_cast<int>(b), a)) {
                 dof.foldSign = bone.rotMax[a] > -bone.rotMin[a] ? 1 : -1;
                 dof.foldRetry = !landedArm[b];
@@ -1145,7 +1096,7 @@ void Armature::ikPostureRoot(IkSolveScratch& s) {
     static const bool kNoWeightShift = std::getenv("IK_JS_NO_WEIGHT_SHIFT") != nullptr; // A/B probe
     static const double kShiftShare = envOr("IK_JS_WEIGHTSHIFT", kWeightShiftShare);
     {
-        const float lift = s.weightLift; // (m_jsWeightLift with it: computed at the top of this stage, where CONTRAPPOSTO reads it too)
+        const float lift = s.weightLift; // (m_jsWeightLift with it: computed in ikPosturePolicy, where CONTRAPPOSTO reads it too)
         // (Approached at the PINS' pace, kPinEaseStep: the foot lets go over 7-9cm of the target's
         // lift, and the home went 24cm with it on the base rig — three and a half times the
         // cursor's speed, a body sliding sideways in a dozen ticks under a quick lift. The pose it
@@ -1281,10 +1232,11 @@ void Armature::ikSpineCoupling(IkSolveScratch& s) {
                 if (dl < 0 || du < 0) {
                     continue;
                 }
+                const int ai = static_cast<int>(a); // (a glm vector's index)
                 const auto range = [&](std::size_t b) {
                     const Bone& bone = m_bones[b];
-                    const double deg = bone.rotLimited[a]
-                                           ? std::max(static_cast<double>(bone.rotMax[a] - bone.rotMin[a]), kMinRangeDeg)
+                    const double deg = bone.rotLimited[ai]
+                                           ? std::max(static_cast<double>(bone.rotMax[ai] - bone.rotMin[ai]), kMinRangeDeg)
                                            : kFreeRangeDeg;
                     return deg * kPi / 180.0;
                 };
@@ -1296,9 +1248,9 @@ void Armature::ikSpineCoupling(IkSolveScratch& s) {
                 // (THE TRUNK COMES UP WITH THE RISE: the coupling's references turn home with the
                 // posture's — held to the drag-start fold they would have held the spine in it.)
                 const double homeShare = static_cast<double>(m_jsTrunkHomeShare);
-                // (... from where a hand's unload RE-BASED the trunk, where one did: rebaseContactArm.)
+                // (... from where a hand's unload RE-BASED the trunk, where one did: ikRebaseContactArm.)
                 const auto homeBase = [&](std::size_t bb) {
-                    return static_cast<double>((bb < m_jsPostStepTurned.size() && m_jsPostStepTurned[bb]) ? m_jsPostStepEuler[bb][a] : m_ikStartEuler[bb][a]);
+                    return static_cast<double>((bb < m_jsPostStepTurned.size() && m_jsPostStepTurned[bb]) ? m_jsPostStepEuler[bb][ai] : m_ikStartEuler[bb][ai]);
                 };
                 task.refA = homeBase(static_cast<std::size_t>(lower)) * (1.0 - homeShare) * kPi / 180.0;
                 task.refB = homeBase(static_cast<std::size_t>(upper)) * (1.0 - homeShare) * kPi / 180.0;
@@ -1336,8 +1288,9 @@ void Armature::ikSpineCoupling(IkSolveScratch& s) {
                         continue;
                     }
                     const Bone& bone = m_bones[first];
-                    const double deg = bone.rotLimited[as]
-                                           ? std::max(static_cast<double>(bone.rotMax[as] - bone.rotMin[as]), kMinRangeDeg)
+                    const int   asi = static_cast<int>(as); // (a glm vector's index)
+                    const double deg = bone.rotLimited[asi]
+                                           ? std::max(static_cast<double>(bone.rotMax[asi] - bone.rotMin[asi]), kMinRangeDeg)
                                            : kFreeRangeDeg;
                     JointCouplingTask task;
                     task.dofA = dr;
@@ -1345,9 +1298,9 @@ void Armature::ikSpineCoupling(IkSolveScratch& s) {
                     task.scaleA = (rootAxis.x * spineAxis.x < 0.0f ? -1.0 : 1.0) * 180.0 / (kHingeRange * kPi);
                     task.scaleB = 180.0 / (deg * kPi);
                     // (A seat that ROLLS shares only what it pitches over and above the roll.)
-                    task.refA = (static_cast<double>(m_ikStartEuler[rootAt][ar]) + seatRollDeg * (rootAxis.x < 0.0f ? -1.0 : 1.0)) *
+                    task.refA = (static_cast<double>(m_ikStartEuler[rootAt][static_cast<int>(ar)]) + seatRollDeg * (rootAxis.x < 0.0f ? -1.0 : 1.0)) *
                                 kPi / 180.0;
-                    task.refB = static_cast<double>(m_ikStartEuler[first][as]) * kPi / 180.0;
+                    task.refB = static_cast<double>(m_ikStartEuler[first][asi]) * kPi / 180.0;
                     task.weight = kCoupling * static_cast<double>(m_jsTrunkHinge);
                     problem.couplings.push_back(task);
                 }

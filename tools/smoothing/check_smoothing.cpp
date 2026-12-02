@@ -18,6 +18,8 @@
 #include "smoothnormals.h"
 #include "tangentgen.h"
 
+#include "checktool.h"
+
 #include <glm/glm.hpp>
 
 #include <algorithm>
@@ -33,14 +35,7 @@ using pose::Vertex;
 
 namespace {
 
-int failures = 0;
-
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
+using checktool::check;
 
 const float kPi = 3.14159265358979f;
 
@@ -62,7 +57,7 @@ void addFlatPolygon(Shape& s, const std::vector<glm::vec3>& corners, const std::
     const glm::vec3 n = glm::normalize(glm::cross(corners[1] - corners[0], corners[2] - corners[0]));
     const uint32_t  first = static_cast<uint32_t>(s.vertices.size());
     for (std::size_t i = 0; i < corners.size(); ++i) {
-        Vertex v;
+        Vertex v{};
         v.pos = corners[i];
         v.normal = n;
         v.uv = i < uvs.size() ? uvs[i] : glm::vec2(0.0f);
@@ -129,7 +124,7 @@ Shape sharedCube() {
     const glm::vec3 p[8] = {{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1}, {-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}};
     const int       f[6][4] = {{4, 5, 6, 7}, {1, 0, 3, 2}, {5, 1, 2, 6}, {0, 4, 7, 3}, {7, 6, 2, 3}, {0, 1, 5, 4}};
     for (const glm::vec3& corner : p) {
-        Vertex v;
+        Vertex v{};
         v.pos = corner;
         v.normal = glm::normalize(corner);
         s.vertices.push_back(v);
@@ -196,13 +191,13 @@ bool samePlaces(const Shape& a, const Shape& b) {
 }
 
 void checkSphere() {
-    std::printf("-- a sphere with a normal per face\n");
+    checktool::section("a sphere with a normal per face");
     const Shape sphere = flatSphere();
     check(pose::hasOnlyFaceNormals(sphere.vertices, sphere.indices), "it is seen as a file with no smoothing of its own");
     const std::vector<SmoothedMesh> out = smoothOne(sphere, 60.0f);
     const Shape                     round = shapeOf(out[0]);
     const float                     radial = worstAgainst(round, [](const Vertex& v) { return v.pos; });
-    std::printf("     (smoothed: %zu vertices of %zu; the normal furthest from radial is %.2f degrees off)\n", round.vertices.size(),
+    checktool::note("(smoothed: %zu vertices of %zu; the normal furthest from radial is %.2f degrees off)", round.vertices.size(),
                 sphere.vertices.size(), glm::degrees(std::acos(std::min(radial, 1.0f))));
     check(radial > 0.999f, "smoothed, its normals are the sphere's own: radial");
     check(samePlaces(sphere, round), "no point moved, the triangles in the file's order");
@@ -262,7 +257,7 @@ void checkSphere() {
 }
 
 void checkEdges() {
-    std::printf("-- edges that stay crisp\n");
+    checktool::section("edges that stay crisp");
     const Shape cube = flatCube();
     const Shape cube60 = shapeOf(smoothOne(cube, 60.0f)[0]);
     bool        axis = cube60.vertices.size() == 24;
@@ -322,7 +317,7 @@ void checkEdges() {
 }
 
 void checkZones() {
-    std::printf("-- a surface across material zones\n");
+    checktool::section("a surface across material zones");
     const Shape upper = flatSphere(32, 16, 0, 8), lower = flatSphere(32, 16, 8, 16);
     SmoothMesh  a, b;
     a.vertices = &upper.vertices;
@@ -373,7 +368,7 @@ void checkZones() {
 }
 
 void checkAttributes() {
-    std::printf("-- what a vertex carries\n");
+    checktool::section("what a vertex carries");
     Shape sphere = flatSphere(32, 16, 0, -1, /*withUv=*/true);
     for (std::size_t i = 0; i < sphere.vertices.size(); ++i) {
         sphere.vertices[i].joints = glm::uvec4(3, 1, 0, 0);
@@ -461,7 +456,7 @@ void addPolygonWithOneNormal(Shape& s, const std::vector<glm::vec3>& corners, co
     n = normal != nullptr ? *normal : glm::normalize(n);
     const uint32_t first = static_cast<uint32_t>(s.vertices.size());
     for (const glm::vec3& corner : corners) {
-        Vertex v;
+        Vertex v{};
         v.pos = corner;
         v.normal = n;
         s.vertices.push_back(v);
@@ -505,18 +500,18 @@ float worstOffFace(const Shape& s) {
 }
 
 void checkFacetedFiles() {
-    std::printf("-- what reads as a file with a normal per face\n");
+    checktool::section("what reads as a file with a normal per face");
     // THE FILE OF 2026-11-14: quads that are not flat, each with its own one normal. Its
     // triangles stand off those normals, and it is a faceted file all the same.
     const Shape warped = warpedSphere(0.0007f);
     const float off = worstOffFace(warped);
-    std::printf("     (a sphere of warped quads: a triangle stands up to %.2f degrees off its quad's normal)\n", off);
+    checktool::note("(a sphere of warped quads: a triangle stands up to %.2f degrees off its quad's normal)", off);
     check(off > 1.5f && off < 20.0f, "the test sphere's quads are warped past the old one-degree reading");
     check(pose::hasOnlyFaceNormals(warped.vertices, warped.indices) && pose::facetedShare(warped.vertices, warped.indices) == 1.0f,
           "a sphere of quads that are not flat, one normal a quad, is a faceted file");
     const Shape round = shapeOf(smoothOne(warped, 60.0f)[0]);
     const float radial = worstAgainst(round, [](const Vertex& v) { return v.pos; });
-    std::printf("     (smoothed: %zu vertices of %zu; the normal furthest from radial is %.2f degrees off)\n", round.vertices.size(),
+    checktool::note("(smoothed: %zu vertices of %zu; the normal furthest from radial is %.2f degrees off)", round.vertices.size(),
                 warped.vertices.size(), glm::degrees(std::acos(std::min(radial, 1.0f))));
     check(round.vertices.size() == 32u * 15u + 2u && radial > 0.99f && !pose::hasOnlyFaceNormals(round.vertices, round.indices),
           "... and smoothed it is round: one vertex a point, the normals the sphere's");
@@ -525,7 +520,7 @@ void checkFacetedFiles() {
     check(pose::applyImportSmoothing(model) == 1 && model.meshes[0].smoothByAngle && model.meshes[0].fileVertices.size() == warped.vertices.size(),
           "... so the import smooths it");
     const Shape strongly = warpedSphere(0.004f);
-    std::printf("     (warped harder: up to %.2f degrees)\n", worstOffFace(strongly));
+    checktool::note("(warped harder: up to %.2f degrees)", worstOffFace(strongly));
     check(pose::hasOnlyFaceNormals(strongly.vertices, strongly.indices), "quads warped by ten degrees and more are still faces with one normal each");
 
     // A DENSE mesh with smooth normals: every corner's normal lies within a degree of its small
@@ -570,7 +565,7 @@ void checkFacetedFiles() {
 }
 
 void checkImport() {
-    std::printf("-- the import's rule\n");
+    checktool::section("the import's rule");
     // A sphere whose file has smooth normals: the author's.
     Shape authored = flatSphere();
     for (Vertex& v : authored.vertices) {
@@ -620,15 +615,64 @@ void checkImport() {
     check(pose::applyImportSmoothing(plain) == 0 && plain.notes.empty() && !plain.meshes[0].smoothByAngle, "a model of authored normals: nothing to do, nothing said");
 }
 
+void checkOddMeshes() {
+    checktool::section("one place, and no triangle");
+    // -0 IS +0. The corners are welded by the bits of their positions, and a mesh with a face in
+    // the plane x = 0 may come with that face's x written -0 (a mirrored half) and its
+    // neighbours' +0: one place, two bit patterns.
+    Shape cube = flatCube();
+    for (Vertex& v : cube.vertices) {
+        v.pos.x += 1.0f; // x is 0 or 2 now (and every 0 a +0)
+    }
+    for (std::size_t i = 12; i < 16; ++i) {
+        cube.vertices[i].pos.x = -0.0f; // the fourth face: the one in the plane x = 0
+    }
+    const bool  mixed = std::signbit(cube.vertices[12].pos.x) && cube.vertices[0].pos.x == 0.0f && !std::signbit(cube.vertices[0].pos.x);
+    const Shape pillow = shapeOf(smoothOne(cube, 120.0f)[0]);
+    check(mixed && pillow.vertices.size() == 8 &&
+              worstAgainst(pillow, [](const Vertex& v) { return v.pos - glm::vec3(1.0f, 0.0f, 0.0f); }) > 0.9999f,
+          "a face written at -0 beside faces at +0 is one surface with them (8 vertices at 120 degrees, normals along the diagonals)");
+
+    // A TRIANGLE THAT NAMES A VERTEX THE MESH LACKS, and an index left over: the whole triangles
+    // come out, in order, every index of the result a vertex of the result — nothing is read
+    // outside the mesh — and the faces that are sound are smoothed all the same.
+    Shape bad = flatCube();
+    bad.indices[4] = 9999;    // (the second triangle)
+    bad.indices.push_back(0); // (37 indices)
+    const std::vector<SmoothedMesh> made = smoothOne(bad, 120.0f);
+    bool                            sound = made.size() == 1 && made[0].indices.size() == 36 && made[0].origin.size() == made[0].vertices.size();
+    for (std::size_t i = 0; sound && i < made[0].indices.size(); ++i) {
+        sound = made[0].indices[i] < made[0].vertices.size();
+    }
+    for (std::size_t i = 0; sound && i < made[0].origin.size(); ++i) {
+        sound = made[0].origin[i] < bad.vertices.size();
+    }
+    check(sound && made[0].vertices.size() < 24, "a triangle that names a vertex the mesh lacks, and an index left over: every index of the result is a vertex of it");
+    // ... and the IMPORT leaves a mesh whose indices are no whole triangles as its file has it.
+    ModelData data;
+    data.meshes.push_back(meshOf(bad, "bad"));
+    const int done = pose::applyImportSmoothing(data);
+    check(done == 0 && !data.meshes[0].smoothByAngle && data.meshes[0].indices == bad.indices && data.meshes[0].vertices.size() == bad.vertices.size() &&
+              data.meshes[0].fileVertices.empty(),
+          "... and the import leaves such a mesh exactly as its file has it");
+}
+
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioSmoothingCheck    the checks of smoothing by angle (CTest smoothing-check); it takes no arguments\n";
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {}, kUsage); code >= 0) {
+        return code;
+    }
     checkSphere();
     checkEdges();
     checkZones();
     checkAttributes();
     checkFacetedFiles();
     checkImport();
-    std::printf("%d failed\n", failures);
-    return failures;
+    checkOddMeshes();
+    return checktool::finish();
 }

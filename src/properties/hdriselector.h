@@ -15,8 +15,9 @@
  * but the menu's content is a QWidgetAction hosting a QListWidget (#HdriList) rather than plain
  * actions: a bare QMenu can neither cap itself at N rows nor show a real scroll bar. All of its
  * styling lives in _environment.qss under the object names set here (#EnvironmentHdriButton,
- * #HdriList, #HdriFolderLink, #HdriEmptyLabel); the category headings are painted by a delegate
- * in the .cpp because QSS cannot address individual list items.
+ * #HdriList, #HdriFolderLink); the category headings are painted by a delegate in the .cpp
+ * because QSS cannot address individual list items, and the "no panoramas" line is a plain label
+ * that wears the tab's label look.
  *
  * The widget IS the button (a QPushButton subclass) so the form row that hosts it, and the QSS
  * ID selector that styles it, see exactly the widget they always did.

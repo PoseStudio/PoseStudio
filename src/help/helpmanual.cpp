@@ -230,6 +230,15 @@ void HelpManual::renderMarkdown(const QString& markdown, QTextDocument& document
 }
 
 void HelpManual::styleDocument(QTextDocument& document) const {
+    // ONE EDIT BLOCK around the whole restyling. Every merge below is an edit of the document,
+    // and outside a block each one ends in the document telling its layout that it changed —
+    // the browser then re-lays-out the text from that point on. The What's New page is the
+    // whole changelog, with a thousand inline-code spans and links to restyle: it took seven
+    // seconds to open that way, on the GUI thread. Inside a block the layout hears of the
+    // changes once, at the end; the document that results is the same.
+    QTextCursor edit(&document);
+    edit.beginEditBlock();
+
     // Headings: white, an anchor named by the slug (in document order, duplicates numbered as
     // headingsOf numbers them), and a little air above.
     QHash<QString, int> seen;
@@ -351,4 +360,6 @@ void HelpManual::styleDocument(QTextDocument& document) const {
             }
         }
     }
+
+    edit.endEditBlock();
 }

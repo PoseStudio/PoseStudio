@@ -828,6 +828,34 @@ struct Conformer {
                 report.collisions.push_back(note);
             }
         }
+        // NO TWO BONES END WITH ONE NAME (2026-12-01). `taken` holds the file names of the bones
+        // the standard does not name; a bone whose own standard name was REFUSED above — shared,
+        // or carried by a bone of no role — keeps its FILE name too, and that name is in no set:
+        // where it is another bone's standard name, that bone was renamed onto it, and the rig
+        // had two bones of one name (a lookup by name finds the first: a pose file's row lands
+        // on the wrong bone). So, to a fixed point: a bone RENAMED to a name another bone ends
+        // with goes back to its file name — which may in turn be a name a renamed bone has taken,
+        // hence the loop; every round takes back at least one rename, so it ends. (IkRig::build
+        // reads a bone that kept its name for this reason as it reads a shared one: the rig is
+        // standard-named all the same.)
+        for (bool changed = true; changed;) {
+            changed = false;
+            std::unordered_map<std::string, int> ends; // how many bones end with each name, as it stands
+            for (int i = 0; i < n; ++i) {
+                ++ends[next[idx(i)]];
+            }
+            for (int i = 0; i < n; ++i) {
+                const std::string& file = data.bones[idx(i)].name;
+                if (next[idx(i)] == file || ends[next[idx(i)]] < 2) {
+                    continue;
+                }
+                if (reported.insert(next[idx(i)]).second) {
+                    report.collisions.push_back(next[idx(i)] + ": a bone that keeps its own name carries it");
+                }
+                next[idx(i)] = file;
+                changed = true;
+            }
+        }
         for (int i = 0; i < n; ++i) {
             if (next[idx(i)] != data.bones[idx(i)].name) {
                 data.bones[idx(i)].name = next[idx(i)];

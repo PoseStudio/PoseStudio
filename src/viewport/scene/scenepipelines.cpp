@@ -15,7 +15,7 @@
 #include "mesh.h" // MeshPushConstants
 #include "shadowmap.h"
 #include "splatcloud.h" // SplatPushConstants
-#include "vertex.h"
+#include "vertexlayout.h" // how a pipeline reads a Vertex: its vertex-input binding and attributes
 #include "vulkancommon.h" // kMaxFramesInFlight
 #include "vulkancontext.h"
 #include "vulkanimage.h"
@@ -25,15 +25,11 @@
 
 namespace pose {
 
-namespace {
-
-/// A fresh mesh-pass PipelineConfig: the shared state every variant starts from (push block,
-/// depth test + write, opaque, both HDR color attachments declared, the mesh vertex layout, the
-/// four set layouts). Each variant then sets only its own deltas, so no state leaks from one
-/// variant's configuration into the next.
-PipelineConfig meshBaseConfig(const std::vector<VkDescriptorSetLayout>& layouts,
-                              const VkVertexInputBindingDescription& binding,
-                              const std::array<VkVertexInputAttributeDescription, 8>& attrs) {
+PipelineConfig ScenePipelines::meshConfig() const {
+    // set 0 = camera, set 1 = material textures, set 2 = per-model pose data + materials,
+    // set 3 = IBL maps (prefiltered specular cubemap + BRDF LUT) + the shadow map.
+    const VkVertexInputBindingDescription binding = vertexBindingDescription();
+    const auto                            attrs = vertexAttributeDescriptions();
     PipelineConfig config;
     config.pushConstantSize = sizeof(MeshPushConstants);
     config.pushConstantStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -51,11 +47,10 @@ PipelineConfig meshBaseConfig(const std::vector<VkDescriptorSetLayout>& layouts,
     // on import.
     config.vertexBindings.assign(1, binding);
     config.vertexAttributes.assign(attrs.begin(), attrs.end());
-    config.descriptorSetLayouts = layouts;
+    config.descriptorSetLayouts = {m_cameraSetLayout.get(), m_materialSetLayout.get(), m_poseSetLayout.get(),
+                                   m_iblSetLayout.get()};
     return config;
 }
-
-} // namespace
 
 ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, VkRenderPass photoRenderPass,
                                const std::vector<char>& vertSpirv,
@@ -69,9 +64,9 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
     m_cameraSetLayout = createDescriptorSetLayout(
         m_device, {descriptorBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)});
-    // Set 1: the mesh's texture maps (mesh.h's MaterialBinding: diffuse, detail normal/bump, the
-    // parameter map, spec mask, translucency, pore normal, a bump beside a normal, emission, the
-    // layer map, the sheen color).
+    // Set 1: the mesh's texture maps (mesh.h's MaterialBinding, eleven: diffuse, detail
+    // normal/bump, the parameter map, spec mask, translucency, pore normal, a bump beside a
+    // normal, emission, the layer map, the sheen color, the cartoon map).
     m_materialSetLayout = createDescriptorSetLayout(
         m_device, uniformBindings(kMaterialBindingCount, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                   VK_SHADER_STAGE_FRAGMENT_BIT));
@@ -115,17 +110,12 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
     const uint8_t flatNormal[4] = {128, 128, 255, 255};
     m_fallbackNormal = std::make_unique<VulkanTexture>(context, flatNormal, 1, 1, /*srgb=*/false);
 
-    // --- The mesh pipelines: one shader pair, one layout set, several fixed-function variants ---
-    // set 0 = camera, set 1 = material textures, set 2 = per-model pose data,
-    // set 3 = IBL maps (prefiltered specular cubemap + BRDF LUT) + the shadow map.
-    const std::vector<VkDescriptorSetLayout> layouts = {
-        m_cameraSetLayout.get(), m_materialSetLayout.get(), m_poseSetLayout.get(), m_iblSetLayout.get()};
-    const VkVertexInputBindingDescription binding = Vertex::bindingDescription();
-    const auto attrs = Vertex::attributeDescriptions();
+    // --- The mesh pipelines: one shader pair, one layout set, several fixed-function variants,
+    // each a fresh meshConfig() with only its own deltas set ---
 
-    // Opaque: the only variant that writes the specular attachment (see meshBaseConfig).
+    // Opaque: the only variant that writes the specular attachment (see meshConfig).
     {
-        PipelineConfig config = meshBaseConfig(layouts, binding, attrs);
+        PipelineConfig config = meshConfig();
         config.writeColorAttachment1 = true;
         m_opaque = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
     }
@@ -136,7 +126,7 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
     // each other and nothing behind the mostly-clear surface gets occluded). Drawn after the opaque
     // pass. Same shaders/layout — only the blend + depth-write state differs.
     {
-        PipelineConfig config = meshBaseConfig(layouts, binding, attrs);
+        PipelineConfig config = meshConfig();
         config.blendEnable = true;
         config.depthWriteEnable = false;
         config.colorWriteAlpha = false; // don't clobber the SSS mask under blended shells/cards
@@ -154,7 +144,7 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
     // variant. The shader tells the draws apart by their kinds (MeshDrawKind::TransmitMultiply /
     // TransmitAdd); Scene::record binds each in turn.
     for (int pass = 0; pass < 2; ++pass) {
-        PipelineConfig config = meshBaseConfig(layouts, binding, attrs);
+        PipelineConfig config = meshConfig();
         config.blendEnable = true;
         config.depthWriteEnable = false;
         config.colorWriteAlpha = false;
@@ -171,7 +161,7 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
     // Skipped on a device without fillModeNonSolid; the wire modes then show their surface alone
     // (a Clay surface where the row has none — see Scene::record).
     if (context.supportsWireframe()) {
-        PipelineConfig config = meshBaseConfig(layouts, binding, attrs);
+        PipelineConfig config = meshConfig();
         config.colorWriteAlpha = false;
         config.polygonMode = VK_POLYGON_MODE_LINE;
         config.depthBiasConstant = -1.0f;
@@ -183,7 +173,7 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
     // surface occludes the grid and the wires behind it while the framebuffer keeps the viewport's
     // clear color — the classic hidden-line drawing once the wire pass draws over it.
     {
-        PipelineConfig config = meshBaseConfig(layouts, binding, attrs);
+        PipelineConfig config = meshConfig();
         config.colorWriteRgb = false;
         config.colorWriteAlpha = false;
         m_hiddenLine =
@@ -237,11 +227,7 @@ void ScenePipelines::buildDepthCutout(VulkanContext& context, VkRenderPass rende
                                       const std::vector<char>& fragSpirv) {
     // The hidden-line fill's fixed-function state — depth test and write, every color write
     // masked — over the mesh pipelines' own layout, with the cutout's fragment stage.
-    const std::vector<VkDescriptorSetLayout> layouts = {
-        m_cameraSetLayout.get(), m_materialSetLayout.get(), m_poseSetLayout.get(), m_iblSetLayout.get()};
-    const VkVertexInputBindingDescription binding = Vertex::bindingDescription();
-    const auto                            attrs = Vertex::attributeDescriptions();
-    PipelineConfig                        config = meshBaseConfig(layouts, binding, attrs);
+    PipelineConfig config = meshConfig();
     config.colorWriteRgb = false;
     config.colorWriteAlpha = false;
     m_depthCutout = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
@@ -251,11 +237,7 @@ void ScenePipelines::buildToonCutout(VulkanContext& context, VkRenderPass render
                                      const std::vector<char>& fragSpirv) {
     // The opaque variant's state — depth test and write, no blending, the second attachment
     // written (the cartoon mode's record: a cut card takes lines like any surface).
-    const std::vector<VkDescriptorSetLayout> layouts = {
-        m_cameraSetLayout.get(), m_materialSetLayout.get(), m_poseSetLayout.get(), m_iblSetLayout.get()};
-    const VkVertexInputBindingDescription binding = Vertex::bindingDescription();
-    const auto                            attrs = Vertex::attributeDescriptions();
-    PipelineConfig                        config = meshBaseConfig(layouts, binding, attrs);
+    PipelineConfig config = meshConfig();
     config.writeColorAttachment1 = true;
     m_toonCutout = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
 }

@@ -31,8 +31,9 @@ namespace {
 // metre away: see IkRig::liftedByDrag.)
 // METRIC, not hop-count: hop rules break both ways on real rigs — the trunk packs tiny 2cm
 // bones (a thigh is only 2 hops from the hip), while a foot's small-toe tip segments are 3-4
-// hops from the ankle, and leaving THOSE pinned made a foot drag fight its own toe pins (the
-// solver's compromise slid the foot sideways off the user's target).
+// hops from the ankle, and leaving THOSE pinned made a foot drag fight its own toe pins
+// (history: under the position-space solver, replaced 2026-09-18, the compromise slid the foot
+// sideways off the user's target).
 constexpr float kEffectorLiftReach = 0.65f;
 
 // A USER pin BELOW the dragged joint holds when it is at least this far down the limb from it (tree

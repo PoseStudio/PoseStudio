@@ -97,12 +97,30 @@ expect matfile.copied == 0
 expect matfile.linked == 0
 expect matfile.embedded == 0
 expect maticon.ok == 1
-# (Told not to copy, the image inside the file has nothing to be named by and is left out; the
-# packed file is named as it is.)
+# (Told not to copy, the image inside the file has nothing to be named by and is left out. The
+# packed file cannot be NAMED either: a chosen file is read from its red, and no material file
+# holds a channel mark — so the roughness and the metalness are written out all the same, as the
+# two plain files a slot can read. Until 2026-12-01 the packed file was named for both slots and
+# counted as linked, and the material came back with the image's RED as its roughness and its
+# metalness.)
 savematerial linked/Packed.psm noicon link
 expect matfile.embedded == 1
-expect matfile.linked == 2
-expect matfile.written == 0
+expect matfile.linked == 0
+expect matfile.written == 2
+expect exists.linked/.textures/Packed/Packed_roughness.png == 1
+expect exists.linked/.textures/Packed/Packed_metalness.png == 1
+# Applied, the two slots read those files (the base color, left out, is no map).
+select 0
+zone Velvet
+applymaterial linked/Packed.psm
+expect matfile.ok == 1
+expect matfile.missing == 0
+expect mattex.basecolor == 0
+expect mattex.roughness == 2
+expect mattex.metalness == 2
+expect matstore.roughness == 1
+expect matstore.metalness == 1
+undo
 # On a sphere of the other model, from the store's files.
 select 0
 zone Chalk
@@ -163,3 +181,15 @@ expect matfile.copied == 0
 expect matfile.reused == 1
 expect exists.lib/Solo/.textures/One/tex_mask.png == 1
 expect exists.lib/Solo/.textures/One/tex_red.png == 1
+
+# --- 9. A material whose file cannot be written leaves nothing behind ------------------------------
+# The material's file is opened BEFORE a texture is copied. Here the name asked for is a FOLDER
+# (the save before it made it): the file cannot be opened, the save is refused — and nothing was
+# put into that folder's store for it. (Until 2026-12-01 the maps were copied first, and stayed
+# in the store for good, named by no material: nothing ever takes a texture out of a store.)
+savematerial lib/Blocked/Stone.psm/Inner.psm noicon
+expect matfile.ok == 1
+expect exists.lib/Blocked/Stone.psm/.textures/Inner/tex_red.png == 1
+savematerial lib/Blocked/Stone.psm noicon
+expect matfile.ok == 0
+expect exists.lib/Blocked/.textures == 0

@@ -161,7 +161,6 @@ void VulkanWindow::startBench() {
                      bone.c_str(), boneIndex, began ? 1 : 0);
         std::fflush(stderr);
         std::_Exit(2); // diagnostic mode: no teardown
-        return;
     }
     std::fprintf(stderr, "[ikbench] dragging %s from (%.3f %.3f %.3f)\n", bone.c_str(),
                  m_ik.planePoint.x, m_ik.planePoint.y, m_ik.planePoint.z);

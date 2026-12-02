@@ -4,19 +4,19 @@
 /**
  * @file vulkanwindow_pose.cpp
  * @brief VulkanWindow's discrete pose edits — utilities, pins, pose files, delete, the Transform
- *        tab's dials and the joint mouse mode — and the unified undo/redo stack every edit of
- *        the scene commits into.
+ *        tab's dials and the joint mouse mode — and the gate every edit of the scene passes
+ *        (closeSettlingEdits / closeOpenPoseEdits).
  *
  * One of the translation units of VulkanWindow — see vulkanwindow.h for the map. Every
  * pose edit here is BRACKETED the same way: refuse while a button-held drag owns the pose
  * (dragInFlight), close every self-completing edit (closeOpenPoseEdits — the release settle,
  * the fall, an open dial edit — each commits its own entry), snapshot m_preEditPose, edit, run the
- * settled-pose hook, commitPoseUndo (a no-op when nothing changed), request a frame. The undo
- * stack is ONE chronological list of four kinds of entry — a pose, the lighting dials, an
- * object's materials, the light objects; each pose entry records the figure it belongs to, so
- * undo re-activates that figure before applying it. (The material and light edits' own
- * brackets are in vulkanwindow_materials.cpp and vulkanwindow_lights.cpp; they push into the
- * stack here, and swapUndoEntry applies every kind.)
+ * settled-pose hook, commitPoseUndo (a no-op when nothing changed), request a frame. A pose
+ * entry records the figure it belongs to, so undo re-activates that figure before applying it.
+ * (The stack itself — one chronological list of every kind of edit — is applied in
+ * vulkanwindow_undo.cpp; each kind is PUSHED in its feature's file: a pose here, the lighting
+ * dials in vulkanwindow_environment.cpp, a material edit in vulkanwindow_materials.cpp, the
+ * light objects in vulkanwindow_lights.cpp, the cartoon settings in vulkanwindow_toon.cpp.)
  */
 
 #include "vulkanwindow.h"
@@ -55,9 +55,13 @@ constexpr double kModalMinDirectionPx = 12.0;
 constexpr double kDegreesPerRadian = 57.29577951308232;
 } // namespace
 
-void VulkanWindow::closeSettlingEdits() {
+void VulkanWindow::landAnimatedEdits() {
     finishIkSettle();
     finishGroundFall();
+}
+
+void VulkanWindow::closeSettlingEdits() {
+    landAnimatedEdits();
     endJointTransformEdit(); // (the joint mouse mode's too: what it made is kept)
     endMaterialEdit();       // (a material scrub's bracket: what it set is kept)
     endLightEdit();          // (a light scrub's too)
@@ -66,7 +70,17 @@ void VulkanWindow::closeSettlingEdits() {
 void VulkanWindow::closeOpenPoseEdits() {
     closeSettlingEdits();
     if (m_ik.dragging) {
+        const bool heldByMouse = m_ik.byMouse;
         abortIkDrag(); // a stale drag (or a delete mid-gesture): no settle, the entry is kept
+        if (heldByMouse) {
+            // The rest of that press is nobody's. The left button may well still be DOWN (File →
+            // New or an import by its shortcut, the context menu's Delete, in the middle of a
+            // drag): left in the mask, the very next mouse move took the orbit branch — no click
+            // candidate, so the camera turned from the first pixel and left an orthographic view.
+            // (Not inside abortIkDrag: a new press sets the bit BEFORE its stale-drag close-out.)
+            m_pointer.activeDragButtons &= ~Qt::LeftButton;
+            m_pointer.leftClickCandidate = false;
+        }
     }
 }
 
@@ -404,16 +418,39 @@ void VulkanWindow::deleteModel(int index) {
     // whatever figure remains.
     closeOpenPoseEdits();
     m_renderer->deleteModel(static_cast<std::size_t>(index));
-    // Model indices shift and the deleted figure's poses are meaningless: the pose history goes
-    // with it (lighting entries too — one chronological stack).
-    m_undoStack.clear();
-    m_redoStack.clear();
+    // THE HISTORY KEEPS WHAT IS NOT THE DELETED MODEL'S. Its own entries — its poses, its
+    // material edits — are meaningless now and go; an entry of a model listed after it follows
+    // the index its model moved to; and everything else stays: the lighting, the light objects,
+    // the cartoon settings, the other models' poses and materials. That is safe because every
+    // entry is an ABSOLUTE snapshot of what it replaces, never a delta — removing some cannot
+    // make another wrong. (Until 2026-12-01 a delete cleared both stacks: removing a prop took
+    // away the undo of a lighting change made a minute earlier.) The delete itself is not
+    // undoable.
+    const auto prune = [index](std::vector<UndoEntry>& stack) {
+        const auto ofAModel = [](const UndoEntry& e) {
+            return e.kind == UndoEntry::Kind::Pose || e.kind == UndoEntry::Kind::Material;
+        };
+        stack.erase(std::remove_if(stack.begin(), stack.end(),
+                                   [&](const UndoEntry& e) { return ofAModel(e) && e.figure == index; }),
+                    stack.end());
+        for (UndoEntry& e : stack) {
+            if (ofAModel(e) && e.figure > index) {
+                --e.figure;
+            }
+        }
+    };
+    prune(m_undoStack);
+    prune(m_redoStack);
     requestUpdate();
     markProjectDirty(); // the scene's contents changed
 }
 
 bool VulkanWindow::savePose(const QString& path) {
-    closeOpenPoseEdits(); // serialize the LANDED pose, not a transient mid-settle/mid-fall frame
+    // The pose as it RESTS, not a transient mid-settle / mid-fall frame — and nothing else is
+    // ended: a save READS. (It used to pass the edits' gate, which aborted a drag still held and
+    // committed a scrub still in flight: the held button then orbited the camera, and one
+    // gesture became two undo entries.)
+    landAnimatedEdits();
     return m_renderer && scene().savePose(path.toStdString());
 }
 
@@ -436,79 +473,6 @@ bool VulkanWindow::loadPose(const QString& path) {
     commitPoseUndo();
     requestUpdate(); // repaint with the restored pose
     return true;
-}
-
-void VulkanWindow::registerLightingUndo(const LightingSettings& preEdit) {
-    UndoEntry entry;
-    entry.kind = UndoEntry::Kind::Lighting;
-    entry.lighting = preEdit;
-    m_undoStack.push_back(std::move(entry));
-    m_redoStack.clear(); // a fresh edit invalidates the redo branch, same as a pose edit
-    markProjectDirty(); // the environment settings are part of the document
-}
-
-void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoEntry>& to) {
-    if (dragInFlight()) {
-        return; // mid-gesture (Ctrl+Z with the button held): the drag owns the pose right now
-    }
-    if (m_lightDrag.active) {
-        // A light marker's drag holds an INDEX into the list of lights, which an undone add or
-        // removal would leave pointing at another light: with the button held the drag owns the
-        // list, as a posing drag owns the pose; a stale one (its release never reached this
-        // window) ends here.
-        if (m_pointer.activeDragButtons.testFlag(Qt::LeftButton)) {
-            return;
-        }
-        endLightGesture();
-    }
-    closeOpenPoseEdits(); // a pending release settle / open dial edit must commit its own entry first
-    if (!m_renderer || from.empty()) {
-        return;
-    }
-    UndoEntry entry = std::move(from.back());
-    from.pop_back();
-    UndoEntry counter; // the state this entry replaces — what the opposite direction restores
-    counter.kind = entry.kind;
-    if (entry.kind == UndoEntry::Kind::Pose) {
-        scene().setActiveFigure(entry.figure); // the snapshot belongs to that figure
-        counter.figure = entry.figure;
-        counter.pose = scene().capturePose();
-        scene().applyPose(entry.pose);
-        scene().finalizePose(); // re-runs correctives, like any pose change
-    } else if (entry.kind == UndoEntry::Kind::Material) {
-        // The zones' materials of that object back to the snapshot — the object selected, so the
-        // Materials tab shows what changed (the frame's notify tells it).
-        counter.figure = entry.figure;
-        counter.materials = scene().captureMaterials(entry.figure);
-        applyMaterialTextures(entry.figure, entry.materials); // the slots first: the values keep the mesh's maps
-        scene().applyMaterials(entry.figure, entry.materials);
-        syncChosenMapFills(entry.figure); // (the values just applied: a chosen map's gutter fill follows the zone's Tiling)
-        syncOverlayBakes(entry.figure);   // (… and an overlay's metal is baked for the zone's Metallic)
-        scene().setSelectedModel(entry.figure);
-    } else if (entry.kind == UndoEntry::Kind::Lights) {
-        // The light objects back to the snapshot (the frame's notify tells the Lights tab).
-        counter.lights = m_deferred.lights;
-        applyLights(entry.lights);
-    } else if (entry.kind == UndoEntry::Kind::Toon) {
-        counter.toon = m_deferred.toon; // the current cartoon settings
-        setToonSettings(entry.toon);
-        emit toonRestored(m_deferred.toon); // the Cartoon tab syncs its widgets
-    } else {
-        counter.lighting = m_deferred.lighting; // the current dials
-        setLightingSettings(entry.lighting);
-        emit lightingRestored(entry.lighting); // the Environment panel syncs its widgets
-    }
-    to.push_back(std::move(counter));
-    requestUpdate();
-    markProjectDirty(); // undo/redo changes the scene
-}
-
-void VulkanWindow::undo() {
-    swapUndoEntry(m_undoStack, m_redoStack);
-}
-
-void VulkanWindow::redo() {
-    swapUndoEntry(m_redoStack, m_undoStack);
 }
 
 } // namespace pose

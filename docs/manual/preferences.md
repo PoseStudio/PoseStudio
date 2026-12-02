@@ -1,6 +1,10 @@
 # Preferences
 
-**Edit → Preferences** opens the settings dialog. Pages are listed down its left side; every setting takes effect as soon as you change it, and **Close** is the only button. Settings are kept in PoseStudio's database in your user profile, so they survive upgrades and moving the application.
+**Edit → Preferences** opens the settings dialog. Its pages are listed down the left side: General, Interface, Selection, Assets, Input, Navigation, VR, System and Factory Reset. Every setting takes effect as soon as you change it, and **Close** is the only button. Settings are kept in PoseStudio's database in your user profile, so they survive upgrades and moving the application.
+
+Four of the pages — **Interface**, **Input**, **Navigation** and **System** — are placeholders: they name the settings that are planned (appearance, keyboard bindings, viewport navigation, performance and storage) and hold none yet. The others are described below, in the dialog's order.
+
+Not everything that is remembered between sessions is in this dialog. The soft-body switches and dials live on the side panel's **Soft Body Physics** tab (see [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab)), and the Render window keeps its own settings.
 
 ## General
 
@@ -32,18 +36,6 @@ The joint highlight is a **tint**: the part keeps its own light and shadow and t
 
 These are settings of the application, not of a scene: they are not saved in project files, and **File → New** leaves them alone.
 
-## Posing
-
-There is no Posing page in the dialog: the soft-body switches and dials — on and off, the breasts' Softness and Bounce, the buttocks' and the thighs' Softness, the contact at folded knees and elbows and its Amount — live in the side panel's **Soft Body Physics** tab (see [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab)). They are remembered between sessions like a preference.
-
-## VR
-
-**Enable VR support** (off by default). PoseStudio connects to the headset runtime (Meta Quest Link, Virtual Desktop, SteamVR — anything that speaks OpenXR) as it starts, so turning this on takes a restart; **View → VR Mode** offers the restart itself the first time you choose it. **Status** says what the startup found: the headset and runtime that are ready, or why VR Mode cannot start. **Render scale** is the resolution each eye is rendered at, as a fraction of the headset's recommended size — lower it if the headset image stutters, raise it on a strong GPU. **Reduced effects in the headset** skips the skin's subsurface blur and the bloom per eye for a lighter GPU. **Splat scale** is the most of each eye's size a Gaussian splat scene is drawn at (1.00 by default): the splats are the dearest part of a headset frame, so PoseStudio lowers their size on the fly when a frame runs late and raises it back toward this as the GPU finds room. All three apply when VR Mode next starts. See [VR Mode](vr.md).
-
-## Interface, Input, Navigation, System
-
-These pages are placeholders: they name the settings that are planned (appearance, keyboard bindings, viewport navigation, performance and storage) but hold none yet.
-
 ## Assets
 
 The list of your **asset libraries** — the folders the [Asset Manager](asset-manager.md) browses. The *Built-In* library is always present and is not listed here.
@@ -54,10 +46,14 @@ The list of your **asset libraries** — the folders the [Asset Manager](asset-m
 
 The Asset Manager updates as soon as you add or remove a library.
 
-**Copy texture files when saving a material** (on by default) decides where a saved material's textures live. On, saving a material copies the image files it uses into a `.textures` folder beside it — each file once — so the material keeps working when its folder is moved, shared or opened on another computer. Off, the material refers to the files where they are and stops finding them if they move. See [Where the textures go](materials.md#where-the-textures-go).
+**Copy texture files when saving a material** (on by default) decides where a saved material's textures live. On, saving a material copies the image files it uses into a `.textures` folder beside it — each file once — so the material keeps working when its folder is moved, shared or opened on another computer. Off, the material refers to the files where they are and stops finding them if they move — except a map that has no file of its own to refer to (one channel of a packed picture, a glossiness picture read inverted), which is written out beside the material either way. See [Where the textures go](materials.md#where-the-textures-go).
+
+## VR
+
+**Enable VR support** (off by default). PoseStudio connects to the headset runtime (Meta Quest Link, Virtual Desktop, SteamVR — anything that speaks OpenXR) as it starts, so turning this on takes a restart; **View → VR Mode** offers the restart itself the first time you choose it. **Status** says what the startup found: the headset and runtime that are ready, or why VR Mode cannot start. **Render scale** is the resolution each eye is rendered at, as a fraction of the headset's recommended size — lower it if the headset image stutters, raise it on a strong GPU. **Reduced effects in the headset** skips the skin's subsurface blur and the bloom per eye for a lighter GPU. **Splat scale** is the most of each eye's size a Gaussian splat scene is drawn at (1.00 by default): the splats are the dearest part of a headset frame, so PoseStudio lowers their size on the fly when a frame runs late and raises it back toward this as the GPU finds room. All three apply when VR Mode next starts. See [VR Mode](vr.md).
 
 ## Factory Reset
 
-Wipes everything PoseStudio stores about you — asset libraries, collections, favorites and every preference — and restarts the application as if freshly installed. Your files on disk are untouched, including *My PoseStudio Library* and your HDRIs; only the database is reset (the default library is registered again at the restart, and the install ID is regenerated).
+Resets PoseStudio to its first-launch state: the list of asset folders, your collections and favorites, and every preference are forgotten, and the application restarts as if freshly installed. **Nothing on disk is deleted** — your library folders and their files stay where they are, *My PoseStudio Library* and your HDRIs included; only what PoseStudio remembers is reset. At the restart the default library is registered again, and a new install ID is made when the next ping is sent.
 
 The button is disabled until you type **RESET** into the box, in any case. If the scene has unsaved changes you are asked about them first — **Save**, **Discard Changes** or **Cancel** — before anything is reset, and **Cancel** leaves everything as it was. Otherwise there is no further confirmation, and there is no undo.

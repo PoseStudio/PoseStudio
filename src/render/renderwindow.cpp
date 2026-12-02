@@ -20,14 +20,16 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QApplication>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QVBoxLayout>
+
+#include <iterator>
 
 namespace pose {
 
@@ -69,33 +71,36 @@ QString idleHint() {
     return RenderWindow::tr("Press Render (F12) to render the scene as the viewport frames it.");
 }
 
+/// The busy pointer for as long as one of these lives: the window is at work on the GUI thread
+/// (a capture, an engine being stopped, a large file being encoded) and takes no click meanwhile.
+struct BusyPointer {
+    BusyPointer() { QApplication::setOverrideCursor(Qt::BusyCursor); }
+    ~BusyPointer() { QApplication::restoreOverrideCursor(); }
+    BusyPointer(const BusyPointer&) = delete;
+    BusyPointer& operator=(const BusyPointer&) = delete;
+};
+
 /// The engines' names in the preferences.
 const char* const kEngineKeys[] = {"cycles", "cartoon"};
 
-QString pickerStyle(const QString& objectName, int minWidthPx) {
-    // (The viewport strip's field: the menus it opens are the application's own.)
-    return QStringLiteral("#%1 { background-color: #252627; color: #e8e8ea; border: 1px solid #555555;"
-                          "  border-radius: 4px; padding: 5px 10px; min-width: %2px; font-size: 12px; text-align: left; }"
-                          "#%1:hover { background-color: #314D7A; color: #ffffff; }"
-                          "#%1:disabled { color: #777777; border-color: #3a3b3c; }"
-                          "#%1::menu-indicator { subcontrol-position: right center; subcontrol-origin: padding; right: 8px; }")
-        .arg(objectName)
-        .arg(minWidthPx);
-}
-
 } // namespace
 
-/// The picture, fitted into the widget (never enlarged past 1:1 … unless it is smaller than the
-/// view, where a small render reads better filling it) over the window's dark field; a
-/// checkerboard shows through a transparent render.
+/// The picture, FITTED into the widget — reduced or enlarged to fill it with a margin, its
+/// proportions kept (a small render reads better filling the view than at 1:1) — over the
+/// window's dark field; a checkerboard shows through a transparent render.
 class RenderImageView : public QWidget {
 public:
     explicit RenderImageView(QWidget* parent) : QWidget(parent) {
         setObjectName(QStringLiteral("RenderImageView"));
         setMinimumSize(320, 200);
     }
-    void setImage(const QImage& image) {
+    /// @p transparent: the picture has a transparent background (its alpha is coverage) — the
+    /// checkerboard is drawn under it. (The picture's FORMAT cannot say: it always has an alpha
+    /// channel, opaque for an ordinary render — and a checkerboard under an opaque picture is
+    /// thousands of rectangles painted to be covered, at every repaint.)
+    void setImage(const QImage& image, bool transparent = false) {
         m_image = image;
+        m_transparent = transparent;
         update();
     }
     void setHint(const QString& hint) {
@@ -114,7 +119,7 @@ protected:
         }
         const QSize  fitted = m_image.size().scaled(size() - QSize(16, 16), Qt::KeepAspectRatio);
         const QRect  target(QPoint((width() - fitted.width()) / 2, (height() - fitted.height()) / 2), fitted);
-        if (m_image.hasAlphaChannel()) {
+        if (m_transparent) {
             const int cell = 10;
             for (int y = target.top(); y <= target.bottom(); y += cell) {
                 for (int x = target.left(); x <= target.right(); x += cell) {
@@ -129,6 +134,7 @@ protected:
 
 private:
     QImage  m_image;
+    bool    m_transparent = false;
     QString m_hint;
 };
 
@@ -148,12 +154,35 @@ RenderWindow::RenderWindow(QWidget* owner)
     setWindowTitle(tr("Render"));
     setAttribute(Qt::WA_DeleteOnClose, false); // (one window per app: hidden, not destroyed, on close)
     resize(1280, 820);
+    m_engineInstalled = RenderSession::engineInstalled(); // (a folder listing: nothing is loaded)
 
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
+    outer->addWidget(buildToolbar());
+    m_view = new RenderImageView(this); // the picture
+    outer->addWidget(m_view, 1);
+    outer->addWidget(buildStatusBar());
 
-    // --- The toolbar: Render / Stop, what the render is chosen by, Save ---
+    m_device->setItems({{QStringLiteral("—"), false, QString()}}); // (until the engine has been asked: ensureDevices)
+    loadSettings();
+    connectControls();
+
+    m_view->setHint(idleHint());
+    showStatus();
+    // The engine's devices, if this window is for a Cycles render — asked from the event loop, so
+    // that whoever opened the window can first say which engine it is for (MenuManager::
+    // renderImage: a window opened by the Cartoon tab's Render button never loads Cycles).
+    QTimer::singleShot(0, this, [this] {
+        if (engine() == Engine::Cycles) {
+            ensureDevices();
+            showStatus();
+        }
+    });
+}
+
+// The toolbar: Render / Stop, what the render is chosen by, Save.
+QWidget* RenderWindow::buildToolbar() {
     auto* toolbar = new QWidget(this);
     toolbar->setObjectName(QStringLiteral("RenderToolbar"));
     auto* bar = new QHBoxLayout(toolbar);
@@ -181,13 +210,13 @@ RenderWindow::RenderWindow(QWidget* owner)
     caption(tr("Engine"));
     m_engine = new MenuPickerButton(toolbar);
     m_engine->setObjectName(QStringLiteral("RenderEngineButton"));
-    m_engine->setStyleSheet(pickerStyle(QStringLiteral("RenderEngineButton"), 96));
+    m_engine->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("RenderEngineButton"), 96)); // (the viewport strip's field)
     m_engine->setToolTip(tr("What renders the picture. Cycles traces light as it travels: a photograph of the scene. "
                             "Cartoon draws it as the viewport's Cartoon Shaded mode does — flat colors, stepped light "
                             "and ink lines, set on the Cartoon tab — at any size, in a moment."));
     m_engine->setProperty("testId", QStringLiteral("render.engine"));
     m_engine->setItems({
-        {RenderSession::engineInstalled() ? tr("Cycles") : tr("Cycles (not installed)"), false,
+        {m_engineInstalled ? tr("Cycles") : tr("Cycles (not installed)"), false,
          tr("Path traced: photoreal light, shadows and materials")},
         {tr("Cartoon"), false, tr("Cartoon and line-drawing styles: the Cartoon tab's settings")},
     });
@@ -197,7 +226,7 @@ RenderWindow::RenderWindow(QWidget* owner)
     caption(tr("Size"));
     m_size = new MenuPickerButton(toolbar);
     m_size->setObjectName(QStringLiteral("RenderSizeButton"));
-    m_size->setStyleSheet(pickerStyle(QStringLiteral("RenderSizeButton"), 168));
+    m_size->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("RenderSizeButton"), 168));
     m_size->setToolTip(tr("The image's size in pixels. Viewport Size renders exactly what the viewport frames."));
     m_size->setProperty("testId", QStringLiteral("render.size"));
     QList<MenuPickerButton::Item> sizes;
@@ -224,7 +253,7 @@ RenderWindow::RenderWindow(QWidget* owner)
     caption(tr("Device"));
     m_device = new MenuPickerButton(toolbar);
     m_device->setObjectName(QStringLiteral("RenderDeviceButton"));
-    m_device->setStyleSheet(pickerStyle(QStringLiteral("RenderDeviceButton"), 220));
+    m_device->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("RenderDeviceButton"), 220));
     m_device->setToolTip(tr("What renders: a graphics card is many times faster than the processor."));
     m_device->setProperty("testId", QStringLiteral("render.device"));
     m_device->setCaptionPrefix(QStringLiteral("  "));
@@ -246,13 +275,11 @@ RenderWindow::RenderWindow(QWidget* owner)
     m_save->setToolTip(tr("Save the image: PNG or JPEG as shown, or EXR with the renderer's full linear range (Ctrl+S)"));
     m_save->setProperty("testId", QStringLiteral("render.save"));
     bar->addWidget(m_save);
-    outer->addWidget(toolbar);
+    return toolbar;
+}
 
-    // --- The picture ---
-    m_view = new RenderImageView(this);
-    outer->addWidget(m_view, 1);
-
-    // --- The status line ---
+// The status line: what the render is doing, the engine's name, the progress bar.
+QWidget* RenderWindow::buildStatusBar() {
     auto* statusBar = new QWidget(this);
     statusBar->setObjectName(QStringLiteral("RenderStatusBar"));
     auto* statusLayout = new QHBoxLayout(statusBar);
@@ -271,15 +298,19 @@ RenderWindow::RenderWindow(QWidget* owner)
     statusLayout->addWidget(m_statusText, 1);
     statusLayout->addWidget(m_engineText);
     statusLayout->addWidget(m_progress);
-    outer->addWidget(statusBar);
+    return statusBar;
+}
 
-    buildDevices();
-    loadSettings();
-
+// The controls' and the session's signals. (After loadSettings: putting the stored settings into
+// the controls must not store them again.)
+void RenderWindow::connectControls() {
     connect(m_render, &QPushButton::clicked, this, &RenderWindow::startRender);
     connect(m_stop, &QPushButton::clicked, this, &RenderWindow::stopRender);
     connect(m_save, &QPushButton::clicked, this, &RenderWindow::saveImage);
     connect(m_engine, &MenuPickerButton::currentChanged, this, [this](int) {
+        if (engine() == Engine::Cycles) {
+            ensureDevices();
+        }
         storeSettings();
         showStatus(); // (what the engine does not use greys; the status line names the engine)
     });
@@ -289,7 +320,7 @@ RenderWindow::RenderWindow(QWidget* owner)
     connect(m_denoise, &QCheckBox::toggled, this, [this](bool) { storeSettings(); });
     connect(m_transparent, &QCheckBox::toggled, this, [this](bool) { storeSettings(); });
 
-    connect(&m_session, &RenderSession::imageChanged, this, [this] { m_view->setImage(m_session.image()); });
+    connect(&m_session, &RenderSession::imageChanged, this, &RenderWindow::refreshPicture);
     connect(&m_session, &RenderSession::statusChanged, this, &RenderWindow::showStatus);
     connect(&m_session, &RenderSession::ended, this, [this] {
         // A render that ended before its first pixels — it failed while loading, or was stopped
@@ -300,12 +331,26 @@ RenderWindow::RenderWindow(QWidget* owner)
         }
         showStatus();
     });
+}
 
-    m_view->setHint(idleHint());
-    showStatus();
+void RenderWindow::refreshPicture() {
+    m_view->setImage(m_session.image(), m_session.options().transparent);
+}
+
+void RenderWindow::ensureDevices() {
+    if (m_devicesBuilt) {
+        return;
+    }
+    m_devicesBuilt = true;
+    // (A moment to a few seconds, once: the busy pointer says the window is at work.)
+    QApplication::setOverrideCursor(Qt::BusyCursor);
+    buildDevices();
+    QApplication::restoreOverrideCursor();
 }
 
 void RenderWindow::buildDevices() {
+    m_engineError.clear();
+    RenderSession::engine(&m_engineError); // (kept: why an INSTALLED engine has no device to offer)
     m_devices = RenderSession::devices();
     QList<MenuPickerButton::Item> items;
     for (const RenderDevice& device : m_devices) {
@@ -315,11 +360,28 @@ void RenderWindow::buildDevices() {
         items.append({tr("No render engine"), false, QString()});
     }
     m_device->setItems(items);
+
+    // The device chosen last, if it is still there; else the best one there is.
+    QString wanted = PreferencesManager::instance().getValue(Constants::PREF_RENDER_DEVICE).toString();
+    int     index = -1;
+    for (int pass = 0; pass < 2 && index < 0; ++pass) {
+        for (int i = 0; i < m_devices.size(); ++i) {
+            if (m_devices[i].id == wanted) {
+                index = i;
+                break;
+            }
+        }
+        wanted = RenderSession::defaultDeviceId();
+    }
+    m_device->setCurrentIndex(qMax(index, 0));
 }
 
 void RenderWindow::setEngine(Engine engine) {
     if (m_engine->currentIndex() != static_cast<int>(engine)) {
         m_engine->setCurrentIndex(static_cast<int>(engine)); // (silent: no currentChanged)
+        if (engine == Engine::Cycles) {
+            ensureDevices();
+        }
         storeSettings();
         showStatus();
     }
@@ -340,22 +402,9 @@ void RenderWindow::loadSettings() {
     m_transparent->setChecked(prefs.getValue(Constants::PREF_RENDER_TRANSPARENT).toString() == QStringLiteral("1"));
     // The engine chosen last; a copy without Cycles starts on the engine it has.
     const QString engineKey = prefs.getValue(Constants::PREF_RENDER_ENGINE).toString();
-    const bool    cartoon = engineKey == QLatin1String(kEngineKeys[1]) || (engineKey.isEmpty() && !RenderSession::engineInstalled());
+    const bool    cartoon = engineKey == QLatin1String(kEngineKeys[1]) || (engineKey.isEmpty() && !m_engineInstalled);
     m_engine->setCurrentIndex(cartoon ? 1 : 0);
-
-    // The device chosen last, if it is still there; else the best one there is.
-    QString wanted = prefs.getValue(Constants::PREF_RENDER_DEVICE).toString();
-    int     index = -1;
-    for (int pass = 0; pass < 2 && index < 0; ++pass) {
-        for (int i = 0; i < m_devices.size(); ++i) {
-            if (m_devices[i].id == wanted) {
-                index = i;
-                break;
-            }
-        }
-        wanted = RenderSession::defaultDeviceId();
-    }
-    m_device->setCurrentIndex(qMax(index, 0));
+    // (The device chosen last is put into its picker when the engine's list is: buildDevices.)
 }
 
 void RenderWindow::storeSettings() {
@@ -393,6 +442,10 @@ void RenderWindow::startCartoonRender() {
     storeSettings();
     m_skippedSplats = 0;
 
+    // A render still running is the one being replaced: it ends FIRST (as a Cycles render ends
+    // the one before it), so that it does not hold the graphics card through the drawing below.
+    m_session.stop();
+
     // The picture is made in one go by the viewport's renderer (a moment, a few seconds at the
     // largest sizes): the busy pointer says so, and the window's own controls take no click
     // meanwhile.
@@ -402,15 +455,19 @@ void RenderWindow::startCartoonRender() {
     QApplication::setOverrideCursor(Qt::BusyCursor);
     CartoonPicture picture;
     QString        error;
-    const bool     made = m_cartoonSource(size.width(), size.height(), m_transparent->isChecked(), picture, &error);
+    bool           made = m_cartoonSource(size.width(), size.height(), m_transparent->isChecked(), picture, &error);
     QApplication::restoreOverrideCursor();
+    if (made && !m_session.showPicture(std::move(picture))) {
+        made = false;
+        error = tr("The renderer returned no picture.");
+    }
     if (!made) {
+        // The session holds what it held — an earlier render's picture, or none — and that is
+        // what Save Image saves: the view shows it again, under its own status line.
+        refreshPicture();
         m_view->setHint(tr("The render could not be made."));
         QMessageBox::warning(this, tr("Render"), tr("The Cartoon render could not be made.\n\n%1").arg(error));
-        showStatus();
-        return;
     }
-    m_session.showPicture(std::move(picture));
     showStatus();
 }
 
@@ -419,20 +476,36 @@ void RenderWindow::startRender() {
         startCartoonRender();
         return;
     }
+    ensureDevices(); // (the engine loaded, its devices listed, the stored one chosen: at the latest here)
     QString error;
     if (RenderSession::engine(&error) == nullptr) {
+        showStatus();
         QMessageBox::information(this, tr("Render"),
-                                 tr("This copy of PoseStudio has no Cycles render engine.\n\n%1\n\n"
-                                    "The Cartoon engine needs none: choose it in the Engine picker.")
+                                 (m_engineInstalled ? tr("The Cycles render engine is installed but could not be used.\n\n%1\n\n"
+                                                         "The Cartoon engine needs none: choose it in the Engine picker.")
+                                                    : tr("This copy of PoseStudio has no Cycles render engine.\n\n%1\n\n"
+                                                         "The Cartoon engine needs none: choose it in the Engine picker."))
                                      .arg(error));
         return;
     }
-    const std::shared_ptr<RenderSceneHolder> scene = m_source ? m_source() : nullptr;
+    // THE CAPTURE poses every mesh on the processor, paints the overlays into their maps and
+    // displaces the zones that ask for it — a moment for a prop, seconds for a heavy scene — on
+    // this thread: the status line says so first (repainted now: nothing else is until it is
+    // done), under the busy pointer.
+    std::shared_ptr<RenderSceneHolder> scene;
+    {
+        m_statusText->setText(tr("Capturing the scene…"));
+        m_statusText->repaint();
+        const BusyPointer busy;
+        scene = m_source ? m_source() : nullptr;
+    }
     if (!scene) {
+        showStatus(); // (the status line back to what the session says)
         QMessageBox::information(this, tr("Render"), tr("The viewport is not ready to be rendered yet."));
         return;
     }
     if (scene->scene().meshCount == 0 && scene->skippedSplatScenes() == 0) {
+        showStatus();
         QMessageBox::information(this, tr("Render"), tr("The scene is empty. Import a figure or a model to render it."));
         return;
     }
@@ -454,11 +527,22 @@ void RenderWindow::startRender() {
     const QString rendering = tr("Rendering…");
     m_view->setImage(QImage());
     m_view->setHint(rendering);
-    if (m_session.start(scene, options, &error)) {
+    m_view->repaint();
+    bool started = false;
+    {
+        // (Starting ends a render this one replaces — which waits for the engine's thread — and
+        // draws a splat scene's layers at the render's size: still this thread's work.)
+        const BusyPointer busy;
+        started = m_session.start(scene, options, &error);
+    }
+    if (started) {
         // (Said again: a running render this one replaces ends on the way, and one that had no
         // picture yet puts its own word in the picture area as it does.)
         m_view->setHint(rendering);
     } else {
+        // (What the session still holds — an earlier render's picture, if the engine was never
+        // reached — is what Save Image would save: the view shows it again.)
+        refreshPicture();
         m_view->setHint(tr("The render could not start."));
         QMessageBox::warning(this, tr("Render"), tr("The render could not start.\n\n%1").arg(error));
     }
@@ -466,7 +550,16 @@ void RenderWindow::startRender() {
 }
 
 void RenderWindow::stopRender() {
-    m_session.stop();
+    if (!m_session.running()) {
+        return;
+    }
+    // Stopping waits until the engine's thread has ended (Engine::cancel returns only then, so
+    // that nothing of the engine still reads the scene): at once while it renders, seconds while
+    // it is still creating its device or loading the scene. The status line says what the wait is.
+    m_statusText->setText(tr("Stopping…"));
+    m_statusText->repaint();
+    const BusyPointer busy;
+    m_session.stop(); // (statusChanged then puts the outcome in the status line)
 }
 
 void RenderWindow::saveImage() {
@@ -476,16 +569,38 @@ void RenderWindow::saveImage() {
     PreferencesManager& prefs = PreferencesManager::instance();
     const QString start = prefs.rememberedDirectory(Constants::PREF_LAST_RENDER_DIR,
                                                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
-    QString       filter;
-    const QString path = QFileDialog::getSaveFileName(
-        this, tr("Save Image"), QDir(start).filePath(tr("render.png")),
-        tr("PNG image (*.png);;JPEG image (*.jpg *.jpeg);;OpenEXR image, linear (*.exr)"), &filter);
+    // The kinds of file, in the dialog's order: the filter's text and the extension a name
+    // typed WITHOUT one is given when that filter is the one chosen.
+    const QString     filters[] = {tr("PNG image (*.png)"), tr("JPEG image (*.jpg *.jpeg)"), tr("OpenEXR image, linear (*.exr)")};
+    const char* const suffixes[] = {".png", ".jpg", ".exr"};
+    QString           filter;
+    QString           path = QFileDialog::getSaveFileName(this, tr("Save Image"), QDir(start).filePath(tr("render.png")),
+                                                          QStringList(std::begin(filters), std::end(filters)).join(QStringLiteral(";;")),
+                                                          &filter);
     if (path.isEmpty()) {
         return;
     }
+    // The file's kind is read off its extension (RenderSession::save). Windows' own dialog adds
+    // the chosen filter's to a name typed without one; Qt's dialog and some desktops' do not —
+    // there the name arrives bare, and is completed here (never doubled: only a name with NO
+    // extension is touched).
+    if (QFileInfo(path).suffix().isEmpty()) {
+        int kind = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (filter == filters[i]) {
+                kind = i;
+            }
+        }
+        path += QLatin1String(suffixes[kind]);
+    }
     prefs.setValue(Constants::PREF_LAST_RENDER_DIR, QFileInfo(path).absolutePath());
     QString error;
-    if (!m_session.save(path, &error)) {
+    bool    saved = false;
+    {
+        const BusyPointer busy; // (a large OpenEXR file is over a hundred megabytes to encode)
+        saved = m_session.save(path, &error);
+    }
+    if (!saved) {
         QMessageBox::warning(this, tr("Save Image"), tr("The image could not be saved.\n\n%1").arg(error));
     }
 }
@@ -494,7 +609,9 @@ void RenderWindow::syncControls() {
     const bool running = m_session.running();
     const bool cartoon = engine() == Engine::Cartoon;
     const bool cycles = !m_devices.isEmpty();
-    m_render->setEnabled(cartoon || cycles);
+    // Render is live for Cartoon always, and for Cycles while an engine is INSTALLED — also one
+    // that would not load, or has not been asked yet: pressing Render says why it cannot.
+    m_render->setEnabled(cartoon || m_engineInstalled);
     m_render->setText(running ? tr("Render Again") : tr("Render"));
     m_stop->setEnabled(running);
     m_save->setEnabled(m_session.hasImage());
@@ -502,7 +619,15 @@ void RenderWindow::syncControls() {
     m_device->setEnabled(cycles && !cartoon);
     m_samples->setEnabled(!cartoon);
     m_denoise->setEnabled(!cartoon);
-    m_engineText->setText(cartoon ? tr("PoseStudio Cartoon") : RenderSession::engineName());
+    // The engine named at the right of the status line is the engine of WHAT IS SHOWN — the render
+    // running, else the picture in the window — and the picker's only while there is neither (a
+    // picker flipped to Cartoon over a Cycles picture must not relabel that picture).
+    const bool showsCycles = running || (m_session.hasImage() && !m_session.cartoon());
+    const bool showsCartoon = !running && m_session.hasImage() && m_session.cartoon();
+    // (engineName() ASKS the engine, which loads it: not before the list has been built.)
+    m_engineText->setText((showsCartoon || (!showsCycles && cartoon)) ? tr("PoseStudio Cartoon")
+                          : (m_devicesBuilt || showsCycles)           ? RenderSession::engineName()
+                                                                      : tr("Cycles"));
 }
 
 void RenderWindow::showStatus() {
@@ -510,7 +635,15 @@ void RenderWindow::showStatus() {
     QString                  text;
     switch (status.state) {
     case renderapi::State::Idle:
-        text = (m_devices.isEmpty() && engine() == Engine::Cycles) ? tr("The Cycles render engine is not installed.") : tr("Ready");
+        if (engine() != Engine::Cycles || !m_devices.isEmpty() || (m_engineInstalled && !m_devicesBuilt)) {
+            text = tr("Ready");
+        } else if (m_engineInstalled) {
+            // (Installed, asked, and no device: the library would not load — a file missing beside
+            // it, an engine built for another version of the application. The loader's own words.)
+            text = tr("The Cycles render engine could not be loaded: %1").arg(m_engineError);
+        } else {
+            text = tr("The Cycles render engine is not installed.");
+        }
         break;
     case renderapi::State::Starting:
     case renderapi::State::Rendering: {
@@ -563,6 +696,13 @@ void RenderWindow::keyPressEvent(QKeyEvent* event) {
     }
     if (event->matches(QKeySequence::Save)) {
         saveImage();
+        return;
+    }
+    if (event->key() == Qt::Key_F12 && event->modifiers() == Qt::NoModifier) {
+        // The key the window's own button and idle hint name. Render → Render Image's shortcut is
+        // the MAIN window's (a window shortcut is matched only while its own window is active),
+        // so with this window in front the key arrives here and nowhere else.
+        startRender();
         return;
     }
     QWidget::keyPressEvent(event);

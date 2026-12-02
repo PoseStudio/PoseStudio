@@ -26,8 +26,9 @@
  * Cost model: the library root is looked up in the database ONCE and cached (see
  * invalidateCache); every other function is pure path arithmetic or a directory scan, and the
  * filesystem writes (creating HDRIs/ and Materials/) are explicit — ensureHdriDirectory(),
- * ensureMaterialsDirectory() — rather than a side effect of every lookup. The panorama scan
- * returns each file's category and display name precomputed, so callers never re-derive them.
+ * ensureMaterialsDirectory(), each saying WHEN it may create (Create) — rather than a side
+ * effect of every lookup. The panorama scan returns each file's category and display name
+ * precomputed, so callers never re-derive them.
  */
 
 #ifndef LIBRARYPATHS_H
@@ -68,28 +69,44 @@ QString hdriDirectory();
 /// in the older folder drops out of the menu when a new one appears beside it.
 QStringList hdriDirectories();
 
-/// hdriDirectory(), created on disk if it is missing, so "drop files here" always has a target.
-/// Called from the startup path (the HDRI selector's constructor) and the "Open HDRI Folder…"
-/// link — deliberately not from every lookup, which used to cost a filesystem write per call.
-QString ensureHdriDirectory();
+/// When an ensure…Directory() call may make the folder.
+///
+/// userLibraryRoot() never answers "none": for a user who renamed or removed "My PoseStudio
+/// Library" on purpose it falls back to the Documents default, which is then NOT THERE. A call
+/// that runs by itself at every start must not bring that folder back (the database bootstrap
+/// creates the library once, on the first launch, and never again); a call the user made — Save
+/// Material, Open HDRI Folder… — may.
+enum class Create {
+    Always,          ///< The user asked for this folder: make it, and the library above it if need be.
+    IfLibraryExists, ///< A startup courtesy: only inside a user library whose root folder is there.
+};
 
-/// The materials folder inside the user library (<root>/Materials): where a saved material goes,
-/// and one of the folders the Materials Library tab browses (materialsLibraryRoots) — a pure
-/// path, which may not exist yet; ensureMaterialsDirectory() creates it. Subfolders are the
+/// hdriDirectory(), created on disk if it is missing (see Create), so "drop files here" has a
+/// target. Called from the startup path (the HDRI selector's constructor, which should pass
+/// Create::IfLibraryExists) and the "Open HDRI Folder…" link — deliberately not from every
+/// lookup, which used to cost a filesystem write per call.
+QString ensureHdriDirectory(Create when = Create::Always);
+
+/// The materials folder inside the user library (<root>/Materials — or the folder of that name
+/// the library already has, in whatever case, as hdriDirectory() does): where a saved material
+/// goes, and one of the folders the Materials Library tab browses (materialsLibraryRoots) — a
+/// path which may not exist yet; ensureMaterialsDirectory() creates it. Subfolders are the
 /// library's categories. A developer lever, POSESTUDIO_MATERIALS_DIR=<folder>, names another
 /// folder for a run (how the tab is looked at with test content, without touching the user's own
 /// library).
 QString materialsDirectory();
 
-/// materialsDirectory(), created on disk if it is missing, so the tab always has its root and
-/// "put materials here" always has a target (an install that predates the folder gets it the
-/// first time the tab is built).
-QString ensureMaterialsDirectory();
+/// materialsDirectory(), created on disk if it is missing (see Create), so "put materials here"
+/// has a target: what the Materials tab's Save starts in (Create::Always, the default: the user
+/// asked), and what materialsLibraryRoots() calls at every start (Create::IfLibraryExists: an
+/// install that predates the folder gets it the first time the tab is built, a user without the
+/// library does not get the library back). The developer lever's folder is always made.
+QString ensureMaterialsDirectory(Create when = Create::Always);
 
 /// The folders the Materials Library tab browses, in the order its tree lists them: the built-in
 /// library's stock materials (BuiltInLibrary::materialsDirectory, when the folder is there), then
-/// the user's own (ensureMaterialsDirectory: created if missing). Under the
-/// POSESTUDIO_MATERIALS_DIR lever, that one folder alone.
+/// the user's own (created if it is missing from a user library that is there; left out while
+/// there is no such folder). Under the POSESTUDIO_MATERIALS_DIR lever, that one folder alone.
 QStringList materialsLibraryRoots();
 
 /// What the Materials Library tab calls one of materialsLibraryRoots(): the name of the LIBRARY

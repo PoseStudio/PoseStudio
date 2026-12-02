@@ -12,7 +12,7 @@
  *
  *       Reflex      the base figures (Reflex is PoseStudio's base character)
  *       Materials   the stock materials
- *       HDRI        the stock lighting environments
+ *       HDRIs       the stock lighting environments (HDRIs/<source>/<category>/…)
  *
  *   It is installed WITH the application — "<app>/Built-In", beside the executable —
  *   so an update replaces it and an uninstall removes it, and the application treats it as

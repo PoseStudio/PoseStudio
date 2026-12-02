@@ -32,7 +32,7 @@ def rand_quat():
     a, b = math.sqrt(1 - u1), math.sqrt(u1)
     return (b * math.cos(2 * math.pi * u3), a * math.sin(2 * math.pi * u2), a * math.cos(2 * math.pi * u2), b * math.sin(2 * math.pi * u3))
 
-# The floor: 6 m square, 3 cm cells of flat discs (thin in y), a checker of two greys.
+# The floor: 6 m square, 6 cm cells of flat discs (thin in y), a checker of two greys.
 step = 0.06
 n = int(6.0 / step)
 for i in range(n):

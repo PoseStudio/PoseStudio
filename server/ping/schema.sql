@@ -1,5 +1,12 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+-- Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+--
 -- PoseStudio install-ping tables (MySQL 5.7+ / MariaDB). See ping.php and README.md.
 -- Run once:  mysql -u <user> -p <database> < schema.sql
+--
+-- Every DATETIME and DATE below holds UTC: ping.php puts its database session on UTC before it
+-- writes, so that a "day" here is the day its address hash rotates on.
 
 -- One row per installation, keyed on the client's random install id. This is what "how many
 -- installs" is counted from: repeat pings only touch last_seen / launches / ping_days.
@@ -16,7 +23,7 @@ CREATE TABLE IF NOT EXISTS installs (
   launches       INT UNSIGNED  NOT NULL DEFAULT 1,  -- accepted pings, ever
   ping_days      INT UNSIGNED  NOT NULL DEFAULT 1,  -- distinct days with a ping ("confirmed" installs have >= 2)
   last_ping_day  DATE          NOT NULL,
-  first_ip_hash  CHAR(64)      NOT NULL,   -- daily-rotating keyed hash, never a raw address
+  first_ip_hash  CHAR(64)      NOT NULL,   -- daily-rotating hash keyed with a server-only secret, never a raw address
   PRIMARY KEY (install_id),
   KEY idx_last_seen (last_seen),
   KEY idx_version   (version),

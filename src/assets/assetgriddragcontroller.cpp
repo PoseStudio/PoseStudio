@@ -87,12 +87,15 @@ bool AssetGridDragController::handleMouseEvent(QMouseEvent* me) {
                 const int fromRow = m_grid->row(m_dragItem);
                 int insertIdx = insertIndexAt(me->pos());
                 if (fromRow < insertIdx) --insertIdx; // removal shifts everything after fromRow up
+                // (Only a drag that MOVED the item is a reorder: one that ends where it began
+                // would rewrite every row's sort order for nothing, and tell the other browser
+                // its Favorites had changed.)
                 if (insertIdx != fromRow) {
                     QListWidgetItem* moved = m_grid->takeItem(fromRow);
                     m_grid->insertItem(insertIdx, moved);
                     m_grid->setCurrentItem(moved);
+                    emit reorderCommitted();
                 }
-                emit reorderCommitted();
             }
         }
         m_tree->clearAssetDropHighlight();

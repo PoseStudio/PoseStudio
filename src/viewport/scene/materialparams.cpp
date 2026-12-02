@@ -3,21 +3,24 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file materialparams.cpp
- * @brief The canonical material's TABLES and non-trivial functions (materialparams.h) and the
- *        overlay's (materialoverlay.h): the slots', fields', colors' and blends' names, the
- *        fields' display values and their setters, the material's comparisons, and what of
- *        an overlay stack decides a slot's composite.
+ * @brief The canonical material's TABLES and non-trivial functions (materialparams.h): the
+ *        slots', fields' and colors' names, a slot's source and its marks, the fields' display
+ *        values and their setters, the material's comparisons and the hold to its ranges.
+ *        (The overlays' own are materialoverlay.cpp's.)
  *
- * They live here rather than in the two headers because those headers are plain-data contracts
- * that most of the viewport includes (through mesh.h and scene.h): a name table edited in a
- * header rebuilt all of it. Qt-free: std + glm.
+ * They live here rather than in the header because the header is a plain-data contract that
+ * most of the viewport includes (through mesh.h and scene.h): a name table edited in a header
+ * rebuilt all of it. Qt-free: std + glm.
  */
 
 #include "materialparams.h"
 
+#include "materialrange.h" // hold(): a value held to its range
+
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
+#include <iterator>
+#include <limits>
 
 namespace pose {
 
@@ -27,11 +30,6 @@ namespace {
 /// angle): nothing the application reads or makes comes near it, and held to it the arithmetic
 /// downstream — a product of a few such values, a float turned into a count — stays finite.
 constexpr float kValueBound = 1.0e6f;
-
-/// @p v held to [lo, hi]: itself, bit for bit, when it is inside; lo when it is no number.
-void hold(float& v, float lo, float hi) {
-    v = !(v >= lo) ? lo : v > hi ? hi : v;
-}
 
 } // namespace
 
@@ -142,9 +140,19 @@ bool materialMapByName(const std::string& name, MaterialMap& out) {
 // ============================================================================================
 
 void MaterialParams::setRoughness(float r) {
+    if (!std::isfinite(r)) {
+        return; // (what is no number sets nothing: see setMaterialField)
+    }
     r = std::clamp(r, 0.0f, 1.0f);
-    if (dualLobe() && roughness > 1.0e-3f) {
-        const float k = r / roughness;
+    // The two lobes of a dual-lobe material follow in proportion — scaled FROM A FLOOR, so that the
+    // proportion survives a Roughness of 0: scaled by r / roughness alone, the bottom of the row's
+    // range made both lobes 0, the way back up found nothing to scale and set them EQUAL, and a
+    // skin scrubbed to 0 and back was a single-lobe skin that still said "dual lobe". At the floor
+    // the lobes are a thousandth of their proportion (nothing a picture shows) and come back from
+    // it. Above the floor on both sides this is r / roughness, as it always was.
+    constexpr float kLobeFloor = 1.0e-3f;
+    if (dualLobe() && (lobe1Roughness > 0.0f || lobe2Roughness > 0.0f)) {
+        const float k = std::max(r, kLobeFloor) / std::max(roughness, kLobeFloor);
         lobe1Roughness = std::clamp(lobe1Roughness * k, 0.0f, 1.0f);
         lobe2Roughness = std::clamp(lobe2Roughness * k, 0.0f, 1.0f);
     } else {
@@ -293,222 +301,212 @@ void clampMaterialParams(MaterialParams& p) {
 }
 
 // ============================================================================================
-// THE TAB'S ROWS AS FIELDS — display values, setters and script names
+// THE TAB'S ROWS AS FIELDS — ONE TABLE: each field's script name, the member it stands for, the
+// units the tab shows it in and the range its row allows. The display value, the setter and
+// the name are read off it, so a field is said once.
 // ============================================================================================
 
-float materialFieldValue(const MaterialParams& p, MaterialField field) {
-    switch (field) {
-    case MaterialField::Roughness: return p.roughness * 100.0f;
-    case MaterialField::Metallic: return p.metalness * 100.0f;
-    case MaterialField::Specular: return p.specular * 100.0f;
-    case MaterialField::NormalStrength: return p.normalStrength * 100.0f;
-    case MaterialField::PoreDetail: return p.detailWeight * 100.0f;
-    case MaterialField::PoreTiles: return p.detailTiles;
-    case MaterialField::Opacity: return p.opacity * 100.0f;
-    case MaterialField::Subsurface: return p.translucency * 100.0f;
-    case MaterialField::TopCoat: return p.topCoat * 100.0f;
-    case MaterialField::TopCoatRoughness: return p.topCoatRoughness * 100.0f;
-    case MaterialField::Ior: return p.ior;
-    case MaterialField::Anisotropy: return p.anisotropy * 100.0f;
-    case MaterialField::AnisotropyRotation: return p.anisotropyRotation;
-    case MaterialField::DiffuseRoughness: return p.diffuseRoughness * 100.0f;
-    case MaterialField::Transmission: return p.transmission * 100.0f;
-    case MaterialField::TransmissionDepth: return p.transmissionDepth * 100.0f; // cm
-    case MaterialField::Dispersion: return p.dispersion * 100.0f;
-    case MaterialField::SubsurfaceRadius: return p.subsurfaceRadius; // cm
-    case MaterialField::Sheen: return p.sheen * 100.0f;
-    case MaterialField::SheenRoughness: return p.sheenRoughness * 100.0f;
-    case MaterialField::CoatIor: return p.coatIor;
-    case MaterialField::ThinFilm: return p.thinFilm * 100.0f;
-    case MaterialField::ThinFilmThickness: return p.thinFilmThickness; // nm
-    case MaterialField::ThinFilmIor: return p.thinFilmIor;
-    case MaterialField::Emission: return p.emission;
-    case MaterialField::BumpStrength: return p.bumpStrength * 100.0f;
-    case MaterialField::TilingX: return p.uvTiling.x;
-    case MaterialField::TilingY: return p.uvTiling.y;
-    case MaterialField::OffsetX: return p.uvOffset.x;
-    case MaterialField::OffsetY: return p.uvOffset.y;
-    case MaterialField::CoatBumpStrength: return p.coatBumpStrength * 100.0f;
-    case MaterialField::Lobe1Roughness: return p.lobe1Roughness * 100.0f;
-    case MaterialField::Lobe2Roughness: return p.lobe2Roughness * 100.0f;
-    case MaterialField::LobeRatio: return p.lobeRatio * 100.0f;
-    case MaterialField::DetailRoughness: return p.detailRoughness * 100.0f;
-    case MaterialField::DetailTilesV: return p.detailTilesV;
-    case MaterialField::DetailOffsetU: return p.detailOffset.x;
-    case MaterialField::DetailOffsetV: return p.detailOffset.y;
-    case MaterialField::DisplacementStrength: return p.displacementStrength; // cm
-    case MaterialField::DisplacementMidLevel: return p.displacementMidLevel * 100.0f;
-    case MaterialField::DisplacementSubdiv: return p.displacementSubdiv;
-    case MaterialField::AmbientOcclusion: return p.aoWeight * 100.0f;
-    case MaterialField::SubsurfaceAnisotropy: return p.subsurfaceAnisotropy * 100.0f;
-    case MaterialField::CoatAnisotropy: return p.coatAnisotropy * 100.0f;
-    case MaterialField::CoatAnisotropyRotation: return p.coatAnisotropyRotation;
-    case MaterialField::TilingRotation: return p.uvRotation;
-    case MaterialField::TopCoatEnabled: return p.topCoatEnabled ? 1.0f : 0.0f;
-    case MaterialField::SheenEnabled: return p.sheenEnabled ? 1.0f : 0.0f;
-    case MaterialField::ThinFilmEnabled: return p.thinFilmEnabled ? 1.0f : 0.0f;
-    case MaterialField::TransmissionEnabled: return p.transmissionEnabled ? 1.0f : 0.0f;
-    case MaterialField::SubsurfaceEnabled: return p.subsurfaceEnabled ? 1.0f : 0.0f;
-    case MaterialField::EmissionEnabled: return p.emissionEnabled ? 1.0f : 0.0f;
-    case MaterialField::DisplacementEnabled: return p.displacementEnabled ? 1.0f : 0.0f;
-    case MaterialField::DetailEnabled: return p.detailEnabled ? 1.0f : 0.0f;
-    case MaterialField::BaseEnabled: return p.baseEnabled ? 1.0f : 0.0f;
-    case MaterialField::SpecularEnabled: return p.specularEnabled ? 1.0f : 0.0f;
-    case MaterialField::GeometryEnabled: return p.geometryEnabled ? 1.0f : 0.0f;
-    case MaterialField::TilingEnabled: return p.tilingEnabled ? 1.0f : 0.0f;
-    case MaterialField::ThinWalled: return p.thinWalled ? 1.0f : 0.0f;
-    case MaterialField::FlipNormal: return p.flipNormal ? 1.0f : 0.0f;
-    case MaterialField::SmoothByAngle: return p.smoothByAngle ? 1.0f : 0.0f;
-    case MaterialField::SmoothAngle: return p.smoothAngle;
-    default: return 0.0f;
-    }
-}
+namespace {
 
-void setMaterialField(MaterialParams& p, MaterialField field, float v) {
-    switch (field) {
-    case MaterialField::Roughness: p.setRoughness(v / 100.0f); break;
-    case MaterialField::Metallic: p.metalness = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::Specular: p.specular = std::max(0.0f, v / 100.0f); break;
-    case MaterialField::NormalStrength: p.normalStrength = std::clamp(v / 100.0f, 0.0f, 7.9f); break;
-    case MaterialField::PoreDetail: p.detailWeight = std::clamp(v / 100.0f, 0.0f, 0.99f); break;
+/// How a field's value is kept, and what setting it does.
+enum class FieldKind {
+    Value,     ///< A float member: shown × `units`, set held to the row's range.
+    Count,     ///< … a whole number: set ROUNDED, then held.
+    Switch,    ///< A bool member: shown 0 / 1, set on from a half.
+    Roughness, ///< The roughness: set through MaterialParams::setRoughness (the two lobes follow it).
+    Lobe,      ///< One of the dual lobe's three values: set, then the single roughness re-blended.
+};
+
+/// A row with no upper end (a weight an importer may hold above 1, a depth, an emission).
+constexpr float kNoCeiling = std::numeric_limits<float>::max();
+
+/// One field. `value` hands out the float member it stands for (null for a Switch), `flag` the
+/// bool member (a Switch alone). `units` is one of the member's units in the tab's: 100 where
+/// the tab shows a share as percent — or metres as centimetres —, 1 where it shows the member as
+/// it is. `lo` and `hi` are the row's range in the MEMBER's units (kNoCeiling: none above).
+struct FieldRow {
+    MaterialField field;
+    const char*   name; ///< In the scripted test: `material <name> <value>`, `mat.<name>`.
+    FieldKind     kind;
+    float& (*value)(MaterialParams&);
+    bool& (*flag)(MaterialParams&);
+    float units;
+    float lo;
+    float hi;
+};
+
+// (The member a row stands for, as the two accessors of a FieldRow — a component of a pair is a
+// member too, which a pointer to a member cannot say.)
+#define POSE_FIELD_VALUE(member) [](MaterialParams& p) -> float& { return p.member; }, nullptr
+#define POSE_FIELD_FLAG(member) nullptr, [](MaterialParams& p) -> bool& { return p.member; }, 1.0f, 0.0f, 1.0f
+
+/// THE TABLE, in MaterialField's own order (asserted below).
+constexpr FieldRow kFields[] = {
+    {MaterialField::Roughness, "roughness", FieldKind::Roughness, POSE_FIELD_VALUE(roughness), 100.0f, 0.0f, 1.0f},
+    {MaterialField::Metallic, "metallic", FieldKind::Value, POSE_FIELD_VALUE(metalness), 100.0f, 0.0f, 1.0f},
+    {MaterialField::Specular, "specular", FieldKind::Value, POSE_FIELD_VALUE(specular), 100.0f, 0.0f, kNoCeiling},
+    {MaterialField::NormalStrength, "normal", FieldKind::Value, POSE_FIELD_VALUE(normalStrength), 100.0f, 0.0f, 7.9f},
+    {MaterialField::PoreDetail, "pore", FieldKind::Value, POSE_FIELD_VALUE(detailWeight), 100.0f, 0.0f, 0.99f},
     // (The detail layer's two tile counts share one range — the tab's rows', the importer's:
     // the shader reads the count from MaterialGpu::detail, which holds any of them.)
-    case MaterialField::PoreTiles: p.detailTiles = std::clamp(std::round(v), 1.0f, 512.0f); break;
-    case MaterialField::Opacity: p.opacity = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::Subsurface: p.translucency = std::max(0.0f, v / 100.0f); break;
-    case MaterialField::TopCoat: p.topCoat = std::max(0.0f, v / 100.0f); break;
-    case MaterialField::TopCoatRoughness: p.topCoatRoughness = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::Ior: p.ior = std::clamp(v, 1.0f, 3.0f); break;
-    case MaterialField::Anisotropy: p.anisotropy = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::AnisotropyRotation: p.anisotropyRotation = std::clamp(v, 0.0f, 360.0f); break;
-    case MaterialField::DiffuseRoughness: p.diffuseRoughness = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::Transmission: p.transmission = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::TransmissionDepth: p.transmissionDepth = std::max(0.0f, v / 100.0f); break;
-    case MaterialField::Dispersion: p.dispersion = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::SubsurfaceRadius: p.subsurfaceRadius = std::clamp(v, 0.0f, 100.0f); break;
-    case MaterialField::Sheen: p.sheen = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::SheenRoughness: p.sheenRoughness = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::CoatIor: p.coatIor = std::clamp(v, 1.0f, 3.0f); break;
-    case MaterialField::ThinFilm: p.thinFilm = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::ThinFilmThickness: p.thinFilmThickness = std::clamp(v, 0.0f, 2000.0f); break;
-    case MaterialField::ThinFilmIor: p.thinFilmIor = std::clamp(v, 1.0f, 3.0f); break;
-    case MaterialField::Emission: p.emission = std::max(0.0f, v); break;
-    case MaterialField::BumpStrength: p.bumpStrength = std::clamp(v / 100.0f, 0.0f, 7.9f); break;
-    case MaterialField::TilingX: p.uvTiling.x = std::clamp(v, 0.01f, 1000.0f); break;
-    case MaterialField::TilingY: p.uvTiling.y = std::clamp(v, 0.01f, 1000.0f); break;
-    case MaterialField::OffsetX: p.uvOffset.x = std::clamp(v, -1000.0f, 1000.0f); break;
-    case MaterialField::OffsetY: p.uvOffset.y = std::clamp(v, -1000.0f, 1000.0f); break;
-    case MaterialField::CoatBumpStrength: p.coatBumpStrength = std::clamp(v / 100.0f, 0.0f, 7.9f); break;
+    {MaterialField::PoreTiles, "tiles", FieldKind::Count, POSE_FIELD_VALUE(detailTiles), 1.0f, 1.0f, 512.0f},
+    {MaterialField::Opacity, "opacity", FieldKind::Value, POSE_FIELD_VALUE(opacity), 100.0f, 0.0f, 1.0f},
+    {MaterialField::Subsurface, "subsurface", FieldKind::Value, POSE_FIELD_VALUE(translucency), 100.0f, 0.0f, kNoCeiling},
+    {MaterialField::TopCoat, "topcoat", FieldKind::Value, POSE_FIELD_VALUE(topCoat), 100.0f, 0.0f, kNoCeiling},
+    {MaterialField::TopCoatRoughness, "topcoatrough", FieldKind::Value, POSE_FIELD_VALUE(topCoatRoughness), 100.0f, 0.0f, 1.0f},
+    {MaterialField::Ior, "ior", FieldKind::Value, POSE_FIELD_VALUE(ior), 1.0f, 1.0f, 3.0f},
+    {MaterialField::Anisotropy, "anisotropy", FieldKind::Value, POSE_FIELD_VALUE(anisotropy), 100.0f, 0.0f, 1.0f},
+    {MaterialField::AnisotropyRotation, "anisotropyrotation", FieldKind::Value, POSE_FIELD_VALUE(anisotropyRotation), 1.0f, 0.0f, 360.0f},
+    {MaterialField::DiffuseRoughness, "diffuserough", FieldKind::Value, POSE_FIELD_VALUE(diffuseRoughness), 100.0f, 0.0f, 1.0f},
+    {MaterialField::Transmission, "transmission", FieldKind::Value, POSE_FIELD_VALUE(transmission), 100.0f, 0.0f, 1.0f},
+    {MaterialField::TransmissionDepth, "transmissiondepth", FieldKind::Value, POSE_FIELD_VALUE(transmissionDepth), 100.0f, 0.0f, kNoCeiling}, // metres as cm
+    {MaterialField::Dispersion, "dispersion", FieldKind::Value, POSE_FIELD_VALUE(dispersion), 100.0f, 0.0f, 1.0f},
+    {MaterialField::SubsurfaceRadius, "subsurfaceradius", FieldKind::Value, POSE_FIELD_VALUE(subsurfaceRadius), 1.0f, 0.0f, 100.0f}, // cm
+    {MaterialField::Sheen, "sheen", FieldKind::Value, POSE_FIELD_VALUE(sheen), 100.0f, 0.0f, 1.0f},
+    {MaterialField::SheenRoughness, "sheenrough", FieldKind::Value, POSE_FIELD_VALUE(sheenRoughness), 100.0f, 0.0f, 1.0f},
+    {MaterialField::CoatIor, "coatior", FieldKind::Value, POSE_FIELD_VALUE(coatIor), 1.0f, 1.0f, 3.0f},
+    {MaterialField::ThinFilm, "thinfilm", FieldKind::Value, POSE_FIELD_VALUE(thinFilm), 100.0f, 0.0f, 1.0f},
+    {MaterialField::ThinFilmThickness, "thinfilmthickness", FieldKind::Value, POSE_FIELD_VALUE(thinFilmThickness), 1.0f, 0.0f, 2000.0f}, // nm
+    {MaterialField::ThinFilmIor, "thinfilmior", FieldKind::Value, POSE_FIELD_VALUE(thinFilmIor), 1.0f, 1.0f, 3.0f},
+    {MaterialField::Emission, "emission", FieldKind::Value, POSE_FIELD_VALUE(emission), 1.0f, 0.0f, kNoCeiling},
+    {MaterialField::BumpStrength, "bump", FieldKind::Value, POSE_FIELD_VALUE(bumpStrength), 100.0f, 0.0f, 7.9f},
+    {MaterialField::TilingX, "tilingx", FieldKind::Value, POSE_FIELD_VALUE(uvTiling.x), 1.0f, 0.01f, 1000.0f},
+    {MaterialField::TilingY, "tilingy", FieldKind::Value, POSE_FIELD_VALUE(uvTiling.y), 1.0f, 0.01f, 1000.0f},
+    {MaterialField::OffsetX, "offsetx", FieldKind::Value, POSE_FIELD_VALUE(uvOffset.x), 1.0f, -1000.0f, 1000.0f},
+    {MaterialField::OffsetY, "offsety", FieldKind::Value, POSE_FIELD_VALUE(uvOffset.y), 1.0f, -1000.0f, 1000.0f},
+    {MaterialField::CoatBumpStrength, "coatbump", FieldKind::Value, POSE_FIELD_VALUE(coatBumpStrength), 100.0f, 0.0f, 7.9f},
     // A lobe edited directly re-blends the single-lobe roughness the way the import does
     // (ratio x lobe 1 + (1 - ratio) x lobe 2): the analytic modes, the env mip and the Roughness
     // Map view read that blend, the PBR mode the lobes themselves.
-    case MaterialField::Lobe1Roughness: p.lobe1Roughness = std::clamp(v / 100.0f, 0.0f, 1.0f); p.blendLobes(); break;
-    case MaterialField::Lobe2Roughness: p.lobe2Roughness = std::clamp(v / 100.0f, 0.0f, 1.0f); p.blendLobes(); break;
-    case MaterialField::LobeRatio: p.lobeRatio = std::clamp(v / 100.0f, 0.0f, 1.0f); p.blendLobes(); break;
-    case MaterialField::DetailRoughness: p.detailRoughness = std::clamp(v / 100.0f, 0.0f, 4.0f); break;
-    case MaterialField::DetailTilesV: p.detailTilesV = std::clamp(std::round(v), 1.0f, 512.0f); break;
-    case MaterialField::DetailOffsetU: p.detailOffset.x = std::clamp(v, -1000.0f, 1000.0f); break;
-    case MaterialField::DetailOffsetV: p.detailOffset.y = std::clamp(v, -1000.0f, 1000.0f); break;
-    case MaterialField::DisplacementStrength: p.displacementStrength = std::clamp(v, -100.0f, 100.0f); break;
-    case MaterialField::DisplacementMidLevel: p.displacementMidLevel = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::DisplacementSubdiv: p.displacementSubdiv = std::clamp(std::round(v), 0.0f, 5.0f); break;
-    case MaterialField::AmbientOcclusion: p.aoWeight = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::SubsurfaceAnisotropy: p.subsurfaceAnisotropy = std::clamp(v / 100.0f, -1.0f, 1.0f); break;
-    case MaterialField::CoatAnisotropy: p.coatAnisotropy = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case MaterialField::CoatAnisotropyRotation: p.coatAnisotropyRotation = std::clamp(v, 0.0f, 360.0f); break;
-    case MaterialField::TilingRotation: p.uvRotation = std::clamp(v, -360.0f, 360.0f); break;
-    case MaterialField::TopCoatEnabled: p.topCoatEnabled = v >= 0.5f; break;
-    case MaterialField::SheenEnabled: p.sheenEnabled = v >= 0.5f; break;
-    case MaterialField::ThinFilmEnabled: p.thinFilmEnabled = v >= 0.5f; break;
-    case MaterialField::TransmissionEnabled: p.transmissionEnabled = v >= 0.5f; break;
-    case MaterialField::SubsurfaceEnabled: p.subsurfaceEnabled = v >= 0.5f; break;
-    case MaterialField::EmissionEnabled: p.emissionEnabled = v >= 0.5f; break;
-    case MaterialField::DisplacementEnabled: p.displacementEnabled = v >= 0.5f; break;
-    case MaterialField::DetailEnabled: p.detailEnabled = v >= 0.5f; break;
-    case MaterialField::BaseEnabled: p.baseEnabled = v >= 0.5f; break;
-    case MaterialField::SpecularEnabled: p.specularEnabled = v >= 0.5f; break;
-    case MaterialField::GeometryEnabled: p.geometryEnabled = v >= 0.5f; break;
-    case MaterialField::TilingEnabled: p.tilingEnabled = v >= 0.5f; break;
-    case MaterialField::ThinWalled: p.thinWalled = v >= 0.5f; break;
-    case MaterialField::FlipNormal: p.flipNormal = v >= 0.5f; break;
-    case MaterialField::SmoothByAngle: p.smoothByAngle = v >= 0.5f; break;
-    case MaterialField::SmoothAngle: p.smoothAngle = std::clamp(v, 0.0f, 180.0f); break;
-    default: break;
+    {MaterialField::Lobe1Roughness, "lobe1", FieldKind::Lobe, POSE_FIELD_VALUE(lobe1Roughness), 100.0f, 0.0f, 1.0f},
+    {MaterialField::Lobe2Roughness, "lobe2", FieldKind::Lobe, POSE_FIELD_VALUE(lobe2Roughness), 100.0f, 0.0f, 1.0f},
+    {MaterialField::LobeRatio, "loberatio", FieldKind::Lobe, POSE_FIELD_VALUE(lobeRatio), 100.0f, 0.0f, 1.0f},
+    {MaterialField::DetailRoughness, "detailroughness", FieldKind::Value, POSE_FIELD_VALUE(detailRoughness), 100.0f, 0.0f, 4.0f},
+    {MaterialField::DetailTilesV, "detailtilesv", FieldKind::Count, POSE_FIELD_VALUE(detailTilesV), 1.0f, 1.0f, 512.0f},
+    {MaterialField::DetailOffsetU, "detailoffsetu", FieldKind::Value, POSE_FIELD_VALUE(detailOffset.x), 1.0f, -1000.0f, 1000.0f},
+    {MaterialField::DetailOffsetV, "detailoffsetv", FieldKind::Value, POSE_FIELD_VALUE(detailOffset.y), 1.0f, -1000.0f, 1000.0f},
+    {MaterialField::DisplacementStrength, "displacement", FieldKind::Value, POSE_FIELD_VALUE(displacementStrength), 1.0f, -100.0f, 100.0f}, // cm
+    {MaterialField::DisplacementMidLevel, "displacementmid", FieldKind::Value, POSE_FIELD_VALUE(displacementMidLevel), 100.0f, 0.0f, 1.0f},
+    {MaterialField::DisplacementSubdiv, "displacementsubd", FieldKind::Count, POSE_FIELD_VALUE(displacementSubdiv), 1.0f, 0.0f, 5.0f},
+    {MaterialField::AmbientOcclusion, "aoweight", FieldKind::Value, POSE_FIELD_VALUE(aoWeight), 100.0f, 0.0f, 1.0f},
+    {MaterialField::SubsurfaceAnisotropy, "sssdirection", FieldKind::Value, POSE_FIELD_VALUE(subsurfaceAnisotropy), 100.0f, -1.0f, 1.0f},
+    {MaterialField::CoatAnisotropy, "coatanisotropy", FieldKind::Value, POSE_FIELD_VALUE(coatAnisotropy), 100.0f, 0.0f, 1.0f},
+    {MaterialField::CoatAnisotropyRotation, "coatanisotropyrotation", FieldKind::Value, POSE_FIELD_VALUE(coatAnisotropyRotation), 1.0f, 0.0f, 360.0f},
+    {MaterialField::TilingRotation, "tilingrotation", FieldKind::Value, POSE_FIELD_VALUE(uvRotation), 1.0f, -360.0f, 360.0f},
+    {MaterialField::TopCoatEnabled, "topcoatenabled", FieldKind::Switch, POSE_FIELD_FLAG(topCoatEnabled)},
+    {MaterialField::SheenEnabled, "sheenenabled", FieldKind::Switch, POSE_FIELD_FLAG(sheenEnabled)},
+    {MaterialField::ThinFilmEnabled, "thinfilmenabled", FieldKind::Switch, POSE_FIELD_FLAG(thinFilmEnabled)},
+    {MaterialField::TransmissionEnabled, "transmissionenabled", FieldKind::Switch, POSE_FIELD_FLAG(transmissionEnabled)},
+    {MaterialField::SubsurfaceEnabled, "subsurfaceenabled", FieldKind::Switch, POSE_FIELD_FLAG(subsurfaceEnabled)},
+    {MaterialField::EmissionEnabled, "emissionenabled", FieldKind::Switch, POSE_FIELD_FLAG(emissionEnabled)},
+    {MaterialField::DisplacementEnabled, "displacementenabled", FieldKind::Switch, POSE_FIELD_FLAG(displacementEnabled)},
+    {MaterialField::DetailEnabled, "detailenabled", FieldKind::Switch, POSE_FIELD_FLAG(detailEnabled)},
+    {MaterialField::BaseEnabled, "baseenabled", FieldKind::Switch, POSE_FIELD_FLAG(baseEnabled)},
+    {MaterialField::SpecularEnabled, "specularenabled", FieldKind::Switch, POSE_FIELD_FLAG(specularEnabled)},
+    {MaterialField::GeometryEnabled, "geometryenabled", FieldKind::Switch, POSE_FIELD_FLAG(geometryEnabled)},
+    {MaterialField::TilingEnabled, "tilingenabled", FieldKind::Switch, POSE_FIELD_FLAG(tilingEnabled)},
+    {MaterialField::ThinWalled, "thinwalled", FieldKind::Switch, POSE_FIELD_FLAG(thinWalled)},
+    {MaterialField::FlipNormal, "flipnormal", FieldKind::Switch, POSE_FIELD_FLAG(flipNormal)},
+    {MaterialField::SmoothByAngle, "smooth", FieldKind::Switch, POSE_FIELD_FLAG(smoothByAngle)},
+    {MaterialField::SmoothAngle, "smoothangle", FieldKind::Value, POSE_FIELD_VALUE(smoothAngle), 1.0f, 0.0f, 180.0f},
+    {MaterialField::DoubleSided, "doublesided", FieldKind::Switch, POSE_FIELD_FLAG(doubleSided)},
+};
+
+#undef POSE_FIELD_VALUE
+#undef POSE_FIELD_FLAG
+
+constexpr bool fieldsInEnumOrder() {
+    for (std::size_t i = 0; i < std::size(kFields); ++i) {
+        if (static_cast<std::size_t>(kFields[i].field) != i) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(std::size(kFields) == static_cast<std::size_t>(MaterialField::Count), "every MaterialField has its row in kFields");
+static_assert(fieldsInEnumOrder(), "kFields is in MaterialField's order: a field's row is found by its number");
+
+/// @p field's row; null for what is no field (MaterialField::Count).
+const FieldRow* rowOf(MaterialField field) {
+    const std::size_t i = static_cast<std::size_t>(field);
+    return i < std::size(kFields) ? &kFields[i] : nullptr;
+}
+
+} // namespace
+
+float materialFieldValue(const MaterialParams& p, MaterialField field) {
+    const FieldRow* row = rowOf(field);
+    if (row == nullptr) {
+        return 0.0f;
+    }
+    MaterialParams& params = const_cast<MaterialParams&>(p); // (the accessors hand out references; nothing is written)
+    if (row->kind == FieldKind::Switch) {
+        return row->flag(params) ? 1.0f : 0.0f;
+    }
+    return row->value(params) * row->units;
+}
+
+void setMaterialField(MaterialParams& p, MaterialField field, float v) {
+    const FieldRow* row = rowOf(field);
+    // A value that is NO NUMBER sets nothing. std::clamp hands a NaN straight through (both of
+    // its comparisons are false), and one typed into a row ("nan" parses as a number) became the
+    // material's value: a zone that equals nothing, not even itself — edited for ever, its
+    // linked zones lost — and a project that saved it as `null` and could not be opened again.
+    if (row == nullptr || !std::isfinite(v)) {
+        return;
+    }
+    switch (row->kind) {
+    case FieldKind::Switch: row->flag(p) = v >= 0.5f; break;
+    case FieldKind::Roughness: p.setRoughness(v / row->units); break;
+    case FieldKind::Count: row->value(p) = std::clamp(std::round(v / row->units), row->lo, row->hi); break;
+    case FieldKind::Value:
+    case FieldKind::Lobe:
+        row->value(p) = row->hi == kNoCeiling ? std::max(row->lo, v / row->units) : std::clamp(v / row->units, row->lo, row->hi);
+        if (row->kind == FieldKind::Lobe) {
+            p.blendLobes();
+        }
+        break;
+    }
+}
+
+void copyMaterialField(MaterialParams& dst, const MaterialParams& src, MaterialField field) {
+    const FieldRow* row = rowOf(field);
+    if (row == nullptr) {
+        return;
+    }
+    MaterialParams& from = const_cast<MaterialParams&>(src); // (the accessors hand out references; nothing is written)
+    switch (row->kind) {
+    case FieldKind::Switch: row->flag(dst) = row->flag(from); break;
+    case FieldKind::Value:
+    case FieldKind::Count: row->value(dst) = row->value(from); break;
+    case FieldKind::Roughness:
+        // The row stands for the dual lobe too: the lobes come back as they are in the source,
+        // not scaled from the single value.
+        dst.roughness = src.roughness;
+        dst.lobe1Roughness = src.lobe1Roughness;
+        dst.lobe2Roughness = src.lobe2Roughness;
+        dst.lobeRatio = src.lobeRatio;
+        break;
+    case FieldKind::Lobe:
+        row->value(dst) = row->value(from);
+        if (dst.lobe1Roughness == src.lobe1Roughness && dst.lobe2Roughness == src.lobe2Roughness && dst.lobeRatio == src.lobeRatio) {
+            dst.roughness = src.roughness; // the whole dual lobe is the source's again: so is its blend
+        } else {
+            dst.blendLobes();
+        }
+        break;
     }
 }
 
 const char* materialFieldName(MaterialField field) {
-    switch (field) {
-    case MaterialField::Roughness: return "roughness";
-    case MaterialField::Metallic: return "metallic";
-    case MaterialField::Specular: return "specular";
-    case MaterialField::NormalStrength: return "normal";
-    case MaterialField::PoreDetail: return "pore";
-    case MaterialField::PoreTiles: return "tiles";
-    case MaterialField::Opacity: return "opacity";
-    case MaterialField::Subsurface: return "subsurface";
-    case MaterialField::TopCoat: return "topcoat";
-    case MaterialField::TopCoatRoughness: return "topcoatrough";
-    case MaterialField::Ior: return "ior";
-    case MaterialField::Anisotropy: return "anisotropy";
-    case MaterialField::AnisotropyRotation: return "anisotropyrotation";
-    case MaterialField::DiffuseRoughness: return "diffuserough";
-    case MaterialField::Transmission: return "transmission";
-    case MaterialField::TransmissionDepth: return "transmissiondepth";
-    case MaterialField::Dispersion: return "dispersion";
-    case MaterialField::SubsurfaceRadius: return "subsurfaceradius";
-    case MaterialField::Sheen: return "sheen";
-    case MaterialField::SheenRoughness: return "sheenrough";
-    case MaterialField::CoatIor: return "coatior";
-    case MaterialField::ThinFilm: return "thinfilm";
-    case MaterialField::ThinFilmThickness: return "thinfilmthickness";
-    case MaterialField::ThinFilmIor: return "thinfilmior";
-    case MaterialField::Emission: return "emission";
-    case MaterialField::BumpStrength: return "bump";
-    case MaterialField::TilingX: return "tilingx";
-    case MaterialField::TilingY: return "tilingy";
-    case MaterialField::OffsetX: return "offsetx";
-    case MaterialField::OffsetY: return "offsety";
-    case MaterialField::CoatBumpStrength: return "coatbump";
-    case MaterialField::Lobe1Roughness: return "lobe1";
-    case MaterialField::Lobe2Roughness: return "lobe2";
-    case MaterialField::LobeRatio: return "loberatio";
-    case MaterialField::DetailRoughness: return "detailroughness";
-    case MaterialField::DetailTilesV: return "detailtilesv";
-    case MaterialField::DetailOffsetU: return "detailoffsetu";
-    case MaterialField::DetailOffsetV: return "detailoffsetv";
-    case MaterialField::DisplacementStrength: return "displacement";
-    case MaterialField::DisplacementMidLevel: return "displacementmid";
-    case MaterialField::DisplacementSubdiv: return "displacementsubd";
-    case MaterialField::AmbientOcclusion: return "aoweight";
-    case MaterialField::SubsurfaceAnisotropy: return "sssdirection";
-    case MaterialField::CoatAnisotropy: return "coatanisotropy";
-    case MaterialField::CoatAnisotropyRotation: return "coatanisotropyrotation";
-    case MaterialField::TilingRotation: return "tilingrotation";
-    case MaterialField::TopCoatEnabled: return "topcoatenabled";
-    case MaterialField::SheenEnabled: return "sheenenabled";
-    case MaterialField::ThinFilmEnabled: return "thinfilmenabled";
-    case MaterialField::TransmissionEnabled: return "transmissionenabled";
-    case MaterialField::SubsurfaceEnabled: return "subsurfaceenabled";
-    case MaterialField::EmissionEnabled: return "emissionenabled";
-    case MaterialField::DisplacementEnabled: return "displacementenabled";
-    case MaterialField::DetailEnabled: return "detailenabled";
-    case MaterialField::BaseEnabled: return "baseenabled";
-    case MaterialField::SpecularEnabled: return "specularenabled";
-    case MaterialField::GeometryEnabled: return "geometryenabled";
-    case MaterialField::TilingEnabled: return "tilingenabled";
-    case MaterialField::ThinWalled: return "thinwalled";
-    case MaterialField::FlipNormal: return "flipnormal";
-    case MaterialField::SmoothByAngle: return "smooth";
-    case MaterialField::SmoothAngle: return "smoothangle";
-    default: return "";
-    }
+    const FieldRow* row = rowOf(field);
+    return row != nullptr ? row->name : "";
 }
 
 bool materialFieldByName(const std::string& name, MaterialField& out) {
-    for (int i = 0; i < static_cast<int>(MaterialField::Count); ++i) {
-        if (name == materialFieldName(static_cast<MaterialField>(i))) {
-            out = static_cast<MaterialField>(i);
+    for (const FieldRow& row : kFields) {
+        if (name == row.name) {
+            out = row.field;
             return true;
         }
     }
@@ -537,255 +535,6 @@ bool materialColorByName(const std::string& name, MaterialColor& out) {
         }
     }
     return false;
-}
-
-
-// ============================================================================================
-// THE OVERLAYS (materialoverlay.h) — names, fields, and what decides a slot's composite
-// ============================================================================================
-
-const char* overlayBlendName(OverlayBlend blend) {
-    switch (blend) {
-    case OverlayBlend::Multiply: return "multiply";
-    case OverlayBlend::Normal: return "normal";
-    case OverlayBlend::SoftLight: return "softlight";
-    case OverlayBlend::Overlay: return "overlay";
-    case OverlayBlend::Screen: return "screen";
-    case OverlayBlend::Darken: return "darken";
-    case OverlayBlend::Lighten: return "lighten";
-    default: return "";
-    }
-}
-
-bool overlayBlendByName(const std::string& name, OverlayBlend& out) {
-    for (int i = 0; i < static_cast<int>(OverlayBlend::Count); ++i) {
-        if (name == overlayBlendName(static_cast<OverlayBlend>(i))) {
-            out = static_cast<OverlayBlend>(i);
-            return true;
-        }
-    }
-    return false;
-}
-
-const char* overlayElementName(OverlayElement element) {
-    switch (element) {
-    case OverlayElement::Color: return "color";
-    case OverlayElement::Opacity: return "opacity";
-    case OverlayElement::Metallic: return "metallic";
-    case OverlayElement::Bump: return "bump";
-    case OverlayElement::Normal: return "normal";
-    case OverlayElement::Displacement: return "displacement";
-    default: return "";
-    }
-}
-
-bool overlayElementByName(const std::string& name, OverlayElement& out) {
-    for (int i = 0; i < static_cast<int>(OverlayElement::Count); ++i) {
-        if (name == overlayElementName(static_cast<OverlayElement>(i))) {
-            out = static_cast<OverlayElement>(i);
-            return true;
-        }
-    }
-    return false;
-}
-
-int nextOverlayNumber(const std::vector<MaterialOverlay>& overlays, const std::string& prefix) {
-    int number = static_cast<int>(overlays.size()) + 1;
-    const auto taken = [&](int n) {
-        const std::string name = prefix + " " + std::to_string(n);
-        return std::any_of(overlays.begin(), overlays.end(), [&](const MaterialOverlay& o) { return o.name == name; });
-    };
-    while (taken(number)) {
-        ++number;
-    }
-    return number;
-}
-
-float overlayFieldValue(const MaterialOverlay& o, OverlayField field) {
-    switch (field) {
-    case OverlayField::Enabled: return o.enabled ? 1.0f : 0.0f;
-    case OverlayField::Blend: return static_cast<float>(o.blend);
-    case OverlayField::Opacity: return o.opacity * 100.0f;
-    case OverlayField::Brightness: return o.brightness * 100.0f;
-    case OverlayField::Contrast: return o.contrast * 100.0f;
-    case OverlayField::Gamma: return o.gamma;
-    case OverlayField::Hue: return o.hue;
-    case OverlayField::Saturation: return o.saturation * 100.0f;
-    case OverlayField::Gloss: return o.gloss * 100.0f;
-    case OverlayField::BumpStrength: return o.bumpStrength * 100.0f;
-    case OverlayField::NormalStrength: return o.normalStrength * 100.0f;
-    case OverlayField::DisplacementStrength: return o.displacementStrength * 100.0f;
-    case OverlayField::OffsetX: return o.offset.x * 100.0f;
-    case OverlayField::OffsetY: return o.offset.y * 100.0f;
-    case OverlayField::Rotation: return o.rotation;
-    case OverlayField::Scale: return o.scale * 100.0f;
-    case OverlayField::Metallic: return o.metallic * 100.0f;
-    default: return 0.0f;
-    }
-}
-
-void setOverlayField(MaterialOverlay& o, OverlayField field, float v) {
-    switch (field) {
-    case OverlayField::Enabled: o.enabled = v >= 0.5f; break;
-    case OverlayField::Blend:
-        o.blend = static_cast<OverlayBlend>(std::clamp(static_cast<int>(std::lround(v)), 0, static_cast<int>(OverlayBlend::Count) - 1));
-        break;
-    case OverlayField::Opacity: o.opacity = std::clamp(v / 100.0f, 0.0f, 1.0f); break;
-    case OverlayField::Brightness: o.brightness = std::clamp(v / 100.0f, -1.0f, 1.0f); break;
-    case OverlayField::Contrast: o.contrast = std::clamp(v / 100.0f, -1.0f, 1.0f); break;
-    case OverlayField::Gamma: o.gamma = std::clamp(v, 0.2f, 5.0f); break;
-    case OverlayField::Hue: o.hue = std::clamp(v, -180.0f, 180.0f); break;
-    case OverlayField::Saturation: o.saturation = std::clamp(v / 100.0f, -1.0f, 1.0f); break;
-    case OverlayField::Gloss: o.gloss = std::clamp(v / 100.0f, -1.0f, 1.0f); break;
-    case OverlayField::BumpStrength: o.bumpStrength = std::clamp(v / 100.0f, -4.0f, 4.0f); break;
-    case OverlayField::NormalStrength: o.normalStrength = std::clamp(v / 100.0f, 0.0f, 4.0f); break;
-    case OverlayField::DisplacementStrength: o.displacementStrength = std::clamp(v / 100.0f, -4.0f, 4.0f); break;
-    // (A whole map either way: beyond it nothing of the overlay is left on the map.)
-    case OverlayField::OffsetX: o.offset.x = std::clamp(v / 100.0f, -1.0f, 1.0f); break;
-    case OverlayField::OffsetY: o.offset.y = std::clamp(v / 100.0f, -1.0f, 1.0f); break;
-    case OverlayField::Rotation: o.rotation = std::clamp(v, -180.0f, 180.0f); break;
-    case OverlayField::Scale: o.scale = std::clamp(v / 100.0f, kOverlayScaleMin, kOverlayScaleMax); break;
-    case OverlayField::Metallic: o.metallic = std::clamp(v / 100.0f, -1.0f, 1.0f); break;
-    default: break;
-    }
-}
-
-void clampMaterialOverlay(MaterialOverlay& o) {
-    // (setOverlayField's ranges, in the values' own units.)
-    hold(o.offset.x, -1.0f, 1.0f);
-    hold(o.offset.y, -1.0f, 1.0f);
-    hold(o.rotation, -180.0f, 180.0f);
-    hold(o.scale, kOverlayScaleMin, kOverlayScaleMax);
-    hold(o.opacity, 0.0f, 1.0f);
-    hold(o.tint.x, 0.0f, 1.0f);
-    hold(o.tint.y, 0.0f, 1.0f);
-    hold(o.tint.z, 0.0f, 1.0f);
-    hold(o.brightness, -1.0f, 1.0f);
-    hold(o.contrast, -1.0f, 1.0f);
-    hold(o.gamma, 0.2f, 5.0f);
-    hold(o.hue, -180.0f, 180.0f);
-    hold(o.saturation, -1.0f, 1.0f);
-    hold(o.gloss, -1.0f, 1.0f);
-    hold(o.metallic, -1.0f, 1.0f);
-    hold(o.bumpStrength, -4.0f, 4.0f);
-    hold(o.normalStrength, 0.0f, 4.0f);
-    hold(o.displacementStrength, -4.0f, 4.0f);
-}
-
-const char* overlayFieldName(OverlayField field) {
-    switch (field) {
-    case OverlayField::Enabled: return "enabled";
-    case OverlayField::Blend: return "blend";
-    case OverlayField::Opacity: return "opacity";
-    case OverlayField::Brightness: return "brightness";
-    case OverlayField::Contrast: return "contrast";
-    case OverlayField::Gamma: return "gamma";
-    case OverlayField::Hue: return "hue";
-    case OverlayField::Saturation: return "saturation";
-    case OverlayField::Gloss: return "gloss";
-    case OverlayField::BumpStrength: return "bumpstrength";
-    case OverlayField::NormalStrength: return "normalstrength";
-    case OverlayField::DisplacementStrength: return "displacementstrength";
-    case OverlayField::OffsetX: return "offsetx";
-    case OverlayField::OffsetY: return "offsety";
-    case OverlayField::Rotation: return "rotation";
-    case OverlayField::Scale: return "scale";
-    case OverlayField::Metallic: return "metallic";
-    default: return "";
-    }
-}
-
-bool overlayFieldByName(const std::string& name, OverlayField& out) {
-    for (int i = 0; i < static_cast<int>(OverlayField::Count); ++i) {
-        if (name == overlayFieldName(static_cast<OverlayField>(i))) {
-            out = static_cast<OverlayField>(i);
-            return true;
-        }
-    }
-    return false;
-}
-
-bool overlayAffects(const MaterialOverlay& o, MaterialMap map) {
-    if (!o.enabled) {
-        return false;
-    }
-    switch (map) {
-    // (The color is a picture, or a flat Base Color — through an opacity map, or over the whole
-    // map when it is not white; the gloss and the metal go wherever the overlay does.)
-    case MaterialMap::BaseColor: return overlayHasColor(o) && o.opacity > 0.0f;
-    case MaterialMap::Roughness: return o.gloss != 0.0f;
-    case MaterialMap::Metalness: return o.metallic != 0.0f;
-    case MaterialMap::Bump: return !o.bump.empty() && o.bumpStrength != 0.0f;
-    case MaterialMap::Normal: return !o.normal.empty() && o.normalStrength != 0.0f;
-    case MaterialMap::Displacement: return !o.displacement.empty() && o.displacementStrength != 0.0f;
-    default: return false;
-    }
-}
-
-std::string overlaySignature(const std::vector<MaterialOverlay>& overlays, MaterialMap map, bool bumpAsNormal) {
-    std::string out;
-    char        buffer[256];
-    char        number[160];
-    for (const MaterialOverlay& o : overlays) {
-        // The overlay's PLACE moves every one of its images: its offset, its rotation, its scale
-        // — and, turned or scaled, the image it does so about (another anchor is another centre).
-        std::snprintf(number, sizeof(number), "@%a,%a,%a,%a", static_cast<double>(o.offset.x), static_cast<double>(o.offset.y),
-                      static_cast<double>(o.rotation), static_cast<double>(o.scale));
-        std::string place = number;
-        if (overlayTransformed(o)) {
-            place += '^';
-            place += overlayAnchorSource(o);
-        }
-        if (bumpAsNormal && map == MaterialMap::Normal && overlayAffects(o, MaterialMap::Bump)) {
-            std::snprintf(buffer, sizeof(buffer), "|bump %a|", static_cast<double>(o.bumpStrength));
-            out += o.bump;
-            out += buffer;
-            out += place;
-        }
-        if (!overlayAffects(o, map)) {
-            continue;
-        }
-        switch (map) {
-        case MaterialMap::BaseColor:
-            std::snprintf(buffer, sizeof(buffer), "|%d;%a;%a;%a;%a;%a;%a;%a;%a;%a|", static_cast<int>(o.blend),
-                          static_cast<double>(o.opacity), static_cast<double>(o.tint.x), static_cast<double>(o.tint.y),
-                          static_cast<double>(o.tint.z), static_cast<double>(o.brightness), static_cast<double>(o.contrast),
-                          static_cast<double>(o.gamma), static_cast<double>(o.hue), static_cast<double>(o.saturation));
-            out += o.color;
-            out += '~'; // (the opacity map: the shape of the color, the gloss and the metal)
-            out += o.opacityMap;
-            break;
-        case MaterialMap::Roughness:
-            std::snprintf(buffer, sizeof(buffer), "|%a|", static_cast<double>(o.gloss));
-            out += o.color;
-            out += '~';
-            out += o.opacityMap;
-            break;
-        case MaterialMap::Metalness:
-            std::snprintf(buffer, sizeof(buffer), "|%a|", static_cast<double>(o.metallic));
-            out += o.color;
-            out += '~';
-            out += o.opacityMap;
-            out += '&';
-            out += o.metallicMap;
-            break;
-        case MaterialMap::Bump:
-            std::snprintf(buffer, sizeof(buffer), "|%a|", static_cast<double>(o.bumpStrength));
-            out += o.bump;
-            break;
-        case MaterialMap::Normal:
-            std::snprintf(buffer, sizeof(buffer), "|%a|", static_cast<double>(o.normalStrength));
-            out += o.normal;
-            break;
-        default:
-            std::snprintf(buffer, sizeof(buffer), "|%a|", static_cast<double>(o.displacementStrength));
-            out += o.displacement;
-            break;
-        }
-        out += buffer;
-        out += place;
-    }
-    return out;
 }
 
 } // namespace pose

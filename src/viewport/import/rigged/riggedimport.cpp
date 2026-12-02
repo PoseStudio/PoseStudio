@@ -3,14 +3,14 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file riggedimport.cpp
- * @brief What the rigged-character readers share (see riggedimport.h). The facing / centre /
- *        floor step and the texture finder were the FBX reader's and moved here unchanged when
- *        the glTF and USD readers came (2026-11-04): the FBX reader's output is bit-identical.
+ * @brief What the rigged-character readers share (see riggedimport.h): the facing / centre /
+ *        floor step. It was the FBX reader's and moved here on 2026-11-04, when the glTF and
+ *        USD readers came; since then it also removes the vertices that are not a number first,
+ *        and reads the facing off the feet's tips where a rig has no toe bones.
  */
 
 #include "riggedimport.h"
 
-#include "asciilower.h"
 #include "meshrepair.h"
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -20,171 +20,49 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <unordered_set>
+#include <vector>
 
 namespace pose {
 
-namespace fs = std::filesystem;
-
-namespace {
-
-/// True for the file extensions the texture finder's index takes as images.
-bool isImageFile(const fs::path& p) {
-    static const char* const kExt[] = {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".tif", ".tiff", ".webp", ".exr", ".hdr", ".dds", ".psd", ".gif"};
-    const std::string ext = asciiLower(p.extension().string());
-    for (const char* e : kExt) {
-        if (ext == e) {
+bool rescaleCentimetreRig(ModelData& model, std::vector<RawSkeletonBone>& bones, RiggedImportInfo* info) {
+    const int boneCount = static_cast<int>(bones.size());
+    if (boneCount >= 3) {
+        float minY = std::numeric_limits<float>::max(), maxY = -std::numeric_limits<float>::max();
+        for (const RawSkeletonBone& b : bones) {
+            minY = std::min(minY, b.position.y);
+            maxY = std::max(maxY, b.position.y);
+        }
+        if (maxY - minY > 20.0f) {
+            for (RawSkeletonBone& b : bones) {
+                b.position *= 0.01f;
+                b.tip *= 0.01f;
+            }
+            for (MeshData& mesh : model.meshes) {
+                for (Vertex& v : mesh.vertices) {
+                    v.pos *= 0.01f;
+                }
+            }
+            if (info != nullptr) {
+                info->notes.push_back("the skeleton stands over 20 m tall: read as centimetres and scaled by 0.01");
+            }
             return true;
         }
     }
     return false;
 }
 
-/// The file-name part of a path as a MODEL FILE spells it. An FBX names its textures by its
-/// author's paths — Windows ones as often as not — and std::filesystem splits a path by the
-/// host's rules: elsewhere `C:\maps\skin.png` would be one long name, so what follows the last
-/// backslash is taken there too (on Windows there is none left).
-std::string fileNameOf(const std::string& candidate) {
-    std::string name = fs::path(candidate).filename().string();
-    if (const std::size_t slash = name.find_last_of('\\'); slash != std::string::npos) {
-        name = name.substr(slash + 1);
-    }
-    return name;
-}
-
-} // namespace
-
-float srgbToLinear(float c) {
-    c = std::max(0.0f, std::min(1.0f, c));
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
-// ---- TextureFinder ----------------------------------------------------------------------------
-
-TextureSource TextureFinder::resolve(const std::vector<std::string>& candidates, RiggedImportInfo* info, const std::string& shown) {
-    TextureSource   out;
-    std::error_code ec;
-    for (const std::string& c : candidates) {
-        if (c.empty()) {
-            continue;
-        }
-        const fs::path p(c);
-        if (p.is_absolute() && fs::is_regular_file(p, ec)) {
-            return found(p, info);
-        }
-        const fs::path rel = m_dir / p;
-        if (fs::is_regular_file(rel, ec)) {
-            return found(rel, info);
-        }
-        // (... or against the folder ABOVE the file's: exports keep "textures/" beside a
-        // "formats/" folder, and write the path relative to the project.)
-        const fs::path above = m_dir.parent_path() / p;
-        if (!m_dir.parent_path().empty() && fs::is_regular_file(above, ec)) {
-            return found(above, info);
-        }
-    }
-    // By NAME: beside the model first — one folder's listing, where the walk below would have to
-    // list the whole tree under the model's folder to find the file that lies next to it.
-    for (const std::string& c : candidates) {
-        const std::string name = asciiLower(fileNameOf(c));
-        if (name.empty()) {
-            continue;
-        }
-        indexBeside();
-        const auto it = m_beside.find(name);
-        if (it != m_beside.end()) {
-            return found(it->second, info);
-        }
-    }
-    for (const std::string& c : candidates) {
-        const std::string name = asciiLower(fileNameOf(c));
-        if (name.empty()) {
-            continue;
-        }
-        index(info);
-        const auto it = m_byName.find(name);
-        if (it != m_byName.end()) {
-            return found(it->second, info);
+void finishLinearSkinning(ModelData& model, RiggedImportInfo* info, bool anySkinned, int boneCount) {
+    if (anySkinned) {
+        for (MeshData& mesh : model.meshes) {
+            mesh.linearSkinning = true;
         }
     }
     if (info != nullptr) {
-        ++info->missingTextures;
-        if (m_missingNoted.insert(shown).second && m_missingNoted.size() <= 8) {
-            info->notes.push_back("texture not found: " + shown);
-        }
-    }
-    return out;
-}
-
-TextureSource TextureFinder::found(const fs::path& p, RiggedImportInfo* info) {
-    TextureSource out;
-    out.path = p.string();
-    if (info != nullptr) {
-        ++info->externalTextures;
-    }
-    return out;
-}
-
-void TextureFinder::indexBeside() {
-    if (m_besideIndexed) {
-        return;
-    }
-    m_besideIndexed = true;
-    std::error_code ec;
-    if (m_dir.empty() || !fs::is_directory(m_dir, ec)) {
-        return;
-    }
-    fs::directory_iterator       it(m_dir, fs::directory_options::skip_permission_denied, ec);
-    const fs::directory_iterator end;
-    for (; !ec && it != end; it.increment(ec)) {
-        if (it->is_regular_file(ec) && isImageFile(it->path())) {
-            m_beside.emplace(asciiLower(it->path().filename().string()), it->path());
-        }
+        info->skinningMethod = anySkinned ? "linear" : (boneCount > 0 ? "rigid" : "none");
     }
 }
-
-void TextureFinder::index(RiggedImportInfo* info) {
-    if (m_indexed) {
-        return;
-    }
-    m_indexed = true;
-    std::error_code ec;
-    // The file's own folder, deep (an export's texture tree is a few folders deep), then the
-    // folder above it, shallower (a "textures/" beside a "formats/"; a library root is not what
-    // sits beside a character — the walk is capped either way).
-    const fs::path above = m_dir.parent_path();
-    const struct { fs::path dir; int depth; } roots[] = {{m_dir, 8}, {above, 3}};
-    std::size_t files = 0;   // image files indexed
-    std::size_t visited = 0; // entries looked at, of any kind: what the walk's time goes by
-    for (const auto& r : roots) {
-        if (r.dir.empty() || !fs::is_directory(r.dir, ec)) {
-            continue;
-        }
-        fs::recursive_directory_iterator       it(r.dir, fs::directory_options::skip_permission_denied, ec);
-        const fs::recursive_directory_iterator end;
-        for (; it != end && files < 20000 && visited < kMaxVisited; it.increment(ec)) {
-            ++visited;
-            if (ec) {
-                ec.clear();
-                continue;
-            }
-            if (it.depth() > r.depth) {
-                it.disable_recursion_pending();
-                continue;
-            }
-            if (!it->is_regular_file(ec) || !isImageFile(it->path())) {
-                continue;
-            }
-            ++files;
-            m_byName.emplace(asciiLower(it->path().filename().string()), it->path()); // (the first found wins: the model's folder is walked first)
-        }
-    }
-    if (visited >= kMaxVisited && info != nullptr) {
-        info->notes.push_back("the search for texture files by name stopped after " + std::to_string(kMaxVisited) +
-                              " folder entries: a texture reported missing may lie deeper under the model's folder");
-    }
-}
-
-// ---- finishRiggedModel ------------------------------------------------------------------------
 
 void finishRiggedModel(ModelData& model, std::vector<RawSkeletonBone>& bones, RiggedImportInfo* info) {
     const int boneCount = static_cast<int>(bones.size());
@@ -252,6 +130,19 @@ void finishRiggedModel(ModelData& model, std::vector<RawSkeletonBone>& bones, Ri
                 const glm::vec3& b = bones[static_cast<std::size_t>(i)].position;
                 if (a.y < lowY && b.y < lowY) {
                     toes += glm::vec3(b.x - a.x, 0.0f, b.z - a.z);
+                }
+            }
+            // NO SUCH PAIR — a foot of ONE skinned bone, whose toe-end marker the reader left out
+            // of the skeleton as a skinless leaf: the marker is the foot's TIP, and still says
+            // where the toes point. Only where the bones themselves say nothing, so every rig
+            // that had a facing keeps it to the bit; without it such a figure was "assumed to
+            // face +z", and one that faces -z in its file came in with her back to the camera
+            // and her sides swapped for everything that reads them.
+            if (toes == glm::vec3(0.0f)) {
+                for (const RawSkeletonBone& b : bones) {
+                    if (b.hasTip && b.position.y < lowY && b.tip.y < lowY) {
+                        toes += glm::vec3(b.tip.x - b.position.x, 0.0f, b.tip.z - b.position.z);
+                    }
                 }
             }
         }
@@ -350,8 +241,12 @@ void finishRiggedModel(ModelData& model, std::vector<RawSkeletonBone>& bones, Ri
         if (bone.name.empty()) {
             bone.name = "bone_" + std::to_string(i);
         }
+        // (From the name the bone HAS by now: a nameless bone's is the generated one. Rebuilt from
+        // the file's — empty — name, a nameless bone whose generated name a real bone already
+        // carried was called "_2".)
+        const std::string base = bone.name;
         for (int suffix = 2; !usedNames.insert(bone.name).second; ++suffix) {
-            bone.name = raw.name + "_" + std::to_string(suffix);
+            bone.name = base + "_" + std::to_string(suffix);
         }
         bone.parent = raw.parent;
         bone.bindGlobal = glm::translate(glm::mat4(1.0f), raw.position);

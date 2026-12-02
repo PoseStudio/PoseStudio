@@ -7,17 +7,17 @@ This manual describes everything that works in the version you are running. It o
 ## What PoseStudio does today
 
 - **Imports** static models (`.obj`); fully rigged, morphable character figures from their native scene format (`.duf` presets with `.dsf` data files), complete with materials, textures, skin weights, joint limits and pose correctives; rigged characters and plain models from `.fbx`, glTF (`.glb`, `.gltf`), VRM (`.vrm`) and USD (`.usd`, `.usda`, `.usdc`, `.usdz`) files, which pose like the native figures; and Gaussian splat scenes (`.ply`, `.splat`, `.spz`) — photographed places and people a figure can stand in. See [Importing Content](importing.md).
-- **Shows** them in a Vulkan-based viewport with image-based lighting from HDR panoramas, a photoreal PBR mode with skin shading, soft shadows, bloom and anti-aliasing — plus eighteen other shading modes: form studies, wireframes, diagnostic views, and a **Rendered** mode that path traces the scene in the viewport as you work. See [Shading and Display](shading.md).
+- **Shows** them in a Vulkan-based viewport with image-based lighting from HDR panoramas, a photoreal PBR mode with skin shading, soft shadows, bloom and anti-aliasing — plus eighteen other shading modes: a live cartoon mode, form studies, wireframes, diagnostic views, and a **Rendered** mode that path traces the scene in the viewport as you work. See [Shading and Display](shading.md).
 - **Poses** figures with full-body inverse kinematics: drag any joint and the whole body answers, with planted feet, balance, stepping, joint limits, self-collision, joint pins and a complete undo history — by dragging, with the `B` / `S` / `T` keys, or by number on the Transform tab. Poses save to plain-text `.pose` files, and the whole scene — figures, poses, materials, lighting and camera — to a `.pss` project file.
 - **Edits materials** on the Materials tab: every surface is one physically based material, set with sliders, color swatches and texture slots, with overlays for tattoos, marks and makeup, and a library for the materials you save. See [Materials](materials.md).
 - **Lights** the scene with an HDR panorama and a key light, and with lights of your own — point, spot, area and sun lights placed in the scene. See [Lighting and Environment](environment.md) and [Lights](lights.md).
-- **Renders** finished pictures with a path tracer (**Render → Render Image**, `F12`) — real shadows, bounced light, skin and glass, at sizes up to 4K. See [Rendering](rendering.md).
+- **Renders** finished pictures with a path tracer (**Render → Render Image**, `F12`) — real shadows, bounced light, skin and glass, at sizes up to 4K — or as a cartoon or a line drawing, with the built-in Cartoon engine. See [Rendering](rendering.md) and [Cartoon Rendering](cartoon.md).
 - **Shows the scene in a VR headset** (**View → VR Mode**): you walk around the figure at her true size and pose her with the controllers. See [VR Mode](vr.md).
-- **Organises** your content with the Asset Manager: browse any number of asset folders, search them, and file assets into Favorites and nested Collections.
+- **Organises** your content with the Asset Manager: browse any number of asset folders, search them, and file assets into Favorites and nested Collections. See [The Asset Manager](asset-manager.md).
 
 ## What it does not do yet
 
-PoseStudio is an early-stage project. Animation and timelines are on the roadmap but do not exist in this build — every menu entry that is greyed out is a placeholder for something planned. The project's website and release notes say what is coming; see [What's New](changelog.md) for what changed in this version.
+PoseStudio is an early-stage project. Animation and timelines are on the roadmap but do not exist in this build. The menu entries that are always greyed out — File → Open Recent, Save Copy and Export; Edit → Undo History, Copy and Paste; Help → Tutorials and Support — are placeholders for something planned. (Other entries are greyed only until they have something to act on: the Edit menu's pose entries until a joint is selected or a figure is in the scene, View → Recenter VR View until VR Mode is on.) The project's website and release notes say what is coming; see [What's New](changelog.md) for what changed in this version.
 
 ## How to use this manual
 

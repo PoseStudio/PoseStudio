@@ -44,8 +44,10 @@
  *
  * A zone carries any number of overlays, composited in order (the first is the lowest). They are
  * part of the zone's material (MaterialParams::overlays): undoable, saved with the project. The
- * compositing itself is overlaycompositor.h's. Qt-free plain data, like materialparams.h (whose
- * materialparams.cpp defines this header's name tables and field setters too).
+ * compositing itself is overlaycompositor.h's. Qt-free plain data, like materialparams.h; this
+ * header's name tables, field setters and range hold are defined in materialoverlay.cpp (with the
+ * two questions a SLOT asks of an overlay, which materialparams.h declares: overlayAffects and
+ * overlaySignature).
  */
 
 #ifndef MATERIALOVERLAY_H
@@ -119,7 +121,7 @@ struct MaterialOverlay {
     float        gamma = 1.0f;     ///< Midtones: above 1 lightens them, below darkens (0.2 … 5).
     float        hue = 0.0f;       ///< Degrees around the color wheel (-180 … 180).
     float        saturation = 0.0f; ///< -1 (grey) … 0 … 1 (doubled).
-    // --- Gloss (through the color image's alpha) ---
+    // --- Gloss (through the overlay's shape: the picture's alpha and the opacity map) ---
     float        gloss = 0.0f;     ///< -1 as matte as the material allows … 0 unchanged … 1 mirror-smooth.
     // --- Metallic (through the same shape, and its own map) ---
     float        metallic = 0.0f;  ///< -1 not metallic at all … 0 unchanged … 1 fully metallic.
@@ -179,12 +181,6 @@ inline std::string& overlayElementSource(MaterialOverlay& o, OverlayElement elem
 }
 inline const std::string& overlayElementSource(const MaterialOverlay& o, OverlayElement element) {
     return overlayElementSource(const_cast<MaterialOverlay&>(o), element);
-}
-
-/// What an overlay is CALLED in the tab: its name ("" = none given — the tab then shows its place
-/// in the stack).
-inline const std::string& overlayTitle(const MaterialOverlay& o) {
-    return o.name;
 }
 
 /// The number a NEW overlay's default name takes: its PLACE in the stack — the third overlay is

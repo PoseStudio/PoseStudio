@@ -98,11 +98,3 @@ void SelectionSettings::setJointEnabled(bool enabled) {
                                            enabled ? QStringLiteral("1") : QStringLiteral("0"));
 }
 
-void SelectionSettings::restoreDefaults() {
-    setOutlineEnabled(true);
-    setJointEnabled(true);
-    setOutlineColor(defaultColor());
-    setOutlineOpacity(kDefaultOutlineOpacity);
-    setJointColor(defaultColor());
-    setJointOpacity(kDefaultJointOpacity);
-}

@@ -15,6 +15,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QDate>
 #include <QDesktopServices>
 #include <QTimer>
 #include <QHBoxLayout>
@@ -34,18 +35,24 @@
 namespace {
 
 constexpr const char* kChangelogFile = "changelog.md";
-/// How many releases BEFORE the running one the window also shows, each under an "Also new in"
-/// heading (see the constructor). 1 while a point release follows a big one closely — 0.4.1 (VR)
-/// a day after 0.4.0 (FBX characters), 0.4.3 (the Soft Body tab, the group dials, the fixes) two
-/// days after 0.4.2 (glTF / USD / VRM, Gaussian splats, the soft body), 0.4.4 (the Materials tab,
-/// the character shapes) three days after 0.4.3 — so whoever skips straight to the newest sees the
-/// one before it too; 0 once the previous release is old news.
+/// THE RELEASES BEFORE THE RUNNING ONE that the window also shows, each under an "Also new in"
+/// heading (see the constructor): at most kPreviousReleasesShown of them, and each only while it
+/// FOLLOWED CLOSELY — it came out no more than kPreviousReleaseWithinDays before the release
+/// shown above it (the dates are the changelog headings' own). A point release that follows a
+/// big one by days — 0.4.1 (VR) a day after 0.4.0 (FBX characters), 0.4.3 (the Soft Body tab,
+/// the group dials, the fixes) two days after 0.4.2 (glTF / USD / VRM, Gaussian splats, the soft
+/// body), 0.4.4 (the Materials tab, the character shapes) three days after 0.4.3 — must not hide
+/// the big one from whoever skips straight to the newest; a release that comes weeks after the
+/// last shows itself alone, the one before it being old news by then. Decided by the dates, so
+/// that nothing here has to be remembered and edited when a version is released (it was a
+/// constant, "0 once the previous release is old news").
 constexpr int kPreviousReleasesShown = 1;
+constexpr int kPreviousReleaseWithinDays = 7;
 
 /// The one window open at a time (Help → What's New… raises it instead of stacking a second).
 QPointer<WhatsNewDialog> g_open;
 
-/// The embedded changelog (the manual's copy, a quarter of a megabyte), as lines.
+/// The embedded changelog (the manual's copy, a third of a megabyte), as lines.
 QStringList changelogLines() {
     HelpManual manual;
     return manual.markdownOf(QLatin1String(kChangelogFile)).split(QLatin1Char('\n'));
@@ -57,7 +64,8 @@ bool isReleaseHeading(const QString& line, const QString& heading) {
     return line.startsWith(heading) && (line.size() == heading.size() || !line.at(heading.size()).isLetterOrNumber());
 }
 
-/// WhatsNewDialog::releaseBefore() on the changelog's lines.
+/// The release the changelog lists right after @p version's section (the one before it in
+/// time), or "" when @p version is the oldest or absent — the "Also new in" section's source.
 QString releaseBeforeIn(const QStringList& lines, const QString& version) {
     // The changelog lists releases newest first: the next `## [x.y.z]` heading after @p version's.
     const QString heading = QStringLiteral("## [%1]").arg(version);
@@ -78,6 +86,15 @@ QString releaseBeforeIn(const QStringList& lines, const QString& version) {
         }
     }
     return QString();
+}
+
+/// True when the release dated @p earlier came out closely before the one dated @p later (see
+/// kPreviousReleaseWithinDays). The dates are a changelog heading's ("2026-11-10"); one that is
+/// missing or does not read as a date says nothing, and the answer is no.
+bool followedClosely(const QString& earlier, const QString& later) {
+    const QDate from = QDate::fromString(earlier, Qt::ISODate);
+    const QDate to = QDate::fromString(later, Qt::ISODate);
+    return from.isValid() && to.isValid() && from <= to && from.daysTo(to) <= kPreviousReleaseWithinDays;
 }
 
 /// WhatsNewDialog::notesFor() on the changelog's lines.
@@ -150,11 +167,11 @@ WhatsNewDialog::WhatsNewDialog(QWidget* owner) : QDialog(owner), m_owner(owner) 
     } else {
         markdown += notes;
     }
-    // THE RELEASES BEFORE IT, kPreviousReleasesShown of them, each under its own heading: a
-    // point release that follows a big one by a day (0.4.1's VR after 0.4.0's FBX characters)
-    // must not hide the big one from whoever skipped straight to it. Set to 0 once the previous
-    // release is old news.
+    // THE RELEASES BEFORE IT, each under its own heading, while each followed closely (see
+    // kPreviousReleasesShown): a point release that follows a big one by a day (0.4.1's VR after
+    // 0.4.0's FBX characters) must not hide the big one from whoever skipped straight to it.
     QString previous = version;
+    QString shownDate = date; // the date of the release last added to the window
     for (int i = 0; i < kPreviousReleasesShown; ++i) {
         previous = releaseBeforeIn(changelog, previous);
         if (previous.isEmpty()) {
@@ -162,9 +179,10 @@ WhatsNewDialog::WhatsNewDialog(QWidget* owner) : QDialog(owner), m_owner(owner) 
         }
         QString       previousDate;
         const QString previousNotes = notesIn(changelog, previous, &previousDate);
-        if (previousNotes.isEmpty()) {
+        if (previousNotes.isEmpty() || !followedClosely(previousDate, shownDate)) {
             break;
         }
+        shownDate = previousDate;
         markdown += QStringLiteral("\n\n---\n\n## ") + tr("Also new in %1").arg(previous) + QStringLiteral("\n\n");
         if (!previousDate.isEmpty()) {
             markdown += tr("*Released %1*\n\n").arg(previousDate);
@@ -274,10 +292,6 @@ bool WhatsNewDialog::isEnabled() {
 void WhatsNewDialog::setEnabled(bool enabled) {
     PreferencesManager::instance().setValue(Constants::PREF_WHATS_NEW_ENABLED,
                                             enabled ? QStringLiteral("1") : QStringLiteral("0"));
-}
-
-QString WhatsNewDialog::releaseBefore(const QString& version) {
-    return releaseBeforeIn(changelogLines(), version);
 }
 
 QString WhatsNewDialog::notesFor(const QString& version, QString* dateOut) {

@@ -77,7 +77,25 @@ public:
     /// and dolly still zooms. Any orbit() switches back to perspective ("auto perspective":
     /// an axis view is a locked drawing only until the user turns it).
     void setOrthographic(bool on);
+    /// The ORBIT camera's mode, as setOrthographic / setAxisView / orbit left it — what the view
+    /// picker shows and a project saves. It says nothing of an EXPLICIT view (setExplicitView),
+    /// whose projection is whatever was given: a renderer asks projectionIsOrthographic().
     bool orthographic() const { return m_orthographic; }
+    /// Whether the projection IN FORCE is orthographic: the orbit's mode, or — under an explicit
+    /// view — the given matrix's own kind (an orthographic matrix's last row is (0, 0, 0, 1)).
+    /// The ONE answer for everything that draws through the camera: the splats' footprints, the
+    /// cartoon record's depth and the passes that decode it must not come to disagree.
+    bool projectionIsOrthographic() const { return m_explicit ? m_projection[3][3] > 0.5f : m_orthographic; }
+    /// THE CARTOON RECORD'S DEPTH UNIT in an orthographic view: one over the camera's distance
+    /// (the scene pass records 2 - distance × this, and the line passes decode it with the same
+    /// number: shaders/include/toon_record.glsl) — and 0 in a perspective view, which records
+    /// 1 / distance and needs none. One definition for the side that records (cameraubo.cpp) and
+    /// the side that decodes (the renderer's line passes).
+    float orthoDepthScale() const;
+    /// True in an orthographic SIDE view (pitch 0: the Front / Back / Left / Right keys), where
+    /// the floor plane is seen exactly edge-on: the grid has nothing to draw there (every eye ray
+    /// is level) and the line overlay draws the floor as the one line it is.
+    bool floorEdgeOn() const;
     /// The projection as built (perspective or orthographic — or the explicit one in VR Mode).
     const glm::mat4& projection() const { return m_projection; }
     /// The viewport the projection was built for (pixels): the splat pass sizes its footprints by it.
@@ -91,6 +109,28 @@ public:
     float nearPlane() const { return m_nearPlane; }
     float farPlane() const { return m_farPlane; }
     float orthographicHeight() const;
+
+    /// ZOOMING AN ORTHOGRAPHIC VIEW IN MUST NOT CUT THE SUBJECT OPEN. In such a view the orbit
+    /// distance is the ZOOM (the picture's half height is distance · tan(fov / 2)), so zooming in
+    /// walks the eye — and a near plane just in front of it — into the scene: a side view zoomed
+    /// in on the torso cut the arm in front of it open, and a face close-up from the front cut
+    /// the face. A parallel projection has no vanishing point at the eye: the eye plane is only
+    /// where the picture's scale is taken. So the orthographic near plane never comes CLOSER TO
+    /// THE TARGET than kOrthoNearReach — the home view's distance: zoomed in further, the clip
+    /// volume begins orthoBehind() BEHIND the eye plane (as if the camera had stayed where it
+    /// stood and only the lens had closed in), and screenPointToRay starts its rays there. At
+    /// that distance and beyond the near plane is where it always was, nearPlane() ahead of the
+    /// eye — bit for bit the same projection. (Not "everything behind the eye": the first cut
+    /// began the volume a fixed 100 m back, and a view from inside a room or an environment
+    /// capture then showed the wall BEHIND the viewer over the whole picture.) view(), position()
+    /// and distance() are untouched: what is shaded, sized or measured from the eye does not
+    /// move. A renderer that builds its own orthographic camera (the render export) must start
+    /// orthoBehind() further back along the view too, or it clips where the viewport does not.
+    static constexpr float kOrthoNearReach = 2.6f; // = kDefaultDistance, the home view's
+    /// How far behind the eye plane the clip volume of the projection in force begins (metres):
+    /// max(kOrthoNearReach - distance, 0) in an orbit camera's orthographic view, 0 in a
+    /// perspective view and under an explicit one.
+    float orthoBehind() const;
 
     const glm::vec3& target() const { return m_target; }
     float            pitch() const { return m_pitch; }
@@ -114,7 +154,11 @@ public:
     /// Builds a world-space picking ray through the pixel (@p px, @p py) of a viewport of size
     /// @p viewportWidth x @p viewportHeight. Pixel coords are top-left origin, y down — matching
     /// both Qt mouse coords and Vulkan's framebuffer convention (the projection's Y-flip already
-    /// accounts for the sign), so no extra flip is needed. The direction is normalized.
+    /// accounts for the sign), so no extra flip is needed. The direction is normalized. THE
+    /// ORIGIN is the pixel's point on the projection's NEAR PLANE: just in front of the eye —
+    /// except in an orthographic view zoomed in past kOrthoNearReach, where it lies
+    /// orthoBehind() behind the eye plane, so the ray meets everything the view draws; it is not
+    /// "the eye" there (use position()).
     Ray screenPointToRay(float px, float py, float viewportWidth, float viewportHeight) const;
 
 private:

@@ -37,7 +37,8 @@ layout(push_constant) uniform PC {
     vec4 focal;  // x = fx, y = fy (pixels per unit of NDC·w), z = viewport width, w = height
     vec4 params; // x = SH degree, y = harmonics uints per splat, z = 1 shrinks every quad to a
                  // pixel (POSESTUDIO_SPLAT_TINY: the vertex stage's cost alone), w = orthographic (0/1)
-    vec4 camPos; // xyz = the eye in the splat's own (model) space; w = 1 for the opacity compensation (0 = the A/B off)
+    vec4 camPos; // xyz = the eye in the splat's own (model) space — in an orthographic view the DIRECTION to it;
+                 // w = 1 for the opacity compensation (0 = the A/B off)
     vec4 cut;    // THE FLOOR CUT: y != 0 leaves out every splat whose centre lies beyond the level
                  // plane at world height x, seen from the eye (y = +1: the eye is above the plane,
                  // -1: below it) — a render's FRONT layer, which holds only what stands in front
@@ -66,8 +67,6 @@ vec3 shCoeff(uint base, uint k) {
     }
     return c;
 }
-
-
 
 void cull() {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0); // outside the clip box: no fragments
@@ -156,10 +155,12 @@ void main() {
     gl_Position = vec4(clip.xy + offsetNdc * clip.w, clip.z, clip.w);
     vLocal = local * rad;
 
-    // The color: the harmonics along the eye→splat direction in the splat's own frame.
+    // The color: the harmonics along the eye→splat direction in the splat's own frame — in an
+    // orthographic view the view's one direction for every splat (camPos is then the direction
+    // TO the eye, not a point: SplatCloud::record).
     uint degree = uint(pc.params.x + 0.5);
     uint base = splat * uint(pc.params.y + 0.5);
-    vec3 dir = normalize(p0.xyz - pc.camPos.xyz);
+    vec3 dir = ortho ? -normalize(pc.camPos.xyz) : normalize(p0.xyz - pc.camPos.xyz);
     float x = dir.x, y = dir.y, z = dir.z;
     vec3 col = SH_C0 * shCoeff(base, 0u);
     if (degree >= 1u) {

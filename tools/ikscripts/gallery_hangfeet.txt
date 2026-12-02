@@ -244,4 +244,46 @@ expect euler.lFoot.y > -15
 expect euler.rFoot.z < 20
 view home
 shot 714_turned_lowered_in_the_drag
+reset
+
+# 9. MIRRORED while she hangs. One foot is turned out before the lift, so the two feet hang
+# differently; lifted by the hips and let go of, Mirror Pose swaps her sides, and the Ground button
+# drops her: both feet are still the lift's and land flat (what is remembered of a hanging foot
+# changes sides with the pose — left on the side it was recorded on, neither foot matched the hang
+# it now carried, and she landed on her toes: `POSESTUDIO_HANG_FEET_MIRROR_STAYS=1` is that A/B).
+view home
+view right
+fk lFoot 0 15 0
+press hip
+dragv 0 0.30 30 60
+release
+expect tilt.lFoot > 20
+expect tilt.rFoot > 20
+mirrorpose
+ground
+wait 120
+expect tilt.lFoot < 2
+expect tilt.rFoot < 2
+expect meshlow > -2
+expect meshlow < 2
+view right
+closeup lFoot 0.30
+shot 715_mirrored_dropped_feet
+reset
+
+# ... and MIRROR LIMB: the left leg's hanging pose copied onto the right leg, whose own foot the
+# user had turned since the lift (it was theirs, and would have landed as posed): the right foot
+# hangs as the left does now, is the lift's again, and lands flat.
+view home
+view right
+fk lFoot 0 15 0
+press hip
+dragv 0 0.30 30 60
+release
+fk rFoot 0 0 12
+mirrorlimb lThigh
+ground
+wait 120
+expect tilt.lFoot < 2
+expect tilt.rFoot < 2
 quit

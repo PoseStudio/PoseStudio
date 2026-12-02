@@ -15,7 +15,9 @@
 
 namespace {
 // The startup report lives for the process: the viewport writes it once, the UI reads it.
-QString g_status = QStringLiteral("VR support is off.");
+// (Empty until then: ViewportWidget's constructor reports on every path — VR support off, no
+// runtime, no headset, a headset found — before anything can read it, in the user's language.)
+QString g_status;
 bool    g_ready = false;
 } // namespace
 

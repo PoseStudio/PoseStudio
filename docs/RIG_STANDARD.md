@@ -7,7 +7,9 @@ to the engine, whatever the file called it. An imported figure is conformed to t
 load; a figure authored for PoseStudio is built to it.
 
 This document is the standard's definition. It describes what exists in the code today
-(`src/viewport/scene/ik/rigroles.{h,cpp}`) — the roles, how a figure is conformed, the names —
+(`src/viewport/scene/ik/`: `rigroles.h`, with `rigroles.cpp` for the table and the report,
+`rigrolesinfer.cpp` for the inference and `rigrolenames.cpp` for the names) — the roles, how a
+figure is conformed, the names —
 and, in the last section, what the standard will grow to cover. It names no vendor's products or figure lines: the roles are anatomy.
 
 ## What the standard is, and is not
@@ -36,7 +38,7 @@ pose, with those roles empty.
 | Jaw | centre | | no | The lower jaw. |
 | Eye | L / R | | no | An eye. |
 | Face | any | | no | Every other bone of the face rig: everything under the head. |
-| Pectoral | L / R | | no | A chest rider (a breast bone): token mass, no limb hangs from it. |
+| Pectoral | L / R (a centre rider on a rig that has one) | | no | A chest rider (a breast bone): token mass, no limb hangs from it. |
 | Collar | L / R | | no | The clavicle: the bone the arm's socket hangs from. |
 | UpperArm | L / R | | yes | The shoulder joint's bone. |
 | UpperArmTwist | L / R | 1.. | no | A twist helper of the upper arm, on the chain or a leaf beside it. |
@@ -104,7 +106,9 @@ rig that carries no anatomy*, below) renames every bone
 the standard names to that name and leaves the rest — the face rig, the helpers, a bone no role was
 found for — as the file had them (a standard name a kept name already uses is not applied, and one
 that two bones would carry — two riders of a side both read as a pectoral — is applied to neither;
-the import log lists such collisions). The skin and the drivers bind by index, so nothing moves; what changes is what a pose file carries:
+nor is a name applied that another bone ends up keeping, which the log reports as `foot_l: a bone
+that keeps its own name carries it`: no two bones of a conformed rig carry one name. The import
+log lists such collisions). The skin and the drivers bind by index, so nothing moves; what changes is what a pose file carries:
 every conformed rig shares the standard's frames, rotation orders and ranges, so with its names a
 pose saved on one imported character loads on every other. The native figures are never renamed —
 their correctives, pose files and the content around them are keyed to their own names, which the
@@ -140,26 +144,31 @@ what the rules before it settled.
    so is a skinned centre leaf off a spine link (a biped export's last spine link, hung beside
    the neck). Down each arm's main chain: upper arm, its twists, forearm, its twists, hand, with
    the twist helpers as on the legs.
-6. **Under the hand**, a skinless leaf is a helper (a prop anchor). A child that carries two
-   chains or more, or whose own chain is four bones or longer, is a carpal and the chains below
-   it fingers; any other child starts a finger.
+6. **Under the hand**, a skinless leaf is a helper (a prop anchor). A bone that carries two
+   chains or more is a carpal, and so is every bone of a chain that ends in one (the palm, down
+   to where the fingers fan from). Of a chain that ends in a leaf, the last three bones are the
+   finger (its joints, from the hand out) and the bones above them carpals: one for a chain of
+   four, two for a chain of five.
 7. **The neck and the head**: from the chest top's child nearest the midline (of two there, the
-   one with more below it), neck links while a bone has one child, the first with two or more —
+   one with more below it) — none where that child stands off the midline with a twin as far out
+   on the other side: a chest top that carries only the two collars has no neck and no head, and
+   both arms are read as arms — neck links while a bone has one child, the first with two or more —
    or a bone named head — the head (a chain that ends in a leaf ends in the head). Everything
    under the head is the face rig.
 8. **What is left** of the body is a helper if it is a skinless leaf, or a leaf with next to no
    skin of its own (a corrective bone beside a knee); a skinned leaf at the hips' joint, on a rig
    with no pelvis bone, is the pelvis; anything else is *other*, and listed.
 
-Besides the heel and the head above, two things are read from a bone's **name**, where the
+Besides the heel and the head above, three things are read from a bone's **name**, where the
 geometry does not decide them: which digit a finger or a toe is (the tokens thumb — big on a
 toe —, index or second, mid or third, ring or fourth, pinky, little or fifth), falling back to
 the digit's place across the hand or the foot when a rig has no such tokens — except that **the thumb is the digit whose first joint sits nearest the wrist** where
 one does by a fifth (a thumb's chain begins at the carpus, a finger's at the knuckle, a palm's
 length out: a biped rig that names its digits Finger0 to Finger4 had its index finger's knuckle,
 further forward than the thumb's base, taken for the thumb by place alone, and its first relaxed
-hand curled the index sideways and folded the thumb like a finger); and the two face bones the
-tests name, the eyes and the lower jaw.
+hand curled the index sideways and folded the thumb like a finger); the two face bones the
+tests name, the eyes and the lower jaw; and, only on a rig with no body mesh sample, a leaf under
+the hand that says `anchor` is a helper (with a sample the skin decides, and no name is read).
 
 The inference needs: the hierarchy, the bind positions, the solve root, which joints are
 foot-class (low at bind), which bones are twist helpers, each subtree's mass, and the body mesh
@@ -171,7 +180,10 @@ avatar carries a humanoid map — this node is the left upper arm, that one the 
 reader hands each mapped bone its role as a hint (`ModelBone::roleHint`, the standard's name for
 it), and after the structural rules have run the hinted bone takes that role, a bone the rules
 had given the same role is left without one, and the required roles are asked again
-(`RigRoles::applyGiven`). The import log lists every bone whose given role differed from the
+(`RigRoles::applyGiven`). So are the carpals and fingers (the heel, the mid-foot bones, the ball
+and the toes) the rules had given a side whose hand (foot) the file names, where they do not hang
+below that hand (foot): an avatar's second arm — a mechanical arm on a backpack — keeps its own
+names and gets no limits. The import log lists every bone whose given role differed from the
 structural reading. The structural rules go by mass and place, and an avatar's extra chains can
 mislead them: a skirt's spring bones that outweigh the leg below the thigh were followed in the
 leg's place, and no foot was found.
@@ -210,7 +222,13 @@ Since then, each for a rig the structural rules alone misread (the two sections 
   orders, drivers and names are all given by role).
 - The soft body: the breast is the Pectoral-role bone that carries it (or, on a rig with none, a
   field on the trunk's skin — the skin of the Spine, Pectoral, Collar and Neck roles), and the
-  buttocks' field lies on the skin of the Hips, the Pelvis, the Thighs and their twists.
+  buttocks' field lies on the skin of the Hips, the Pelvis, the Thighs and their twists. The
+  thighs' own jiggle is found by the Thigh and the Shin of each side.
+- The fold contact at knees and elbows: each fold and its two segments are found by Thigh / Shin /
+  Foot and UpperArm / Forearm / Hand.
+- The cartoon renderer: a material zone is an eyeball's surface when the joint that carries its
+  skin has the Eye role, and an eye's see-through dressing is looked for only on the head (the
+  Head, Face, Jaw and Eye roles).
 - A finger's Bend dial on the Transform tab.
 
 ## Conforming a rig that carries no anatomy
@@ -229,7 +247,10 @@ identity frames, no limits, which the engine poses as a static rig; the older na
 1. **A provisional armature**, enough structure for the roles: every frame along its bone, no
    limits — except that a bone whose name says *twist* or *roll* and carries nothing real
    below it (a neck named "NeckTwist" carries the head, and is a neck), and a bone that repeats
-   its parent's segment word (a thigh cut into "thigh1" and "thigh2": the second piece), get
+   its parent's segment word (a thigh cut into "thigh1" and "thigh2": the second piece; the
+   part-first forms — `Leg_Upper` / `Leg_Lower`, `Arm_Upper` / `Arm_Lower`, `Arm_Fore` — are two
+   segments, while a numbered pair, `Leg1` / `Leg2`, cannot be told from a segment cut in two and
+   is read as one), get
    two channels locked across the bone and the one along it free, so the rig reads them as
    twist helpers. The skin each bone dominates comes from the meshes' weights: a leaf no skin
    follows is an end marker, not a joint — the importer leaves those out of the skeleton
@@ -256,7 +277,8 @@ identity frames, no limits, which the engine poses as a static rig; the older na
    is nearly down. A foot with no metatarsal joint takes the metatarsal's range at the ankle
    (-70..85), or its kneel stops with the knees 10 cm off the floor.
 4. **The frames**, by role, each the minimal rotation taking a world axis onto the bone's
-   direction — X for the arms, hands and fingers, Z for the feet, toes and pectorals — and
+   direction — X for the arms, hands and fingers, Y for the thighs, the shins and their twists,
+   Z for the feet, toes and pectorals — and
    the direction itself by role: a chain bone points at its next joint through the helpers
    between (the thigh at the shin, the forearm at the hand), the hand at the mean of its
    fingers' bases, the ball at the mean of its toes', a leaf at its tip, a single-bone toe
@@ -292,7 +314,7 @@ The conformance report says how far it got (bones placed, chain lengths, twist h
 and toe joints, bones without a role, the missing required roles); the import log prints it and
 `POSESTUDIO_RIG_ROLES_TRACE` the roles themselves.
 
-Ten things the engine learned to read for such rigs, each bit-identical on the reference
+Eleven things the engine learned to read for such rigs, each bit-identical on the reference
 figures: a driven bone (above); a bone's mirror twin by a **side token** anywhere in its name (`Thing_L_Part`,
 `part.L`, `part_l`, `LeftPart`), then by role for what the names leave unpaired; a **helper**
 bone by role that is no twist bone (a corrective bone beside a knee) is the flesh of the joint
@@ -371,3 +393,9 @@ These are the next steps, in order.
 5. **Poses by role.** A pose saved by role loads onto any conforming figure. Between conformed
    imports this holds already — they share the standard's names, frames, orders and ranges — but
    a native figure's pose file is keyed to its own bone names and frames.
+6. **A figure bound with its ankles high** (heels, platform shoes). The ankle is found only where
+   it is low at bind — under 20 cm × the figure's scale — and such a figure's report reads `MISSING: foot L foot R`.
+   The contact model would have to take the Foot role in place of the bind height.
+7. **The hand's own bones under a hand the file names.** On an avatar whose humanoid map moves the
+   hand to another arm than the structure read, the palm bones below the given hand keep the
+   structural reading of that subtree (chest riders, on the one sample seen).

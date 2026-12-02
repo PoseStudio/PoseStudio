@@ -1,12 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
 # Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
-"""Makes PoseStudio's PREPACKAGED MATERIALS: each a `.psm` file with its rendered ball icon.
+"""THE GENERATOR of prepackaged materials: each a `.psm` file with its rendered ball icon.
 
     python tools/materials/make_stock_materials.py <Materials folder> [--exe <PoseStudio.exe>]
                                                    [--only <name>] [--force]
 
-A prepackaged material is DEFINED here, in the STOCK table below — a name, the category folder
+WHAT THE TABLE BELOW IS — AND IS NOT. It is the first set this tool was run on (Chrome and the
+base metals, filed under `Base/Metal`), kept as the worked example of how a set is defined. It
+is NOT the table of the stock materials PoseStudio ships: those (resources/assets/Materials —
+`Base Material`, `Physically Based/<kind>/…`, `Poly Haven/…`) were made with the same passes
+from tables that are not in the repository, and filed under other folders. So do NOT point this
+tool at resources/assets/Materials as it stands: it would add a `Base/Metal` folder of
+near-duplicates of `Physically Based/Metal`. Give it a folder of your own (your library's
+Materials folder), or put the set you want made into STOCK first.
+
+A prepackaged material is DEFINED in the STOCK table — a name, the category folder
 it is filed under, and the values that make it what it is (everything else is the material's
 default) — and MADE by the application itself, so that the file is exactly what the Materials
 tab's Save writes and the icon is exactly the ball it renders:

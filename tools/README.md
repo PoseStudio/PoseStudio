@@ -1,0 +1,205 @@
+# The tools: checks, harness, scripted runs, generators
+
+Everything under `tools/` exists to find out whether PoseStudio still does what it did. None of
+it ships in a package. There are four kinds of thing here:
+
+| Kind | Where | Runs | Answers |
+| --- | --- | --- | --- |
+| **Check tools** | one folder each (table below) | by CTest, in seconds, with no window and no graphics device | "does this part of the engine still give the answers we wrote down?" |
+| **The IK harness** | `ikharness/` | by CTest (its unit phases always; its figure phases with a skeleton dump) | "does a drag on the real posing loop still end where it ended?" |
+| **In-app scripted runs** | `ikscripts/` | by hand or `run_all.sh`, in the real application | "does it still LOOK right?" — pictures, and numbers read off the running app |
+| **Generators** | `assets/`, `materials/`, `splat/` | by hand, once | the stand-in content the scripted runs load |
+
+Numbers come from the first two, pictures from the third. A change to posing, shading or import
+is not finished on numbers alone: read `ikscripts/README.md`.
+
+## Running the checks
+
+Build the project (`cmake --build build --config Release`); every tool is built with it. Then,
+from the repository root:
+
+```
+ctest --test-dir build -C Release                                     everything
+ctest --test-dir build -C Release -R overlay-check --output-on-failure   one test, with its lines
+ctest --test-dir build -C Release -N                                  what there is, without running it
+```
+
+A tool can also be run by itself — `build/Release/PoseStudioOverlayCheck` — which is how you
+read its output while working on it. Every tool:
+
+- prints **one line a check**, `PASS <what>` or `FAIL <what>` (with what was measured after it,
+  where the check says), and last `<n> checks, <m> failed` — **that line is how many checks a
+  tool has**; nothing in this repository's prose repeats the number, because it changes with
+  every round;
+- **exits with the number of failed checks** (255 at most; and 1 for a run in which no check ran
+  at all), so `0` is the only green;
+- answers `--help` with its usage, and **refuses an argument it does not know** with the usage
+  and exit code 2 — a mistyped mode never runs the checks and "passes";
+- writes what it must write into **a folder of that run's own** under the OS temp directory and
+  removes it when it ends; none touches your settings database, your library or your Documents.
+
+The tools that link Qt (`asset-db-check`, `asset-store-check`, `script-link-check`,
+`render-engine-check`) need Qt's `bin` folder on `PATH` when started by hand on Windows; under
+`ctest` that is arranged for them.
+
+### Two tests may read "Skipped"
+
+- **`ik-harness`** — the harness's figure phases need a skeleton dumped from an imported figure,
+  which is a content vendor's rig and is not in the repository. Without one the test is reported
+  Skipped (its unit phases still run, as `ik-harness-unit`). Make a dump by running the
+  application once with `POSESTUDIO_DUMP_SKELETON=<file>` and a figure on the command line, and
+  point the test at it with `POSESTUDIO_IK_SKELETON=<file>` in the environment `ctest` runs in.
+  `ikharness/README.md` has the rest.
+- **`render-engine-check`** — the render engine is an opt-in part of the build
+  (`-DPOSESTUDIO_WITH_CYCLES=ON`). In a build without it there is nothing to check and the test
+  is Skipped.
+
+Skipped is not failed, and it is not passed either: before a change to the posing code or the
+render bridge is called done, run the test that covers it for real.
+
+## The check tools
+
+Each is one small program, registered as one CTest test in `cmake/Tools.cmake`. It compiles the
+few application sources it exercises (or links the library that holds them), makes its own
+inputs in code — a sphere, a tiny image, a synthetic content library written into the temp
+folder — and never reads content from your disk unless you start it in one of its report modes.
+
+| CTest test | Program (`PoseStudio…`) | Folder | What it guards | Other modes |
+| --- | --- | --- | --- | --- |
+| `asset-db-check` | `AssetDbCheck` | `assetdb/` | the library browsers' data layer: collections, favorites, the registered libraries, the stock library's location, the settings database's schema and its migrations, an isolated run's private database | |
+| `asset-store-check` | `AssetStoreCheck` | `assetstore/` | where a saved asset's files live: collecting textures, finding them again, rename / duplicate / move / delete, packages (and the ones that must be refused) | |
+| `displace-check` | `DisplaceCheck` | `displace/` | displacement in a render: subdivision, welding, the height's sampling, shared borders, normals | `--digest` |
+| `figure-shape-check` | `FigureCheck` | `figurecheck/` | the native figure importer (`.duf` / `.dsf`): a character's shape, limits, scale, skin and materials, on a synthetic library | `--report`, `--dump <preset> [content root…]` |
+| `fold-contact-check` | `FoldContactCheck` | `foldcontact/` | the flesh pressed at a folded knee or elbow: the frame, the press, the spread, the lips, the shading | `--hash` |
+| `ground-sampler-check` | `GroundSamplerCheck` | `groundsampler/` | a model's surface on the CPU as posed: its lowest point (the Ground button), what a click's ray meets first | |
+| `gutter-check` | `GutterCheck` | `gutters/` | the import's gutter fill of a texture's unused background | |
+| `import-check` | `ImportCheck` | `importcheck/` | the model readers — OBJ, glTF / GLB / VRM, FBX, USD, Gaussian splats — and what they share, on files the tool writes, sound and damaged | `--digest <file>…` |
+| `material-file-check` | `MaterialFileCheck` | `materialfile/` | the saved material (`.psm`), the material's JSON codec value by value, and the ball a material's icon is drawn on | |
+| `materialx-check` | `MaterialXCheck` | `materialx/` | the MaterialX reader | `--report`, `--report-all <file>…` |
+| `overlay-check` | `OverlayCheck` | `overlay/` | the overlay compositor: blends, adjustments, placement, relief, masks, metal | |
+| `project-file-check` | `ProjectFileCheck` | `projectfile/` | the `.pss` project and the `.pose` file: round trips, refusals, how both are saved | `--keep <folder>` |
+| `render-engine-check` | `RenderCheck` | `rendercheck/` | the render engine through its plugin interface, on the processor | `--list`, `--device <text>`, `--out <png>`, `--engine <folder>` |
+| `script-link-check` | `ScriptLinkCheck` | `scriptlink/` | where a content library's script link leads, and what is never followed | `--follow <script> [content root…]` |
+| `shader-preset-check` | `ShaderPresetCheck` | `shaderpreset/` | a content library's one-surface shader preset read as a material | `--report`, `--report-all <file or folder> [--root <content root>]` |
+| `smoothing-check` | `SmoothingCheck` | `smoothing/` | smoothing by angle, and the import's rule for a faceted file | |
+| `splat-composite-check` | `SplatCompositeCheck` | `splatcomposite/` | a render composited into a Gaussian splat capture | |
+| `toon-map-check` | `ToonMapCheck` | `toonmap/` | the cartoon map: a texture redrawn in flat areas, an eye's map | `--bake …` |
+| `zone-class-check` | `ZoneClassCheck` | `zoneclass/` | what the cartoon renderer takes a material zone for, from its name: an eye's parts, an outlined feature, lashes, a brow | |
+| `manual-check` | `manual/check_manual.py` (Python) | `manual/` | the user manual: its contents file, links, anchors, and menu entries no page mentions | |
+| `ik-harness`, `ik-harness-unit` | `IkHarness` | `ikharness/` | see below | `<dump>`, `--only`, `--list`, `--custom`, `--verbose` |
+
+Each tool's file comment says what it checks in full, and `--help` prints its modes. The report
+and digest modes are not checks: `--report` reads a real file of yours and prints what the
+reader makes of it (the first thing to run when an import looks wrong), and `--digest` /
+`--dump` / `--hash` / `--report-all` print everything at full precision so that **two builds can
+be compared line for line** — the instrument for a change that must not change results.
+
+## The IK harness
+
+`PoseStudioIkHarness` drives the application's own posing loop — the same object code, through
+the same cursor filter and tick order as the viewport — on a dumped skeleton, and gates what it
+measures. Its rows carry values and limits, so it has a report format of its own and does not
+use the check tools' shared header. `ikharness/README.md` describes its phases, its options and
+the character sweep under `ikharness/sweep/`.
+
+## The in-app scripted runs
+
+`ikscripts/` holds scripts the real application runs when started with
+`POSESTUDIO_IK_SCRIPT=<file>`: they click, drag, set dials, change materials, render, save
+pictures of the viewport and assert on numbers read off the running program. `run.sh` runs one
+and lays its pictures out on a contact sheet; `run_all.sh` runs the folder as a suite and
+compares every picture with a reference; `run_extra.sh` runs the scripts of the subfolders
+(materials, library, soft body, splats, render), making the stand-in content they load with the
+generators below. They need a figure preset of your own (figures are not in the repository) and
+a graphics device. `ikscripts/README.md` is the command reference.
+`vr/validate_vr.ps1` does the same for VR Mode under the Vulkan validation layer, with a headset
+connected.
+
+## The generators
+
+Python scripts that write the stand-in content the scripted runs load — nothing here is
+anyone's product, and their output is not committed:
+
+| Script | Writes | Read by |
+| --- | --- | --- |
+| `assets/make_test_library.py` | a stand-in Materials library (folders of saved materials with their thumbnails) and a model to start on | `ikscripts/library/*.txt` |
+| `materials/make_test_assets.py` | cubes, spheres, a wall, maps and overlays for every material feature; a shader-preset library | `ikscripts/materials/*.txt`, `ikscripts/render/*.txt` |
+| `materials/make_smoothing_assets.py` | faceted and smooth test meshes | `ikscripts/materials/smoothing.txt` |
+| `materials/make_stock_materials.py` | the stock materials of the built-in library, by driving the application (needs the render engine for the icons) | — (its output is `resources/assets/Materials`) |
+| `splat/make_test_scene.py` | a small synthetic Gaussian splat scene | `ikscripts/render/splats.txt`, `ikscripts/splats/*.txt` |
+| `splat/make_test_capture.py` | a large synthetic capture of a standing person, for timing | performance runs by hand |
+
+## Writing a check
+
+**Add it to the tool whose subject it is.** A check is one call:
+
+```cpp
+#include "checktool.h"          // tools/common, on every tool's include path
+using checktool::check;
+
+check(result == expected, "what must be true, as a sentence");
+check(error < 0.01f, "the seam stays closed", "worst gap " + std::to_string(error));   // what was measured
+```
+
+`tools/common/checktool.h` is the whole framework, and its file comment is the reference:
+`check`, `section` (a heading), `note` (a line for the reader that decides nothing), `nearly`,
+`TempDir` (the run's own folder), `writeFile` (a file that cannot be written is a failed check),
+`argumentsExit` (first thing in `main`), `finish` (last thing in `main`), and `sideBySide` for a
+tool whose groups of checks are slow and independent (its lines and its count stay in one order;
+`POSESTUDIO_CHECK_SERIAL=1` in the environment runs such groups in turn, for when a crash must
+say which check it was in). The engine's own parallel loops inside a tool
+(`src/viewport/util/parallelfor.h`) run over one pool of threads, as in the application:
+`POSESTUDIO_PARALLEL_SPAWN=1` runs them the old way, each call starting and joining its own
+threads — the A/B when a tool's result differs or it does not end — and
+`POSESTUDIO_PARALLEL_TRACE=1` prints the pool's counts when the tool ends. Beside it: `checktool_qt.h` for the tools
+that link Qt, `checktool_gzip.h` for the ones that write compressed files, and
+`materialvalues.h`, a material with every value set, shared by the two tools that check the
+material codec.
+
+The rules, each of which is here because a check once broke it:
+
+1. **A check must fail on the code without the thing it guards.** Before you commit it, break
+   the code it is about — delete the line, swap the two arguments — build, and see `FAIL`. A
+   check that passes either way is a comment that costs build time. Say in the commit how you
+   saw it fail.
+2. **Assert the setup before an absence.** "The hostile file was not written" passes just as
+   well when the archive could not be built at all. Check that the thing you set up is there,
+   then that the outcome is not.
+3. **Compare against something independent.** A reference made by the code under test agrees
+   with it whatever it does. Work the expected value out by hand, or from another construction
+   (real geometry for what a normal map should look like).
+4. **Make your own inputs, in code.** No file of a content vendor, no file of yours, no path of
+   the machine: a check that needs something from your disk fails on everyone else's. The
+   figure and material formats are exercised on synthetic files the tools write themselves.
+5. **Nothing of the machine in the outcome.** Take the application's environment levers out of
+   the run where they could reach your code (`checktool::unsetEnvironment`), write only inside
+   the run's `TempDir`, and never fall through to a real folder when the sandbox could not be
+   made — return instead.
+6. **Initialise what you compare,** and test shapes that are not the easy one: an image that is
+   not square, a limb that does not lie along an axis, a count that is not a multiple of three.
+7. **Say what was measured** in the check's detail or a `note`, so that a gate that fails on
+   another machine says by how much.
+8. **Do not time things** unless time is the subject; a busy machine fails such a check. Pin
+   the behaviour that makes it fast instead.
+
+## Adding a tool
+
+A new subject gets a folder and one call in `cmake/Tools.cmake`:
+
+```cmake
+posestudio_check_tool(PoseStudioThingCheck thing-check
+    SOURCES   tools/thing/check_thing.cpp
+              src/viewport/scene/thing.cpp        # the application sources it exercises
+    INCLUDES  src/viewport/scene
+    LIBRARIES posestudio_glm)                     # GLM's include path and the project's GLM settings
+```
+
+- Keep it small in what it links. Most tools are std + GLM; link Qt only to test Qt code. The
+  less a tool needs, the more machines it runs on and the faster it builds.
+- Start the file with the three-line license notice every code file carries, then a file
+  comment that says what is checked and names the CTest test.
+- `main` is: `argumentsExit` → the check functions → `return checktool::finish();`.
+- Name the test `<subject>-check` and the program `PoseStudio<Subject>Check`.
+- Add its row to the table above, and — if it guards something a user can see — say in
+  `.github/CONTRIBUTING.md`'s terms what a contributor must run before sending a change to that
+  part.

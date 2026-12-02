@@ -29,7 +29,17 @@ VulkanTexture::VulkanTexture(VulkanContext& context, const uint8_t* pixels, uint
     // One-off upload: record into a single-use batch and flush it immediately.
     ImmediateBatch batch(context);
     recordUpload(batch, pixels, width, height);
-    batch.submitAndWait();
+    try {
+        batch.submitAndWait();
+    } catch (...) {
+        // A failed submit or fence wait: this constructor is exiting by exception, so the
+        // destructor will not run and the image recordUpload created (a raw handle + its
+        // allocation) would never be freed. Either nothing reached the queue, or the batch has
+        // drained the device before rethrowing (ImmediateBatch::submitAndWait): nothing can still
+        // be using the image.
+        destroy();
+        throw;
+    }
 }
 
 VulkanTexture::VulkanTexture(VulkanContext& context, const uint8_t* pixels, uint32_t width,

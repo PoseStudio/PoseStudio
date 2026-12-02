@@ -169,17 +169,27 @@ expect selected.lIndex3 == 1
 expect lit.lIndex3 == 1
 expect lit.lIndex2 == 0
 shot 410_index_joint3_selected
+# (The toes are CLICKED from above, where each joint's part of a toe lies along the screen — and
+# SHOT from the home view: a zoomed-in orthographic view no longer cuts away what stands above
+# its target (Camera::kOrthoNearReach), so from straight above the body covers most of the frame;
+# from the front a toe is seen end on and its two parts cannot be told apart.)
 view top
 closeup lFoot 0.16
 click lSmallToe2@0.5
 expect selected.lSmallToe2 == 1
 expect lit.lSmallToe2 == 1
 expect lit.lSmallToe2_2 == 0
+view home
+closeup lFoot 0.16
 shot 411_toe_joint1_selected
+view top
+closeup lFoot 0.16
 click lSmallToe2_2 0 10
 expect selected.lSmallToe2_2 == 1
 expect lit.lSmallToe2_2 == 1
 expect lit.lSmallToe2 == 0
+view home
+closeup lFoot 0.16
 shot 412_toe_joint2_selected
 # A limb's TWIST bone still lights with its bend bone: a grabbed thigh lights the whole thigh.
 view front

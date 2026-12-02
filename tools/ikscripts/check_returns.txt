@@ -1,5 +1,5 @@
 # Out and home again: the pose is a function of the cursor, so she must stand exactly as she
-# stood — the body, the hanging arms and the righted head alike. And what a drag made must still
+# stood â€” the body, the hanging arms and the righted head alike. And what a drag made must still
 # be there when the button comes up. No shots but one: numbers.
 view right
 
@@ -9,7 +9,7 @@ dragv 0.10 0 40 20
 dragv -0.10 0 40 30
 expect grab < 1
 expect head < 2
-# (the idle arm's ELBOW joint: its hand relaxes 5cm by design — IDLE ELBOWS SOFTEN, 2026-11-02)
+# (the idle arm's ELBOW joint: its hand relaxes 5cm by design â€” IDLE ELBOWS SOFTEN, 2026-11-02)
 expect moved.lForeArm < 3
 expect gaze > -1
 expect gaze < 1
@@ -31,7 +31,7 @@ release
 reset
 
 # TWO drags: a bow let go of, then the chest taken back up. The neck ends where it began and the
-# arms are back at her sides — a hand at 1.08m (they once stuck straight out in front of her: 1.4m).
+# arms are back at her sides â€” a hand at 1.08m (they once stuck straight out in front of her: 1.4m).
 press chest@0.6
 dragv -0.20 -0.10 50 30
 release
@@ -49,7 +49,7 @@ release
 reset
 
 # LET GO OF MID-STEP: the chest dragged far enough forward to walk, the button up while a foot is
-# in the air. The release settle may land the foot — it must not un-make the pose (the chest
+# in the air. The release settle may land the foot â€” it must not un-make the pose (the chest
 # once sprang back 17cm and the head 44cm as the foot came down).
 press chest@0.6
 dragv -0.30 -0.10 40 4

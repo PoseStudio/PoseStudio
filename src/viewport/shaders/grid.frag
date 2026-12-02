@@ -29,7 +29,8 @@ layout(location = 1) in vec3 vFarPoint;
 layout(location = 0) out vec4 outColor;
 
 // --- Tunables. Colors are LINEAR: the swapchain is sRGB, so the GPU encodes on store. ---
-const vec3  kLineColor    = vec3(0.16);  // soft grey, a touch lighter than the #3E4042 floor
+const vec3  kLineColor    = vec3(0.16);  // soft grey, a touch lighter than the #3E4042 floor (the orthographic
+                                         // side views' floor LINE is drawn in it too: lineoverlay.cpp, kGridLineGrey)
 const float kMinorSpacing = 1.0;         // world units between fine lines
 const float kMajorEvery   = 10.0;        // every Nth line is a brighter "major" line
 const float kMajorBoost    = 1.7;        // how much brighter major lines are
@@ -144,9 +145,15 @@ float groundShadow(vec3 world) {
 }
 
 void main() {
-    // Ray/plane intersection with y=0. t<=0 means the plane is behind the camera here.
-    float t = -vNearPoint.y / (vFarPoint.y - vNearPoint.y);
-    if (t <= 0.0) {
+    // Ray/plane intersection with y=0. t<=0 means the plane is behind the camera here. A LEVEL
+    // ray — every ray of an orthographic side view, where the floor is edge-on — has no
+    // intersection at all: dy is 0 (or rounding dust) and t infinite or NaN. Those are discarded
+    // here by name: left to go on, the shader wrote a non-finite depth and color and relied on
+    // the depth test failing on a NaN to keep them off the screen, which nothing promises. (For
+    // every finite t the test is the old `t <= 0`.)
+    float dy = vFarPoint.y - vNearPoint.y;
+    float t = -vNearPoint.y / dy;
+    if (!(t > 0.0) || isinf(t)) {
         discard;
     }
     vec3 fragPos = vNearPoint + t * (vFarPoint - vNearPoint);
@@ -160,7 +167,10 @@ void main() {
     float major = gridCoverage(fragPos.xz, kMinorSpacing * kMajorEvery);
     float coverage = max(minor, major * kMajorBoost);
 
-    // Fade by distance from the camera (the near-plane point is a good stand-in for the eye).
+    // Fade by distance from the camera (the near-plane point is a good stand-in for the eye. In
+    // an orthographic view zoomed in past the camera's near reach it lies up to that reach —
+    // 2.6 m of kFadeDistance — BEHIND the eye, Camera::orthoBehind, and stays where it was as the
+    // view zooms in: the grid keeps its strength through the zoom).
     float dist = length(fragPos - vNearPoint);
     float fade = clamp(1.0 - dist / kFadeDistance, 0.0, 1.0);
 

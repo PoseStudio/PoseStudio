@@ -9,8 +9,9 @@
  * The selected model is drawn (skinned, camera-projected, no depth, no materials) into an R8
  * coverage image — multisampled at the context's MSAA count and resolved, so the mask's edge
  * carries the same fractional coverage the scene's anti-aliased silhouette does. The composite
- * pass (composite.frag) dilates that mask by the outline width and paints the theme's selection
- * blue where the dilation exceeds the coverage: outside the object, hugging its silhouette, with
+ * pass (composite.frag) dilates that mask by the outline width and paints the outline's color —
+ * the accent blue unless Preferences → Selection says otherwise, at its opacity (selectionstyle.h)
+ * — where the dilation exceeds the coverage: outside the object, hugging its silhouette, with
  * the inner edge blending against the object's own anti-aliased fringe. Depth-independent by
  * design — the outline traces the object's whole projected silhouette even where another model
  * occludes it, like the joints, which are pickable through the mesh.

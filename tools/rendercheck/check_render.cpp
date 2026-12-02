@@ -17,6 +17,8 @@
  *   PoseStudioRenderCheck --list               the engine's devices
  *   PoseStudioRenderCheck --device <text>      render on the first device whose name or id contains <text>
  *   PoseStudioRenderCheck --out <file.png>     save the image (with --size WxH, --samples N, --denoise)
+ *   ... --engine <folder>                      with any of them: the engine in that folder, in place of
+ *                                              the one beside this executable (engines/cycles)
  *
  * WITHOUT AN ENGINE (a build made without Cycles) it prints that and exits 0: the application is
  * complete without one, and so is its test suite.
@@ -24,6 +26,8 @@
 
 #include "renderengineapi.h"
 #include "renderenginelibrary.h"
+
+#include "checktool_qt.h"
 
 #include <QCoreApplication>
 #include <QImage>
@@ -40,17 +44,7 @@ using namespace pose::renderapi;
 
 namespace {
 
-int g_failures = 0;
-int g_checks = 0;
-
-void check(bool ok, const char* what, const QString& detail = QString()) {
-    ++g_checks;
-    if (!ok) {
-        ++g_failures;
-    }
-    std::printf("  [%s] %s%s%s\n", ok ? " ok " : "FAIL", what, detail.isEmpty() ? "" : "  — ",
-                detail.toUtf8().constData());
-}
+using checktool::check;
 
 struct Vec3 {
     float x, y, z;
@@ -111,8 +105,13 @@ Mesh meshOf(const SphereData& s, const char* name, int material) {
     return m;
 }
 
-/// The test scene and everything its pointers point at.
+/// The test scene and everything its pointers point at. It points INTO ITSELF (scene.lights is
+/// &sun, scene.images is images.data() …), so it is made where it is used and never copied or
+/// moved: a copy's pointers would be the original's.
 struct TestScene {
+    TestScene(const TestScene&) = delete;
+    TestScene& operator=(const TestScene&) = delete;
+
     SphereData                 left = makeSphere({-1.2f, 0.5f, 0.0f}, 0.5f);
     SphereData                 middle = makeSphere({0.0f, 0.5f, 0.0f}, 0.5f);
     SphereData                 right = makeSphere({1.2f, 0.5f, 0.0f}, 0.5f);
@@ -263,9 +262,16 @@ Pixel meanAt(const std::vector<float>& rgba, int width, int height, int px, int 
     return {sum.r * inv, sum.g * inv, sum.b * inv, sum.a * inv};
 }
 
+/// How long one render of the checks may take before it is given up: they take a second or two
+/// each on a processor; an engine that hangs must not hold the suite until CTest's own timeout
+/// with no line saying which render it was.
+constexpr int kRenderDeadlineMs = 300000;
+
 /// Runs one render to its end (or @p cancelAfterMs), printing the engine's status as it changes.
+/// A render that has not ended after @p deadlineMs (none: a negative value) is cancelled and
+/// comes back as Failed, with a line saying so.
 State render(Engine* engine, const Scene& scene, const Settings& settings, std::vector<float>& rgba, bool verbose,
-             int cancelAfterMs = -1, Status* last = nullptr) {
+             int cancelAfterMs = -1, Status* last = nullptr, int deadlineMs = kRenderDeadlineMs) {
     rgba.assign(static_cast<std::size_t>(settings.width) * settings.height * 4, 0.0f);
     if (!engine->start(scene, settings)) {
         Status status;
@@ -293,6 +299,24 @@ State render(Engine* engine, const Scene& scene, const Settings& settings, std::
             engine->cancel();
             cancelAfterMs = -1;
             continue;
+        }
+        if (deadlineMs >= 0 && waited >= deadlineMs) {
+            std::printf("    no end after %d s (%.0f%%, \"%s\"): the render is cancelled, and has failed\n", deadlineMs / 1000, status.progress * 100.0f,
+                        status.text);
+            std::fflush(stdout);
+            engine->cancel();
+            // (The engine reads the scene it was handed until the render has ended: a moment for it to.)
+            for (int grace = 0; grace < 10000; grace += 20) {
+                engine->status(status);
+                if (status.state == State::Finished || status.state == State::Cancelled || status.state == State::Failed) {
+                    break;
+                }
+                QThread::msleep(20);
+            }
+            if (last != nullptr) {
+                *last = status;
+            }
+            return State::Failed;
         }
         QThread::msleep(20);
         waited += 20;
@@ -369,10 +393,47 @@ bool savePng(const QString& path, const std::vector<float>& rgba, int width, int
     return image.save(path);
 }
 
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioRenderCheck                   the checks of the render engine, on the CPU (CTest render-engine-check)\n"
+    "       PoseStudioRenderCheck --list            the engine's devices\n"
+    "       PoseStudioRenderCheck --device <text>   the checks on the first device whose name or id contains <text>\n"
+    "       PoseStudioRenderCheck --out <file.png>  one picture (with --size WxH, --samples N, --denoise)\n"
+    "       ... --engine <folder>                   with any of them: the engine in that folder\n";
+
 } // namespace
 
 int main(int argc, char** argv) {
+    // An argument the tool does not know is an error, never a run of the checks — which render
+    // for a minute. (The flags come in any order, so they are gone through here; the tools with
+    // one mode ask checktool::argumentsExit.)
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view argument = argv[i];
+        if (argument == "--help" || argument == "-h") {
+            std::fputs(kUsage, stdout);
+            return 0;
+        }
+        if (argument == "--list" || argument == "--denoise") {
+            continue;
+        }
+        if (argument == "--engine" || argument == "--device" || argument == "--out" || argument == "--size" || argument == "--samples") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "%s needs a value after it\n", argv[i]);
+                std::fputs(kUsage, stderr);
+                return 2;
+            }
+            ++i; // (its value)
+            continue;
+        }
+        std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
+        std::fputs(kUsage, stderr);
+        return 2;
+    }
     QCoreApplication  app(argc, argv);
+    // The application's own name: the engine keeps its compiled kernels in a cache under the
+    // per-user data folder of the application that loads it (renderenginelibrary.cpp), and under
+    // this name that is the application's cache — kernels are compiled once for both. It is the
+    // one place a check tool writes into the user's profile, and it does so on purpose.
     QCoreApplication::setApplicationName(QStringLiteral("PoseStudio"));
     const QStringList args = app.arguments();
     const auto        valueOf = [&](const QString& flag) {
@@ -450,7 +511,7 @@ int main(int argc, char** argv) {
         settings.denoise = args.contains(QStringLiteral("--denoise")) ? 1 : 0;
         std::vector<float> rgba;
         Status             last;
-        const State        state = render(engine, test.scene, settings, rgba, true, -1, &last);
+        const State        state = render(engine, test.scene, settings, rgba, true, -1, &last, /*deadlineMs=*/-1);
         std::printf("state %d after %.1f s (%d samples)%s%s\n", static_cast<int>(state), last.seconds, last.sample,
                     last.error[0] ? ": " : "", last.error);
         if (state != State::Finished) {
@@ -552,10 +613,10 @@ int main(int argc, char** argv) {
         sunlit.project(at, w, h, px, py);
         const Pixel dark = meanAt(image, w, h, px, py);
         sunlit.project({0.0f, 0.0f, 1.6f}, w, h, px, py);
-        const Pixel lit = meanAt(image, w, h, px, py);
-        check(s == State::Finished && std::abs(lit.g - 0.20f) < 0.03f && dark.g < lit.g * 0.25f,
+        const Pixel openFloor = meanAt(image, w, h, px, py);
+        check(s == State::Finished && std::abs(openFloor.g - 0.20f) < 0.03f && dark.g < openFloor.g * 0.25f,
               "lit by the sun alone, its shadow on the floor is all but black",
-              QStringLiteral("shadow %1  open %2").arg(dark.g, 0, 'f', 3).arg(lit.g, 0, 'f', 3));
+              QStringLiteral("shadow %1  open %2").arg(dark.g, 0, 'f', 3).arg(openFloor.g, 0, 'f', 3));
     }
 
     // A transparent background: the backdrop gone, alpha = coverage.
@@ -619,7 +680,7 @@ int main(int argc, char** argv) {
                 std::copy(c, c + 3, panorama.data() + (static_cast<std::size_t>(y) * pw + x) * 3);
             }
         }
-        TestScene lit;
+        TestScene panoramaLit;
         Image     image;
         image.id = 2;
         image.pixels = panorama.data();
@@ -629,20 +690,20 @@ int main(int argc, char** argv) {
         image.format = PixelFormat::Float32;
         image.colorSpace = ColorSpace::Linear;
         image.name = "panorama";
-        lit.images.push_back(image);
-        lit.scene.images = lit.images.data();
-        lit.scene.imageCount = static_cast<uint32_t>(lit.images.size());
-        lit.scene.environment.image = 1;
-        lit.scene.environment.strength = 1.0f;
-        lit.scene.environment.backdrop = 1;
-        lit.scene.lightCount = 0;
+        panoramaLit.images.push_back(image);
+        panoramaLit.scene.images = panoramaLit.images.data();
+        panoramaLit.scene.imageCount = static_cast<uint32_t>(panoramaLit.images.size());
+        panoramaLit.scene.environment.image = 1;
+        panoramaLit.scene.environment.strength = 1.0f;
+        panoramaLit.scene.environment.backdrop = 1;
+        panoramaLit.scene.lightCount = 0;
         Settings quick = settings;
         quick.samples = 16;
         std::vector<float> image0;
         std::vector<float> image90;
-        const State        s0 = render(engine, lit.scene, quick, image0, false);
-        lit.scene.environment.rotation = 1.5707963f;
-        const State s90 = render(engine, lit.scene, quick, image90, false);
+        const State        s0 = render(engine, panoramaLit.scene, quick, image0, false);
+        panoramaLit.scene.environment.rotation = 1.5707963f;
+        const State s90 = render(engine, panoramaLit.scene, quick, image90, false);
         // (Just above the horizon line at the image's centre top: the camera looks slightly down.)
         const Pixel ahead = meanAt(image0, w, h, w / 2, 4);
         const Pixel turned = meanAt(image90, w, h, w / 2, 4);
@@ -653,27 +714,27 @@ int main(int argc, char** argv) {
               "the environment's rotation turns it the viewport's way",
               QStringLiteral("%1 %2 %3").arg(turned.r, 0, 'f', 2).arg(turned.g, 0, 'f', 2).arg(turned.b, 0, 'f', 2));
         // The white sky is overhead: the top of a sphere is lit white-ish, its underside is not.
-        lit.project({0.0f, 0.99f, 0.05f}, w, h, px, py);
+        panoramaLit.project({0.0f, 0.99f, 0.05f}, w, h, px, py);
         const Pixel top = meanAt(image0, w, h, px, py + 3);
         check(top.r > 0.25f && top.g > 0.25f && top.b > 0.25f, "the panorama's top row is the zenith",
               QStringLiteral("%1 %2 %3").arg(top.r, 0, 'f', 2).arg(top.g, 0, 'f', 2).arg(top.b, 0, 'f', 2));
 
         // What the application sends by default: a panorama that LIGHTS (sampled as a light),
         // a flat backdrop behind, the sun — and the floor must still catch the sun's shadow.
-        lit.scene.environment.rotation = 0.0f;
-        lit.scene.environment.strength = 0.3f;
-        lit.scene.environment.backdrop = 0;
-        lit.scene.environment.backdropColor[0] = 0.10f;
-        lit.scene.environment.backdropColor[1] = 0.20f;
-        lit.scene.environment.backdropColor[2] = 0.30f;
-        lit.scene.lightCount = 1;
+        panoramaLit.scene.environment.rotation = 0.0f;
+        panoramaLit.scene.environment.strength = 0.3f;
+        panoramaLit.scene.environment.backdrop = 0;
+        panoramaLit.scene.environment.backdropColor[0] = 0.10f;
+        panoramaLit.scene.environment.backdropColor[1] = 0.20f;
+        panoramaLit.scene.environment.backdropColor[2] = 0.30f;
+        panoramaLit.scene.lightCount = 1;
         quick.samples = 48;
         std::vector<float> under;
-        const State        su = render(engine, lit.scene, quick, under, false);
+        const State        su = render(engine, panoramaLit.scene, quick, under, false);
         Vec3               where = shadowPoint(0.0f);
-        lit.project(where, w, h, px, py);
+        panoramaLit.project(where, w, h, px, py);
         const Pixel shaded = meanAt(under, w, h, px, py);
-        lit.project({0.0f, 0.0f, 1.6f}, w, h, px, py);
+        panoramaLit.project({0.0f, 0.0f, 1.6f}, w, h, px, py);
         const Pixel clear = meanAt(under, w, h, px, py);
         check(su == State::Finished && std::abs(clear.g - 0.20f) < 0.03f && shaded.g < clear.g * 0.85f,
               "under a panorama's light the floor still shows the backdrop and catches the shadow",
@@ -799,13 +860,14 @@ int main(int argc, char** argv) {
         check(second != nullptr, "the library makes a second engine");
         Engine* live = second ? second->get() : nullptr;
         if (live != nullptr) {
-            TestScene view;
-            Settings  interactive = settings;
+            // (On the heap: the scene update below gives its memory up while the render goes on.)
+            auto     view = std::make_unique<TestScene>();
+            Settings interactive = settings;
             interactive.interactive = 1;
             interactive.samples = 24;
             std::vector<float> first;
             Status             st;
-            const bool started = live->start(view.scene, interactive) && waitInteractive(live, 1, 0, first, st);
+            const bool started = live->start(view->scene, interactive) && waitInteractive(live, 1, 0, first, st);
             const Pixel cornerLive = started ? meanAt(first, w, h, 6, 6) : Pixel{0, 0, 0, 0};
             check(started && st.state == State::Rendering && st.imageWidth == w && st.imageHeight == h,
                   "an interactive render shows its samples and stays alive",
@@ -815,7 +877,7 @@ int main(int argc, char** argv) {
                   "its picture is the final render's (the backdrop, exactly)",
                   QStringLiteral("%1 %2 %3").arg(cornerLive.r, 0, 'f', 3).arg(cornerLive.g, 0, 'f', 3).arg(cornerLive.b, 0, 'f', 3));
             // … and the gold sphere where the final render has it.
-            view.project({0.0f, 0.5f, 0.5f}, w, h, px, py);
+            view->project({0.0f, 0.5f, 0.5f}, w, h, px, py);
             const Pixel goldLive = started ? meanAt(first, w, h, px, py, 3) : Pixel{0, 0, 0, 0};
             const Pixel goldFinal = meanAt(rgba, w, h, px, py, 3);
             check(started && std::abs(goldLive.r - goldFinal.r) < 0.25f * goldFinal.r + 0.02f && goldLive.r > goldLive.b * 1.5f,
@@ -829,14 +891,14 @@ int main(int argc, char** argv) {
                       .arg(goldFinal.b, 0, 'f', 3));
 
             // A CAMERA update: from the other side (-Z), where the textured sphere is on the RIGHT.
-            view.lookFrom({0.0f, 1.2f, -4.5f});
+            view->lookFrom({0.0f, 1.2f, -4.5f});
             std::vector<float> moved;
-            const uint64_t     afterCamera = live->update(view.scene, interactive, kUpdateCamera);
+            const uint64_t     afterCamera = live->update(view->scene, interactive, kUpdateCamera);
             const bool         movedOk = afterCamera == 1 && waitInteractive(live, 1, 1, moved, st);
             // Seen from behind the spheres have swapped sides: where the first picture had the
             // textured sphere (screen-left) there is now the GLASS one, and the picture as a whole
             // is another picture.
-            view.project({1.2f, 0.5f, 0.0f}, w, h, px, py); // the glass sphere, from the new camera
+            view->project({1.2f, 0.5f, 0.0f}, w, h, px, py); // the glass sphere, from the new camera
             const Pixel glassNow = movedOk ? meanAt(moved, w, h, px, py, 3) : Pixel{0, 0, 0, 0};
             const Pixel thereBefore = started ? meanAt(first, w, h, px, py, 3) : Pixel{0, 0, 0, 0};
             double      difference = 0.0;
@@ -864,7 +926,7 @@ int main(int argc, char** argv) {
 
             // A SCENE update: the metal turned blue, the glass sphere taken away — and the old
             // description's memory given up once the new one is in.
-            view.lookFrom({0.0f, 1.2f, 4.5f});
+            view->lookFrom({0.0f, 1.2f, 4.5f});
             TestScene changed;
             changed.materials[1].baseColor[0] = 0.1f;
             changed.materials[1].baseColor[1] = 0.2f;
@@ -874,7 +936,10 @@ int main(int argc, char** argv) {
             std::vector<float> rebuilt;
             const uint64_t     afterScene = live->update(changed.scene, interactive, kUpdateScene);
             const bool         rebuiltOk = afterScene == 2 && waitInteractive(live, 2, 2, rebuilt, st);
-            view = TestScene(); // (the first description's memory is gone: the engine must not read it)
+            // The first description's memory is gone — the engine must not read it — and a new
+            // scene stands in its place for the checks further down. (As an assignment of a
+            // temporary this left `view` pointing into the temporary: a scene points into itself.)
+            view = std::make_unique<TestScene>();
             changed.project({0.0f, 0.5f, 0.5f}, w, h, px, py);
             const Pixel blue = rebuiltOk ? meanAt(rebuilt, w, h, px, py, 3) : Pixel{0, 0, 0, 0};
             changed.project({1.2f, 0.5f, 0.0f}, w, h, px, py);
@@ -948,6 +1013,39 @@ int main(int argc, char** argv) {
             check(st.state == State::Cancelled, "cancel ends an interactive render",
                   QStringLiteral("state %1").arg(static_cast<int>(st.state)));
             check(live->update(changed.scene, interactive, kUpdateCamera) == 0, "… after which an update is refused");
+
+            // A PAUSE ASKED FOR BEFORE THE RENDER IS UP — its device still being created, its first
+            // scene still being built, so the session the pause is meant for does not exist yet —
+            // must hold once it is (Engine::setPaused): not one sample is rendered until it is
+            // lifted. (An engine that dropped it came up unpaused and traced beside the final
+            // render it had been asked to make room for.)
+            if (live->start(view->scene, interactive)) {
+                live->setPaused(1); // (at once: the engine's thread has only just begun)
+                bool up = false;
+                int  heldFor = 0;
+                for (int waited = 0; waited < 60000 && heldFor < 1500; waited += 20) {
+                    live->status(st);
+                    if (st.state != State::Starting && st.state != State::Rendering) {
+                        break;
+                    }
+                    up = up || st.state == State::Rendering; // (the session is published)
+                    heldFor += up ? 20 : 0;                 // … and from then on, a second and a half
+                    QThread::msleep(20);
+                }
+                live->status(st);
+                check(up && st.state == State::Rendering && st.sample == 0 && st.imageWidth == 0,
+                      "a pause asked for before an interactive render is up holds: nothing is rendered",
+                      QStringLiteral("state %1  sample %2  image %3x%4")
+                          .arg(static_cast<int>(st.state)).arg(st.sample).arg(st.imageWidth).arg(st.imageHeight));
+                live->setPaused(0);
+                std::vector<float> resumed;
+                const bool         went = waitInteractive(live, 1, 0, resumed, st);
+                check(went && st.imageWidth == w && st.imageHeight == h, "… and lifted, it renders",
+                      QStringLiteral("state %1  %2x%3").arg(static_cast<int>(st.state)).arg(st.imageWidth).arg(st.imageHeight));
+                live->cancel();
+            } else {
+                check(false, "an interactive render starts again after a cancel");
+            }
         }
     }
 
@@ -969,6 +1067,20 @@ int main(int argc, char** argv) {
         check(render(engine, test.scene, again, image, false) == State::Finished, "the engine renders again after a cancel");
     }
 
-    std::printf("%d checks, %d failed\n", g_checks, g_failures);
-    return g_failures;
+    // A DEVICE THE ENGINE DOES NOT HAVE. The Render window stores a device's id, and the card may
+    // be gone the next time (another machine, a driver that failed): the render is made on the
+    // processor then — it does not fail, and it is the scene's picture.
+    {
+        Settings elsewhere = settings;
+        elsewhere.device = "no-such-device";
+        std::vector<float> image;
+        Status             status;
+        const State        ended = render(engine, test.scene, elsewhere, image, false, -1, &status);
+        const Pixel        backdrop = ended == State::Finished ? meanAt(image, w, h, 6, 6) : Pixel{0, 0, 0, 0};
+        check(ended == State::Finished && std::abs(backdrop.r - 0.10f) < 0.01f && std::abs(backdrop.g - 0.20f) < 0.01f && std::abs(backdrop.b - 0.30f) < 0.01f,
+              "a device id the engine does not have: the render is made all the same (on the processor)",
+              QStringLiteral("state %1  %2").arg(static_cast<int>(ended)).arg(QString::fromUtf8(status.error)));
+    }
+
+    return checktool::finish();
 }

@@ -36,6 +36,14 @@
  *   and which of them is read-only; the HDRI menu's list over both libraries — one category
  *   where both have it, a copy listed once, a file that only shares a name listed twice — and
  *   the Materials Library's roots and what they are called.
+ * - A COUNT THAT CANNOT BE READ: a collection's item and sub-collection counts answer -1, and the
+ *   collection is then not "empty" (the menu's Delete Collection must stay off).
+ * - THE PATH RULES (core/pathrules.h) and what follows from them: an asset folder is registered
+ *   once whatever spelling it is given in; nothing is made at startup for a user library that is
+ *   not there; the Materials folder is the one the library has, in its own case.
+ * - AN ISOLATED SCRIPTED RUN (core/database.cpp, RunMode::isolated): the application's own
+ *   initializeDatabase() on a "user database" file the check writes into a test folder of its
+ *   own — the run's database is a copy in memory, row for row, and the file is not touched.
  *
  * Exit code = number of failed checks (0 = green).
  */
@@ -47,29 +55,32 @@
 #include "constants.h"
 #include "database.h"
 #include "librarypaths.h"
+#include "pathrules.h"
+#include "runmode.h"
+
+#include "checktool.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
+#include <QStandardPaths>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <cstdio>
 
 namespace {
 
-int failures = 0;
-
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
+using checktool::check;
 
 bool run(const QString& sql) {
     QSqlQuery q(appDatabase());
@@ -118,8 +129,11 @@ QStringList schemaStatements(const QString& path) {
 
 const QString kMaterials = QStringLiteral("materials");
 
+/// The schema file as this build embeds it — where the application reads it from (database.cpp).
+constexpr const char* kSchemaResource = ":/resources/database/initialize.sql";
+
 void checkMigration() {
-    std::printf("-- a database from before collections had a scope\n");
+    checktool::section("a database from before collections had a scope");
     check(openFreshDatabase(), "an in-memory database opens under the application's connection name");
 
     // The tables as releases through 0.4.4 created them.
@@ -157,7 +171,7 @@ void checkMigration() {
 }
 
 void checkFreshSchema(const QString& schemaPath) {
-    std::printf("-- a fresh install's schema (initialize.sql)\n");
+    checktool::section("a fresh install's schema (initialize.sql)");
     const QStringList statements = schemaStatements(schemaPath);
     check(!statements.isEmpty(), "the schema file is read");
     check(openFreshDatabase(), "a second empty database opens");
@@ -175,7 +189,7 @@ void checkFreshSchema(const QString& schemaPath) {
 }
 
 void checkCollections() {
-    std::printf("-- collections belong to one browser\n");
+    checktool::section("collections belong to one browser");
     // (On the fresh database: the Asset Manager has "Props".)
     const int skin = AssetDb::createCollection(QStringLiteral("Skin"), 0, kMaterials);
     const int metals = AssetDb::createCollection(QStringLiteral("Metals"), 0, kMaterials);
@@ -218,13 +232,64 @@ void checkCollections() {
     check(AssetDb::reparentCollection(freckled, metals) && AssetDb::collectionIsEmpty(freckled)
               && !AssetDb::collectionIsEmpty(metals),
           "a collection moved under another is that one's content");
+    check(AssetDb::collectionItemCount(skin) == 2 && AssetDb::subCollectionCount(skin) == 0 && AssetDb::subCollectionCount(metals) == 1 &&
+              AssetDb::collectionItemCount(freckled) == 0,
+          "a collection's items and sub-collections are counted apart");
     check(AssetDb::deleteCollection(freckled) && AssetDb::allCollections(kMaterials).size() == 3,
           "a delete removes it from its browser");
+    {
+        // A collection whose files have all gone still has its ROWS: deleting it takes them along.
+        const int gone = AssetDb::createCollection(QStringLiteral("Gone"), 0, kMaterials);
+        AssetDb::addCollectionItem(QStringLiteral("Z:/no/such/file.psm"), gone);
+        check(AssetDb::collectionItemCount(gone) == 1 && !AssetDb::collectionIsEmpty(gone) && AssetDb::deleteCollection(gone) &&
+                  AssetDb::collectionItemCount(gone) == 0 && AssetDb::allCollections(kMaterials).size() == 3,
+              "a collection is deleted with the rows of files that are no longer there");
+    }
+    {
+        // SEVERAL ITEMS AT ONCE (a folder made into a collection: the one caller files them into a
+        // collection it has just created), and an item taken out of ONE of the two collections
+        // it is filed in.
+        const QString c = QStringLiteral("D:/Lib/Materials/Wood/oak.psm");
+        const QString a = QStringLiteral("D:/Lib/Materials/Wood/ash.psm");
+        const QString b = QStringLiteral("D:/Lib/Materials/Wood/birch.psm");
+        const int     wood = AssetDb::createCollection(QStringLiteral("Wood"), 0, kMaterials);
+        const int     pale = AssetDb::createCollection(QStringLiteral("Pale Woods"), 0, kMaterials);
+        check(wood > 0 && pale > 0 && AssetDb::addCollectionItem(c, wood) && AssetDb::addCollectionItems(wood, {a, b, a}) &&
+                  AssetDb::collectionItemPaths(wood) == QStringList({c, a, b}),
+              "several items filed at once come after what is there, in the order given, each once");
+        check(AssetDb::addCollectionItem(a, pale) && AssetDb::removeCollectionItem(a, wood) && AssetDb::collectionItemPaths(wood) == QStringList({c, b}) &&
+                  AssetDb::collectionItemPaths(pale) == QStringList{a},
+              "an item taken out of one collection stays in the other it is filed in");
+        check(AssetDb::removeCollectionItem(QStringLiteral("D:/never/filed.psm"), wood) && AssetDb::collectionItemCount(wood) == 2,
+              "taking out an item that is not in the collection changes nothing");
+        // (Onto a collection that holds SEVERAL items, each filed one by one and so with a place
+        // of its own, a batch comes after ALL of them — not among them.)
+        const QString d = QStringLiteral("D:/Lib/Materials/Wood/elm.psm");
+        const int     ordered = AssetDb::createCollection(QStringLiteral("Ordered"), 0, kMaterials);
+        const QString e = QStringLiteral("D:/Lib/Materials/Wood/fir.psm");
+        const bool    filed = ordered > 0 && AssetDb::addCollectionItem(c, ordered) && AssetDb::addCollectionItem(a, ordered) &&
+                              AssetDb::addCollectionItems(ordered, {b, d, b}) && AssetDb::addCollectionItem(e, ordered);
+        const QStringList inOrder = AssetDb::collectionItemPaths(ordered);
+        check(filed && inOrder == QStringList({c, a, b, d, e}),
+              "several items filed at once come after EVERY item that is there, and one filed after them comes last", inOrder.join(QStringLiteral(" | ")).toStdString());
+        AssetDb::deleteCollection(ordered);
+        check(AssetDb::deleteCollection(wood) && AssetDb::deleteCollection(pale) && AssetDb::allCollections(kMaterials).size() == 3,
+              "(the two collections are deleted again)");
+    }
     check(AssetDb::allCollections().size() == 2, "and through all of it the Asset Manager's are as they were");
 }
 
+/// A COUNT THAT CANNOT BE READ IS NOT "NONE": with the tables gone, nothing reads as empty (the
+/// menu's Delete Collection stays off). Run LAST: it takes the database's tables away.
+void checkCountsFailClosed() {
+    checktool::section("a count that cannot be read is not 'none'");
+    const bool dropped = run(QStringLiteral("DROP TABLE AssetCollectionItems")) && run(QStringLiteral("DROP TABLE AssetCollections"));
+    check(dropped && AssetDb::collectionItemCount(1) == -1 && AssetDb::subCollectionCount(1) == -1 && !AssetDb::collectionIsEmpty(1),
+          "with no table to ask, a collection is not reported empty");
+}
+
 void checkFavorites() {
-    std::printf("-- favorites are one list, shown in part\n");
+    checktool::section("favorites are one list, shown in part");
     const QString root = QStringLiteral("D:/Lib/My PoseStudio Library/Materials");
     const QString a = QStringLiteral("D:/Content/People/Elena.duf");
     const QString m1 = root + QStringLiteral("/Skin/pale.psm");
@@ -290,7 +355,7 @@ void checkFavorites() {
 
     // AN ASSET RENAMED, MOVED OR DELETED ON DISK (the library's file operations, assetstore.h):
     // what is filed under its path follows it, or goes with it.
-    std::printf("-- filings follow a renamed asset, and go with a deleted one\n");
+    checktool::section("filings follow a renamed asset, and go with a deleted one");
     const QString renamed = root + QStringLiteral("/Skin/porcelain.psm");
     const QStringList favoritesBefore = AssetDb::favoritePaths();
     const int         place = static_cast<int>(favoritesBefore.indexOf(m1));
@@ -325,7 +390,7 @@ QStringList namesOf(const QFileInfoList& entries) {
 
 /// THE HIDDEN-NAME RULE in the scans every browser is built from (assetscan.h).
 void checkHiddenNames() {
-    std::printf("-- a name that begins with a dot is hidden from the library browsers\n");
+    checktool::section("a name that begins with a dot is hidden from the library browsers");
     QTemporaryDir temp;
     if (!temp.isValid()) {
         check(false, "a temporary folder for the hidden-name checks");
@@ -415,7 +480,7 @@ QStringList resolvedPairsOf(const QString& folder, const QStringList& assets) {
 
 /// THE THUMBNAIL RULE (assetscan.h): which picture an asset wears.
 void checkThumbnails() {
-    std::printf("-- an asset wears the picture named after it\n");
+    checktool::section("an asset wears the picture named after it");
     QTemporaryDir temp;
     if (!temp.isValid()) {
         check(false, "a temporary folder for the thumbnail checks");
@@ -437,6 +502,8 @@ void checkThumbnails() {
     made = sized(lib + "/Previews/Char 8.1 B.duf", 10) && sized(lib + "/Previews/Char 8.1 B.png", 40) && sized(lib + "/Previews/Char 8.1 B.tip.png", 400) && made;
     // A picture that is named after no asset of its group.
     made = sized(lib + "/Borrowed/Set.A.duf", 10) && sized(lib + "/Borrowed/Set.B.duf", 10) && sized(lib + "/Borrowed/Set.png", 40) && made;
+    // An asset and its picture spelled in different case (content from a case-insensitive file system).
+    made = sized(lib + "/Case/Pose 01.duf", 10) && sized(lib + "/Case/pose 01.png", 40) && made;
     check(made, "the test folders are written");
 
     check(pairsOf(lib + "/Plain") == QStringList{"Name.duf=Name.png"}, "`Name.png` beside `Name.duf`: an asset, wearing it");
@@ -460,9 +527,23 @@ void checkThumbnails() {
               resolvedPairsOf(lib + "/Previews", {"Char 8.1 A.duf", "Char 8.1 B.duf"}) == pairsOf(lib + "/Previews"),
           "Favorites and collections pair an asset with the same picture its folder does");
 
+    check(pairsOf(lib + "/Case") == QStringList{"Pose 01.duf=pose 01.png"} &&
+              resolvedPairsOf(lib + "/Case", {"Pose 01.duf"}) == pairsOf(lib + "/Case"),
+          "`Pose 01.duf` beside `pose 01.png`: an asset in its folder as it is in Favorites, whatever the case of the two names");
+
+    // A row is found without case, and comes back under the spelling it was STORED with — which
+    // is what every statement about the row must use (the disk's spelling names no row).
+    {
+        const QString stored = lib + QStringLiteral("/Plain/NAME.DUF");
+        const QList<AssetScan::AssetHit> hits = AssetScan::resolveAssetHits({stored});
+        check(hits.size() == 1 && hits.first().assetFileName == QLatin1String("Name.duf") && hits.first().sourcePath == stored &&
+                  AssetScan::scanFolderAssets(lib + QStringLiteral("/Plain")).first().sourcePath.isEmpty(),
+              "a filed path found in another case names the file as the disk does, and carries the stored spelling for its row");
+    }
+
     using AssetScan::HitState;
     bool allHits = true;
-    for (const char* folder : {"Plain", "Whole", "Tip", "TipOnly", "WholeTip", "Dotted", "Previews", "Borrowed"}) {
+    for (const char* folder : {"Plain", "Whole", "Tip", "TipOnly", "WholeTip", "Dotted", "Previews", "Borrowed", "Case"}) {
         const QString path = lib + QLatin1Char('/') + QLatin1String(folder);
         allHits = allHits && AssetScan::classifyFolder(path, {}).value(path) == HitState::DirectHit;
     }
@@ -486,17 +567,10 @@ QStringList listed(const QList<LibraryPaths::HdriEntry>& entries, const QString&
     return rows;
 }
 
-/// THE TWO LIBRARIES: where the built-in one is, and the lists that read it with the user's.
-/// Everything on folders of its own in the OS temp directory; the "user's library" is a folder
-/// registered in the in-memory database, so nothing in the real Documents folder is touched.
-void checkStockLibrary() {
-    std::printf("-- the built-in library (the stock content) and the user's, read together\n");
-    QTemporaryDir temp;
-    if (!temp.isValid()) {
-        check(false, "a temporary folder could be made");
-        return;
-    }
-    const QString base = QDir::cleanPath(temp.path());
+/// THE TWO LIBRARIES, part one: the names the built-in library goes by, and where it is found —
+/// for an installed copy, a developer's build and under the lever. Pure functions of folders made
+/// under @p base: no database, no environment.
+void checkBuiltInLocation(const QString& base) {
     // The names the application itself uses: the folder the library is installed as, the
     // folders in it. (In the source tree the library is resources/assets: a developer's name.)
     const QString folderName = QLatin1String(Constants::BUILTIN_LIBRARY_DIRNAME);
@@ -530,10 +604,14 @@ void checkStockLibrary() {
     check(locate(developer, QDir::toNativeSeparators(base + "/lever/")).folder == base + "/lever" && locate(developer, base + "/lever").editable,
           "the lever wins over both, and its folder is editable");
 
+}
+
+/// Part two: the HDRI menu's list over two folders — the built-in library's panoramas (@p stock)
+/// and a user's library made by an earlier version (@p user), written here. A function of the
+/// folders it is handed: no database, no environment.
+void checkHdriLists(const QString& base, const QString& stock, const QString& user) {
     // --- The HDRI menu's list over two folders --------------------------------------------------
-    const QString stock = base + "/source tree 2/resources/assets"; // (read from a folder of another name, as a build does)
-    const QString user = base + "/docs/My PoseStudio Library";
-    made = true;
+    bool made = true;
     // (The stock panoramas lie under where they come from: HDRIs/<Source>/<Category>/.)
     made = sized(stock + "/HDRIs/Root.hdr", 3) && made;
     made = sized(stock + "/HDRIs/Poly Haven/Studios/A.hdr", 10) && made;
@@ -569,10 +647,23 @@ void checkStockLibrary() {
     check(listed(hdriEntriesIn({base + "/not there", QString(), user + "/hdri"}), stock).size() == 6,
           "a folder that is not there, or not named, is passed over");
 
+}
+
+/// Part three: the same through the application's own two libraries — the built-in one under its
+/// lever, the user's as a folder registered in the in-memory database — and the Materials
+/// Library's roots. The one part that needs the database and the environment.
+void checkTwoLibraries(const QString& base, const QString& stock, const QString& user) {
     // --- The same through the application's own two libraries ---------------------------------
     // (The lever has to be in place before BuiltInLibrary answers for the first time in the run.)
     qputenv("POSESTUDIO_BUILTIN_LIBRARY_DIR", QDir::toNativeSeparators(stock).toUtf8());
-    check(AssetLibraries::add(user) == AssetLibraries::AddResult::Added, "the user's library is registered (in the in-memory database)");
+    // NOTHING BELOW MAY RUN WITHOUT THIS. Where no registered folder is called "My PoseStudio
+    // Library", LibraryPaths falls back to the one in the user's real Documents folder — and the
+    // checks below list it and make folders in it. So each registration is checked, and a
+    // failed one ends the section.
+    if (!check(AssetLibraries::add(user) == AssetLibraries::AddResult::Added && LibraryPaths::userLibraryRoot() == user,
+               "the user's library is registered (in the in-memory database)")) {
+        return;
+    }
     check(BuiltInLibrary::root() == stock && BuiltInLibrary::editable(), "the built-in library is the lever's folder for this run");
     check(BuiltInLibrary::hdriDirectory() == stock + "/HDRIs" && BuiltInLibrary::materialsDirectory() == stock + "/Materials",
           "its panoramas are in its HDRIs folder and its materials in its Materials folder");
@@ -606,30 +697,61 @@ void checkStockLibrary() {
     // A library made by THIS version: no panorama folder yet, so it is the one named "HDRIs".
     const QString fresh = base + "/fresh/My PoseStudio Library";
     QDir().mkpath(fresh);
-    check(AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(fresh) == AssetLibraries::AddResult::Added
+    if (!check(AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(fresh) == AssetLibraries::AddResult::Added
               && LibraryPaths::userLibraryRoot() == fresh && LibraryPaths::ensureHdriDirectory() == fresh + "/HDRIs"
               && QDir(fresh).entryList(QDir::Dirs | QDir::NoDotAndDotDot) == QStringList{"HDRIs"},
-          "a new user library's panorama folder is `HDRIs`");
+          "a new user library's panorama folder is `HDRIs`")) {
+        return; // (see above: never on to the real Documents folder)
+    }
     // One with the folder as the builds after 0.4.4 made it ("HDRI"): kept, and no second one made.
     const QString upper = base + "/upper/My PoseStudio Library";
-    made = sized(upper + "/HDRI/Mine.hdr", 7);
-    check(made && AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(upper) == AssetLibraries::AddResult::Added
+    bool          made = sized(upper + "/HDRI/Mine.hdr", 7);
+    if (!check(made && AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(upper) == AssetLibraries::AddResult::Added
               && LibraryPaths::userLibraryRoot() == upper && LibraryPaths::ensureHdriDirectory() == upper + "/HDRI"
               && QDir(upper).entryList(QDir::Dirs | QDir::NoDotAndDotDot) == QStringList{"HDRI"},
-          "a library whose panorama folder is `HDRI` keeps it: nothing is renamed and no `HDRIs` is made beside it");
+          "a library whose panorama folder is `HDRI` keeps it: nothing is renamed and no `HDRIs` is made beside it")) {
+        return; // (see above: never on to the real Documents folder)
+    }
     // One with BOTH (the user made "HDRIs" beside the old folder): the new one is the folder,
     // and the menu still reads the old one after it.
     const QString both = base + "/both/My PoseStudio Library";
     made = sized(both + "/hdri/Old.hdr", 7);
     made = sized(both + "/hdris/New.hdr", 9) && made; // (in a case of its own)
-    check(made && AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(both) == AssetLibraries::AddResult::Added
+    if (!check(made && AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(both) == AssetLibraries::AddResult::Added
               && LibraryPaths::userLibraryRoot() == both && LibraryPaths::hdriDirectory() == both + "/hdris"
               && LibraryPaths::hdriDirectories() == QStringList({both + "/hdris", both + "/hdri"})
               && LibraryPaths::hdriNamed("Old.hdr") == both + "/hdri/Old.hdr" && LibraryPaths::hdriNamed("New.hdr") == both + "/hdris/New.hdr",
-          "a library with both folders uses `HDRIs` (spelled as it is on disk), and the menu lists the older folder's panoramas too");
-    check(AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(user) == AssetLibraries::AddResult::Added
+          "a library with both folders uses `HDRIs` (spelled as it is on disk), and the menu lists the older folder's panoramas too")) {
+        return; // (see above: never on to the real Documents folder)
+    }
+    if (!check(AssetLibraries::remove(AssetLibraries::userManaged().first().id) && AssetLibraries::add(user) == AssetLibraries::AddResult::Added
               && LibraryPaths::userLibraryRoot() == user,
-          "(the first library is registered again for what follows)");
+          "(the first library is registered again for what follows)")) {
+        return; // (see above: never on to the real Documents folder)
+    }
+
+    // --- The built-in library's ROW, re-pointed by another running copy --------------------------
+    // (The database is one file for every copy on the machine, and each launch points the row at
+    // its own folder: AssetLibraries answers the row with where THIS copy has the library.)
+    const auto row = [](const char* sql, const QString& path) {
+        QSqlQuery q(appDatabase());
+        q.prepare(QLatin1String(sql));
+        q.bindValue(QStringLiteral(":path"), path);
+        return q.exec();
+    };
+    const QString other = base + "/another copy/Built-In";
+    check(run(QStringLiteral("DELETE FROM AssetLibraries WHERE AssetLibraryIsBuiltIn = 1"))
+              && row("INSERT INTO AssetLibraries (AssetLibraryPath, AssetLibraryIsBuiltIn) VALUES (:path, 1)", other)
+              && AssetLibraries::enabled().size() == 2 && AssetLibraries::enabled().first().builtIn
+              && AssetLibraries::enabled().first().path == stock && !AssetLibraries::enabledPaths().contains(other),
+          "the built-in row re-pointed by another running copy: the library is still where THIS copy has it");
+    check(AssetLibraries::add(QDir::toNativeSeparators(stock)) == AssetLibraries::AddResult::AlreadyRegistered
+              && AssetLibraries::userManaged().size() == 1,
+          "and this copy's built-in folder is not added as a user library, though no row names it");
+    check(row("INSERT INTO AssetLibraries (AssetLibraryPath, AssetLibraryIsBuiltIn) VALUES (:path, 0)", stock)
+              && AssetLibraries::enabled().size() == 2 && AssetLibraries::enabledPaths().count(stock) == 1
+              && row("DELETE FROM AssetLibraries WHERE AssetLibraryIsBuiltIn = 0 AND AssetLibraryPath = :path", stock),
+          "a user row that names it (registered from the other copy) is that same library, listed once");
 
     const QString lever = base + "/test materials";
     qputenv("POSESTUDIO_MATERIALS_DIR", QDir::toNativeSeparators(lever).toUtf8());
@@ -637,29 +759,409 @@ void checkStockLibrary() {
           "under the materials lever the tab has that one folder, by its own name");
     qunsetenv("POSESTUDIO_MATERIALS_DIR");
     check(LibraryPaths::materialsLibraryRoots().size() == 2, "and both roots again without it");
+
+    // THE PANORAMA EVERY USER STARTS IN (LibraryPaths::defaultHdri): the stock one by its name,
+    // wherever it lies and whatever else is listed; without it, the first of the list. (A file
+    // named environment.hdr / .exr beside the executable wins over both — a developer's lever,
+    // which is then what this build's own folder holds: said, not checked.)
+    const QString toolFolder = QCoreApplication::applicationDirPath();
+    if (QFileInfo::exists(toolFolder + "/environment.hdr") || QFileInfo::exists(toolFolder + "/environment.exr")) {
+        checktool::note("(an environment override lies beside this tool: the default panorama is not checked)");
+    } else {
+        check(!LibraryPaths::hdriEntries().isEmpty() && LibraryPaths::defaultHdri() == LibraryPaths::hdriEntries().first().path,
+              "without the stock panorama the default environment is the first of the list");
+        const QString stockDefault = stock + "/HDRIs/Poly Haven/Studios/Studio Small 09.exr";
+        check(sized(stockDefault, 9) && LibraryPaths::defaultHdri() == stockDefault && LibraryPaths::hdriEntries().first().path != stockDefault,
+              "with it, the default environment is the stock panorama by its name, wherever it lies in the list");
+    }
 }
+
+/// The sub-folders of @p path, by name.
+QStringList foldersOf(const QString& path) {
+    return QDir(path).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+}
+
+/// Takes every registered library out of the in-memory database (the built-in row with them).
+void clearLibraries() {
+    QSqlQuery(appDatabase()).exec(QStringLiteral("DELETE FROM AssetLibraries"));
+    LibraryPaths::invalidateCache();
+}
+
+/// THE PATH RULES (core/pathrules.h): the one clean form a folder is stored and compared in.
+void checkPathRules() {
+    checktool::section("a path's clean form, and what is the same place");
+    using namespace PathRules;
+    check(cleanedPath("D:\\a\\b\\") == "D:/a/b" && cleanedPath("D:/a/./b/../b") == "D:/a/b" && cleanedPath("").isEmpty(),
+          "a path's clean form: forward slashes, no dot segments, no trailing separator");
+    check(samePath("D:/Lib", "d:\\lib\\") && !samePath("D:/Lib", "D:/Lib2") && samePath("", ""),
+          "the same path in any spelling and case; a longer name is another path");
+    check(isOrUnder("D:/Lib", "D:/Lib") && isOrUnder("d:\\lib\\x\\y.psm", "D:/Lib/") && !isOrUnder("D:/Lib2/x", "D:/Lib")
+              && !isOrUnder("D:/", "D:/Lib") && !isOrUnder("", "D:/Lib") && !isOrUnder("D:/Lib", ""),
+          "is-or-under: the root itself, anything below it, not a neighbour under a longer name, not its parent, not empty");
+    check(isOrUnder("D:/anything/at/all", "D:/") && isOrUnder("D:/", "D:/"), "a drive's root holds what is on the drive");
+}
+
+/// AN ASSET FOLDER IS REGISTERED ONCE, by its clean path, whatever spelling it is given in — and
+/// the built-in library's folder is not added as a user library. (On the in-memory database; the
+/// built-in library is @p stock, by the lever checkTwoLibraries set.)
+void checkLibraryRegistration(const QString& base, const QString& stock) {
+    checktool::section("an asset folder is registered once, whatever its spelling");
+    clearLibraries();
+    const QString first = base + "/libs/First";
+    QDir().mkpath(first);
+    check(AssetLibraries::add(QDir::toNativeSeparators(first) + QDir::separator()) == AssetLibraries::AddResult::Added,
+          "a folder given with native separators and a trailing one is added");
+    check(AssetLibraries::userManaged().size() == 1 && AssetLibraries::userManaged().first().path == first,
+          "... and stored in its clean form");
+    check(AssetLibraries::add(first) == AssetLibraries::AddResult::AlreadyRegistered
+              && AssetLibraries::add(first + "/") == AssetLibraries::AddResult::AlreadyRegistered
+              && AssetLibraries::add(QDir::toNativeSeparators(first.toUpper())) == AssetLibraries::AddResult::AlreadyRegistered
+              && AssetLibraries::userManaged().size() == 1,
+          "the same folder again — as it is, with a trailing separator, in another case — is already registered: one row");
+    check(AssetLibraries::add(QString()) == AssetLibraries::AddResult::Failed && AssetLibraries::userManaged().size() == 1,
+          "an empty path is refused");
+    {
+        QSqlQuery insert(appDatabase());
+        insert.prepare(QStringLiteral("INSERT INTO AssetLibraries (AssetLibraryPath, AssetLibraryIsBuiltIn) VALUES (:path, 1)"));
+        insert.bindValue(QStringLiteral(":path"), BuiltInLibrary::root());
+        check(insert.exec(), "(the built-in library's row, as the bootstrap makes it)");
+    }
+    check(AssetLibraries::add(QDir::toNativeSeparators(stock.toUpper())) == AssetLibraries::AddResult::AlreadyRegistered
+              && AssetLibraries::userManaged().size() == 1,
+          "the built-in library's folder is not added as a user library, in whatever spelling");
+    check(AssetLibraries::add(first + " Two") == AssetLibraries::AddResult::Added && AssetLibraries::userManaged().size() == 2,
+          "a folder beside it under a longer name is another library");
+}
+
+/// WHAT IS MADE IN A USER'S LIBRARY, AND WHEN: nothing at startup for a library that is not
+/// there (its drive is away; it was deleted by hand), its folders when the user asks for them,
+/// and the Materials folder in the case the library already has it. Every library here is a
+/// folder under @p base registered in the in-memory database — and each registration is checked
+/// before anything asks for "the user's library" (which is otherwise the real Documents folder).
+void checkLibraryFolders(const QString& base, const QString& stock) {
+    checktool::section("a user library's folders: none made for a library that is not there, the case it has kept");
+    // A user library that is REGISTERED but not there.
+    clearLibraries();
+    const QString gone = base + "/gone/My PoseStudio Library";
+    if (!check(AssetLibraries::add(gone) == AssetLibraries::AddResult::Added && LibraryPaths::userLibraryRoot() == gone && !QDir(gone).exists(),
+               "(a user library whose folder is not there)")) {
+        return;
+    }
+    const QStringList roots = LibraryPaths::materialsLibraryRoots();
+    check(roots == QStringList{stock + "/Materials"} && !QDir(gone).exists(),
+          "the Materials Library's roots are the stock materials alone, and nothing of the library is made at startup");
+    check(LibraryPaths::ensureHdriDirectory(LibraryPaths::Create::IfLibraryExists) == gone + "/HDRIs" && !QDir(gone).exists(),
+          "the startup form of ensureHdriDirectory names the folder and makes nothing");
+    check(LibraryPaths::ensureMaterialsDirectory(LibraryPaths::Create::IfLibraryExists) == gone + "/Materials" && !QDir(gone).exists(),
+          "... and so does ensureMaterialsDirectory's");
+    check(LibraryPaths::ensureMaterialsDirectory() == gone + "/Materials" && QDir(gone + "/Materials").exists(),
+          "asked for by the user (Save Material) the folder is made, the library with it");
+    check(LibraryPaths::materialsLibraryRoots() == QStringList({stock + "/Materials", gone + "/Materials"}),
+          "... and from then on it is one of the tab's roots");
+    check(LibraryPaths::ensureHdriDirectory() == gone + "/HDRIs" && QDir(gone + "/HDRIs").exists(),
+          "Open HDRI Folder makes the panorama folder");
+
+    // A library that IS there and has no Materials folder yet (an install that predates it).
+    clearLibraries();
+    const QString older = base + "/older/My PoseStudio Library";
+    QDir().mkpath(older + "/hdri");
+    if (!check(AssetLibraries::add(older) == AssetLibraries::AddResult::Added && LibraryPaths::userLibraryRoot() == older,
+               "(a user library from before it had a Materials folder)")) {
+        return;
+    }
+    check(LibraryPaths::materialsLibraryRoots() == QStringList({stock + "/Materials", older + "/Materials"})
+              && foldersOf(older) == QStringList({"hdri", "Materials"}),
+          "a library that is there gets its Materials folder the first time the roots are asked for");
+
+    // The folder the library HAS, in the case it has it.
+    clearLibraries();
+    const QString lower = base + "/lower/My PoseStudio Library";
+    QDir().mkpath(lower + "/materials/Metal");
+    if (!check(AssetLibraries::add(lower) == AssetLibraries::AddResult::Added && LibraryPaths::userLibraryRoot() == lower,
+               "(a user library whose folder is `materials`, lower case)")) {
+        return;
+    }
+    check(LibraryPaths::materialsDirectory() == lower + "/materials", "it is read from that folder, spelled as it is on disk");
+    check(LibraryPaths::ensureMaterialsDirectory() == lower + "/materials" && foldersOf(lower) == QStringList{"materials"},
+          "... and no `Materials` is made beside it");
+    check(LibraryPaths::materialsLibraryRoots() == QStringList({stock + "/Materials", lower + "/materials"})
+              && LibraryPaths::materialsRootLabel(lower + "/materials") == "My PoseStudio Library",
+          "... it is the tab's second root, called by its library's name");
+    check(LibraryPaths::libraryRootOf(lower + "/materials/Metal") == lower && LibraryPaths::libraryRootOf(base + "/elsewhere").isEmpty(),
+          "a folder's library is the registered one above it; a folder outside every library has none");
+}
+
+/// A file's bytes as a digest ("unreadable" where it cannot be opened).
+QByteArray digestOf(const QString& path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha1).toHex() : QByteArray("unreadable");
+}
+
+/// Every row of @p table in @p db, as text, in row-id order.
+QStringList rowsOf(QSqlDatabase db, const QString& table) {
+    QStringList rows;
+    QSqlQuery   query(db);
+    if (!query.exec(QStringLiteral("SELECT rowid, * FROM \"%1\" ORDER BY rowid").arg(table))) {
+        return {QStringLiteral("<%1>").arg(query.lastError().text())};
+    }
+    const int columns = query.record().count();
+    while (query.next()) {
+        QStringList cells;
+        for (int c = 0; c < columns; ++c) cells << query.value(c).toString();
+        rows << cells.join(QLatin1Char('|'));
+    }
+    return rows;
+}
+
+/// The path of the built-in library's row in @p db ("" where there is none).
+QString builtInPathIn(QSqlDatabase db) {
+    QSqlQuery query(db);
+    query.exec(QStringLiteral("SELECT AssetLibraryPath FROM AssetLibraries WHERE AssetLibraryIsBuiltIn = 1"));
+    return query.next() ? query.value(0).toString() : QString();
+}
+
+/// The checks of checkIsolatedRun, on the "user database" file @p userFile it has written.
+void isolatedRunChecks(const QString& userFile, const QString& stock, const QString& base) {
+    // What the file holds, read through a connection of this check's own (read-only).
+    QStringList                tables;
+    QMap<QString, QStringList> fileRows;
+    QString                    fileBuiltIn;
+    int                        fileCollectionSeq = -1;
+    {
+        QSqlDatabase file = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("file-reader"));
+        file.setDatabaseName(userFile);
+        file.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+        const bool opened = file.open();
+        QSqlQuery  list(file);
+        list.exec(QStringLiteral("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"));
+        while (list.next()) tables << list.value(0).toString();
+        for (const QString& table : tables) fileRows.insert(table, rowsOf(file, table));
+        fileBuiltIn = builtInPathIn(file);
+        QSqlQuery seq(file);
+        seq.exec(QStringLiteral("SELECT seq FROM sqlite_sequence WHERE name = 'AssetCollections'"));
+        if (seq.next()) fileCollectionSeq = seq.value(0).toInt();
+        file.close();
+        check(opened && tables.size() >= 5 && fileCollectionSeq == 2 && fileRows.value(QStringLiteral("AssetCollections")).size() == 1,
+              "(the file is read back: its tables, one collection left of two made)");
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("file-reader"));
+
+    const QByteArray digestBefore = digestOf(userFile);
+    const QDateTime  stampBefore = QFileInfo(userFile).lastModified();
+    QThread::msleep(1100); // (so that a write would move the file's time, whatever its resolution)
+
+    // ---- AN ISOLATED SCRIPTED RUN ----
+    qputenv("POSESTUDIO_IK_SCRIPT", "a-script.txt");
+    qunsetenv("POSESTUDIO_IK_SCRIPT_PREFS");
+    check(RunMode::isolated(), "POSESTUDIO_IK_SCRIPT set, POSESTUDIO_IK_SCRIPT_PREFS not: an isolated run");
+    QString error;
+    check(initializeDatabase(DbInitMode::Normal, &error), "initializeDatabase succeeds in an isolated run");
+    check(appDatabase().isOpen() && appDatabase().databaseName() == QLatin1String(":memory:"), "its connection is a database in memory, not the file");
+
+    // It reads the user's tables as they are ...
+    bool sameRows = true;
+    for (const QString& table : tables) {
+        if (table == QLatin1String("AssetLibraries")) continue; // (the built-in row is re-pointed: below)
+        const QStringList mine = rowsOf(appDatabase(), table);
+        if (mine != fileRows.value(table)) {
+            sameRows = false;
+            checktool::note("differs: %s (%d rows against %d)", qPrintable(table), int(mine.size()), int(fileRows.value(table).size()));
+        }
+    }
+    check(sameRows, "every table of the file is in the run's database, row for row under the same ids");
+    {
+        const auto withoutBuiltIn = [](const QStringList& rows) {
+            QStringList kept;
+            for (const QString& row : rows) {
+                if (!row.endsWith(QLatin1String("|1"))) kept << row; // (the last column: AssetLibraryIsBuiltIn)
+            }
+            return kept;
+        };
+        const QStringList mine = rowsOf(appDatabase(), QStringLiteral("AssetLibraries"));
+        const QStringList theirs = fileRows.value(QStringLiteral("AssetLibraries"));
+        check(mine.size() == theirs.size() && withoutBuiltIn(mine) == withoutBuiltIn(theirs) && withoutBuiltIn(mine).size() == 1,
+              "the user's asset folders are the run's, the same rows");
+    }
+    // ... and what every launch does to the database was done to the COPY.
+    check(builtInPathIn(appDatabase()) == stock && fileBuiltIn != stock && !fileBuiltIn.isEmpty(),
+          "the built-in library's row points at this run's own library — in the run's database");
+
+    // The run writes: an asset folder, a collection.
+    const QString added = base + "/an added folder";
+    QDir().mkpath(added);
+    check(AssetLibraries::add(added) == AssetLibraries::AddResult::Added, "the run registers an asset folder");
+    {
+        QSqlQuery insert(appDatabase());
+        check(insert.exec(QStringLiteral("INSERT INTO AssetCollections (AssetCollectionName) VALUES ('made by a script')")), "the run makes a collection");
+        check(insert.lastInsertId().toInt() == fileCollectionSeq + 1,
+              "... which gets the id the file would have given it (the AUTOINCREMENT counter came along, past a deleted row)");
+    }
+    check(rowsOf(appDatabase(), QStringLiteral("AssetCollections")).size() == fileRows.value(QStringLiteral("AssetCollections")).size() + 1,
+          "the run sees its own collection");
+
+    // THE FILE: not a byte, not its time, nothing beside it, nothing left in the temporary folder.
+    check(digestOf(userFile) == digestBefore, "the user's file is byte for byte what it was");
+    check(QFileInfo(userFile).lastModified() == stampBefore, "its modification time has not moved");
+    check(QDir(QFileInfo(userFile).absolutePath()).entryList(QDir::Files) == QStringList{QStringLiteral("posestudio.db")}, "no journal or other file was made beside it");
+    check(QDir(QDir::tempPath()).entryList({QStringLiteral("PoseStudio-scripted-%1.db*").arg(QCoreApplication::applicationPid())}, QDir::Files).isEmpty(),
+          "the copy the run was loaded from is gone from the temporary folder");
+
+    // ---- POSESTUDIO_IK_SCRIPT_PREFS=1 ----
+    // The same process with the opt-out set: the file is opened and written, as in any other run
+    // (which is also what says the checks above could have failed). Only on the file this check
+    // wrote: where it is not there a launch would MOVE a database lying beside the executable.
+    QSqlDatabase::database(QLatin1String(kDatabaseConnectionName)).close();
+    QSqlDatabase::removeDatabase(QLatin1String(kDatabaseConnectionName));
+    if (!QFile::exists(userFile)) {
+        check(false, "(the check's 'user database' file is still there)");
+        return;
+    }
+    qputenv("POSESTUDIO_IK_SCRIPT_PREFS", "1");
+    check(!RunMode::isolated(), "with POSESTUDIO_IK_SCRIPT_PREFS=1 the run is not isolated");
+    check(initializeDatabase(DbInitMode::Normal, &error), "initializeDatabase succeeds");
+    check(QDir::fromNativeSeparators(appDatabase().databaseName()) == QDir::fromNativeSeparators(userFile), "its connection is the user's file");
+    check(rowsOf(appDatabase(), QStringLiteral("AssetCollections")) == fileRows.value(QStringLiteral("AssetCollections")),
+          "the collection the isolated run made is not in it");
+    check(builtInPathIn(appDatabase()) == stock, "the built-in row is re-pointed in the file, as every launch does");
+    QSqlDatabase::database(QLatin1String(kDatabaseConnectionName)).close();
+    QSqlDatabase::removeDatabase(QLatin1String(kDatabaseConnectionName));
+    check(digestOf(userFile) != digestBefore, "... and the file has changed");
+}
+
+/// AN ISOLATED SCRIPTED RUN WORKS ON A PRIVATE COPY of the settings database, in memory
+/// (core/database.cpp; RunMode::isolated): the scripted in-app tests read the user's asset
+/// folders, collections and favorites as they are and may write what they like — and the user's
+/// file is not touched, not even by what every launch writes (the built-in library's row).
+///
+/// The application's own initializeDatabase() runs here. Its "user database" is a file this
+/// check WRITES — the schema, the first-launch flag (so that no library is made in Documents), a
+/// few rows — where QStandardPaths' test mode and an application name of this process's own
+/// (main) put it: a folder no program and no other run uses, removed when the check is done.
+/// The built-in library is @p stock (the lever of checkTwoLibraries; its folder must be there:
+/// a launch makes it). Leaves the in-memory database of the other checks in place again.
+void checkIsolatedRun(const QString& base, const QString& stock) {
+    checktool::section("an isolated scripted run works on a private copy of the settings database");
+    const QString userFile = databaseFilePath();
+    const QString folder = QFileInfo(userFile).absolutePath();
+    // THE FOLDER IS REMOVED BELOW: it must be this process's own test folder and nothing else.
+    const bool ownFolder = QStandardPaths::isTestModeEnabled() &&
+                           QCoreApplication::applicationName() == QStringLiteral("PoseStudioAssetDbCheck-%1").arg(QCoreApplication::applicationPid()) &&
+                           QDir(folder).dirName() == QCoreApplication::applicationName();
+    if (!check(ownFolder, "(the check's 'user database' lies in a test folder of this process's own)")) {
+        return;
+    }
+    QSqlDatabase::database(QLatin1String(kDatabaseConnectionName)).close();
+    QSqlDatabase::removeDatabase(QLatin1String(kDatabaseConnectionName));
+    QDir(folder).removeRecursively();
+    QDir().mkpath(folder);
+
+    // The user's database as earlier launches left it.
+    bool made = false;
+    {
+        QSqlDatabase file = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("user-file"));
+        file.setDatabaseName(userFile);
+        made = file.open();
+        const QStringList schema = schemaStatements(QLatin1String(kSchemaResource));
+        made = made && !schema.isEmpty();
+        for (const QString& statement : schema) made = QSqlQuery(file).exec(statement) && made;
+        ensureSchemaCurrent(file);
+        for (const char* statement :
+             {"INSERT INTO Preferences (PreferenceName, PreferenceValue) VALUES ('UserLibraryCreated', '1')",
+              "INSERT INTO Preferences (PreferenceName, PreferenceValue) VALUES ('ACheckPreference', 'as the user set it')",
+              "INSERT INTO AssetLibraries (AssetLibraryPath, AssetLibraryIsBuiltIn) VALUES ('D:/Content/My Things', 0)",
+              "INSERT INTO AssetLibraries (AssetLibraryPath, AssetLibraryIsBuiltIn) VALUES ('D:/an earlier install/Built-In', 1)",
+              "INSERT INTO AssetCollections (AssetCollectionName) VALUES ('Kept')",
+              "INSERT INTO AssetCollections (AssetCollectionName) VALUES ('Deleted since')",
+              "DELETE FROM AssetCollections WHERE AssetCollectionName = 'Deleted since'",
+              "INSERT INTO Favorites (FavoritePath) VALUES ('D:/Content/My Things/chair.obj')"}) {
+            made = QSqlQuery(file).exec(QLatin1String(statement)) && made;
+        }
+        file.close();
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("user-file"));
+    if (check(made && QFile::exists(userFile), "(the check's own 'user database' file is written: the schema, the first-launch flag, a few rows)")) {
+        isolatedRunChecks(userFile, stock, base);
+    }
+
+    // As it was for the other checks: no lever of a scripted run, no file, the in-memory database.
+    qunsetenv("POSESTUDIO_IK_SCRIPT");
+    qunsetenv("POSESTUDIO_IK_SCRIPT_PREFS");
+    if (QSqlDatabase::contains(QLatin1String(kDatabaseConnectionName))) {
+        QSqlDatabase::database(QLatin1String(kDatabaseConnectionName)).close();
+        QSqlDatabase::removeDatabase(QLatin1String(kDatabaseConnectionName));
+    }
+    QDir(folder).removeRecursively();
+    QDir().rmdir(QFileInfo(folder).absolutePath()); // (the test location itself, if this left it empty)
+    bool reopened = openFreshDatabase();
+    for (const QString& statement : schemaStatements(QLatin1String(kSchemaResource))) reopened = run(statement) && reopened;
+    QSqlDatabase db = appDatabase();
+    ensureSchemaCurrent(db);
+    check(reopened && !QDir(folder).exists(), "(the check's folder is gone, and the in-memory database stands again)");
+}
+
+/// THE TWO LIBRARIES: where the built-in one is, and the lists that read it with the user's.
+/// Everything on folders of its own in the OS temp directory; the "user's library" is a folder
+/// registered in the in-memory database, so nothing in the real Documents folder is touched.
+void checkStockLibrary() {
+    checktool::section("the built-in library (the stock content) and the user's, read together");
+    QTemporaryDir temp;
+    if (!temp.isValid()) {
+        check(false, "a temporary folder could be made");
+        return;
+    }
+    const QString base = QDir::cleanPath(temp.path());
+    const QString stock = base + "/source tree 2/resources/assets"; // (read from a folder of another name, as a build does)
+    const QString user = base + "/docs/My PoseStudio Library";
+    checkBuiltInLocation(base);
+    checkHdriLists(base, stock, user);
+    checkTwoLibraries(base, stock, user);
+    // (These two need the built-in library where checkTwoLibraries' lever put it — its folder is
+    // resolved once in a process — and so run while this section's temporary folder stands.)
+    checkLibraryRegistration(base, stock);
+    checkLibraryFolders(base, stock);
+    checkIsolatedRun(base, stock);
+}
+
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioAssetDbCheck    the checks of the library browsers' data layer (CTest asset-db-check); it takes no arguments\n";
 
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {}, kUsage); code >= 0) {
+        return code;
+    }
     QCoreApplication app(argc, argv);
+    // The Materials Library's lever is read live, and a developer's shell may carry it (the
+    // scripted library runs are started under it): the checks that say what the tab's roots are
+    // WITHOUT the lever must not inherit it. (The built-in library's lever is the tool's own to
+    // set: checkTwoLibraries.)
+    qunsetenv("POSESTUDIO_MATERIALS_DIR");
+    // One check runs the application's own database bootstrap (checkIsolatedRun) and so needs a
+    // "user's database file" of its own: QStandardPaths' test mode and an application name with
+    // this PROCESS's id in it put that file — nothing else here asks for an application data
+    // folder — where no program and no other run of the tool has anything.
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setApplicationName(QStringLiteral("PoseStudioAssetDbCheck-%1").arg(QCoreApplication::applicationPid()));
     if (!QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"))) {
         std::printf("FAIL the SQLite driver is not available\n");
         return 1;
     }
 
     checkMigration();
-    checkFreshSchema(QStringLiteral(POSESTUDIO_SCHEMA_FILE));
+    checkFreshSchema(QLatin1String(kSchemaResource));
     checkCollections();
     checkFavorites();
     checkHiddenNames();
     checkThumbnails();
+    checkPathRules();
     checkStockLibrary();
+    checkCountsFailClosed(); // (last: it drops tables)
 
     // The connection must be gone before the application object is.
     QSqlDatabase::database(QLatin1String(kDatabaseConnectionName)).close();
     QSqlDatabase::removeDatabase(QLatin1String(kDatabaseConnectionName));
 
-    std::printf("%d failed\n", failures);
-    return failures;
+    return checktool::finish();
 }

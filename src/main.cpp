@@ -8,14 +8,17 @@
  * Construction and wiring: the theming lives in shell/apptheme.*, the database bootstrap in
  * core/database.*, the document's life (New / Open / Save, the close gate, the window title, the
  * scene kept across a restart) in shell/documentactions.*. What is decided here is the startup
- * ORDER — the database and preferences cache must be ready before any UI that might read from
- * them gets constructed, and the theme must be installed before the first widget polishes — and
- * what the files named on the command line do.
+ * ORDER — the theme first (before the first widget polishes, and before the one message that
+ * can precede the window: a database that could not be opened); then the database and the
+ * preferences cache, which must be ready before any UI that might read from them gets
+ * constructed; then the window, the menus, the viewport and the panels — and what the files
+ * named on the command line do.
  */
 
-#include "importformats.h"
 #include "database.h"
+#include "devlevers.h"
 #include "documentactions.h"
+#include "importformats.h"
 #include "menumanager.h"
 #include "materialpanel.h"
 #include "softbodypanel.h"
@@ -23,17 +26,14 @@
 #include "toonpanel.h"
 #include "splashoverlay.h"
 #include "whatsnewdialog.h"
-#include "helpwindow.h"
-#include "licensenotice.h"
-#include "constants.h"
 #include "preferencesmanager.h"
 #include "runmode.h"
 #include "selectionsettings.h"
 #include "installping.h"
 #include "updatecheck.h"
 #include "assetmanagerwidget.h"
-#include "assetscriptlink.h"
 #include "apptheme.h"
+#include "consoleattach.h"
 #include "environmentpanel.h"
 #include "transformpanel.h"
 #include "viewport/viewportwidget.h"
@@ -41,14 +41,16 @@
 #include <QApplication>
 #include <clocale>
 #include <QDebug>
+#include <QDir>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QScreen>
 #include <QSplitter>
-#include <QTimer>
 #include <QTabWidget>
 #include <QString>
 
 int main(int argc, char *argv[]) {
+    ConsoleAttach::attach(); // (first: what is printed from here on reaches the terminal that started us — shell/consoleattach.h)
     QApplication app(argc, argv);
 
     // Numeric parsing and formatting must be locale-independent: Qt installs the desktop's
@@ -61,28 +63,45 @@ int main(int argc, char *argv[]) {
     // database now lives in (AppDataLocation) is derived from these names, so initializeDatabase
     // below depends on it. Keep this first.
     QApplication::setApplicationName(QStringLiteral("PoseStudio"));
-    QApplication::setApplicationDisplayName(QStringLiteral("PoseStudio"));
+    // (NO setApplicationDisplayName. With an explicit display name Qt appends " - <name>" to every
+    // window title that does not already end with it — on Windows and X11 — and the main window's
+    // title ends with the VERSION: its bar read "PoseStudio 0.4.4 - PoseStudio", a document's
+    // "*scene.pss — PoseStudio 0.4.4 - PoseStudio", and every dialog carried the suffix too.
+    // Without one the titles are what the code writes, and applicationDisplayName() still
+    // answers with the application name.)
 
-    // --- 1. Core services & data layer ---
+    // --- 1. Branding & theming (window icon, Fusion proxy style, the QSS modules, menu shadows) ---
+    // First of all: it reads neither the database nor a preference, and the one message that can
+    // come up before there is a window — the database could not be opened, below — wears it.
+    AppTheme::install(app);
+
+    // --- 2. Core services & data layer ---
     // Fail here, with a clear error, rather than confusingly the first time some unrelated widget
     // tries to run a query later.
-    if (!initializeDatabase(DbInitMode::Normal)) {
+    QString databaseError;
+    if (!initializeDatabase(DbInitMode::Normal, &databaseError)) {
         qCritical() << "Fatal Error: PoseStudio cannot launch without a valid database connection.";
+        // SAID TO THE USER, not only logged: a GUI process's log goes nowhere a user sees, and a
+        // profile that is read-only or full, or a database file another program holds, looked
+        // like PoseStudio "does nothing" when started. (Not in a probing run: nobody is there
+        // to close the box, and its runner reads the exit code.)
+        if (!RunMode::probing()) {
+            QMessageBox::critical(
+                nullptr, QStringLiteral("PoseStudio"),
+                QObject::tr("PoseStudio cannot start: its settings database could not be opened.\n\n"
+                            "%1\n\n%2\n\n"
+                            "Check that the folder exists and can be written to, and that no other program "
+                            "holds the file open.")
+                    .arg(QDir::toNativeSeparators(databaseFilePath()), databaseError));
+        }
         return -1;
     }
 
     PreferencesManager::instance().loadFromDatabase();
-    // (An isolated scripted run starts from the soft body's defaults, as it does from the selection
-    // style's: its gates and pictures are calibrated on them, whatever the user has dialed in the
-    // tab — a thigh Softness left at 60 once ran every scripted jiggle at 60 %. Nothing is written:
-    // PreferencesManager::isolatedRun.)
-    if (PreferencesManager::isolatedRun()) {
-        pose::SoftBodyPanel::storeDefaults();
-    }
+    // (An isolated scripted run has read none of the stored settings — PreferencesManager::
+    // isolatedRun — so everything from here on starts at its default in one: its gates and
+    // pictures are calibrated on the defaults, whatever the user has dialed in.)
     pose::SoftBodyPanel::applyStoredSettings(); // (the soft body's switches and dials, before any figure is imported)
-
-    // --- 2. Branding & theming (window icon, Fusion proxy style, the QSS modules, menu shadows) ---
-    AppTheme::install(app);
 
     // --- 3. Main window layout ---
     QMainWindow mainWindow;
@@ -111,12 +130,7 @@ int main(int argc, char *argv[]) {
     // degrades to an inline message rather than failing to launch.
     pose::ViewportWidget *viewport = new pose::ViewportWidget(mainSplitter);
     // Preferences → Selection: the stored color and opacity of the selection outline and of the
-    // joint highlight. (An isolated scripted run starts from the defaults, in the viewport and on
-    // the page alike — its pictures are compared with references; nothing is written: see
-    // PreferencesManager::isolatedRun.)
-    if (PreferencesManager::isolatedRun()) {
-        SelectionSettings::restoreDefaults();
-    }
+    // joint highlight.
     viewport->setSelectionOutline(SelectionSettings::outlineColor(), SelectionSettings::outlineDrawnOpacity());
     viewport->setJointHighlight(SelectionSettings::jointColor(), SelectionSettings::jointDrawnOpacity());
 
@@ -138,7 +152,8 @@ int main(int argc, char *argv[]) {
     AssetManagerWidget *materialsLibraryTab =
         new AssetManagerWidget(AssetManagerScope::materialsLibrary());
     sidePanel->addTab(materialsLibraryTab, QObject::tr("Materials Library"));
-    // The Soft Body Physics tab: the breasts' and the buttocks' switches and dials (see SoftBodyPanel).
+    // The Soft Body Physics tab: the switches and dials of the breasts, the buttocks, the thighs and
+    // the fold contact at knees and elbows (see SoftBodyPanel).
     sidePanel->addTab(new pose::SoftBodyPanel(viewport), QObject::tr("Soft Body Physics"));
     // The Environment tab: live image-based-lighting controls for the viewport (see EnvironmentPanel).
     pose::EnvironmentPanel *environmentTab = new pose::EnvironmentPanel(viewport);
@@ -162,7 +177,6 @@ int main(int argc, char *argv[]) {
     menuManager->setAssetManagerWidget(assetsTab);
     menuManager->addLibraryBrowser(materialsLibraryTab);
     menuManager->setViewportWidget(viewport);
-    documents->setEnvironmentPanel(environmentTab);
     // The Cartoon tab's Render button: the Render window on its Cartoon engine. (Queued: the
     // render is made from the event loop, not from inside the button's click.)
     QObject::connect(cartoonTab, &pose::ToonPanel::renderRequested, menuManager,
@@ -184,17 +198,29 @@ int main(int argc, char *argv[]) {
         // tab shows.
         QObject::connect(browser, &AssetManagerWidget::applyMaterialRequested,
                          materialsTab, &pose::MaterialPanel::applyMaterialFile);
+        // … and a pose is applied onto the figure being posed, a project opened as File → Open
+        // opens one (behind its unsaved-changes question), a panorama made the scene's
+        // environment — where they went to the operating system's application for them.
+        QObject::connect(browser, &AssetManagerWidget::applyPoseRequested, menuManager, &MenuManager::applyPoseFile);
+        QObject::connect(browser, &AssetManagerWidget::openProjectRequested, documents, &DocumentActions::openProjectFile);
+        QObject::connect(browser, &AssetManagerWidget::environmentRequested,
+                         environmentTab, &pose::EnvironmentPanel::setEnvironmentFile);
     }
     // The Materials folder lies inside a library the Asset Manager browses too: files one browser
-    // renamed, moved, deleted or installed are read again by the other.
-    QObject::connect(assetsTab, &AssetManagerWidget::assetFilesChanged, materialsLibraryTab, &AssetManagerWidget::refreshAssetManager);
-    QObject::connect(materialsLibraryTab, &AssetManagerWidget::assetFilesChanged, assetsTab, &AssetManagerWidget::refreshAssetManager);
+    // renamed, moved, deleted or installed are read again by the other — at once while that one
+    // is on show, else when it next is (refreshWhenShown: a hidden tab's tree rebuilt inside
+    // the other tab's operation was that operation's latency).
+    QObject::connect(assetsTab, &AssetManagerWidget::assetFilesChanged, materialsLibraryTab, &AssetManagerWidget::refreshWhenShown);
+    QObject::connect(materialsLibraryTab, &AssetManagerWidget::assetFilesChanged, assetsTab, &AssetManagerWidget::refreshWhenShown);
     // (The scripted in-app test's `asset` command: the Materials Library's file operations.)
     QObject::connect(viewport, &pose::ViewportWidget::libraryOperationRequested, materialsLibraryTab, &AssetManagerWidget::runFileOperation);
-    // A material saved from the Materials tab appears in the Materials Library at once.
-    QObject::connect(materialsTab, &pose::MaterialPanel::materialSaved,
-                     materialsLibraryTab, [materialsLibraryTab](const QString&) {
-                         materialsLibraryTab->refreshAssetManager();
+    // A material saved from the Materials tab appears in the Materials Library the next time
+    // that tab is looked at (the save is made from the Materials tab: the library is hidden) —
+    // and in the Asset Manager, which browses the library the Materials folder lies in.
+    QObject::connect(materialsTab, &pose::MaterialPanel::materialSaved, materialsLibraryTab,
+                     [assetsTab, materialsLibraryTab](const QString&) {
+                         materialsLibraryTab->refreshWhenShown();
+                         assetsTab->refreshWhenShown();
                      });
 
     mainSplitter->addWidget(viewport);
@@ -224,52 +250,37 @@ int main(int argc, char *argv[]) {
         splash->show();
         // The What's New window (see whatsnewdialog.h): on the first start of a new version, its
         // release notes — raised once the splash is dismissed, so they are the first thing seen of
-        // the version and never sit under the branding. POSESTUDIO_WHATS_NEW=1 raises it at once.
+        // the version and never sit under the branding. (POSESTUDIO_WHATS_NEW=1 raises it at once:
+        // DevLevers::arm, below.)
         QObject::connect(splash, &SplashOverlay::dismissed, &mainWindow, [&mainWindow]() {
             WhatsNewDialog::showIfUpdated(&mainWindow);
         });
     }
-    if (qEnvironmentVariableIsSet("POSESTUDIO_WHATS_NEW")) {
-        QTimer::singleShot(800, &mainWindow, [&mainWindow]() {
-            WhatsNewDialog::showIfUpdated(&mainWindow);
-            // POSESTUDIO_WHATS_NEW_SHOT=<png>: save a picture of the window and exit (the
-            // manual shot's twin: how the window is LOOKED at without a desktop).
-            if (const QByteArray shotPath = qgetenv("POSESTUDIO_WHATS_NEW_SHOT"); !shotPath.isEmpty()) {
-                QTimer::singleShot(600, &mainWindow, [shotPath]() {
-                    for (QWidget* top : QApplication::topLevelWidgets()) {
-                        if (auto* dialog = qobject_cast<WhatsNewDialog*>(top)) {
-                            dialog->grab().save(QString::fromUtf8(shotPath));
-                        }
-                    }
-                    QApplication::quit();
-                });
-            }
-        });
-    }
 
-    // "Open with" / drag-onto-exe convenience: import any model/figure paths passed on the command
-    // line. Two paths, depending on the platform: the viewport builds its renderer on the first
-    // expose, and on Windows that expose is delivered synchronously inside mainWindow.show()
-    // above, so here the renderer already exists and these imports run the ordinary interactive
-    // path (progress dialog and all). Where the expose arrives later (other platforms), the
-    // importers queue the paths and drain them, in this order, once the renderer is up — so the
-    // calls are safe either way. (A project file, and the arguments of a restart that kept its
-    // scene, are the document's: DocumentActions takes those and opens them after the imports.)
+    // "Open with" / drag-onto-exe convenience: open the files passed on the command line, each
+    // as a double-click on it in a library tab opens it — ONE router, AssetManagerWidget::
+    // openWithinApp: a model, a figure (native, or a rigged FBX / glTF / USD) or a splat scene is
+    // imported, a saved material / MaterialX document / shader preset is applied to the zone the
+    // Materials tab shows, a panorama becomes the environment, a content-library script is
+    // followed as the link it is. Never openAsset: its fallback hands the file to the operating
+    // system, and a file PoseStudio was started WITH must not start another application.
+    // The paths arrive absolute (takeLaunchArguments). Two paths, depending on the platform: the
+    // viewport builds its renderer on the first expose, and on Windows that expose is delivered
+    // synchronously inside mainWindow.show() above, so here the renderer already exists and the
+    // imports run the ordinary interactive path (progress dialog and all). Where the expose
+    // arrives later (other platforms), the importers queue the paths and drain them, in this
+    // order, once the renderer is up — so the calls are safe either way. (A project file, and the
+    // arguments of a restart that kept its scene, are the document's: DocumentActions takes those
+    // and opens them after the imports.)
     const QStringList openWith = documents->takeLaunchArguments(QCoreApplication::arguments());
     for (const QString& arg : openWith) {
-        if (pose::ImportFormats::isModelFile(arg)) {
-            viewport->importObj(arg);
-        } else if (pose::ImportFormats::isSplatFile(arg)) {
-            viewport->importSplat(arg);
-        } else if (pose::ImportFormats::isFigureRouteFile(arg)) {
-            viewport->importFigure(arg); // (an FBX / glTF / USD character takes the figure route too)
-        } else if (arg.endsWith(QStringLiteral(".pose"), Qt::CaseInsensitive)) {
-            // A pose file applies onto whichever figure was imported (queued until the figure exists).
+        if (pose::ImportFormats::isPoseFile(arg)) {
+            // A pose file applies onto whichever figure was imported — through the viewport's own
+            // queue, which holds it until the figure exists (the router's way asks for a figure
+            // at once).
             viewport->loadPose(arg);
-        } else if (AssetScriptLink::isScriptFile(arg)) {
-            // A content-library script ("open with" a .dsa): followed as the Asset Manager's
-            // double-click follows it — the folder it links to shown, its one character imported.
-            assetsTab->openAsset(arg);
+        } else {
+            assetsTab->openWithinApp(arg);
         }
     }
     documents->openAtStartup();
@@ -284,42 +295,9 @@ int main(int argc, char *argv[]) {
     // has not skipped it. Same ownership rule as the ping.
     UpdateCheck::scheduleAtStartup(&mainWindow);
 
-    // Developer lever: POSESTUDIO_MANUAL_SHOT=<png> opens the User Manual (at the page named by
-    // POSESTUDIO_MANUAL_PAGE, else its first page), saves a picture of the window and exits — the
-    // way to LOOK at a manual change without a desktop (the docs/manual/README.md workflow).
-    if (const QByteArray shotPath = qgetenv("POSESTUDIO_MANUAL_SHOT"); !shotPath.isEmpty()) {
-        const QString page = QString::fromUtf8(qgetenv("POSESTUDIO_MANUAL_PAGE"));
-        QTimer::singleShot(1200, &mainWindow, [&mainWindow, page, shotPath]() {
-            HelpWindow::open(&mainWindow, page);
-            QTimer::singleShot(600, &mainWindow, [shotPath]() {
-                for (QWidget* top : QApplication::topLevelWidgets()) {
-                    if (auto* help = qobject_cast<HelpWindow*>(top)) {
-                        // (POSESTUDIO_MANUAL_SEARCH=<words> exercises the search too)
-                        const QString search = QString::fromUtf8(qgetenv("POSESTUDIO_MANUAL_SEARCH"));
-                        if (!search.isEmpty()) {
-                            help->setSearchText(search);
-                        }
-                        help->grab().save(QString::fromUtf8(shotPath));
-                    }
-                }
-                QApplication::quit();
-            });
-        });
-    }
-
-    // Developer lever: POSESTUDIO_LICENSE_SHOT=<png> opens Help → License, saves a picture of the
-    // box and exits — how the notice is LOOKED at without a desktop.
-    if (const QByteArray shotPath = qgetenv("POSESTUDIO_LICENSE_SHOT"); !shotPath.isEmpty()) {
-        QTimer::singleShot(1200, &mainWindow, [&mainWindow, shotPath]() {
-            LicenseNotice::show(&mainWindow);
-            QTimer::singleShot(600, &mainWindow, [&mainWindow, shotPath]() {
-                if (auto* box = mainWindow.findChild<QWidget*>(QStringLiteral("LicenseNotice"))) {
-                    box->grab().save(QString::fromUtf8(shotPath));
-                }
-                QApplication::quit();
-            });
-        });
-    }
+    // The developer levers that take a picture of a window and exit (POSESTUDIO_MANUAL_SHOT,
+    // POSESTUDIO_LICENSE_SHOT, POSESTUDIO_WHATS_NEW[_SHOT]): shell/devlevers.h.
+    DevLevers::arm(mainWindow);
 
     return app.exec();
 }

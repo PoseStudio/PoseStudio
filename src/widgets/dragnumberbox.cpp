@@ -92,6 +92,16 @@ int DragNumberBox::shownDecimals() const {
 }
 
 void DragNumberBox::setValue(double value) {
+    // A value that is NO NUMBER sets nothing. std::clamp hands a NaN straight through (every
+    // comparison with one is false), and so does the test below — the box would hold it, show
+    // "nan" and announce it, and from a properties tab it reaches the scene: a material value
+    // that equals nothing, not even itself, and a project file that can never be opened again
+    // (a NaN is written as null). An infinity is refused with it rather than read as "the
+    // limit": nobody types one meaning that. (QString::toDouble accepts the words "nan" and
+    // "inf", so the type-in could deliver both — see commitEdit.)
+    if (!std::isfinite(value)) {
+        return;
+    }
     const double clamped = std::clamp(value, m_min, m_max);
     // Half-a-step epsilon-of-step comparisons would fight typed precision; compare against a
     // tolerance far below anything the step/decimals can represent instead.
@@ -381,7 +391,9 @@ void DragNumberBox::commitEdit() {
     bool ok = false;
     const double typed = text.toDouble(&ok);
     closeEditor();
-    if (ok && typedIn) {
+    // (toDouble reads the words "nan", "inf" and "-inf" as numbers too: text that is no finite
+    // number is unparseable input here, like any other word.)
+    if (ok && typedIn && std::isfinite(typed)) {
         setValue(typed); // clamps to range; unparseable input just keeps the old value
     }
     update();

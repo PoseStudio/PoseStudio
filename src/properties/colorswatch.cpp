@@ -8,6 +8,8 @@
 
 #include "colorswatch.h"
 
+#include "colorcurves.h" // the sRGB curve both ways
+
 #include <QColorDialog>
 #include <QPushButton>
 
@@ -19,14 +21,11 @@ namespace pose::colorswatch {
 
 namespace {
 
-/// Linear → display (sRGB) and back, per channel.
-float linearToSrgb(float c) {
-    c = std::clamp(c, 0.0f, 1.0f);
-    return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
-}
+// Linear → display (sRGB) and back, per channel: util/colorcurves.h's curve (linearToSrgb clamps
+// to 0..1 itself; a display value is clamped here before it is decoded).
+using colorcurves::linearToSrgb;
 float srgbToLinear(float c) {
-    c = std::clamp(c, 0.0f, 1.0f);
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    return colorcurves::srgbToLinear(colorcurves::clamp01(c));
 }
 
 } // namespace

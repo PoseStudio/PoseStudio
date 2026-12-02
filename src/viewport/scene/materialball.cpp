@@ -10,6 +10,7 @@
 
 #include "colorcurves.h"
 #include "parallelfor.h"
+#include "uvtransform.h"
 
 #include <algorithm>
 #include <array>
@@ -430,8 +431,12 @@ std::vector<std::uint8_t> shadeMaterialBall(const MaterialParams& m, const BallM
     const glm::vec3 keyDirection(std::cos(elevation) * std::sin(azimuth), std::sin(elevation), std::cos(elevation) * std::cos(azimuth));
     const glm::vec3 keyColor = glm::vec3(kKeyLightColor[0], kKeyLightColor[1], kKeyLightColor[2]) * std::max(lighting.keyIntensity, 0.0f);
 
+    // The material's UV transform — tiling, ROTATION and offset, as the vertex shader and a render
+    // apply them (uvtransform.h) — and the maps as painted where the Tiling section is off.
+    const UvTransform uvTransform =
+        m.tilingEnabled ? UvTransform(m.uvTiling, glm::radians(m.uvRotation), m.uvOffset) : UvTransform();
+
     // The material's layers, each as its switch leaves it.
-    const bool      tiles = m.tilingEnabled;
     const float     coat = m.topCoatEnabled ? std::clamp(m.topCoat, 0.0f, 1.0f) : 0.0f;
     const float     transmission = m.transmissionEnabled ? std::clamp(m.transmission, 0.0f, 1.0f) : 0.0f;
     const glm::vec3 emission = m.emissionEnabled ? m.emissionColor * std::max(m.emission, 0.0f) : glm::vec3(0.0f);
@@ -440,15 +445,12 @@ std::vector<std::uint8_t> shadeMaterialBall(const MaterialParams& m, const BallM
     const glm::vec3 view(0.0f, 0.0f, 1.0f);
 
     const auto shade = [&](const glm::vec3& n) -> glm::vec3 {
-        // The ball mesh's own UVs (makeBallMesh), then the material's tiling.
+        // The ball mesh's own UVs (makeBallMesh), then the material's UV transform.
         float turn = (std::atan2(n.x, n.z) + 0.5f * kPi) / (2.0f * kPi);
         if (turn < 0.0f) {
             turn += 1.0f;
         }
-        glm::vec2 uv(turn * 2.0f, std::acos(std::clamp(n.y, -1.0f, 1.0f)) / kPi);
-        if (tiles) {
-            uv = uv * m.uvTiling + m.uvOffset;
-        }
+        const glm::vec2 uv = uvTransform.apply(glm::vec2(turn * 2.0f, std::acos(std::clamp(n.y, -1.0f, 1.0f)) / kPi));
 
         glm::vec3 albedo(0.0f);
         float     metal = 0.0f;

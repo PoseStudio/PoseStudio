@@ -154,23 +154,43 @@ int existingState(const QString& target, const PackageEntry& entry) {
     return ok && crc == entry.crc ? 1 : 2;
 }
 
+/// The key an archive name is filed under while a package is put together. It sorts the entries
+/// by name whatever their case, on every system, and it makes two names ONE entry exactly where
+/// they are one file: names that differ only by case are the same file on Windows and macOS, and
+/// two files on Linux (kFileCase) — where, keyed by the lower-cased name alone, the second of
+/// `Wood.png` and `wood.png` was silently left out of the package.
+QString archiveKey(const QString& name) {
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    return name.toLower();
+#else
+    return name.toLower() + QChar(u'\0') + name;
+#endif
+}
+
 /// What a package of @p items holds, by its path in the package (one entry per path, in name
-/// order): @p entries maps the lower-cased archive name to the file, @p names to the archive
-/// name as it is written.
-void packageContents(const QStringList& items, QMap<QString, QString>& entries, QMap<QString, QString>& names) {
+/// order): @p entries maps the archive name's key (archiveKey) to the file, @p names to the
+/// archive name as it is written. @p sizes, when given, takes each file's size in bytes — from
+/// the walk that found it where that walk has it, so that counting a folder costs no second look
+/// at every file.
+void packageContents(const QStringList& items, QMap<QString, QString>& entries, QMap<QString, QString>& names,
+                     QMap<QString, qint64>* sizes = nullptr) {
     QStringList parents;
     for (const QString& item : items) {
         parents.append(QFileInfo(clean(item)).absolutePath());
     }
     const QDir base(commonFolder(parents));
-    const auto add = [&](const QString& file) {
+    const auto add = [&](const QString& file, qint64 knownSize = -1) {
         const QString name = base.relativeFilePath(file);
         if (name.startsWith(QLatin1String("..")) || isClutter(QFileInfo(file).fileName())) {
             return;
         }
-        if (!entries.contains(name.toLower())) {
-            entries.insert(name.toLower(), clean(file));
-            names.insert(name.toLower(), name);
+        const QString filedAs = archiveKey(name);
+        if (!entries.contains(filedAs)) {
+            entries.insert(filedAs, clean(file));
+            names.insert(filedAs, name);
+            if (sizes != nullptr) {
+                sizes->insert(filedAs, knownSize >= 0 ? knownSize : QFileInfo(file).size());
+            }
         }
     };
     for (const QString& item : items) {
@@ -181,7 +201,7 @@ void packageContents(const QStringList& items, QMap<QString, QString>& entries, 
             QDirIterator it(info.absoluteFilePath(), kEveryFile, QDirIterator::Subdirectories);
             while (it.hasNext()) {
                 it.next();
-                add(it.filePath());
+                add(it.filePath(), it.fileInfo().size());
             }
         } else if (info.isFile()) {
             add(info.absoluteFilePath());
@@ -202,11 +222,12 @@ namespace AssetStore {
 PackageSize packageSize(const QStringList& items) {
     QMap<QString, QString> entries;
     QMap<QString, QString> names;
-    packageContents(items, entries, names);
+    QMap<QString, qint64>  sizes;
+    packageContents(items, entries, names, &sizes);
     PackageSize size;
-    for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
+    for (auto it = sizes.cbegin(); it != sizes.cend(); ++it) {
         ++size.files;
-        size.bytes += QFileInfo(it.value()).size();
+        size.bytes += it.value();
     }
     return size;
 }

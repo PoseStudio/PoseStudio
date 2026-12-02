@@ -8,13 +8,12 @@
 
 #include "environmentsource.h"
 
+#include "asciilower.h"
 #include "parallelfor.h"
 
 #include <stb_image.h>
 #include <tinyexr.h> // declarations only; the implementation TU is tinyexr_impl.cpp
 
-#include <algorithm>
-#include <cctype>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -91,10 +90,7 @@ std::string lowerExtension(const std::string& path) {
     if (dot == std::string::npos) {
         return {};
     }
-    std::string ext = path.substr(dot + 1);
-    std::transform(ext.begin(), ext.end(), ext.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return ext;
+    return asciiLower(path.substr(dot + 1)); // (the project's one rule for comparing extensions: locale-free)
 }
 
 } // namespace

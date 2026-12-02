@@ -12,7 +12,7 @@ A second engine draws the scene as a **cartoon** or a line drawing instead of a 
 2. Choose **Render → Render Image**, press `F12`, or click the **Render** button at the left end of the viewport's control strip. The **Render window** opens and the picture appears in it as it renders, grainy at first and cleaner with every pass.
 3. When it is done, **Save Image…** (`Ctrl+S`) saves it.
 
-The render is of the scene *as it was when you pressed Render*. The window is separate from the main one: you can go on posing while a render runs, and nothing you change reaches the picture that is being made. Saving a material meanwhile is fine too — its icon is rendered alongside, and both finish. Press **Render** again — the button reads **Render Again** while one is running — to start over with the scene as it is now.
+The render is of the scene *as it was when you pressed Render*. The window is separate from the main one: you can go on posing while a render runs, and nothing you change reaches the picture that is being made. Saving a material meanwhile is fine too — its icon is rendered alongside, and both finish. Press **Render** again — the button reads **Render Again** while one is running — to start over with the scene as it is now: the picture is cleared at once and the new one takes its place. `F12` does the same, in the main window and in the Render window alike.
 
 **Render → Show Render Window** brings the window, and the last picture, back without starting a render.
 
@@ -30,7 +30,7 @@ The render is of the scene *as it was when you pressed Render*. The window is se
 | **Transparent** | Leaves the background out: the picture is transparent wherever the scene is not. |
 | **Save Image…** | Saves the picture (`Ctrl+S`). |
 
-The line under the picture says what the render is doing, then how long it took, at what size and with how many samples. The settings are remembered for the next time.
+The line under the picture says what the render is doing — *Capturing the scene…* while the scene is read out of the viewport (a moment for a prop, some seconds for a heavy scene), then the render's own progress, *Stopping…* while a stopped render winds down — then how long it took, at what size and with how many samples. At its right end it names the engine that made the picture you are looking at. The settings are remembered for the next time.
 
 ### Size and framing
 
@@ -107,6 +107,12 @@ The **Rendered** shading mode shows a capture too, laid over the traced picture 
 | **JPEG** | The picture as shown, smaller, without transparency. |
 | **OpenEXR** | The renderer's own values: linear, 32-bit, with the exposure applied and *before* the tonemap — the file to take into a compositing or grading program. Keeps transparency. |
 
+The file's kind goes by its extension. A name typed without one gets the extension of the kind chosen in the dialog; a name whose extension is no kind of image PoseStudio can write is refused, with a message saying which extensions to use.
+
 ## If this copy has no render engine
 
-The render engine is a separate part of PoseStudio: a plugin in the `engines` folder beside the application, loaded the first time you render or choose the **Rendered** shading mode. A copy built from the source code has it only if it was built with the engine turned on (the repository's README says how). Without it, a Cycles render and the Rendered mode tell you so and everything else works as usual — including the Render window's **Cartoon** engine, which is part of the application itself and starts out chosen in such a copy.
+The Cycles render engine is a separate part of PoseStudio: a plugin in the `engines` folder beside the application, loaded the first time you make a Cycles render or choose the **Rendered** shading mode — a Cartoon render never loads it. A copy built from the source code has it only if it was built with the engine turned on (the repository's README says how).
+
+Without it everything else works as usual. The Render window opens all the same; its **Engine** picker reads *Cycles (not installed)* and starts on **Cartoon**, which is part of the application itself and renders in every copy. With **Cycles** chosen there, the window's Render button is greyed, and `F12` or **Render → Render Image** brings the message *This copy of PoseStudio has no Cycles render engine*. Choosing the Rendered shading mode brings a message that it is not available, and the viewport stays in PBR Shaded.
+
+An engine that is installed but will not load — a file missing beside it, an engine built for another version of PoseStudio — says so too, with the reason: in the Render window's status line (*The Cycles render engine could not be loaded: …*) and when a Cycles render is asked for.

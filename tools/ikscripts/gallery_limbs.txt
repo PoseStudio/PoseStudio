@@ -1,4 +1,4 @@
-# Limb gestures: hands, elbows, knees, feet — and a lift. Front view: screen-right = the figure's
+# Limb gestures: hands, elbows, knees, feet â€” and a lift. Front view: screen-right = the figure's
 # LEFT (+X). Side view (right): screen-right = the figure's BACK.
 view front
 

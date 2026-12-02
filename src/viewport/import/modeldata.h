@@ -10,14 +10,15 @@
  * import/meshimporter.h; the rigged-character readers import/fbx/, gltf/ and usd/; the figure
  * service's FigureData conversion) fill a ModelData; the Qt-facing decode layer
  * (viewport/texturedecode.h: decodeModelTextures) decodes its textures; Scene turns it into
- * device buffers (scene/mesh.h). Pure data + std + GLM — no Qt, and no Vulkan beyond the vertex layout's
- * description in vertex.h — so importers stay trivially testable and the type carries no format
- * identity of its own.
+ * device buffers (scene/mesh.h). Pure data + std + GLM — no Qt and no Vulkan (the pipelines'
+ * description of the vertex layout is scene/vertexlayout.h) — so importers stay trivially testable
+ * and the type carries no format identity of its own.
  */
 
 #ifndef MODELDATA_H
 #define MODELDATA_H
 
+#include "decodedimage.h" // DecodedImage, DecodedImagePtr: a texture slot's decoded image
 #include "vertex.h"
 
 #include <glm/glm.hpp>
@@ -36,24 +37,20 @@ namespace pose {
 /// itself (e.g. a texture packed into a .glb). The Qt layer decodes whichever is present via
 /// QImage, so the Qt-free renderer never needs an image codec regardless of how the source arrived.
 struct TextureSource {
-    std::string          path;    ///< Resolved external file; empty if embedded/none.
-    std::vector<uint8_t> encoded; ///< Embedded encoded image bytes (PNG/JPEG/…); empty if path/none.
+    std::string path; ///< Resolved external file; empty if embedded/none.
+    /// Embedded encoded image bytes (PNG/JPEG/…); null (or empty) if path/none. SHARED: an image
+    /// a model file carries inside itself is ONE buffer, however many slots of however many
+    /// materials sample it — the readers hand it out through TextureFinder::embedded — so a
+    /// slot costs a pointer where it cost a copy of the image (a GLB character's atlas, megabytes
+    /// of PNG, was copied once per material slot of every primitive), and the decode layer knows
+    /// two slots name one image by their pointing at one buffer.
+    std::shared_ptr<const std::vector<uint8_t>> encoded;
 
-    bool empty() const { return path.empty() && encoded.empty(); }
+    bool empty() const { return path.empty() && (!encoded || encoded->empty()); }
 };
 
-/// A decoded, tightly-packed RGBA8 image, shared between the meshes that sample it. Zones of one
-/// figure commonly reference the same atlas file (face/lips/ears share the face maps; torso/arms/
-/// legs the body maps), so the decode layer produces ONE DecodedImage per unique source (+
-/// processing combination — e.g. a baked opacity mask) and every mesh using it points at the same
-/// object; the GPU layer keys its texture uploads on the object's identity, so a shared image is
-/// also uploaded exactly once per model. Treat as immutable once assigned to a mesh.
-struct DecodedImage {
-    std::vector<uint8_t> pixels; ///< Tightly-packed RGBA8 (width × height × 4 bytes).
-    uint32_t             width  = 0;
-    uint32_t             height = 0;
-};
-using DecodedImagePtr = std::shared_ptr<const DecodedImage>;
+// (A slot's DECODED image — DecodedImage, DecodedImagePtr — is decodedimage.h's: what handles
+// images alone includes that file, not this one.)
 
 /// One material group (zone) of an imported model: a self-contained triangle mesh and its material
 /// as the file gives it — the canonical material's values (scene/materialparams.h has the model)
@@ -371,6 +368,12 @@ struct PoseCorrective {
 /// One skeleton joint for GPU skinning: its parent (index into ModelData::bones, -1 for the root)
 /// and its rest (bind) world transform. The renderer derives inverse-bind and the per-frame skin
 /// matrices from these; the mesh vertices' joint indices index into this list.
+///
+/// WHO FILLS WHAT: the native figure importer fills every field from the file (a figure authors
+/// its frames, orders and limits). The rigged-character readers (FBX, glTF, USD) hand a bone on
+/// RAW — its name, parent, bind position and tip, with `orientation`, `rotationOrder` and the
+/// limits at the defaults below — and the rig standard's conformer (scene/ik/rigconformer.h)
+/// then gives each bone the frame, order and limits of its role, and the drivers.
 struct ModelBone {
     std::string name;              ///< Joint name (e.g. "lForearmBend") — lets callers pose by name.
     int         parent = -1;

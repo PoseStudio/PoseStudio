@@ -35,11 +35,11 @@
 #include "assetdb.h"
 #include "assetfileops.h"
 #include "assetfolderproxymodel.h"
-#include "assetnodeids.h"
 #include "assetpackage.h"
 #include "assetstore.h"
 #include "builtinlibrary.h"
 #include "constants.h"
+#include "filedialogs.h" // the application's open dialog (Install Package)
 #include "preferencesmanager.h"
 
 #include <QAction>
@@ -136,6 +136,9 @@ AssetStore::Result AssetManagerWidget::renameAssetTo(const QString& assetPath, c
     // (A rename that failed has renamed nothing, and names no path.)
     if (!result.path.isEmpty() && result.path != assetPath) {
         AssetDb::repathItem(assetPath, result.path);
+        // (The tree's proxy keeps every collection's item paths for its hit icons: without this
+        // a collection not yet asked would be checked against the OLD path, and greyed.)
+        proxyModel->refreshCollections();
     }
     afterFileOperation(QFileInfo(assetPath).absolutePath(), false);
     return result;
@@ -151,8 +154,20 @@ AssetStore::Result AssetManagerWidget::moveAssetTo(const QString& assetPath, con
     const AssetStore::Result result = AssetStore::moveAsset(assetPath, folder);
     if (!result.path.isEmpty() && result.path != assetPath) {
         AssetDb::repathItem(assetPath, result.path);
+        proxyModel->refreshCollections(); // (the filings follow the file: see renameAssetTo)
     }
-    afterFileOperation(folder, true);
+    // A move itself makes and removes only texture-store folders, which are hidden: where the
+    // tree already HAS a row for the destination it keeps its rows, and what changes is whether
+    // the two folders hold assets — asked again for the folder the asset left and
+    // (afterFileOperation) for the one it went to, without the whole tree rebuilt. A destination
+    // with no row among the loaded ones may be a folder made a moment ago (the folder dialog
+    // has a "New Folder" button): then the tree is read again, as it always was.
+    const bool destinationHasRow =
+        findProxyIndexByPath(QModelIndex(), AssetScan::normalizePath(folder), searchRootIndex()).isValid();
+    if (destinationHasRow) {
+        proxyModel->refreshFolder(QFileInfo(assetPath).absolutePath());
+    }
+    afterFileOperation(folder, /*foldersChanged=*/!destinationHasRow);
     return result;
 }
 
@@ -178,6 +193,9 @@ void AssetManagerWidget::runFileOperation(const QStringList& words) {
     // asset rename <file> <name> | duplicate <file> | move <file> <folder> | delete <file>
     //     | export <file or folder> <zip> | install <zip> <folder> [replace]
     // (The scripted in-app test's door: the paths arrive absolute, and nothing asks.)
+    if (runBrowserStep(words)) {
+        return; // a step that drives the browser itself, not a file operation: it logged its own line
+    }
     const QString      op = words.value(0).toLower();
     AssetStore::Result result;
     if (op == QLatin1String("rename") && words.size() > 2) {
@@ -250,7 +268,24 @@ void AssetManagerWidget::deleteAssetFile(const QString& assetPath) {
     if (box.clickedButton() != trash) {
         return;
     }
-    const AssetStore::Result result = deleteAssetAt(assetPath, /*permanently=*/false);
+    AssetStore::Result result = deleteAssetAt(assetPath, /*permanently=*/false);
+    if (!result.ok && QFileInfo(assetPath).isFile()) {
+        // The file is there and would not go to the trash. Some drives have none — a network
+        // share, a removable drive, some mounts — and there a material could not be deleted at
+        // all. Nothing has been removed yet (deleteAsset removes the asset first, or nothing):
+        // deleting it for good is offered, and is the user's to choose.
+        QMessageBox gone(QMessageBox::Warning, tr("Delete"), tr("\"%1\" could not be moved to the trash.").arg(name), QMessageBox::NoButton,
+                         this);
+        gone.setInformativeText(tr("This drive may have no trash. Delete it permanently instead? This cannot be undone."));
+        QPushButton* forGood = gone.addButton(tr("Delete Permanently"), QMessageBox::DestructiveRole);
+        gone.addButton(QMessageBox::Cancel);
+        gone.setDefaultButton(QMessageBox::Cancel);
+        gone.exec();
+        if (gone.clickedButton() != forGood) {
+            return;
+        }
+        result = deleteAssetAt(assetPath, /*permanently=*/true);
+    }
     if (!result.ok) {
         QMessageBox::warning(this, tr("Delete"), result.error);
     } else if (!result.kept.isEmpty()) {
@@ -320,18 +355,20 @@ void AssetManagerWidget::installPackageInto(const QString& folderPath) {
     if (!QFileInfo(folderPath).isDir() || refuseBuiltInLibrary(folderPath, tr("Install Package"))) {
         return;
     }
-    PreferencesManager& prefs = PreferencesManager::instance();
-    const QString       key = QString::fromLatin1(Constants::PREF_LAST_PACKAGE_DIR);
-    const QString       start = prefs.rememberedDirectory(key, QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
-    const QString       package = QFileDialog::getOpenFileName(this, tr("Install Package"), start, tr("Package (*.zip)"));
+    // (The application's open dialog: it starts in the folder a package was last exported to or
+    // installed from, and remembers the chosen one's — core/filedialogs.h.)
+    const QString package = FileDialogs::openFileName(this, tr("Install Package"), Constants::PREF_LAST_PACKAGE_DIR, tr("Package (*.zip)"));
     if (package.isEmpty()) {
         return;
     }
-    prefs.setValue(key, QFileInfo(package).absolutePath());
 
     // Files that are there already with OTHER content are the user's to keep or to replace.
-    bool      replace = false;
+    // (Reading the package against the folder sums every file that is already there, and
+    // unpacking writes every file: both say so with the cursor, as Export does.)
+    bool replace = false;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
     const int conflicts = AssetStore::packageConflicts(package, folderPath);
+    QApplication::restoreOverrideCursor();
     if (conflicts > 0) {
         QMessageBox box(QMessageBox::Question, tr("Install Package"),
                         tr("%n file(s) of this package are already in the folder, with different content.", nullptr, conflicts), QMessageBox::NoButton,
@@ -347,7 +384,9 @@ void AssetManagerWidget::installPackageInto(const QString& folderPath) {
         }
         replace = box.clickedButton() == replaceButton;
     }
+    QApplication::setOverrideCursor(Qt::WaitCursor);
     const AssetStore::Result result = installPackageFrom(package, folderPath, replace);
+    QApplication::restoreOverrideCursor();
     if (!result.ok) {
         QMessageBox::warning(this, tr("Install Package"), result.error);
         return;

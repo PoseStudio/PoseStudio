@@ -8,6 +8,8 @@
 
 #include "importprogress.h"
 
+#include "runmode.h" // RunMode::scripted (core/): the one test of "nobody is there to dismiss a box"
+
 #include <QApplication>
 #include <QDir>
 #include <QMessageBox>
@@ -56,11 +58,7 @@ void ImportProgress::done() {
     }
 }
 
-void reportImportFailure(bool interactive, const QString& title, const QString& path, const QString& detail) {
-    static const bool kScriptedRun = qEnvironmentVariableIsSet("POSESTUDIO_IK_SCRIPT");
-    if (!interactive || kScriptedRun) {
-        return;
-    }
+QWidget* importDialogParent() {
     // Over the window the import was asked from. (The progress dialog that has just closed may
     // have been the active window until this moment, and nothing is active before the event
     // loop turns: the application's main window then.)
@@ -73,7 +71,15 @@ void reportImportFailure(bool interactive, const QString& title, const QString& 
             }
         }
     }
-    QMessageBox::warning(parent, title, QObject::tr("Could not import \"%1\".\n\n%2").arg(QDir::toNativeSeparators(path), detail));
+    return parent;
+}
+
+void reportImportFailure(bool interactive, const QString& title, const QString& path, const QString& detail) {
+    if (!interactive || RunMode::scripted()) {
+        return;
+    }
+    QMessageBox::warning(importDialogParent(), title,
+                         QObject::tr("Could not import \"%1\".\n\n%2").arg(QDir::toNativeSeparators(path), detail));
 }
 
 } // namespace pose

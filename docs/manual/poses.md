@@ -35,7 +35,7 @@ Distances assume a standard-size adult figure; a small character needs proportio
 
 - **Walk her across the floor**: drag the hips. The feet step under her, one after the other, and a last gathering step brings the trailing foot in when you stop. Walk at a natural pace; a very fast drag lets the walk finish after the cursor stops.
 - **Step forward, back or sideways with one foot**: drag a foot along the floor. It slides, the sole staying flat, and the hips come between the feet.
-- **Lift a foot**: drag the foot up. It is placed by its leg alone; the rest of the body stays. A lifted foot stays lifted through later drags of other joints — until a crouch brings it back to the floor.
+- **Lift a foot**: drag the foot up. It is placed by its leg, and as it leaves the floor the hips move over the foot she stands on, so the stance is one she could hold (see [Special joints](posing.md#special-joints)). A lifted foot stays lifted through later drags of other joints — until a crouch brings it back to the floor.
 - **Draw a knee up**: drag a knee upward from standing. The foot lets go and trails under the knee; bring the knee back down and the foot returns to its spot.
 
 ## Lifting her off the floor

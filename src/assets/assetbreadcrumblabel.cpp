@@ -7,6 +7,7 @@
  */
 
 #include "assetbreadcrumblabel.h"
+#include "assetnodeids.h"
 #include "assetscan.h"
 
 #include <QAction>
@@ -156,10 +157,12 @@ QString AssetBreadcrumbLabel::buildBreadcrumbHtml(int availableWidth) const {
     auto linkStyle = [&](const QString& path) -> QString {
         const bool hovered = (!m_hoveredLink.isEmpty() && path == m_hoveredLink);
         return hovered
-            ? "font-size:14px; font-weight:bold; color:#aaaaaa; text-decoration:underline;"
-            : "font-size:14px; font-weight:bold; color:#6e6e6e; text-decoration:none;";
+            ? QStringLiteral("font-size:14px; font-weight:bold; color:#aaaaaa; text-decoration:underline;")
+            : QStringLiteral("font-size:14px; font-weight:bold; color:%1; text-decoration:none;")
+                  .arg(QLatin1String(kMutedTextColorName));
     };
-    const QString greySep = "<span style='color:#6e6e6e; font-weight:bold;'> / </span>";
+    const QString greySep = QStringLiteral("<span style='color:%1; font-weight:bold;'> / </span>")
+                                .arg(QLatin1String(kMutedTextColorName));
     const int sepWidth = linkFm.horizontalAdvance(QStringLiteral(" / "));
 
     // No segments: the library root itself is the current folder.
@@ -200,7 +203,8 @@ QString AssetBreadcrumbLabel::buildBreadcrumbHtml(int availableWidth) const {
         html += QString("<a href=\"%1\" style='%2'>%3</a>")
                     .arg(m_libRoot.toHtmlEscaped(), linkStyle(m_libRoot), m_libName.toHtmlEscaped());
     } else {
-        html += "<span style='font-size:14px; font-weight:bold; color:#6e6e6e;'>...</span>";
+        html += QStringLiteral("<span style='font-size:14px; font-weight:bold; color:%1;'>...</span>")
+                    .arg(QLatin1String(kMutedTextColorName));
     }
 
     for (int idx : shownIndices) {

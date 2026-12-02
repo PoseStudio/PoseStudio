@@ -43,7 +43,9 @@ renderapi::Material renderMaterial(const MaterialParams& material, const Materia
                                    const RenderMaterialContext& context);
 
 /// The viewport camera @p camera as a renderer's (its framing; the image's aspect is the
-/// render's own).
+/// render's own). In an orthographic view zoomed in past Camera::kOrthoNearReach the renderer's
+/// camera stands Camera::orthoBehind() further back along the view than the viewport's eye, so
+/// that it clips where the viewport does (the picture is the same: the view is parallel).
 renderapi::Camera renderCamera(const Camera& camera);
 
 /// The key light as a sun: the direction the viewport's PBR mode lights from (it follows the
@@ -58,10 +60,25 @@ renderapi::Light renderLight(const SceneLight& light);
 /// The lighting dials of @p environment that are not the panorama itself: its strength (the
 /// Diffuse dial × @p luminanceScale, the factor the viewport normalized the panorama by — 1 for
 /// an image handed over already normalized), the ambient fill, the rotation, and what the camera
-/// sees — the panorama with the backdrop on, else the viewport's own background grey, given as
-/// the radiance that is that grey under the exposure (the viewport tonemaps its background with
-/// the rest of the frame, and so does a render's display transform).
+/// sees — the panorama with the backdrop on (at the Backdrop's Brightness whatever the Diffuse
+/// dial says, as the viewport draws it: also with the dial at 0), else the viewport's own
+/// background grey, given as the radiance that is that grey under the exposure (the viewport
+/// tonemaps its background with the rest of the frame, and so does a render's display transform).
 void renderEnvironment(const LightingSettings& lighting, float luminanceScale, renderapi::Environment& environment);
+
+/// WHAT OF THE LIGHTING DIALS A RENDER READS: @p lighting with every dial the functions above do
+/// not read put at its default — so that two settings a render draws the SAME picture for compare
+/// equal, and a viewport that renders interactively (the Rendered mode) is not started over by a
+/// dial that changes nothing in it. Not read: the Specular dial (a path tracer has one
+/// environment strength), the rim light, the shadow's Intensity and Reach, the backdrop's Blur
+/// and the dome's radius (viewport shortcuts with no physical counterpart), the tonemap (applied
+/// to the finished picture, never by an engine) and the Subsurface dial (a material's, to a
+/// renderer: RenderMaterialContext — a change of the SCENE). A dial that only matters under
+/// another is unread while that one is off: the Backdrop's Brightness with the backdrop off; the
+/// key light's direction and Softness with the key dialed out.
+/// KEEP IN STEP: a dial that the capture starts to read must be taken out of this function's
+/// resets, or the Rendered mode will not follow it.
+LightingSettings renderLightingDials(const LightingSettings& lighting);
 
 } // namespace pose
 

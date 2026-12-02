@@ -27,6 +27,7 @@
 #define CORRECTIVESET_H
 
 #include "modeldata.h"    // CorrectiveFormula (the driver-formula IR the importer produced)
+#include "softbodyfields.h" // SoftBodyField: a soft-body delta field, blended as a corrective is
 #include "vulkanbuffer.h"
 #include "vulkancommon.h" // kMaxFramesInFlight
 
@@ -67,21 +68,44 @@ constexpr uint32_t kCorrectiveIndexMask = (uint32_t{1} << kCorrectiveKindShift) 
 inline uint32_t       correctiveIndex(uint32_t packed) { return packed & kCorrectiveIndexMask; }
 inline CorrectiveKind correctiveKind(uint32_t packed) { return static_cast<CorrectiveKind>(packed >> kCorrectiveKindShift); }
 
-/// A SOFT-BODY DELTA FIELD (armaturebuttocks.cpp), blended as a corrective is: per non-empty mesh
-/// (the Model's order) the render vertices it touches with their bind-space deltas at weight 1,
-/// and its weight each frame is Armature::softBodyWeight(softIndex) — a displacement in metres —
-/// rather than a driver formula of the pose.
-/// A field may also carry how its moved skin is to be LIT, blended by the same weight: per mesh
-/// the vertices' bind-space NORMAL deltas (`perMeshNormal`) and their OCCLUSION, 0..1, in the
-/// delta's x (`perMeshOcclusion`). Empty for a field that only moves the skin a little (the
-/// buttocks', the breasts').
-struct SoftBodyField {
-    std::string                                                    id;
-    int                                                            softIndex = 0;
-    std::vector<std::vector<std::pair<uint32_t, glm::vec3>>>       perMesh;
-    std::vector<std::vector<std::pair<uint32_t, glm::vec3>>>       perMeshNormal;
-    std::vector<std::vector<std::pair<uint32_t, glm::vec3>>>       perMeshOcclusion;
-};
+/// applyCorrectives (shaders/include/correctives.glsl) FOR ONE VERTEX, ON THE CPU: the bind
+/// position @p bindPos plus the weighted POSITION deltas of the vertex's packed run @p range
+/// (Vertex::correctiveRange: first entry << 8 | count) into the delta table @p entries, each at
+/// its corrective's weight in @p weights — summed in the table's order, as the vertex stage sums
+/// them. With @p normalDelta the run's NORMAL deltas are summed into it likewise (the caller
+/// normalizes bind normal + delta where it is not zero, as mesh.vert does); without it they are
+/// passed over. The occlusion entries are the viewport's alone. An entry or a weight past its
+/// table is passed over. Used by Model::bakePosedMesh (a render's geometry) and the fold
+/// contact's bake (foldcontactfields.cpp): change it with the shader.
+inline glm::vec3 correctedBind(const glm::vec3& bindPos, uint32_t range, const std::vector<CorrectiveEntry>& entries,
+                               const std::vector<float>& weights, glm::vec3* normalDelta = nullptr) {
+    glm::vec3      bind = bindPos;
+    const uint32_t count = range & 0xFFu;
+    const uint32_t first = range >> 8;
+    for (uint32_t k = 0; k < count; ++k) {
+        const std::size_t e = static_cast<std::size_t>(first) + k;
+        if (e >= entries.size()) {
+            break;
+        }
+        const uint32_t index = correctiveIndex(entries[e].corrective);
+        if (index >= weights.size()) {
+            continue;
+        }
+        switch (correctiveKind(entries[e].corrective)) {
+            case CorrectiveKind::Position:
+                bind += weights[index] * entries[e].delta;
+                break;
+            case CorrectiveKind::Normal:
+                if (normalDelta != nullptr) {
+                    *normalDelta += weights[index] * entries[e].delta;
+                }
+                break;
+            case CorrectiveKind::Occlusion:
+                break;
+        }
+    }
+    return bind;
+}
 
 class CorrectiveSet {
 public:
@@ -99,9 +123,9 @@ public:
     /// @p batch — or a 16-byte zero placeholder when empty) and the per-frame-slot weight
     /// buffers (one float per corrective, 16-byte minimum, zero-filled — a fresh model renders
     /// uncorrected until its first evaluation at record time). Always call it, correctives or
-    /// not: the placeholders keep the model's set 2 complete.
-    void createBuffers(VulkanContext& context, const std::vector<CorrectiveEntry>& entries,
-                       ImmediateBatch& batch);
+    /// not: the placeholders keep the model's set 2 complete. The table is TAKEN (move it in):
+    /// the set keeps it as the CPU copy entries() hands a render engine's bake.
+    void createBuffers(VulkanContext& context, std::vector<CorrectiveEntry> entries, ImmediateBatch& batch);
 
     /// THE BLEND ON THE CPU (Model::bakePosedMesh — a render engine's geometry): the delta table
     /// as the vertex stage reads it (Vertex::correctiveRange addresses a vertex's run) and the
@@ -128,7 +152,7 @@ public:
     /// active ones. No-op without correctives. The correctives no longer NEED this to show:
     /// every recorded frame re-evaluates them from the live pose (uploadIfDirty), so they track
     /// a drag continuously — this is the explicit "pose settled" hook (Scene::finalizePose,
-    /// Model::setBoneRotation/applyPose): cheap, and where the dump lives.
+    /// Model::applyPose): cheap, and where the dump lives.
     void refresh(const Armature& armature);
 
 private:

@@ -8,9 +8,10 @@
 
 #include "toonsettings.h"
 
+#include "colorcurves.h" // the sRGB decode, the Rec. 709 luminance
+
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace pose {
 
@@ -19,8 +20,8 @@ namespace {
 /// A display (sRGB) color as the linear one the settings hold — the styles below are written as
 /// the colors one sees.
 glm::vec3 fromDisplay(float r, float g, float b) {
-    const auto decode = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
-    return glm::vec3(decode(r), decode(g), decode(b));
+    using colorcurves::srgbToLinear;
+    return glm::vec3(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b));
 }
 
 bool sameColor(const glm::vec3& a, const glm::vec3& b) {
@@ -29,29 +30,44 @@ bool sameColor(const glm::vec3& a, const glm::vec3& b) {
 
 } // namespace
 
+bool toonGateOpen(const ToonSettings& settings, ToonGate gate) {
+    switch (gate) {
+    case ToonGate::None:
+        return true;
+    case ToonGate::Lines:
+        return settings.lines;
+    case ToonGate::Pattern:
+        return settings.pattern != static_cast<int>(ToonPattern::Solid);
+    case ToonGate::IrisCustom:
+        return settings.irisCustom;
+    }
+    return true;
+}
+
 // The scalar settings, in the tab's order. (min / max in the member's units; display = what the
-// tab multiplies by; step and decimals in display units.)
+// tab multiplies by; step and decimals in display units; then, where they are not the defaults,
+// whether the setting is a whole count and the switch its row is greyed with.)
 const ToonField kToonFields[kToonFieldCount] = {
     {"cartoon",        &ToonSettings::cartoon,        0.0f,  1.0f,  100.0f, 1.0f,  0},
     {"colorMerge",     &ToonSettings::colorMerge,     0.0f,  1.0f,  100.0f, 1.0f,  0},
     {"saturation",     &ToonSettings::saturation,     0.0f,  2.0f,  100.0f, 1.0f,  0},
     {"boldFeatures",   &ToonSettings::boldFeatures,   0.0f,  1.0f,  100.0f, 1.0f,  0},
-    {"steps",          &ToonSettings::steps,          1.0f,  5.0f,  1.0f,   1.0f,  0},
+    {"steps",          &ToonSettings::steps,          1.0f,  5.0f,  1.0f,   1.0f,  0, true},
     {"shadowSize",     &ToonSettings::shadowSize,     0.0f,  1.0f,  100.0f, 1.0f,  0},
     {"softness",       &ToonSettings::softness,       0.0f,  1.0f,  100.0f, 1.0f,  0},
     {"shadowStrength", &ToonSettings::shadowStrength, 0.0f,  1.0f,  100.0f, 1.0f,  0},
     {"castShadows",    &ToonSettings::castShadows,    0.0f,  1.0f,  100.0f, 1.0f,  0},
     {"highlights",     &ToonSettings::highlights,     0.0f,  1.0f,  100.0f, 1.0f,  0},
     {"rim",            &ToonSettings::rim,            0.0f,  1.0f,  100.0f, 1.0f,  0},
-    {"patternScale",   &ToonSettings::patternScale,   0.25f, 4.0f,  100.0f, 5.0f,  0},
-    {"patternAngle",   &ToonSettings::patternAngle,   0.0f,  180.0f, 1.0f,  1.0f,  0},
-    {"lineWidth",      &ToonSettings::lineWidth,      0.25f, 12.0f, 1.0f,   0.1f,  1},
-    {"lineTint",       &ToonSettings::lineTint,       0.0f,  1.0f,  100.0f, 1.0f,  0},
-    {"outline",        &ToonSettings::outline,        0.0f,  1.0f,  100.0f, 1.0f,  0},
-    {"crease",         &ToonSettings::crease,         0.0f,  1.0f,  100.0f, 1.0f,  0},
-    {"textureLines",   &ToonSettings::textureLines,   0.0f,  1.0f,  100.0f, 1.0f,  0},
-    {"featureLines",   &ToonSettings::featureLines,   0.0f,  1.0f,  100.0f, 1.0f,  0},
-    {"featureWidth",   &ToonSettings::featureWidth,   0.25f, 12.0f, 1.0f,   0.1f,  1},
+    {"patternScale",   &ToonSettings::patternScale,   0.25f, 4.0f,  100.0f, 5.0f,  0, false, ToonGate::Pattern},
+    {"patternAngle",   &ToonSettings::patternAngle,   0.0f,  180.0f, 1.0f,  1.0f,  0, false, ToonGate::Pattern},
+    {"lineWidth",      &ToonSettings::lineWidth,      0.25f, 12.0f, 1.0f,   0.1f,  1, false, ToonGate::Lines},
+    {"lineTint",       &ToonSettings::lineTint,       0.0f,  1.0f,  100.0f, 1.0f,  0, false, ToonGate::Lines},
+    {"outline",        &ToonSettings::outline,        0.0f,  1.0f,  100.0f, 1.0f,  0, false, ToonGate::Lines},
+    {"crease",         &ToonSettings::crease,         0.0f,  1.0f,  100.0f, 1.0f,  0, false, ToonGate::Lines},
+    {"textureLines",   &ToonSettings::textureLines,   0.0f,  1.0f,  100.0f, 1.0f,  0, false, ToonGate::Lines},
+    {"featureLines",   &ToonSettings::featureLines,   0.0f,  1.0f,  100.0f, 1.0f,  0, false, ToonGate::Lines},
+    {"featureWidth",   &ToonSettings::featureWidth,   0.25f, 12.0f, 1.0f,   0.1f,  1, false, ToonGate::Lines},
     {"fill",           &ToonSettings::fill,           0.0f,  1.0f,  100.0f, 1.0f,  0},
     {"glow",           &ToonSettings::glow,           0.0f,  1.0f,  100.0f, 1.0f,  0},
 };
@@ -67,9 +83,9 @@ const ToonField* toonField(const std::string& key) {
 
 const ToonColor kToonColors[kToonColorCount] = {
     {"shadowTint", &ToonSettings::shadowTint},
-    {"lineColor", &ToonSettings::lineColor},
+    {"lineColor", &ToonSettings::lineColor, ToonGate::Lines},
     {"paper", &ToonSettings::paper},
-    {"irisColor", &ToonSettings::irisColor},
+    {"irisColor", &ToonSettings::irisColor, ToonGate::IrisCustom},
 };
 
 const ToonColor* toonColor(const std::string& key) {
@@ -299,7 +315,7 @@ namespace {
 /// @p color taken toward its own grey as far as the Saturation is under 1 (mesh.frag's weights).
 glm::vec3 fadedWith(const glm::vec3& color, float saturation) {
     const float keep = std::clamp(saturation, 0.0f, 1.0f);
-    const float grey = glm::dot(color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    const float grey = colorcurves::luminance709(color);
     return glm::mix(glm::vec3(grey), color, keep);
 }
 

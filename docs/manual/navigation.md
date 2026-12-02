@@ -18,7 +18,7 @@ The view starts to turn once the pointer has moved a few pixels from where you p
 
 ## The camera views
 
-Six axis-aligned views and three utilities are on the View menu, on the strip's view picker, and on the keyboard. The keys follow the convention most 3D applications use on the numeric keypad, and they also work on the number row.
+Six axis-aligned views and three utilities are on the View menu and on the keyboard; the strip's view picker has the six views and Home. The keys follow the convention most 3D applications use on the numeric keypad, and they also work on the number row.
 
 | View | Key | Notes |
 | --- | --- | --- |
@@ -36,6 +36,8 @@ The keys work whichever panel has focus, except while you are typing in a text f
 
 **The axis views are orthographic**: a true elevation or plan drawing with no perspective, so proportions can be compared and a side view shows the floor as a single line. The framing at the target stays the same when you switch, and the wheel still zooms. Orbiting switches back to perspective — an axis view is a locked drawing only until you turn it. The view picker on the strip always names the view you are in.
 
+Zooming in an axis view is a closer look, not a step into the scene: however far you zoom, the picture keeps everything within about two and a half metres in front of the point you are looking at — an arm in front of the torso in a side view stays whole, a face in a front close-up is not cut open — and a click picks what you see. Surfaces are lit and reflect as seen from the view's own direction, the same across the whole picture, and pin and light markers keep one size on screen. (A Top View zoomed in therefore still shows what is above the point you look at.)
+
 ## Selecting objects
 
 A **click** (press and release without dragging) selects the model under the cursor and outlines it in blue; a click on empty space — or `Esc` — clears the selection. The click takes **what is under the cursor**: a figure's or a prop's surface, or a Gaussian splat scene wherever its splats cover that spot — so with two objects close together, or one in front of the other, the one you see under the cursor is the one selected. Where the cursor is on nothing at all, the nearest object whose extent it falls within is taken, so a click just beside a lone model still selects it. Once the view has begun to turn the gesture is an orbit, and an orbit never changes the selection — not even one that ends where it began.
@@ -43,7 +45,7 @@ A **click** (press and release without dragging) selects the model under the cur
 The selection matters for:
 
 - **Frame Selected** (`.`).
-- **Delete** — `Delete` or `Backspace` while the viewport has focus, **Edit → Delete Selected Object**, or the context menu's *Delete*. Deleting a model clears the undo history.
+- **Delete** — `Delete` or `Backspace` while the viewport has focus, **Edit → Delete Selected Object**, or the context menu's *Delete*. Deleting a model cannot be undone; its own steps leave the undo history with it, and the rest of the history stays.
 - **Posing** — clicking a joint selects that joint and makes its figure the active one; clearing the selection also drops the joint selection.
 
 A **light** is selected by a click on its marker, and a light and a model are never selected together: `Delete` then removes the light, and `Esc` or a click on empty space deselects it. See [Lights](lights.md#lights-in-the-viewport).

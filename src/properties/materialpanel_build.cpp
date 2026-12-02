@@ -96,7 +96,8 @@ void MaterialPanel::buildHeading(QVBoxLayout* col) {
     m_import->setObjectName(QStringLiteral("PropertyResetButton")); // (Save's look)
     m_import->setCursor(Qt::ArrowCursor);
     m_import->setToolTip(tr("Puts a material from a file on this zone: a MaterialX material (.mtlx), the format material "
-                            "libraries are published in, or a material saved by PoseStudio (.psm). One undo step."));
+                            "libraries are published in, a content library's shader preset (.duf), or a material saved by "
+                            "PoseStudio (.psm). One undo step."));
     m_import->setProperty("testId", QStringLiteral("materials.import"));
     connect(m_import, &QPushButton::clicked, this, &MaterialPanel::importMaterial);
     heading->addWidget(m_import, 0, Qt::AlignTop);
@@ -116,10 +117,10 @@ void MaterialPanel::buildZoneGroup(QVBoxLayout* col) {
     // --- Zone: which material group of the object the rows show ---
     QFormLayout* zone = propertyrows::addGroup(col, tr("Zone"));
     m_zonePicker = new MenuPickerButton;
-    // (The HDRI picker's look by its object name, deliberately: one field style for every picker
-    // on the side panel — without the caption inset propertyrows::stylePickerField adds.)
-    m_zonePicker->setObjectName(QStringLiteral("EnvironmentHdriButton"));
+    // (One field style for every picker on the side panel — here without the caption's inset.)
+    propertyrows::stylePickerField(m_zonePicker, false);
     m_zonePicker->setToolTip(tr("The material zone shown below. Clicking a surface in the viewport selects the zone under the cursor."));
+    m_zonePicker->setProperty("testId", QStringLiteral("materials.zone")); // (the scripted `ui pick`)
     connect(m_zonePicker, &MenuPickerButton::currentChanged, this, [this](int index) {
         if (m_viewport) {
             m_viewport->setMaterialZone(index);
@@ -131,10 +132,11 @@ void MaterialPanel::buildZoneGroup(QVBoxLayout* col) {
     m_linked->setChecked(true);
     m_linked->setToolTip(tr("Applies every value change to the other zones that were imported with the same material — a figure's skin zones in one go. "
                             "The eyes, the mouth and the nails have materials of their own and stay as they are. Texture slots are always the zone's own."));
+    m_linked->setProperty("testId", QStringLiteral("materials.linked"));
     connect(m_linked, &QCheckBox::toggled, this, [this](bool) { refresh(); });
     zone->addRow(QString(), m_linked);
     m_linkedNote = new QLabel;
-    m_linkedNote->setObjectName(QStringLiteral("MaterialHint"));
+    propertyrows::styleHint(m_linkedNote);
     zone->addRow(QString(), m_linkedNote);
 }
 
@@ -219,7 +221,8 @@ void MaterialPanel::buildSurfaceSections(QVBoxLayout* col) {
     addRow(coat, MaterialField::TopCoatRoughness, tr("Roughness"), tr("How sharp the top coat's reflections are: 0 glassy, 100 dull."), 0.0, 100.0,
            1.0, 0);
     addColorRow(coat, MaterialColor::Coat, tr("Color"),
-                tr("The coat's tint: what passes through it to the surface below takes this color (a candy-apple red over metal flakes); white is a clear coat."));
+                tr("The coat's tint: what passes through it to the surface below takes this color (a candy-apple red over metal flakes); white is a clear coat."),
+                tr("Top Coat Color"));
     addRow(coat, MaterialField::CoatIor, tr("IOR"), tr("The coat layer's index of refraction: 1.5 is the standard 4% coat, a lacquer about 1.5-1.6, water 1.33."),
            1.0, 3.0, 0.01, 2, 1.5);
     addRow(coat, MaterialField::CoatBumpStrength, tr("Bump Strength"),
@@ -254,17 +257,19 @@ void MaterialPanel::buildVolumeSections(QVBoxLayout* col) {
     QFormLayout* transmission = addSection(col, tr("Transmission"), /*expanded=*/false,
                                            [](const MaterialView& v) { return v.params.transmission > 0.0f; }, MaterialLayer::Transmission);
     addRow(transmission, MaterialField::Transmission, tr("Transmission"),
-           tr("How much light passes THROUGH the material rather than scattering off it: 100 is clear glass, 0 an opaque solid. "
-              "For a see-through surface drawn in the viewport today, use Opacity (Geometry)."),
+           tr("How much light passes THROUGH the material rather than scattering off it: 100 is clear glass, 0 an opaque solid."),
            0.0, 100.0, 1.0, 0);
     addColorRow(transmission, MaterialColor::Transmission, tr("Transmission Color"),
                 tr("The tint light takes on as it passes through (green bottle glass, amber)."));
     addRow(transmission, MaterialField::TransmissionDepth, tr("Depth"),
-           tr("Over how many centimetres the tint is reached inside the material: 0 applies it at the surface."), 0.0, 1000.0, 1.0, 0);
+           tr("Over how many centimetres the tint is reached inside the material: 0 applies it at the surface. Stored for rendering engines."),
+           0.0, 1000.0, 1.0, 0);
     addRow(transmission, MaterialField::Dispersion, tr("Dispersion"),
-           tr("How much the index of refraction varies with wavelength — a diamond's fire. 0 is none."), 0.0, 100.0, 1.0, 0);
+           tr("How much the index of refraction varies with wavelength — a diamond's fire. 0 is none. Stored for rendering engines."), 0.0,
+           100.0, 1.0, 0);
     addFlagRow(transmission, &MaterialParams::thinWalled, tr("Thin Walled"),
-               tr("The surface is a single sheet (a window pane, a leaf, a soap bubble) with no solid interior, rather than a solid object."));
+               tr("The surface is a single sheet (a window pane, a leaf, a soap bubble) with no solid interior, rather than a solid object."),
+               "materials.thinwalled");
 
     // --- Subsurface: light under the surface (skin, wax, marble, leaves) ---
     QFormLayout* subsurface = addSection(col, tr("Subsurface"), /*expanded=*/false, [](const MaterialView& v) {
@@ -289,6 +294,9 @@ void MaterialPanel::buildVolumeSections(QVBoxLayout* col) {
     addRow(subsurface, MaterialField::SubsurfaceAnisotropy, tr("Scattering Direction"),
            tr("Which way light scatters inside: 0 evenly, towards 100 forward (through thin parts), towards -100 back. Stored for rendering engines."),
            -100.0, 100.0, 1.0, 0);
+    // (A sweep of the box is five centimetres: the useful distances are fractions of one — skin's
+    // 0.1 to 0.3 — and across the whole range of a metre a pixel was half a centimetre.)
+    m_rows[at(MaterialField::SubsurfaceRadius)].box->setScrubSpan(5.0);
 
     // --- Emission: the surface as a light ---
     QFormLayout* emission = addSection(col, tr("Emission"), /*expanded=*/false, [](const MaterialView& v) {
@@ -323,7 +331,8 @@ QFormLayout* MaterialPanel::buildGeometrySections(QVBoxLayout* col) {
            0.0, 100.0, 1.0, 0, 100.0);
     addFlagRow(geometry, &MaterialParams::doubleSided, tr("Double Sided"),
                tr("Render the back faces of the surface too — a leaf, a cloth card, an open shell. Stored for rendering engines; the viewport "
-                  "always lights both sides."));
+                  "always lights both sides."),
+               "materials.doublesided");
     // THE SMOOTHING (import/smoothnormals.h): the zone's shading normals computed here, by angle.
     addFlagRow(geometry, &MaterialParams::smoothByAngle, tr("Smooth by Angle"),
                tr("Shade the surface smoothly: PoseStudio works out its normals from its faces instead of using the file's. Faces that "
@@ -379,6 +388,18 @@ QFormLayout* MaterialPanel::buildGeometrySections(QVBoxLayout* col) {
     // (The detail layer repeats a whole number of times: the viewport floors the count.)
     m_rows[at(MaterialField::PoreTiles)].box->setFineStep(0.0);
     m_rows[at(MaterialField::DetailTilesV)].box->setFineStep(0.0);
+    // A SWEEP OF A TILING ROW'S BOX IS NOT ITS RANGE. The ranges are there for the odd extreme,
+    // typed — 512 tiles, an offset of a thousand repeats; swept across a field a few hundred
+    // pixels wide, one pixel of an Offset scrub was several whole repeats (what shows is the
+    // fraction: it jumped at random) and a Tiles scrub began a dozen tiles away. A sweep is 128
+    // tiles of the detail map and two repeats of an offset (here), ten tiles and two repeats of
+    // the material's own tiling (below) — as Displacement's Strength sweeps ten centimetres.
+    for (const MaterialField field : {MaterialField::PoreTiles, MaterialField::DetailTilesV}) {
+        m_rows[at(field)].box->setScrubSpan(128.0);
+    }
+    for (const MaterialField field : {MaterialField::DetailOffsetU, MaterialField::DetailOffsetV}) {
+        m_rows[at(field)].box->setScrubSpan(2.0);
+    }
 
     // --- Tiling: the material's UV repeat and shift, every map together ---
     QFormLayout* tiling = addSection(col, tr("Tiling"), /*expanded=*/false, [](const MaterialView& v) {
@@ -395,6 +416,13 @@ QFormLayout* MaterialPanel::buildGeometrySections(QVBoxLayout* col) {
     addRow(tiling, MaterialField::TilingRotation, tr("Rotation"),
            tr("Turns the textures across the zone, in degrees, about the texture's origin after the tiling."), -360.0, 360.0,
            1.0, 0);
+    // (The scrub spans: see the Detail rows above.)
+    for (const MaterialField field : {MaterialField::TilingX, MaterialField::TilingY}) {
+        m_rows[at(field)].box->setScrubSpan(10.0);
+    }
+    for (const MaterialField field : {MaterialField::OffsetX, MaterialField::OffsetY}) {
+        m_rows[at(field)].box->setScrubSpan(2.0);
+    }
     return detail;
 }
 
@@ -408,7 +436,7 @@ void MaterialPanel::defineSlots() {
     defineSlot(MaterialMap::Roughness, tr("Roughness"), tr("A grayscale roughness map (a chosen file's red channel), multiplied by Roughness."));
     defineSlot(MaterialMap::Metalness, tr("Metalness"), tr("A grayscale metalness map (a chosen file's red channel), multiplied by Metallic."));
     defineSlot(MaterialMap::DiffuseRoughness, tr("Diffuse Roughness"),
-                  tr("A grayscale map scaling Diffuse Roughness per texel (a chosen file's red channel). Stored for rendering engines."));
+                  tr("A grayscale map scaling Diffuse Roughness per texel (a chosen file's red channel)."));
     defineSlot(MaterialMap::SpecularMask, tr("Specular Mask"), tr("A grayscale map scaling the specular reflection per texel."));
     defineSlot(MaterialMap::Translucency, tr("Translucency Color"),
                   tr("The tint light takes on under the surface, painted per region (sRGB); the viewport reads its brightness as the weight too."));
@@ -416,39 +444,39 @@ void MaterialPanel::defineSlots() {
     defineSlot(MaterialMap::PoreDetail, tr("Detail Normal Map"),
                   tr("A small tiling normal map layered over the surface Detail Tiles times — pores, weave, grain. Detail Weight scales it."));
     defineSlot(MaterialMap::DetailWeight, tr("Detail Weight Mask"),
-                  tr("A grayscale map of where the detail layer applies and how strongly. Stored for rendering engines."));
+                  tr("A grayscale map of where the detail layer applies and how strongly."));
     defineSlot(MaterialMap::TransmissionColor, tr("Transmission Color"),
-                  tr("The tint map of light passing through (sRGB) — stained glass; Transmission Color tints it. Stored for rendering engines."));
+                  tr("The tint map of light passing through (sRGB) — stained glass; Transmission Color tints it."));
     defineSlot(MaterialMap::AmbientOcclusion, tr("Ambient Occlusion"),
                   tr("A baked ambient-occlusion map (grayscale, white = open), applied by its weight over the occlusion the viewport bakes."));
     defineSlot(MaterialMap::Displacement, tr("Displacement"),
                   tr("A grayscale height map the surface is displaced by in a render and in the Rendered viewport mode: its Strength, Mid Level "
                      "and Subdivision say how."));
     defineSlot(MaterialMap::DetailRoughness, tr("Detail Roughness"),
-                  tr("A grayscale map of the detail layer's roughness multiplier, tiled with it. Stored for rendering engines."));
+                  tr("A grayscale map of the detail layer's roughness multiplier, tiled with it."));
     defineSlot(MaterialMap::Opacity, tr("Cutout"),
                   tr("A grayscale cutout mask: black is cut away, white kept — a lash card's shape, a leaf's edge."));
     defineSlot(MaterialMap::CoatWeight, tr("Top Coat Weight"), tr("A grayscale map scaling the top coat's weight per texel."));
-    defineSlot(MaterialMap::CoatColor, tr("Top Coat Color"), tr("The top coat's tint map (sRGB); Top Coat Color tints it. Stored for rendering engines."));
+    defineSlot(MaterialMap::CoatColor, tr("Top Coat Color"), tr("The top coat's tint map (sRGB); Top Coat Color tints it."));
     defineSlot(MaterialMap::CoatRoughness, tr("Top Coat Roughness"), tr("A grayscale map scaling the top coat's roughness per texel."));
     defineSlot(MaterialMap::CoatReflectivity, tr("Top Coat Reflectivity"),
-                  tr("A grayscale map scaling the top coat's reflectance per texel. Stored for rendering engines."));
-    defineSlot(MaterialMap::SpecularColor, tr("Specular Color"), tr("The dielectric reflection's tint map (sRGB); Specular Color tints it. Stored for rendering engines."));
-    defineSlot(MaterialMap::Anisotropy, tr("Anisotropy"), tr("A grayscale map scaling Anisotropy per texel. Stored for rendering engines."));
-    defineSlot(MaterialMap::AnisotropyRotation, tr("Anisotropy Rotation"), tr("The grain's direction per texel. Stored for rendering engines."));
-    defineSlot(MaterialMap::Lobe2Roughness, tr("Lobe 2 Roughness"), tr("A grayscale map scaling the broad lobe's roughness per texel (skin). Stored for rendering engines."));
-    defineSlot(MaterialMap::LobeRatio, tr("Lobe Ratio"), tr("A grayscale map of the lobe ratio per texel (skin). Stored for rendering engines."));
+                  tr("A grayscale map scaling the top coat's reflectance per texel."));
+    defineSlot(MaterialMap::SpecularColor, tr("Specular Color"), tr("The dielectric reflection's tint map (sRGB); Specular Color tints it."));
+    defineSlot(MaterialMap::Anisotropy, tr("Anisotropy"), tr("A grayscale map scaling Anisotropy per texel."));
+    defineSlot(MaterialMap::AnisotropyRotation, tr("Anisotropy Rotation"), tr("The grain's direction per texel."));
+    defineSlot(MaterialMap::Lobe2Roughness, tr("Lobe 2 Roughness"), tr("A grayscale map scaling the broad lobe's roughness per texel (skin)."));
+    defineSlot(MaterialMap::LobeRatio, tr("Lobe Ratio"), tr("A grayscale map of the lobe ratio per texel (skin)."));
     defineSlot(MaterialMap::TranslucencyWeight, tr("Translucency Weight"),
-                  tr("A grayscale map of how strongly each region passes light under the surface — the ears, the nostrils, the fingertips. Stored for rendering engines."));
+                  tr("A grayscale map of how strongly each region passes light under the surface — the ears, the nostrils, the fingertips."));
     defineSlot(MaterialMap::CoatBump, tr("Top Coat Bump"),
-                  tr("The coat layer's own bump (height) or normal map — orange peel on a lacquer. Top Coat Bump Strength scales it. Stored for rendering engines."));
+                  tr("The coat layer's own bump (height) or normal map — orange peel on a lacquer. Top Coat Bump Strength scales it."));
     defineSlot(MaterialMap::TransmissionWeight, tr("Transmission"), tr("A grayscale map scaling Transmission per texel — the glass panes of a window frame."));
-    defineSlot(MaterialMap::CoatAnisotropy, tr("Top Coat Anisotropy"), tr("A grayscale map scaling the coat's anisotropy per texel. Stored for rendering engines."));
-    defineSlot(MaterialMap::CoatAnisotropyRotation, tr("Top Coat Anisotropy Rotation"), tr("The coat grain's direction per texel. Stored for rendering engines."));
+    defineSlot(MaterialMap::CoatAnisotropy, tr("Top Coat Anisotropy"), tr("A grayscale map scaling the coat's anisotropy per texel."));
+    defineSlot(MaterialMap::CoatAnisotropyRotation, tr("Top Coat Anisotropy Rotation"), tr("The coat grain's direction per texel."));
     defineSlot(MaterialMap::SheenWeight, tr("Sheen"), tr("A grayscale map scaling Sheen per texel."));
     defineSlot(MaterialMap::SheenColor, tr("Sheen Color"), tr("The fuzz's color map (sRGB); Sheen Color tints it."));
-    defineSlot(MaterialMap::SheenRoughness, tr("Sheen Roughness"), tr("A grayscale map scaling Sheen Roughness per texel. Stored for rendering engines."));
-    defineSlot(MaterialMap::ThinFilmWeight, tr("Thin Film"), tr("A grayscale map scaling Thin Film per texel. Stored for rendering engines."));
+    defineSlot(MaterialMap::SheenRoughness, tr("Sheen Roughness"), tr("A grayscale map scaling Sheen Roughness per texel."));
+    defineSlot(MaterialMap::ThinFilmWeight, tr("Thin Film"), tr("A grayscale map scaling Thin Film per texel."));
     defineSlot(MaterialMap::ThinFilmThickness, tr("Thin Film Thickness"),
                tr("A grayscale map of the film's thickness: black is none, white the Thickness row — the swirls of a soap bubble."));
 }
@@ -505,7 +533,7 @@ void MaterialPanel::attachSlots() {
 
 void MaterialPanel::buildFooter(QVBoxLayout* col) {
     m_hint = new QLabel(tr("Click an object in the viewport to edit its materials. Click a surface to pick the zone under the cursor."));
-    m_hint->setObjectName(QStringLiteral("MaterialHint"));
+    propertyrows::styleHint(m_hint);
     m_hint->setWordWrap(true);
     col->addWidget(m_hint);
 
@@ -516,8 +544,9 @@ void MaterialPanel::buildFooter(QVBoxLayout* col) {
     buttonRow->setSpacing(8);
     m_resetZone = new QPushButton(tr("Reset Zone"));
     m_resetZone->setObjectName(QStringLiteral("PropertyResetButton"));
-    m_resetZone->setToolTip(tr("Returns this zone's material values (and its matching zones', when editing them together) to the values the file imported with. "
-                               "The texture slots are put back one by one with their arrows, and the overlays are removed with their own buttons."));
+    m_resetZone->setToolTip(tr("Returns this zone (and its matching zones, when editing them together) to the material the file imported with: "
+                               "its values and its texture maps, in one step. The overlays stay: they are removed with their own buttons."));
+    m_resetZone->setProperty("testId", QStringLiteral("materials.resetzone"));
     connect(m_resetZone, &QPushButton::clicked, this, [this]() {
         if (m_viewport) {
             m_viewport->resetSelectedMaterial(linked(), /*allZones=*/false);
@@ -526,7 +555,8 @@ void MaterialPanel::buildFooter(QVBoxLayout* col) {
     });
     m_resetAll = new QPushButton(tr("Reset All Zones"));
     m_resetAll->setObjectName(QStringLiteral("PropertyResetButton"));
-    m_resetAll->setToolTip(tr("Returns every zone of the object to the material values the file imported with"));
+    m_resetAll->setToolTip(tr("Returns every zone of the object to the material the file imported with: its values and its texture maps"));
+    m_resetAll->setProperty("testId", QStringLiteral("materials.resetall"));
     connect(m_resetAll, &QPushButton::clicked, this, [this]() {
         if (m_viewport) {
             m_viewport->resetSelectedMaterial(/*linked=*/true, /*allZones=*/true);
@@ -546,6 +576,9 @@ QFormLayout* MaterialPanel::addSection(QVBoxLayout* col, const QString& title, b
     Section                              section;
     section.layer = layer;
     section.header = group.header;
+    // (The scripted `ui click materials.section <n>` folds and unfolds the n-th section, in the
+    // tab's order — the Overlays section's header aside, which carries its own id, overlay.section.)
+    section.header->setProperty("testId", QStringLiteral("materials.section"));
     if (layer != MaterialLayer::Count) {
         // THE LAYER SWITCH: a checkbox at the right of the header — the section's rows keep their
         // values while the layer is off, and the body dims to say so (still editable).
@@ -561,6 +594,7 @@ QFormLayout* MaterialPanel::addSection(QVBoxLayout* col, const QString& title, b
         }
         toggle->setToolTip(tr("Switch this layer on or off; its values are kept. %1").arg(meaning));
         toggle->setCursor(Qt::PointingHandCursor);
+        toggle->setProperty("testId", QStringLiteral("materials.layer")); // (the scripted `ui check`: the layer switches in the tab's order)
         toggle->setChecked(true);
         connect(toggle, &QCheckBox::toggled, this, [this, layer](bool on) { setLayerEnabled(layer, on); });
         auto* headerRow = new QWidget;
@@ -587,22 +621,29 @@ QFormLayout* MaterialPanel::addSection(QVBoxLayout* col, const QString& title, b
 
 void MaterialPanel::addRow(QFormLayout* form, MaterialField field, const QString& label, const QString& tip, double min, double max,
                            double step, int decimals, double origin) {
-    const propertyrows::ScrubRow built = propertyrows::makeScrubRow(label, tip, min, max, step, decimals);
-    Row&                         row = m_rows[at(field)];
+    Row& row = m_rows[at(field)];
+    row = propertyrows::makeScrubRow(label, tip, min, max, step, decimals);
     row.form = form;
-    row.label = built.label;
-    row.box = built.box;
-    row.restore = built.restore;
-    row.field = built.field;
+    m_labelColumn.add(row.label);
     row.box->setOrigin(origin);
+    // (The scripted `ui set materials.field.<name> 0 <value>`: the field by its script name —
+    // materialFieldName, the `material` command's — and its restore button likewise.)
+    row.box->setProperty("testId", QStringLiteral("materials.field.") + QString::fromLatin1(materialFieldName(field)));
+    row.restore->setProperty("testId", QStringLiteral("materials.restore.") + QString::fromLatin1(materialFieldName(field)));
     // One undo entry per completed gesture (a scrub or a type-in), not one per value it passes
     // through: the box brackets the user's changes with these two signals.
+    // (… and the material as the gesture found it is kept for its length: m_scrubStart.)
     connect(row.box, &DragNumberBox::editingStarted, this, [this]() {
-        if (m_viewport) {
-            m_viewport->beginMaterialEdit();
+        m_scrubStart.reset();
+        if (m_viewport && m_viewport->beginMaterialEdit()) {
+            const MaterialView view = m_viewport->materialView();
+            if (view.valid) {
+                m_scrubStart = view.params;
+            }
         }
     });
     connect(row.box, &DragNumberBox::editingFinished, this, [this]() {
+        m_scrubStart.reset();
         if (m_viewport) {
             m_viewport->endMaterialEdit();
         }
@@ -614,10 +655,13 @@ void MaterialPanel::addRow(QFormLayout* form, MaterialField field, const QString
     form->addRow(row.label, row.field);
 }
 
-void MaterialPanel::addColorRow(QFormLayout* form, MaterialColor which, const QString& label, const QString& tip) {
+void MaterialPanel::addColorRow(QFormLayout* form, MaterialColor which, const QString& label, const QString& tip,
+                                const QString& dialogTitle) {
     ColorRow& row = m_colors[at(which)];
+    row.title = dialogTitle.isEmpty() ? label : dialogTitle;
     row.label = new QLabel(label);
     row.label->setToolTip(tip);
+    m_labelColumn.add(row.label);
     row.swatch = colorswatch::makeSwatch();
     row.swatch->setToolTip(tip);
     row.swatch->setProperty("testId", QStringLiteral("materials.color")); // (the scripted `ui click`: the swatches in the tab's order)
@@ -652,18 +696,23 @@ void MaterialPanel::addFlagRow(QFormLayout* form, bool MaterialParams::* member,
 }
 
 void MaterialPanel::defineSlot(MaterialMap map, const QString& label, const QString& tip) {
-    m_slots[at(map)] = SlotInfo{label, tip};
+    // A slot the viewport does not sample (materialMapIsRendered) says so — here, once, so that
+    // a slot's tip cannot go stale the day it gains a binding. The displacement map is not
+    // sampled by the rasterized modes either, but its own tip says where it does show (a render
+    // and the Rendered viewport mode).
+    const bool storedOnly = !materialMapIsRendered(map) && map != MaterialMap::Displacement;
+    m_slots[at(map)] = SlotInfo{label, storedOnly ? tr("%1 Stored for rendering engines.").arg(tip) : tip};
 }
 
 void MaterialPanel::addSlotRow(QFormLayout* form, MaterialMap map, const QString& label, const QString& tip) {
     // [label]  [thumb] file name — the thumbnail as every line item's, the name dimmed beside it.
     auto* rowLabel = new QLabel(label);
-    m_slotRowLabels.push_back(rowLabel);
+    m_labelColumn.add(rowLabel);
     rowLabel->setToolTip(tip);
     MaterialThumbButton* thumb = makeThumb(map, kThumbSmallPx, kThumbSmallRadiusPx, tip);
     m_rowThumbs[at(map)].push_back(thumb);
     auto* name = new QLabel;
-    name->setObjectName(QStringLiteral("MaterialHint"));
+    propertyrows::styleHint(name);
     name->setToolTip(tip);
     m_slotNames[at(map)] = name;
     auto* field = new QWidget;
@@ -684,20 +733,6 @@ void MaterialPanel::attachSlot(QWidget* field, MaterialMap map, const QString& t
     h->insertWidget(0, thumb, 0, Qt::AlignVCenter);
     h->insertSpacing(1, 2);
     m_rowThumbs[at(map)].push_back(thumb);
-}
-
-void MaterialPanel::alignLabelColumn() {
-    // ONE LABEL COLUMN for the whole tab: every section is its own form (propertyrows::
-    // alignLabelColumn says what that does to the fields, and why this waits for the first show).
-    std::vector<QLabel*> labels;
-    for (const Row& row : m_rows) {
-        labels.push_back(row.label);
-    }
-    for (const ColorRow& row : m_colors) {
-        labels.push_back(row.label);
-    }
-    labels.insert(labels.end(), m_slotRowLabels.begin(), m_slotRowLabels.end());
-    propertyrows::alignLabelColumn(labels);
 }
 
 } // namespace pose

@@ -21,7 +21,8 @@
  *   - vulkanwindow.cpp              lifecycle: construction, Vulkan init/teardown/device loss,
  *                                   the remembered scene state and the import queue, expose /
  *                                   resize / the event-driven frame.
- *   - vulkanwindow_environment.cpp  the HDRI: default path, the off-thread IBL bake, lighting dials.
+ *   - vulkanwindow_environment.cpp  the HDRI: default path, the off-thread IBL bake, lighting dials
+ *                                   (and their undo entry).
  *   - vulkanwindow_input.cpp        mouse/wheel/key handlers — pure ROUTING into the gestures below,
  *                                   plus the object context menu and cursor→ray helpers.
  *   - vulkanwindow_camera.cpp       named views, the Blender-convention view hotkeys, projection.
@@ -29,14 +30,16 @@
  *                                   wheel depth), the animated ground fall.
  *   - vulkanwindow_pose.cpp         pose edits as undo entries: commit, utilities, pins, save/load,
  *                                   delete, the Transform tab's dials and the joint mouse mode
- *                                   (B / S / T), the unified undo/redo stack every edit commits into.
+ *                                   (B / S / T); the gate every edit passes (closeOpenPoseEdits).
+ *   - vulkanwindow_undo.cpp         the unified undo / redo stack every edit commits into: five
+ *                                   kinds of entry, applied by one body (swapUndoEntry).
  *   - vulkanwindow_project.cpp      the document: File → New's scene reset, the .pss project saved
  *                                   and opened, its path and unsaved flag.
  *   - vulkanwindow_materials.cpp    the Materials tab: its view, its edit bracket (one undo entry
  *                                   a gesture), the texture slots and the overlays — decode,
  *                                   composite, bake, upload.
- *   - vulkanwindow_materialfile.cpp a material saved (.psm) and applied (.psm, MaterialX), its
- *                                   ball icon rendered.
+ *   - vulkanwindow_materialfile.cpp a material saved (.psm) and applied (.psm, a MaterialX
+ *                                   document, a `.duf` shader preset), its ball icon rendered.
  *   - vulkanwindow_lights.cpp       the light objects: the list as an undoable edit, a marker's drag.
  *   - vulkanwindow_render.cpp       the scene captured for a render engine (captureRenderScene).
  *   - vulkanwindow_traced.cpp       the Rendered shade mode: the render engine's picture kept in
@@ -51,9 +54,9 @@
  *                                   the scripted in-app test (POSESTUDIO_IK_SCRIPT): the step
  *                                   driver, what each command does, what each metric reads.
  * The private section below is grouped under one banner a file. ONE RULE for the scripted test's
- * commands that drive a single feature (`render`, `savematerial`, `applymaterial`, `lamp`, the
- * `traced.*` metrics): each is DEFINED in that feature's file, beside what it drives, and
- * declared under the scripted test's banner.
+ * commands that drive a single feature (`render`, `render … cartoon`, `savematerial`,
+ * `applymaterial`, `lamp`, `toon`, the `traced.*`, `toon.*` and `lamp*` metrics): each is DEFINED in
+ * that feature's file, beside what it drives, and declared under the scripted test's banner.
  *
  * Gesture contracts (each learned from a real failure; see CLAUDE.md's viewport section):
  * rendering is EVENT-DRIVEN — every visual mutation calls requestUpdate(); camera drags gate on
@@ -63,7 +66,9 @@
  * the SOLE IK solve driver (mouse moves only record the target);
  * a left press that never leaves the platform drag distance is a CLICK (model select); a release
  * hands off to an ANIMATED settle, a ground drop to an animated fall, and every other pose edit
- * closes those first (closeOpenPoseEdits) while a button-held drag REFUSES them (dragInFlight).
+ * closes those first (closeOpenPoseEdits) while a button-held drag REFUSES them (dragInFlight);
+ * an operation that only READS the scene (a save, a render) lands the animations and ends no
+ * gesture (landAnimatedEdits).
  */
 
 #ifndef VULKANWINDOW_H
@@ -116,6 +121,7 @@ struct Material;
 }
 struct RenderMaterialContext; // what of a model's import says how its materials are read (scene/renderexport.h)
 struct VrInput;
+struct PointerLine;          // a VR controller's ray as the line overlay draws it (scene/lineoverlay.h)
 struct DecodedImage;
 struct DisplaceSettings;     // how a zone displaces in a render (scene/meshdisplace.h)
 struct OverlayImage;         // a decoded overlay image, cropped (scene/overlaycompositor.h)
@@ -128,6 +134,7 @@ class VulkanRenderer;
 struct IkDiagnostics;
 struct IkScript;
 enum class ScriptFlow; // what a script command family answers the step driver (vulkanwindow_script_detail.h)
+class Armature;        // the figure a scripted metric reads (scene/armature.h)
 
 /**
  * @class VulkanWindow
@@ -163,15 +170,21 @@ public:
     /// Whether the scene holds a posable figure (gates the pose save/load actions).
     bool hasPosableFigure() const;
     /// Saves / loads the posed figure's joint rotations to/from @p path. Returns false if there's
-    /// no posable figure or the file can't be read/written. A load is an undoable pose edit
+    /// no posable figure or the file can't be read/written. A save writes the pose as it RESTS (a
+    /// settle or a fall still animating is landed first) and ends no gesture: mid-drag or
+    /// mid-scrub it writes the pose as it stands. A load is an undoable pose edit
     /// (refused while a button-held drag owns the pose); before the renderer exists the path is
     /// queued and applied after the queued figure (open-with a .pose).
     bool savePose(const QString& path);
     bool loadPose(const QString& path);
 
     /// Writes the live scene state to @p path as a .pss project file (File → Save / Save As).
-    /// False without a renderer or if the file can't be written.
-    bool saveProjectFile(const QString& path);
+    /// False without a renderer or if the file can't be written. Like savePose it lands a settle
+    /// or a fall and ends no gesture: Ctrl+S in the middle of a drag or a scrub saves the scene
+    /// as it stands, and the gesture's own end marks the document changed again. @p reason
+    /// (optional) receives why the scene was REFUSED as a document (projectfile.h: a value that
+    /// is no finite number, with where it is); empty where the file could not be written.
+    bool saveProjectFile(const QString& path, QString* reason = nullptr);
 
     /// Loads a .pss project file (File → Open): validates it atomically — the scene is only
     /// touched once the whole document has parsed — then resets the scene, re-imports every
@@ -190,6 +203,9 @@ public:
     /// does, loadProjectFile can only answer -1 "no renderer yet": a caller that opens a project
     /// at startup asks this to know that trying again a moment later will help.
     bool rendererReady() const { return m_renderer != nullptr; }
+    /// The viewport's size in physical pixels (the swapchain's extent) — what "Viewport Size"
+    /// means to a render.
+    QSize pixelExtent() const;
 
     /// The .pss document this window last saved/opened ("" = unsaved).
     QString projectPath() const;
@@ -207,15 +223,27 @@ public:
     /// The shade mode as it stands (the picker's row).
     int  shadeMode() const { return m_deferred.shadeMode; }
 
-    /// Deletes the SELECTED object (the outlined one) — the Delete key and Edit → Delete. No-op
-    /// without a selection or before the renderer exists; a drag in flight is ended first, and
-    /// the undo history is cleared (model indices shift; the deleted figure's poses are moot).
+    /// Deletes the SELECTED object (the outlined one) — the Delete key and Edit → Delete: a
+    /// selected light (one undo entry), else the selected model. No-op without a selection or
+    /// before the renderer exists; a drag in flight is ended first. A deleted MODEL takes its own
+    /// entries out of the undo history — its poses, its material edits — and leaves the rest
+    /// (deleteModel); the delete itself is not undoable.
     void deleteSelectedObject();
+    /// Whether anything is selected in the scene: a model (and with it, perhaps, a joint), or a
+    /// light object.
+    bool hasSelection() const;
+    /// Drops the selection — a selected light, or the model and its joint
+    /// (Scene::setSelectedLight(-1) / setSelectedModel(-1)); a settle, a landing bounce or an open
+    /// edit is landed first, and nothing happens while a drag — a joint's or a light marker's —
+    /// is held. Esc's default, from ViewportWidget's application-wide filter.
+    void clearSelection();
 
     /// Resets the scene to a FRESH LAUNCH (File → New; the base of Open): models, camera,
-    /// shade mode / skeleton / lighting / HDRI back to startup defaults, history cleared —
-    /// Ctrl+Z does not undo a New. Open pose edits are closed first (no settle/fall ticking at
-    /// deleted models). No-op before the renderer exists.
+    /// shade mode / skeleton / lighting / cartoon settings / light objects / HDRI back to startup
+    /// defaults, history cleared — Ctrl+Z does not undo a New. Open pose edits are closed first
+    /// (no settle/fall ticking at deleted models). Every side tab is told (lightingRestored,
+    /// environmentRestored, toonRestored, the frame's notifies), whoever asked for the reset.
+    /// No-op before the renderer exists.
     void resetToEmptyScene();
 
     /// Pose utilities (Edit menu / the joint context menu), each ONE undoable pose edit on the
@@ -270,8 +298,10 @@ public:
     bool beginMaterialEdit();
     void setSelectedMaterial(const MaterialParams& params, bool linked);
     void endMaterialEdit();
-    /// The selected zone's material back to its imported values — its linked zones' too,
-    /// @p linked — or, @p allZones, every zone of the selected object's: one undoable edit.
+    /// The selected zone's material back AS IMPORTED — its values and its texture slots (a map
+    /// replaced, cleared or emptied by an applied material is the imported one again) — its
+    /// linked zones' too, @p linked, or, @p allZones, every zone of the selected object's: one
+    /// undoable edit. The zones' overlays stay (they are the object's, not the material's).
     void resetSelectedMaterial(bool linked, bool allZones);
     /// THE TEXTURE SLOTS (vulkanwindow_materials.cpp; the tab's Textures group): the selected
     /// zone's slot @p map replaced by the image file at @p source (decoded as an import's would
@@ -293,7 +323,7 @@ public:
     void                    selectLight(int index);
     /// Adds a light of @p kind — placed two metres from the subject on the viewer's side, above
     /// it and aimed at it, each new one a step further round — selects it and returns its index.
-    /// One undo entry.
+    /// One undo entry. Refused (-1) while a posing drag owns the selection.
     int addLight(LightKind kind);
     /// Removes light @p index. One undo entry.
     void removeLight(int index);
@@ -313,7 +343,9 @@ public:
     /// file @p path. With @p copyTextures the maps are COLLECTED beside it (assets/assetstore.h:
     /// a file not already beside the material is copied into `.textures/<name>/`, an image that
     /// has no file of its own is written there), so the material's folder is all it needs;
-    /// without, each map is named where it is and an image without a file is left out.
+    /// without, each map is named where it is and an image without a file is left out — but a
+    /// map that is ONE CHANNEL of a packed file, or its file read inverted, is written out in
+    /// either case: a file cannot be named for it.
     /// @p report says what was done with the maps. renderMaterialIcon pictures that material on a ball under a fixed studio
     /// light, @p size pixels square with a transparent background: path traced where there is a
     /// render engine (it runs to its end in a local event loop — not for the middle of a drag),
@@ -328,8 +360,13 @@ public:
     QImage renderMaterialIcon(int size, QString* renderer = nullptr);
     /// @p path may also be a MATERIALX document (`.mtlx`; scene/materialxfile.h): the material
     /// named @p material (the first where the name is empty) is applied the same way, and
-    /// @p notes takes what the document says that a PoseStudio material does not carry.
-    /// materialNamesIn lists a file's materials (one, its own name, for a `.psm`).
+    /// @p notes takes what the document says that a PoseStudio material does not carry. Or a
+    /// content library's SHADER PRESET (a one-surface `.duf`; scene/shaderpresetfile.h): a whole
+    /// surface is applied as a saved material is; a PARTIAL preset — one that names only part of
+    /// a surface — changes the values and slots it names and leaves the zone's other slots as
+    /// they are; @p notes takes what the preset's shader has and the material does not.
+    /// materialNamesIn lists a file's materials: a MaterialX document's, and for a `.psm` or a
+    /// preset the one, by the file's own name.
     bool   applyMaterialFile(const QString& path, QString* error = nullptr, int* missingMaps = nullptr, int* relocatedMaps = nullptr,
                              const QString& material = QString(), QStringList* notes = nullptr);
     static QStringList materialNamesIn(const QString& path, QString* error = nullptr);
@@ -371,6 +408,12 @@ public:
     int jointModal() const { return m_modal.kind; }
     /// A scripted test owns the input (POSESTUDIO_IK_SCRIPT): real input is ignored meanwhile.
     bool scriptRunning() const { return m_script != nullptr; }
+    /// The scripted test's `ui` / `app`: what ViewportWidget's hooks could NOT do with the request
+    /// they are handling — no such widget, a widget of another kind than the verb drives, an
+    /// unknown verb (@p failure: the script's line did nothing, and the run fails), or a disabled
+    /// widget (said, not failed). Called from inside the request's own signal; the runner prints
+    /// it in the run's log. A no-op without a script.
+    void scriptUiProblem(const QString& problem, bool failure);
 
     /// THE RENDERED MODE (vulkanwindow_traced.cpp; the shade-mode table's `pathTraced` row): whether
     /// the viewport is showing the render engine's path-traced picture right now (false while a
@@ -409,7 +452,9 @@ public:
     /// so the current pose's lowest point rests at y = 0. A figure ABOVE the floor FALLS there —
     /// free fall from rest at 9.81 m/s² on real elapsed time (world units are metres, so a 1m drop
     /// lands in ~0.45s), animated on the fall timer; a figure sunk below the floor is lifted
-    /// instantly (nothing falls upward). No-op before the renderer exists or mid-drag.
+    /// instantly (nothing falls upward). With a STATIC model selected (an OBJ, a splat scene) it
+    /// is that model which is set on the floor — its bounds' lowest point, in one step, by its
+    /// transform (no pose: no undo entry). No-op before the renderer exists or mid-drag.
     void groundFigure();
     /// The Soft Body Physics tab's settings changed: every figure re-posed with them.
     void applySoftBodySettings();
@@ -423,11 +468,12 @@ public:
     /// via registerLightingUndo (live scrubbing pushes many intermediate states through here).
     void setLightingSettings(const LightingSettings& settings);
 
-    /// Undoes / redoes the most recent committed edit. Pose changes, the Environment tab's
-    /// lighting edits, material edits and the light objects' edits share ONE chronological stack,
-    /// so Ctrl+Z steps back through all of them in the order they were made. Reachable via Edit →
-    /// Undo/Redo (any focus) and Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z in the viewport; no-op while that
-    /// stack side is empty or the renderer doesn't exist yet.
+    /// Undoes / redoes the most recent committed edit (vulkanwindow_undo.cpp). Pose changes, the
+    /// Environment tab's lighting edits, material edits, the light objects' edits and the Cartoon
+    /// tab's settings share ONE chronological stack, so Ctrl+Z steps back through all of them in
+    /// the order they were made. Reachable via Edit → Undo/Redo (any focus) and Ctrl+Z / Ctrl+Y or
+    /// Ctrl+Shift+Z in the viewport; no-op while that stack side is empty or the renderer doesn't
+    /// exist yet.
     void undo();
     void redo();
 
@@ -451,10 +497,6 @@ public:
     /// without the grid, the overlays or the selection marks; @p transparent leaves the backdrop
     /// out. Blocks for the moment it takes. False with @p error when it cannot be made.
     bool renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error = nullptr);
-    /// THE CARTOON MAPS (scene/toonmap.h): how many base color maps of the scene still wait for
-    /// the cartoon map the settings ask for — being made, or about to be. 0 outside the Cartoon
-    /// Shaded mode, where none is made until a Cartoon render asks.
-    int toonMapsPending() const;
 
     // --- VR Mode (vulkanwindow_vr.cpp) ----------------------------------------------------------
     /// Registers the headset found at startup (an OpenXrSystem owned by ViewportWidget, which
@@ -468,11 +510,6 @@ public:
     /// renderer exists or without a headset.
     bool setVrMode(bool on);
     bool vrModeActive() const { return m_vr != nullptr; }
-    /// Whether a model (and with it, perhaps, a joint) is selected in the scene.
-    bool hasSelection() const;
-    /// Drops the selection — the model and its joint (Scene::setSelectedModel(-1)); nothing while
-    /// a drag owns the pose. Esc's default, from ViewportWidget's application-wide filter.
-    void clearSelection();
     /// Puts the user back in front of the figure, facing it (View → Recenter VR View) — applied
     /// at the next tracked frame. VR Mode also does this on its own as it starts.
     void recenterVr();
@@ -484,13 +521,19 @@ signals:
     /// Emitted with a user-readable message when VR Mode could not start or was ended by the
     /// runtime. The shell shows it.
     void vrError(const QString& message);
-    /// Emitted when undo/redo restores a lighting state. The settings are already applied to the
-    /// renderer; the Environment panel listens (via ViewportWidget) to sync its widgets.
+    /// Emitted when the lighting dials were set by something other than the Environment tab — an
+    /// undo or redo, a scene reset (File → New), a project opened, an HDRI pick's auto-aim: the
+    /// settings are already applied to the renderer; the Environment panel listens (via
+    /// ViewportWidget) to sync its widgets.
     void lightingRestored(const LightingSettings& settings);
     /// Emitted when the cartoon renderer's settings were set by something other than the Cartoon
     /// tab — an undo or redo, a project opened, File → New, a script: already applied; the tab
     /// listens (via ViewportWidget) to sync its widgets.
     void toonRestored(const ToonSettings& settings);
+    /// What the Cartoon Shaded mode is doing in the background, for the strip's status line:
+    /// "Cartoon maps: 3 of 12" while its cartoon maps are being made (announceToonMaps); "" once
+    /// none is pending, and in every other shade mode.
+    void toonStatusChanged(const QString& text);
     /// Emitted whenever the camera enters or leaves a named view (an axis view, Home, a flip, or
     /// an orbit drag away from one) — the View picker's button follows it.
     void viewPresetChanged(ViewPreset view);
@@ -543,8 +586,11 @@ signals:
     /// The scripted test's `ui`: one of the application's WIDGETS driven in-process — the widget
     /// is the @p index-th (in creation order) carrying the dynamic property `testId` == @p id, and
     /// @p verb is click (a button), set (a scrub field to @p value), check (a checkbox to
-    /// @p value >= 0.5) or pick (a picker's @p value-th entry). No desktop input is involved: the
-    /// widget's own slot runs, as a user's click would run it. And its metrics: @p what is count
+    /// @p value >= 0.5) or pick (a picker's @p value-th entry), and call / post / type / key /
+    /// scrub (tools/ikscripts/README.md has them all). No desktop input is involved: the
+    /// widget's own slot runs, as a user's click would run it. What could not be done — no such
+    /// widget, a widget of another kind, a disabled one — comes back through scriptUiProblem
+    /// while the signal is being handled. And its metrics: @p what is count
     /// (how many widgets carry the id), value (a scrub field's value, a checkbox's 0 / 1, a
     /// picker's index) or enabled; @p ok false when there is no such widget. ViewportWidget
     /// answers both (the query synchronously: a direct connection on the GUI thread).
@@ -563,9 +609,10 @@ signals:
     /// transitioned) — ProjectState de-duplicates, so a pose edit on an already-dirty scene is
     /// not re-announced. ViewportWidget re-emits it for the window-title update.
     void documentChanged();
-    /// Emitted when a loaded project put a panorama up (File → Open): @p path is the environment
-    /// now in use (the default's when the document named none). The Environment tab's HDRI
-    /// caption follows it — a caption, not a pick, so nothing re-bakes.
+    /// Emitted when the WINDOW put a panorama up — a scene reset (File → New) or a loaded
+    /// project (File → Open): @p path is the environment now in use (the default's when the
+    /// document named none; "" = the procedural studio). The Environment tab's HDRI caption
+    /// follows it — a caption, not a pick, so nothing re-bakes.
     void environmentRestored(const QString& path);
 
 protected:
@@ -595,14 +642,13 @@ private:
     /// state machine — a drag, settle, fall, open edit or joint mouse mode dies with the figure it
     /// acted on — and, with a scene lost, the undo history and the document's identity. Idempotent.
     void releaseVulkan();
-    /// The ONE device-loss path (init, the environment upload, a frame): releases the Vulkan
-    /// objects, marks the device failed so nothing retries every expose, and logs @p stage.
+    /// The ONE device-loss path (init, a frame, the environment upload, a cartoon map's upload, a
+    /// VR frame): releases the Vulkan objects, marks the device failed so nothing retries every
+    /// expose, and logs @p stage.
     void failDevice(const char* stage, const VulkanError& error);
     /// One frame, then schedules another only when the renderer says the swapchain was rebuilt
     /// (event-driven rendering — see renderFrame's comment).
     void renderFrame();
-    /// Window size in physical pixels (the swapchain extent).
-    QSize pixelExtent() const;
     /// Hands the renderer the current physical size + device pixel ratio and requests a frame
     /// (expose and resize both do exactly this).
     void syncRendererExtent();
@@ -620,6 +666,11 @@ private:
     /// dialog — it runs inside the expose/init path, where a modal dialog's processEvents() could
     /// re-enter exposeEvent()/initializeVulkan()) share it. True if a model was added.
     bool runImport(const PendingImport& import, bool showProgress);
+    /// The kind of import @p path is, by its extension (ImportFormats::routeOf: one answer for
+    /// every caller that has only a path — a project's sources, the scripted `import`): a
+    /// Gaussian splat scene, a static model, or — everything else, a file of no known kind too,
+    /// whose import then says why it cannot be read — the figure route.
+    static PendingImport::Kind importKindOf(const QString& path);
     /// Queues or runs an import depending on whether the renderer exists yet.
     void importOrQueue(PendingImport import);
 
@@ -636,7 +687,8 @@ private:
         QString          environmentPath; // chosen HDRI (empty = the default at init)
         std::vector<PendingImport> imports; // in request order
         QString          pendingPose;     // pose file to apply once the queued figure is loaded
-        /// Applies shade mode, skeleton overlay and lighting dials to a (fresh) renderer.
+        /// Applies shade mode, skeleton overlay, lighting dials, the cartoon settings and the
+        /// light objects to a (fresh) renderer.
         void applyTo(VulkanRenderer& renderer) const;
     };
 
@@ -679,6 +731,11 @@ private:
     QString defaultEnvironmentPath() const;
 
     quint64 m_environmentRequestId = 0; // ++ per HDRI request; a slower earlier bake with a stale id is discarded
+    // How many bakes are IN FLIGHT: begun on a worker (beginEnvironmentBake) and not yet landed —
+    // applied to the scene, dropped as superseded, or failed. While it is above 0 the scene is
+    // still lit by the environment BEFORE the newest pick (at startup: the procedural studio), so
+    // a scripted picture waits for 0 (scriptAwaitEnvironment). GUI thread only.
+    int     m_environmentBakesInFlight = 0;
     // The panorama that LIGHTS the scene now — the last bake applied ("" = the procedural studio)
     // — and the factor its pixels were normalized by: a render engine reads the file itself and
     // must light by the same amount (captureRenderLighting).
@@ -776,11 +833,19 @@ private:
     /// Begins the IK drag of the selected joint (the drag plane anchored at its grab point) and
     /// starts the tick — the whole body's, or @p scoped the grabbed chain's alone — having taken
     /// the drag's UNDO SNAPSHOT (m_preEditPose) of the pose as it stood BEFORE the armature began:
-    /// no caller snapshots. Returns false without a figure/selection (m_preEditPose untouched).
+    /// no caller snapshots. Returns false without a figure/selection — m_preEditPose untouched,
+    /// unless the armature's begin posed before it gave up (a set-down): that pose change is
+    /// then committed as an edit of its own.
     bool beginIkDrag(bool scoped = false);
     /// Mouse-up of an IK drag that moved the pose: hands off to the ANIMATED settle — the timer
     /// keeps ticking, each tick relaxing the body onto its pins (finishIkSettle then commits).
     void beginIkRelease();
+    /// THE LEFT BUTTON CAME UP over an IK drag: a drag that moved the pose goes to its settle
+    /// (beginIkRelease); a press that never moved it was a CLICK and ends with no settle and no
+    /// entry (abortIkDrag) — a Shift+click on a member of the group taking that member out. The
+    /// one body of mouseReleaseEvent and of the close-out of a drag whose release never reached
+    /// this window (mouseMoveEvent). No-op with no drag in flight.
+    void releaseIkDrag();
     /// Ends an IK drag WITHOUT a settle: a click on a joint (nothing moved), a stale drag whose
     /// release never reached this window, a delete mid-gesture. Commits the undo entry if the
     /// drag did move the pose — by a solve, or by its begin.
@@ -793,7 +858,8 @@ private:
     /// cameraPlaneHit intersects the cursor ray through @p localPos with the plane through
     /// @p planePoint parallel to the screen: true (with @p outWorld) on a hit in front of the
     /// camera. steppedPlanePoint is @p planePoint moved along the view by @p notches wheel notches
-    /// (+ = away; kIkDepthPerWheelNotch of its camera distance a notch, never nearer than 10 cm).
+    /// (+ = away; kIkDepthPerWheelNotch of its camera distance a notch, never nearer than 10 cm to
+    /// where the cursor's ray begins: the eye, or behind it in a zoomed-in orthographic view).
     /// The second requires m_renderer.
     bool      cameraPlaneHit(const QPointF& localPos, const glm::vec3& planePoint, glm::vec3& outWorld) const;
     glm::vec3 steppedPlanePoint(const glm::vec3& planePoint, float notches) const;
@@ -835,6 +901,11 @@ private:
         // at the press: Armature::beginIkDrag) — an edit even if no solve follows, so a drag that
         // ends as a click still commits it (abortIkDrag).
         bool      posedAtPress = false;
+        // The drag was begun by a MOUSE press in this window (mousePressEvent) — not by a VR
+        // controller's trigger, the bench or a script. Only such a drag is ended by a mouse move
+        // that shows the left button up (its release was lost: mouseMoveEvent), and only its
+        // abort makes the rest of the held press inert (closeOpenPoseEdits).
+        bool      byMouse = false;
         // THE GROUP: a Shift press on a joint that was ALREADY a member (or the primary) — released
         // as a CLICK, with no solve having moved the pose, it REMOVES that joint from the group
         // (beginGroupGesture / mouseReleaseEvent); -1 otherwise.
@@ -850,7 +921,8 @@ private:
     QTimer*     m_ikTimer = nullptr;
 
     /// Completes an in-flight ground fall NOW (applies the remaining drop, stops the timer):
-    /// any interaction that reads the figure's transform (a press, a pose save) calls this first.
+    /// any interaction that reads the figure's place (a press, a save: landAnimatedEdits) calls
+    /// this first.
     void finishGroundFall();
     /// The fall timer's tick: advances the free-fall curve on real elapsed time.
     void onFallTick();
@@ -880,7 +952,7 @@ private:
     GroundFall m_fall;
 
     // =========================================================================================
-    // Pose edits and undo (vulkanwindow_pose.cpp)
+    // Pose edits, and the gate every edit passes (vulkanwindow_pose.cpp)
     // =========================================================================================
 
     /// (A light's drag is NOT one of these: it touches no pose.)
@@ -893,15 +965,26 @@ private:
     /// (the Transform tab's, or the joint mouse mode's). The self-completing ones can be closed
     /// early by closeOpenPoseEdits().
     bool poseEditInFlight() const { return dragInFlight() || m_ik.settling || m_transformEdit; }
-    /// Lands / closes every edit that completes on its own — the release settle, the ground
-    /// fall, an open dial edit (the Transform tab's or the joint mouse mode's, which is KEPT) —
-    /// so the caller acts on a settled pose (each one commits its own undo entry). Leaves a live
-    /// button-held drag alone.
+    /// THE GATE, in three widths — pick the narrowest that serves the caller:
+    ///
+    /// landAnimatedEdits() lands the two ANIMATIONS that complete on their own — the release
+    /// settle and the ground fall (with its landing bounce), each committing its undo entry.
+    /// What a READER of the scene needs (Save, Save Pose, a Cartoon render): the pose at rest,
+    /// with every open bracket and a held drag left exactly as they are — a save in the middle
+    /// of a scrub or a drag must not cut the gesture in two.
+    void landAnimatedEdits();
+    /// closeSettlingEdits() is that plus every open BRACKET closed — a dial edit (the Transform
+    /// tab's or the joint mouse mode's, which is KEPT), a material edit, a light edit — so the
+    /// caller acts on a settled scene and may take the pre-edit snapshots for an edit of its own.
+    /// Leaves a live button-held drag alone: what a new interaction starts with.
     void closeSettlingEdits();
-    /// closeSettlingEdits() plus the button-held drag: a STALE IK drag (its release never
-    /// reached this window) is aborted. Every discrete pose edit (undo/redo,
-    /// utilities, pins, pose load/save, delete, import) starts here so m_preEditPose can't be
-    /// overwritten under an open bracket — the cross-figure/mis-bracketed undo entries of old.
+    /// closeOpenPoseEdits() is that plus the button-held drag: an IK drag still in flight — a
+    /// STALE one whose release never reached this window, or a live one under an edit that
+    /// cannot wait for it (File → New, an import, the context menu's Delete) — is aborted, and
+    /// the rest of the mouse press that held it is nobody's (it must not go on as an orbit).
+    /// Every discrete pose edit (undo/redo, utilities, pins, a pose load, delete, import) starts
+    /// here so m_preEditPose can't be overwritten under an open bracket — the
+    /// cross-figure/mis-bracketed undo entries of old.
     void closeOpenPoseEdits();
 
     /// Commits an undo entry for the pose edit bracketed by m_preEditPose (no-op if unchanged).
@@ -918,33 +1001,13 @@ private:
     void togglePinSelectedJoint();
     void unpinAllJoints();
     /// Removes model @p index from the scene (the context menu's Delete and deleteSelectedObject
-    /// share it): every open edit is closed first, then the undo history is cleared.
+    /// share it): every open edit is closed first, then the model's own entries leave the undo
+    /// and redo stacks and the entries of the models after it are re-indexed.
     void deleteModel(int index);
 
-    // One committed, undoable edit. A single stack holds all four kinds — a pose, the lighting
-    // dials, an object's materials, the light objects — so undo walks them together, in the
-    // order the user made them. Joint PIN toggles are pose edits too: the snapshot carries the
-    // pins ("@pin:" rows), so undoing a pin or a drag restores the pins of that moment.
-    struct UndoEntry {
-        enum class Kind { Pose, Lighting, Material, Lights, Toon };
-        Kind             kind = Kind::Pose;
-        PoseSnapshot     pose;        // the pre-edit pose  (kind == Pose)
-        int              figure = -1; // which model the pose / materials belong to (kind == Pose / Material)
-        LightingSettings lighting;    // the pre-edit dials (kind == Lighting)
-        std::vector<MaterialParams> materials; // the pre-edit zone materials, in mesh order (kind == Material)
-        std::vector<SceneLight>     lights;    // the pre-edit light objects (kind == Lights)
-        ToonSettings                toon;      // the pre-edit cartoon settings (kind == Toon)
-    };
-    /// The one undo/redo body: pops @p from, re-applies it, and pushes the state it replaced
-    /// onto @p to. undo() and redo() are mirror images of each other through it.
-    void swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoEntry>& to);
-
-    // Undo/redo: each committed edit (a pose edit, a registered lighting gesture, a material
-    // edit, a light edit) pushes its pre-edit state. m_preEditPose snapshots the pose at the
-    // start of every bracketed pose edit.
-    PoseSnapshot           m_preEditPose;
-    std::vector<UndoEntry> m_undoStack;
-    std::vector<UndoEntry> m_redoStack;
+    // The pose at the start of the bracketed pose edit that is open (or was the last): what
+    // commitPoseUndo pushes as that edit's undo entry.
+    PoseSnapshot m_preEditPose;
 
     /// Emits jointTransformChanged if the selected joint's transform differs from the one last
     /// announced. Called once per rendered frame: rendering is event-driven and EVERY pose or
@@ -998,6 +1061,34 @@ private:
         Qt::MouseButtons swallow = Qt::NoButton; // presses the mode consumed: their releases are its too
     };
     JointModal m_modal;
+
+    // =========================================================================================
+    // The undo stack (vulkanwindow_undo.cpp)
+    // =========================================================================================
+
+    // One committed, undoable edit. A single stack holds all five kinds — a pose, the lighting
+    // dials, an object's materials, the light objects, the cartoon settings — so undo walks them
+    // together, in the order the user made them. Joint PIN toggles are pose edits too: the
+    // snapshot carries the pins ("@pin:" rows), so undoing a pin or a drag restores the pins of
+    // that moment. Every entry is an ABSOLUTE snapshot of what it replaces, never a delta.
+    struct UndoEntry {
+        enum class Kind { Pose, Lighting, Material, Lights, Toon };
+        Kind             kind = Kind::Pose;
+        PoseSnapshot     pose;        // the pre-edit pose  (kind == Pose)
+        int              figure = -1; // which model the pose / materials belong to (kind == Pose / Material)
+        LightingSettings lighting;    // the pre-edit dials (kind == Lighting)
+        std::vector<MaterialParams> materials; // the pre-edit zone materials, in mesh order (kind == Material)
+        std::vector<SceneLight>     lights;    // the pre-edit light objects (kind == Lights)
+        ToonSettings                toon;      // the pre-edit cartoon settings (kind == Toon)
+    };
+    /// The one undo/redo body: pops @p from, re-applies it, and pushes the state it replaced
+    /// onto @p to. undo() and redo() are mirror images of each other through it.
+    void swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoEntry>& to);
+
+    // Each committed edit pushes its pre-edit state where the edit is made: commitPoseUndo,
+    // registerLightingUndo, commitMaterialUndo, pushLightUndo, registerToonUndo.
+    std::vector<UndoEntry> m_undoStack;
+    std::vector<UndoEntry> m_redoStack;
 
     // =========================================================================================
     // The Materials tab (vulkanwindow_materials.cpp): its view and edit bracket, the texture
@@ -1060,14 +1151,20 @@ private:
     /// the slot through those UVs and the zone's material leaves them where they are: the
     /// material it is to carry, @p standing (an edit that sets the values AFTER the slots hands
     /// it over), else the one it has. Never at a rebind: an overlay's scrub fills nothing.
+    /// @p decodedInBatch (applySlotSources') makes the slots of one batch that read the SAME file
+    /// the same way share one decoded image — a packed occlusion / roughness / metalness file is
+    /// decoded and filled once for its three slots, not once a slot.
+    using DecodedSources = std::map<std::string, std::shared_ptr<const DecodedImage>>;
     bool decodeSlotSource(int model, int mesh, MaterialMap map, const std::string& source, std::shared_ptr<const DecodedImage>& plain,
-                          int& channel, const MaterialParams* standing = nullptr);
+                          int& channel, const MaterialParams* standing = nullptr, DecodedSources* decodedInBatch = nullptr);
     /// Makes mesh @p mesh of model @p model carry in slot @p map what @p source says:
-    /// decodeSlotSource, then bindSlot. False when a file could not be read.
-    bool applySlotSource(int model, int mesh, MaterialMap map, const std::string& source, OverlayBake* bake = nullptr);
+    /// decodeSlotSource, then bindSlot. False when a file could not be read. For ONE slot (the
+    /// tab's choose / clear / restore); several slots of a zone go through applySlotSources.
+    bool applySlotSource(int model, int mesh, MaterialMap map, const std::string& source);
     /// Several slots of one zone at once (@p changes: slot and source, as applySlotSource takes
-    /// them), each packed binding made once for all of its slots that change. Returns the slots
-    /// whose file could not be read: they are left as they were.
+    /// them), each packed binding made once for all of its slots that change and each file
+    /// decoded once for all the slots that read it. Returns the slots whose file could not be
+    /// read: they are left as they were.
     std::vector<MaterialMap> applySlotSources(int model, int mesh, const std::vector<std::pair<MaterialMap, std::string>>& changes,
                                               OverlayBake& bake, const MaterialParams* standing = nullptr);
     /// Binds slot @p map of the mesh to @p plain (+ @p channel, @p source recorded): derives the
@@ -1143,6 +1240,13 @@ private:
         int                                           height = 0;
     };
     static IconEnvironment iconEnvironment();
+    /// THE BALL AS A RENDER ENGINE IS HANDED IT (renderMaterialIcon's scene): one ball mesh
+    /// (scene/materialball.h) wearing zone @p mesh of model @p model's material — through
+    /// captureZoneMaterial, without its overlays: the same values and maps a render of the scene
+    /// hands the engine — lit by @p light under @p lighting's dials, nothing behind it and no
+    /// floor, seen through a long lens, @p pixels square. Null without such a zone.
+    std::shared_ptr<RenderSnapshot> ballSnapshot(int model, int mesh, const IconEnvironment& light, const LightingSettings& lighting,
+                                                 int pixels);
 
     // =========================================================================================
     // The light objects (vulkanwindow_lights.cpp): the list, its edit bracket, a marker's drag
@@ -1183,6 +1287,52 @@ private:
     std::uint64_t           m_announcedLightsRevision = 0; // see notifyLights
 
     // =========================================================================================
+    // The cartoon renderer (vulkanwindow_toon.cpp): the cartoon maps, made off the GUI thread
+    // =========================================================================================
+
+    // THE CARTOON MAPS (scene/toonmap.h). syncToonMaps, from every rendered frame (and from a
+    // batch as it lands): in the Cartoon Shaded mode, has the maps the scene lacks made on a
+    // worker thread (one batch at a time; what it shows meanwhile is the map as painted, or the
+    // cartoon map of a moment ago) and SAYS SO on the strip's status line (announceToonMaps).
+    // makeToonMapsNow: the same, done before returning — a Cartoon render's and a scripted
+    // `shot`'s, whose picture must be of the scene as the settings say. takeToonMaps binds a
+    // finished batch (false where there was none to bind); finishToonMaps is the worker's
+    // finished signal: the batch taken, the next put in the making, a frame asked for.
+    // A PREVIEW FIRST: a run of map-making — the mode entered, a setting the maps are made with
+    // moved (setToonSettings notes when) — begins with a PREVIEW PASS: syncToonMaps has every
+    // map's small preview made, so the whole picture is the settings' at once and follows a dial
+    // being scrubbed, and the full maps once the pass is through and the settings have stood
+    // (wakeWhenToonSettingsStand is the one single-shot timer that brings the window back for
+    // that). makeToonMapsNow and toonMapsPending speak of the FULL maps only: a picture never
+    // shows a preview.
+    void syncToonMaps();
+    void makeToonMapsNow();
+    void finishToonMaps(QObject* watcher);
+    bool takeToonMaps(QObject* watcher);
+    void wakeWhenToonSettingsStand(qint64 ms);
+    /// THE STATUS LINE's word for @p waiting maps still to be made ("Cartoon maps: 3 of 12" —
+    /// the map in the making, of how many this run began with; with @p preview "Cartoon maps:
+    /// preview", through the preview pass; "" for none), announced through toonStatusChanged
+    /// when it is another than the last.
+    void announceToonMaps(int waiting, bool preview);
+    /// How many base color maps of the scene still wait for the cartoon map the settings ask
+    /// for — being made, or about to be. 0 outside the Cartoon Shaded mode, where none is made
+    /// until a Cartoon render asks. (The scripts' `toon.mapspending`.)
+    int toonMapsPending() const;
+    QObject* m_toonMapWatcher = nullptr; ///< the batch in the making (a QFutureWatcher), null = none
+    int      m_toonMapsInMaking = 0;     ///< how many maps that batch holds
+    int      m_toonMapsWaiting = 0;      ///< how many maps waited when that batch was put in the making (itself among them)
+    int      m_toonMapsTotal = 0;        ///< the status line's "of N": the most maps that waited at once in the run it counts (0: none runs)
+    QString  m_toonStatus;               ///< the status line's text as last announced
+    bool     m_toonMapsIdle = true;      ///< no map was lacking at the last scan: the next one that finds some begins a run
+    bool     m_toonPreviewPass = false;  ///< the run's preview pass is on: previews are made, the full maps wait
+    QElapsedTimer       m_toonMapsMovedAt;            ///< when the settings the maps are made with last moved (not started: never)
+    QElapsedTimer       m_toonMapsRunClock;           ///< when the run began, or those settings moved under it (the trace's stopwatch)
+    QTimer*             m_toonMapsSettle = nullptr;   ///< single-shot: a scan once those settings have stood (made at first need)
+    const DecodedImage* m_toonPreviewLast = nullptr;  ///< the source of the last preview put in the making — for telling
+    bool                m_toonPreviewLastEye = false; ///<   whose turn is next (never read through: the image may be gone)
+
+    // =========================================================================================
     // The scene captured for a render engine (vulkanwindow_render.cpp)
     // =========================================================================================
 
@@ -1207,6 +1357,10 @@ private:
     /// borders it shares with the others still.
     void displaceCapturedZones(RenderSnapshot& snapshot, OverlayBake& bake, int modelIndex,
                                const std::vector<std::pair<std::size_t, int>>& zones);
+    /// What of @p model's import says how its materials are read by a renderer (renderexport.h),
+    /// under the Environment tab's Subsurface dial: ONE definition for a render of the scene and
+    /// for a material's ball.
+    static RenderMaterialContext renderMaterialContext(const Model& model, float subsurfaceDial);
     /// ONE ZONE's material as a render engine takes it — the values (renderMaterial) and the
     /// zone's maps, entered into @p snapshot's images — for mesh @p meshIndex of model
     /// @p modelIndex. @p withOverlays paints the zone's overlays into the maps they touch, as a
@@ -1231,6 +1385,10 @@ private:
     // The document (vulkanwindow_project.cpp)
     // =========================================================================================
 
+    /// The scene reset itself (resetToEmptyScene; loadProjectFile's step 3). @p environment is
+    /// the panorama the new scene is to be lit by — a project's own — or "" for the default: ONE
+    /// environment is decided and baked, where an Open used to bake the default and throw it away.
+    void resetScene(const QString& environment);
     /// Gathers the live scene state into a .pss project document (saveProjectFile): every model's
     /// source path, pose snapshot, world transform and material edits, the lighting dials and the
     /// chosen HDRI's path, the light objects, and the camera framing. False without a renderer.
@@ -1270,6 +1428,10 @@ private:
     void scriptDragTick();       ///< One tick of a scripted move (from the IK tick, before its solve).
     void scriptSettled();        ///< A release's settle finished: the `release` line's wait is over.
     void scriptFrameRendered();  ///< A frame was presented after `shot`: save the capture, resume.
+    /// A picture-taking command's first step: runs the application on while an environment bake is
+    /// in flight. False (and a FAILED line for @p command, about @p subject) when none of it had
+    /// landed after 20 s: the command is then given up.
+    bool scriptAwaitEnvironment(const char* command, const QString& subject);
     /// THE COMMAND FAMILIES (vulkanwindow_script_commands.cpp): scriptStep asks each in turn for a
     /// line that is none of its own (`wait`, `tracedwait`, `expect`, `report`, `quit`). @p cmd is
     /// the line's first word in lower case, @p words all of them, @p line the line as written (a
@@ -1282,20 +1444,13 @@ private:
     ScriptFlow scriptUiCommand(const QString& cmd, const QStringList& words, const QString& line);
     ScriptFlow scriptPictureCommand(const QString& cmd, const QStringList& words, const QString& line);
     ScriptFlow scriptLightingCommand(const QString& cmd, const QStringList& words, const QString& line);
+    ScriptFlow scriptPress(const QString& cmd, const QStringList& words); ///< `press` / `cpress` / `spress`: the pick, then the press path.
+    ScriptFlow scriptOverlay(const QStringList& words);                   ///< `overlay …`: the Materials tab's Overlays section.
+    void       scriptSayUiProblem(const char* command);                   ///< Prints (and counts) what scriptUiProblem was told.
     void scriptRender(const QStringList& words); ///< `render`: a production render, to its end, saved (vulkanwindow_render.cpp).
     void scriptSaveMaterial(const QStringList& words);  ///< `savematerial`: the zone's material and its icon (vulkanwindow_materialfile.cpp).
     void scriptApplyMaterial(const QStringList& words); ///< `applymaterial`: a saved material onto the selected zone.
     void scriptLamp(const QStringList& words);   ///< `lamp`: the light objects, driven as the Lights tab and the mouse drive them (vulkanwindow_lights.cpp).
-    // THE CARTOON MAPS (vulkanwindow_toon.cpp). syncToonMaps, from every rendered frame of the
-    // Cartoon Shaded mode: has the maps the scene lacks made on a worker thread (one batch at a
-    // time; what it shows meanwhile is the map as painted, or the cartoon map of a moment ago).
-    // makeToonMapsNow: the same, done before returning — a Cartoon render's and a scripted
-    // `shot`'s, whose picture must be of the scene as the settings say.
-    void syncToonMaps();
-    void makeToonMapsNow();
-    void finishToonMaps(QObject* watcher);
-    QObject* m_toonMapWatcher = nullptr; ///< the batch in the making (a QFutureWatcher), null = none
-    int      m_toonMapsInMaking = 0;     ///< how many maps that batch holds
     void scriptToon(const QStringList& words);   ///< `toon`: the cartoon renderer's settings, set as the Cartoon tab sets them (vulkanwindow_toon.cpp).
     bool scriptToonMetric(const QString& name, double& value) const; ///< `toon.<key>`, `toon.<color>.<r|g|b>`, `toon.style` …
     void scriptRenderCartoon(const QStringList& words); ///< `render <name> cartoon …`: a Cartoon render, saved (vulkanwindow_toon.cpp).
@@ -1309,6 +1464,8 @@ private:
     bool scriptMaterialMetric(const QString& name, double& value, bool& mine);
     bool scriptUiMetric(const QString& name, double& value, bool& mine);
     bool scriptFigureMetric(const QString& name, double& value);
+    bool scriptSoftBodyMetric(const QString& key, const Armature& arm, double& value, bool& mine);        ///< `breastl` …, `buttl` …, `thighl` …
+    bool scriptFoldMetric(const QString& key, const Armature& arm, int bone, double& value, bool& mine); ///< `folds`, `fold<what>.<bone>`
     void scriptReport(const char* label); ///< `report`: what a user would see, as numbers.
     std::unique_ptr<IkScript> m_script;
 
@@ -1343,11 +1500,22 @@ private:
     /// the menu button recentres. Called per VR frame before the eyes are located, so the frame
     /// shows the move.
     void applyVrInput(VrState& vr, const VrInput& input, float dt, int64_t time);
+    /// … its three steps, in order: the buttons (undo, redo, ground, pin, recentre), the sticks'
+    /// locomotion, and — per hand @p h — the pointer: aim and roll, hover, the trigger's press /
+    /// hold / release, the controller's glyph and its ray appended to @p lines.
+    void vrButtons(VrState& vr, const VrInput& input);
+    void vrLocomotion(VrState& vr, const VrInput& input, float dt, int64_t time);
+    void vrHand(VrState& vr, const VrInput& input, int h, float dt, std::vector<PointerLine>& lines);
     /// The dynamic splat scale: after a rendered VR frame, moves the eyes' photo layer scale with
     /// the GPU's time (see VrState in vulkanwindow_vr.cpp).
     void adaptVrSplatScale(VrState& vr, int64_t period, int64_t displayTime);
     /// Ends a controller-driven IK drag (as the mouse's release would), if one is in flight.
     void endVrDrag();
+    /// The IK drag has ended by OTHER means than the controller's trigger (abortIkDrag,
+    /// finishIkSettle: a press at the desktop, an import, File → New, Delete): no hand is
+    /// carrying one any more. Without this the hand's ray went on drawn as "carrying", and the
+    /// next drag anyone began — the mouse's — was steered by that hand and ended by its trigger.
+    void forgetVrDrag();
 
     // VrState is complete only in vulkanwindow_vr.cpp (it holds the OpenXR session and the wait
     // thread); the deleter is defined there too, so the other TUs of this class can hold the
@@ -1376,6 +1544,21 @@ private:
     /// camera, the lighting, or the whole scene), takes its picture, and decides whether the
     /// viewport shows it or the rasterized shading. See the file comment.
     void tracedTick();
+    // … and its steps, in the order tracedTick takes them (each works on m_traced). One that may
+    // STOP the mode (stopTraced frees m_traced) is the tick's last: tracedPollEngine says so by
+    // returning false; tracedStartFirst and tracedSendScene end the tick whatever they did.
+    struct TracedNow; // what the live scene is at one tick (its signatures): complete only in vulkanwindow_traced.cpp
+    void tracedReadNow(const QSize& pixels, TracedNow& now);    ///< What the scene, the lighting and the camera are now.
+    void tracedStartFirst(const TracedNow& now, bool busy);     ///< The engine's first description (the render starts).
+    bool tracedPollEngine();                                    ///< The engine's status; false = it failed and the mode stopped.
+    void tracedReleaseHeld();                                   ///< Lets go of the descriptions the engine no longer reads.
+    void tracedSendScene(const TracedNow& now, bool busy);      ///< A changed scene, sent once it has stood still.
+    void tracedSendLightingOrCamera(const TracedNow& now);      ///< A changed lighting, else a changed camera.
+    bool tracedTakePicture(const TracedNow& now);               ///< Copies a new picture out and shows it; whether it is of the scene as sent.
+    void tracedReportLatency(bool sceneShown);                  ///< POSESTUDIO_TRACED_TRACE's two lines.
+    void tracedAnnounceProgress(bool sceneShown);               ///< The status line: updating / n of m samples / done.
+    void tracedShow(bool shown);                                ///< The traced picture, or the rasterized shading.
+    void tracedAnnounce(const QString& text);                   ///< The status line, announced when it changes.
     /// A final render started or ended (RenderSession::activity): this mode's render pauses.
     void onRenderActivity(int running);
     bool scriptTracedMetric(const QString& name, double& value) const; ///< `traced.<on|shown|done|sample|samples|updates|scenes|lightings|held|width|height>`.

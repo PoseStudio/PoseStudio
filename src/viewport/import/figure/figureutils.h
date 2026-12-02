@@ -54,8 +54,9 @@ struct ChannelRef {
 };
 
 /// Splits @p ref per the ChannelRef layout. The scope is stripped only when its colon precedes any
-/// '/', so a colon inside a path or fragment ("/data/x.dsf#Some:Channel") is never mistaken for a
-/// scope separator. Never throws; malformed input just leaves the parts it can't find empty.
+/// '/' and any '#', so a colon inside a path or fragment ("/data/x.dsf#Some:Channel",
+/// "#Some:Channel") is never mistaken for a scope separator. Never throws; malformed input just
+/// leaves the parts it can't find empty.
 ChannelRef parseChannelRef(const std::string& ref);
 
 /// Percent-decodes a URL-encoded string ("My%20Figures" -> "My Figures"). Invalid escapes are kept
@@ -73,8 +74,10 @@ std::string referencedId(const std::string& reference);
 /// ("rotation/x", "center_point/y").
 int axisIndex(char letter);
 
-/// ASCII-lowercases @p s in place and returns it (byte-wise; the format's ids and file names are
-/// ASCII, and this must stay locale-independent).
+/// @p s with its ASCII capitals lowered — A-Z only, every other byte (a UTF-8 sequence's
+/// included) as it is, whatever the process locale: util/asciilower.h's asciiLower, under the
+/// name this folder's parsers have always called it by. What ids, file names and extensions are
+/// compared by.
 std::string toLowerAscii(std::string s);
 
 /// The parent directory of @p path (std::filesystem semantics; empty for a bare file name).
@@ -114,6 +117,14 @@ int   intOf(const nlohmann::json& object, const char* key, int fallback);
 /// field is absent or anything else.
 bool numberOf(const nlohmann::json& object, const char* key, double& out);
 
+/// A channel's OWN DEFAULT — what it is where no preset dials it — from the channel object of
+/// the file that DEFINES it: its `value`, else (a file that writes only that) its
+/// `current_value`; a switch's true / false as 1 / 0. False, and @p out untouched, where it
+/// states neither. The "rest wins" order of restVec3Channels, and the inverse of the dialed
+/// readers below: the morph walk and the corrective scan's gates both ask what a channel is
+/// when nothing sets it (the gate read `value` alone until 2026-12-01).
+bool channelDefault(const nlohmann::json& channel, double& out);
+
 /// The geometry_library entry named @p fragment in @p doc, else the FIRST entry (also when
 /// @p fragment is empty); nullptr if the document carries no geometry.
 const nlohmann::json* findGeometryEntry(const nlohmann::json& doc, const std::string& fragment);
@@ -122,78 +133,6 @@ const nlohmann::json* findGeometryEntry(const nlohmann::json& doc, const std::st
 /// else the length of its values array; 0 if the document carries no geometry. Cheap: it never
 /// reads the vertices themselves (used to test two cages for topology compatibility).
 std::size_t geometryVertexCount(const nlohmann::json& doc);
-
-/// Scans a preset's scene.nodes for the FIRST node carrying a geometries[] entry and returns its
-/// geometries[0].url ("…dsf#geometry"), or empty. That first geometry-bearing node is taken to be
-/// the figure instance — the same criterion morphresolver uses to identify the figure node; a
-/// preset with several geometry-bearing nodes (a figure plus props) imports the first listed.
-std::string findGeometryUri(const nlohmann::json& root);
-
-/// The scene node findGeometryUri reads the geometry url from — the figure instance — or nullptr.
-/// A node whose geometry is a placeholder for whatever is selected when the file is loaded
-/// ("name://@selection…": the figure a wearable saved "to be added" lists before itself) is no
-/// figure of the file and is passed over.
-const nlohmann::json* findFigureNode(const nlohmann::json& root);
-
-/// WHICH FIGURE of a scene something belongs to. A preset's scene can hold several figures — a
-/// character, her eyelashes, her hair, a ring, a second character — and it lists every one's
-/// modifiers and materials side by side. A modifier names its figure through `parent` (the
-/// figure's node, "#Figure", or its geometry instance, "#geometry"), a material through
-/// `geometry`. Read without that, a character took the dials of everything saved with her: the
-/// eyelashes' "EyeMoisture" material replaced her own eye's, a suit's "Lips" her lips, a second
-/// character's whole skin hers, and a morph dialed on a follower was baked into HER cage by vertex
-/// index (found 2026-11-10 on user-saved scene subsets, which is how most custom characters are
-/// distributed).
-struct FigureScope {
-    /// False for a scene with ONE figure: everything in it is that figure's, whatever it names.
-    bool                     scoped = false;
-    std::string              nodeId;      ///< The figure's scene node id.
-    std::string              assetId;     ///< Its asset url's fragment, decoded — what a formula's output names the figure by.
-    std::string              assetFile;   ///< Its asset url's file part as written ("/data/…/Figure.dsf"): where the figure's own files live.
-    std::vector<std::string> geometryIds; ///< Its geometry instances' ids.
-    /// The node ids and asset ids of the scene's OTHER figures (never one this figure shares).
-    std::vector<std::string> otherFigures;
-
-    /// True when @p reference — a modifier's `parent` or a material's `geometry`, written "#id"
-    /// percent-encoded — names this figure. An empty reference names nobody in particular and is
-    /// everyone's; so is every reference of a scene with one figure.
-    bool owns(const std::string& reference) const;
-
-    /// True when @p name — the "Name:" a channel reference is prefixed with, decoded — is one of
-    /// the scene's other figures: a control saved on a character can drive a morph of her clothes
-    /// ("Suit:/…/Suit.dsf#Expand?value"), which is the clothes' shape and none of hers.
-    bool namesAnotherFigure(const std::string& name) const;
-};
-
-/// The scope of @p figureNode within @p root's scene (the first figure when @p figureNode is
-/// null); an unscoped, empty scope for a document with no figure node (a bare base file).
-FigureScope figureScopeOf(const nlohmann::json& root, const nlohmann::json* figureNode = nullptr);
-
-/// True when @p root is a document the figure importer can load: a base figure file (it carries a
-/// non-empty geometry_library) or a preset whose scene names a figure's geometry (findFigureNode).
-/// A pose, material or shape preset is neither. This is figureFileKind's test — "is it worth
-/// offering to the importer" — not the importer's own, which asks the figure node first and only
-/// then the geometry_library (see loadFigureFile), so the two can differ on a document that
-/// carries an EMPTY geometry_library beside a figure node.
-bool isFigureRoot(const nlohmann::json& root);
-
-/// What a figure file holds, as far as opening it goes.
-enum class FigureFileKind {
-    NotAFigure, ///< isFigureRoot is false: a pose, material or shape preset, or not a scene file
-    Character,  ///< a figure that stands on its own with a skeleton: a character preset, a base
-                ///< figure file
-    Prop,       ///< a figure that stands on its own with no skeleton to speak of (a wand, a chair)
-    Wearable,   ///< a figure fitted onto another one or attached to it (its figure node names a
-                ///< conform_target or a parent): clothing, hair, an accessory, a prop on a bone
-};
-
-/// isFigureRoot over a file's raw bytes (plain or gzip-compressed), for a caller that has not
-/// parsed it — the Asset Manager asking which file in a folder is THE character — and what kind
-/// of figure it is. A preset lists its figure's bones as scene nodes (each with a parent in the
-/// file); a figure with at least kCharacterMinBones of them is a character. A file that names no
-/// geometry at all skips the JSON parse (the textual prefilter), so a folder of pose or material
-/// presets costs its reads; anything unreadable is NotAFigure, never an exception.
-FigureFileKind figureFileKind(std::vector<std::uint8_t> bytes);
 
 /// The modifier_library entry whose "id" equals @p id, or nullptr. @p id is the id as the file
 /// writes it — a reference's DECODED key, never its percent-encoded spelling.
@@ -218,9 +157,39 @@ float channelScalar(const nlohmann::json& channel, float fallback);
 /// @p fallback.
 bool channelBool(const nlohmann::json& channel, bool fallback);
 
+/// An RGB triple out of a JSON array of three numbers or more ([r, g, b, …]) into @p out; false,
+/// and @p out untouched, for anything else. The one reading of a color VALUE — a channel's
+/// (channelColor) and a hierarchical preset track's key (scenematerials).
+bool rgbOf(const nlohmann::json& value, glm::vec3& out);
+
 /// Reads a float_color channel's RGB ("current_value", else "value") into @p out; false (and
 /// @p out untouched) when the channel carries neither as an array of three numbers or more.
 bool channelColor(const nlohmann::json& channel, glm::vec3& out);
+
+// --- A channel's MAP ---------------------------------------------------------------------------
+// A material channel carries its texture in one of two fields, and a hierarchical preset's tracks
+// set either: "image_file", a path, or "image", an entry of the document's image_library. The
+// library forms are what real content was found to write (a run over a whole content library,
+// 2026-11-19, for the shader presets; the figure's own material reader knew the index alone and
+// read its entry's first layer only — a character whose skin was named by "#id" imported
+// untextured, in silence, until 2026-12-01).
+
+/// The image an `image_file` / `image` VALUE names — a channel's field, or a track's key — as the
+/// URI the file wrote; "" for none:
+///   - a string that begins with '#': the entry of @p imageLibrary it names, by the entry's id or
+///     its name (the reference spells it percent-encoded, the library plain);
+///   - any other string: the URI itself;
+///   - an integer: the entry at that index (negative, or past the end: none);
+///   - anything else — null is the usual "no map" — none.
+/// Of a library entry the FIRST LAYER THAT IS AN IMAGE is read: an entry may layer several
+/// images, and a layer may be a flat color, which names no file. (The layers are not composed:
+/// a layered entry imports as its first image.) @p layers (optional) receives how many layers
+/// the entry has — 1 for a plain URI, 0 for none.
+std::string imageValueUri(const nlohmann::json& value, const nlohmann::json& imageLibrary, int* layers = nullptr);
+
+/// A channel's map: its "image_file" where that is a path (a string that is not empty), else its
+/// "image" — each read by imageValueUri. Empty where the channel carries no map.
+std::string channelImageUri(const nlohmann::json& channel, const nlohmann::json& imageLibrary);
 
 /// Reads an array of three channel_float objects ([{id:x,value:..},{id:y,..},{id:z,..}]) into a
 /// vec3 taking each channel's "value" (its REST value) and only falling back to "current_value".

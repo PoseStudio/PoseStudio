@@ -120,4 +120,9 @@ VulkanBuffer makeZeroedHostStorageBuffer(VulkanContext& context, VkDeviceSize by
     return buffer;
 }
 
+VulkanBuffer makeReadbackBuffer(VulkanContext& context, VkDeviceSize bytes) {
+    return VulkanBuffer(context, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO,
+                        VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+}
+
 } // namespace pose

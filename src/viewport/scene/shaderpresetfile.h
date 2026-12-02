@@ -86,12 +86,16 @@ struct ShaderPresetMaterial {
 /// a dielectric is decided by this mean.
 using ShaderPresetMapMean = std::function<bool(const std::string& uri, glm::vec3& mean)>;
 
-/// Whether @p bytes — a file's contents, gzip-compressed or plain — are a shader preset: the
-/// cheap test a `.duf` file is routed by (the extension is every kind of preset's). Reads the
-/// document's head; never throws.
+/// Whether @p bytes — a file's contents, gzip-compressed or plain, or the HEAD of them — are a
+/// shader preset: the cheap test a `.duf` file is routed by (the extension is every kind of
+/// preset's). Looks at the document's first lines alone — of a compressed document only those
+/// are inflated, however large the rest — so a file cut short or damaged further on is still
+/// recognised (reading it then says what is wrong with it). Never throws.
 bool isShaderPreset(const std::vector<std::uint8_t>& bytes);
 
-/// isShaderPreset of the file at @p path (UTF-8); false for a file that cannot be read.
+/// isShaderPreset of the file at @p path (UTF-8), of which only the head is read: this is asked
+/// of every `.duf` a library opens — a character, a scene — before the importer reads the file.
+/// False for a file that cannot be read.
 bool isShaderPresetFile(const std::string& path);
 
 /// Reads a shader preset's bytes (gzip-compressed or plain) into @p out. @p standing is the

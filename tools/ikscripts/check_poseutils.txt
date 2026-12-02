@@ -1,0 +1,168 @@
+# THE POSE UTILITIES (the Edit menu's Reset Selected Joint / Reset Limb / Reset Pose and Mirror
+# Pose / Mirror Limb to Other Side; VulkanWindow::runPoseUtility). Numbers only: each utility does
+# what its name says, to what its name says, and is ONE undo step — `resetjoint`, `resetlimb`,
+# `mirrorpose` and `mirrorlimb` go through the menu's own path (a bone named after the command is
+# selected by name first, as `fk` selects its own).
+#
+# A pose to work on: a bent right knee, the left arm raised and bent at the elbow. (`fk` turns a
+# joint through its limits: the channels read what the joint took.)
+fk rShin 35 0 0
+fk lShldr 0 20 -30
+fk lForeArm 0 -40 0
+expect euler.rShin.x > 34
+expect euler.lShldr.y > 19
+expect euler.lShldr.z < -29
+expect euler.lForeArm.y < -39
+
+# 1. RESET SELECTED JOINT: that joint back to rest and no other; Undo puts it back, Redo takes it
+# away again — one step.
+resetjoint rShin
+expect euler.rShin.x < 0.01
+expect euler.rShin.x > -0.01
+expect euler.lShldr.z < -29
+expect euler.lForeArm.y < -39
+undo
+expect euler.rShin.x > 34
+redo
+expect euler.rShin.x < 0.01
+undo
+expect euler.rShin.x > 34
+
+# 2. RESET LIMB: the joint and everything below it — the upper arm and the forearm — and nothing
+# outside the limb; one step.
+resetlimb lShldr
+expect euler.lShldr.y < 0.01
+expect euler.lShldr.y > -0.01
+expect euler.lShldr.z < 0.01
+expect euler.lShldr.z > -0.01
+expect euler.lForeArm.y < 0.01
+expect euler.lForeArm.y > -0.01
+expect euler.rShin.x > 34
+undo
+expect euler.lShldr.z < -29
+expect euler.lForeArm.y < -39
+
+# 3. MIRROR POSE: the body's sides swapped, by the mirror rule (x, -y, -z) — the bent knee is the
+# left one now, the raised arm the right one, and each side that was at rest got the other's rest.
+mirrorpose
+expect euler.lShin.x > 34
+expect euler.rShin.x < 0.01
+expect euler.rShin.x > -0.01
+expect euler.rShldr.y < -19
+expect euler.rShldr.z > 29
+expect euler.rForeArm.y > 39
+expect euler.lShldr.z < 0.01
+expect euler.lShldr.z > -0.01
+expect euler.lForeArm.y < 0.01
+expect euler.lForeArm.y > -0.01
+# ... and mirrored BACK she is as she was: twice is the identity.
+mirrorpose
+expect euler.rShin.x > 34
+expect euler.lShin.x < 0.01
+expect euler.lShldr.y > 19
+expect euler.lShldr.z < -29
+expect euler.lForeArm.y < -39
+expect euler.rShldr.z < 0.01
+expect euler.rShldr.z > -0.01
+expect euler.rForeArm.y < 0.01
+# Each mirror was one step: one Undo is the mirrored pose again, a second the pose as posed.
+undo
+expect euler.lShin.x > 34
+expect euler.rShldr.z > 29
+undo
+expect euler.rShin.x > 34
+expect euler.lShin.x < 0.01
+expect euler.lShldr.z < -29
+expect euler.rShldr.z < 0.01
+
+# 4. MIRROR LIMB TO OTHER SIDE: the left arm's pose copied, mirrored, onto the right arm — the
+# left arm stays as it is, and so does what is outside the limb; one step.
+mirrorlimb lShldr
+expect euler.rShldr.y < -19
+expect euler.rShldr.z > 29
+expect euler.rForeArm.y > 39
+expect euler.lShldr.y > 19
+expect euler.lShldr.z < -29
+expect euler.lForeArm.y < -39
+expect euler.rShin.x > 34
+expect euler.lShin.x < 0.01
+undo
+expect euler.rShldr.z < 0.01
+expect euler.rShldr.z > -0.01
+expect euler.rForeArm.y < 0.01
+expect euler.rForeArm.y > -0.01
+expect euler.lShldr.z < -29
+
+# 5. WITH NO JOINT SELECTED the joint utilities do nothing — and register no undo entry: the Undo
+# that follows takes back the last REAL edit (the forearm's `fk`), not a step that changed nothing.
+app esc
+resetjoint
+resetlimb
+mirrorlimb
+expect euler.rShin.x > 34
+expect euler.lForeArm.y < -39
+undo
+expect euler.lForeArm.y < 0.01
+expect euler.lForeArm.y > -0.01
+expect euler.lShldr.z < -29
+reset
+
+# 6. THE HIPS (the figure's root joint carries her PLACE as well as her rotation). The figure moved
+# 30 cm to her left and 10 forward, turned 40 degrees, a knee bent:
+move 30 0 10
+turn 40
+fk lShin 50 0 0
+expect figure.x > 29.9
+expect figure.z > 9.9
+expect figure.turn > 39.9
+# RESET SELECTED JOINT on the hips returns their ROTATION and keeps the figure where she stands
+# (her place is not the joint's pose to reset), and nothing else.
+resetjoint hip
+expect figure.turn < 0.01
+expect figure.turn > -0.01
+expect figure.x > 29.9
+expect figure.x < 30.1
+expect figure.z > 9.9
+expect figure.z < 10.1
+expect euler.lShin.x > 49
+undo
+expect figure.turn > 39.9
+expect figure.x > 29.9
+# RESET LIMB from the hips is the whole figure, her place with it: back where she was imported.
+resetlimb hip
+expect figure.x < 0.01
+expect figure.x > -0.01
+expect figure.z < 0.01
+expect figure.z > -0.01
+expect figure.turn < 0.01
+expect figure.turn > -0.01
+expect euler.lShin.x < 0.01
+expect euler.lShin.x > -0.01
+undo
+expect figure.x > 29.9
+expect figure.turn > 39.9
+expect euler.lShin.x > 49
+# RESET POSE likewise — and one step.
+reset
+expect figure.x < 0.01
+expect figure.x > -0.01
+expect figure.turn < 0.01
+expect figure.turn > -0.01
+expect euler.lShin.x < 0.01
+undo
+expect figure.x > 29.9
+expect figure.turn > 39.9
+expect euler.lShin.x > 49
+reset
+
+# ... and after a Turn of 180 and a Tip past level, Reset Pose reads the figure as imported — 0 / 0 /
+# 0, not the other branch of the same rotation (180 / 180 / 180).
+turn 180
+tip 100
+reset
+expect figure.turn < 0.01
+expect figure.turn > -0.01
+expect figure.tip < 0.01
+expect figure.tip > -0.01
+expect figure.tilt < 0.01
+expect figure.tilt > -0.01

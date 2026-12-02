@@ -17,6 +17,8 @@
  * generation (checked on the eight reference rigs by the harness's `transform-dials` phase, which
  * also gates that the same value on a left and a right joint gives mirrored poses). See
  * Armature::jointDial in armature.h for the rules; the thresholds below are the whole tuning.
+ * (The same tab's FIGURE group — the whole figure's place and heading — is
+ * armaturefigureplace.cpp.)
  */
 
 #include "armature.h"
@@ -245,9 +247,8 @@ JointDial Armature::jointDial(int bone, JointDialKind kind) const {
             if (twistBone < 0) {
                 return dial;
             }
-            const Bone& t = m_bones[static_cast<std::size_t>(twistBone)];
             for (int a = 0; a < 3; ++a) {
-                if (!(t.rotLimited[a] && (t.rotMax[a] - t.rotMin[a]) < kLockedRangeDeg)) {
+                if (!isLockedChannel(twistBone, a)) {
                     axis = a; // (a twist bone has exactly one free channel)
                 }
             }
@@ -420,134 +421,6 @@ bool Armature::jointDialSweep(const JointDial& dial, JointDialSweep& sweep) cons
     // (Toward the dial's positive side: the channel's angle grows with the dial where fullDeg > 0.)
     sweep.tipPerDegree = glm::radians(dial.fullDeg >= 0.0f ? 1.0f : -1.0f) * glm::cross(axisWorld, lever);
     return true;
-}
-
-} // namespace pose
-
-// ============================================================================================
-// THE FIGURE'S PLACE AND HEADING (2026-11-05; the user: "we have to be able to easily position the
-// character (up down left right) and twist the entire character"). Both live in the POSE: the
-// place is the root's pose translation — what the figure move (Ctrl+drag of the hips) and the
-// Ground button write, what a pose file carries as `@trans:` — and the heading is the root's own
-// rotation, which the hips' unlimited channels carry exactly. A turn is applied as a WORLD yaw
-// about the vertical through the root joint, so a lying figure spins on the floor rather than
-// about her spine, and the feet keep their heights.
-// ============================================================================================
-
-namespace pose {
-
-int Armature::figureRoot() const {
-    if (m_bones.empty()) {
-        return -1;
-    }
-    if (m_ikRig) {
-        return m_ikRig->rootNode();
-    }
-    // Without a rig: the rig's own rule — the first bone with two children or more below the
-    // anatomical root (a figure node at the origin with the hip as its lone child).
-    int node = -1;
-    for (std::size_t i = 0; i < m_bones.size(); ++i) {
-        if (m_bones[i].parent < 0) {
-            node = static_cast<int>(i);
-            break;
-        }
-    }
-    for (int guard = 0; node >= 0 && guard < 64; ++guard) {
-        int child = -1, children = 0;
-        for (std::size_t i = 0; i < m_bones.size(); ++i) {
-            if (m_bones[i].parent == node) {
-                ++children;
-                child = static_cast<int>(i);
-            }
-        }
-        if (children != 1) {
-            return node;
-        }
-        node = child;
-    }
-    return node;
-}
-
-glm::vec3 Armature::figurePosition() const {
-    const int root = figureRoot();
-    if (root < 0 || static_cast<std::size_t>(root) >= m_boneTranslation.size()) {
-        return glm::vec3(0.0f);
-    }
-    // The root's parent frame -> model -> world (the inverse of shiftPoseY's path).
-    const Bone& bone = m_bones[static_cast<std::size_t>(root)];
-    glm::vec3   t = m_boneTranslation[static_cast<std::size_t>(root)];
-    if (bone.parent >= 0 && static_cast<std::size_t>(bone.parent) < m_poseGlobal.size()) {
-        t = glm::mat3(m_poseGlobal[static_cast<std::size_t>(bone.parent)]) * t;
-    }
-    return glm::mat3(m_transform) * t;
-}
-
-void Armature::setFigurePosition(const glm::vec3& world) {
-    const int root = figureRoot();
-    if (root < 0 || static_cast<std::size_t>(root) >= m_boneTranslation.size()) {
-        return;
-    }
-    const Bone& bone = m_bones[static_cast<std::size_t>(root)];
-    glm::vec3   t = glm::inverse(glm::mat3(m_transform)) * world;
-    if (bone.parent >= 0 && static_cast<std::size_t>(bone.parent) < m_poseGlobal.size()) {
-        t = glm::transpose(glm::mat3(m_poseGlobal[static_cast<std::size_t>(bone.parent)])) * t;
-    }
-    if (t == m_boneTranslation[static_cast<std::size_t>(root)]) {
-        return;
-    }
-    m_boneTranslation[static_cast<std::size_t>(root)] = t;
-    recomposePoseLocal(static_cast<std::size_t>(root));
-    computeSkinMatrices();
-}
-
-glm::vec3 Armature::figureRotationDeg() const {
-    const int root = figureRoot();
-    if (root < 0 || static_cast<std::size_t>(root) >= m_poseGlobal.size()) {
-        return glm::vec3(0.0f);
-    }
-    // The root's world rotation (binds are translation-only, so poseGlobal's rotation part is the
-    // pose's), read as yaw about the world's vertical, then pitch about the figure's own lateral
-    // axis, then roll about her own forward axis ("YXZ": leftmost outermost). The tilt is shown
-    // with her left side DOWN positive, which is a negative roll about +z.
-    const glm::mat3 world = glm::mat3(m_transform) * glm::mat3(m_poseGlobal[static_cast<std::size_t>(root)]);
-    // On the branch nearest what was last shown: the plain decomposition keeps the tip within
-    // ±90, and a tip carried past 90 read back as 180 - tip with the turn and the tilt flipped.
-    const glm::vec3& shown = m_figureRotationShown;
-    const glm::vec3  e = eulerFromMatrixNear(world, "YXZ", glm::vec3(shown.y, shown.x, -shown.z)); // (pitch, yaw, roll)
-    m_figureRotationShown = glm::vec3(e.y, e.x, -e.z);
-    return m_figureRotationShown;
-}
-
-void Armature::setFigureRotationDeg(const glm::vec3& turnTipTilt) {
-    const int root = figureRoot();
-    if (root < 0 || static_cast<std::size_t>(root) >= m_bones.size()) {
-        return;
-    }
-    const glm::vec3 now = figureRotationDeg();
-    if (glm::length(now - turnTipTilt) < 1e-4f) {
-        return;
-    }
-    // The wanted world rotation W' from the three angles; the root's local R' from it: with W =
-    // T * P * OR * R * OR^-1 (T the model transform's rotation, P the parent's — the figure node,
-    // unrotated), R' = OR^-1 * P^-1 * T^-1 * W' * OR, read back into the root's channels.
-    Bone&           bone = m_bones[static_cast<std::size_t>(root)];
-    const glm::mat3 orient(bone.orient);
-    const glm::mat3 invOrient(bone.invOrient);
-    const glm::mat3 target(eulerMatrix(glm::vec3(turnTipTilt.y, turnTipTilt.x, -turnTipTilt.z), "YXZ"));
-    glm::mat3       parentRot(1.0f);
-    if (bone.parent >= 0 && static_cast<std::size_t>(bone.parent) < m_poseGlobal.size()) {
-        parentRot = glm::mat3(m_poseGlobal[static_cast<std::size_t>(bone.parent)]);
-    }
-    const glm::mat3 next = invOrient * glm::transpose(parentRot) * glm::inverse(glm::mat3(m_transform)) * target * orient;
-    // The root's channels on the branch nearest the ones it has: read plainly, a tilt past 90 (the
-    // root's middle channel through its ±90 on the hip's order) put two channels at 180 — the same
-    // pose, but the hip's dials jumped to ±100 and back.
-    m_boneEuler[static_cast<std::size_t>(root)] =
-        eulerFromMatrixNear(next, bone.rotationOrder, m_boneEuler[static_cast<std::size_t>(root)]);
-    m_figureRotationShown = turnTipTilt;
-    clampBoneEuler(root);
-    recomposePoseLocal(static_cast<std::size_t>(root));
-    computeSkinMatrices();
 }
 
 } // namespace pose

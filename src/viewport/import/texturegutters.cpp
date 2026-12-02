@@ -235,9 +235,10 @@ void fillFromCoverage(std::vector<uint8_t>& pixels, int w, int h, const Coverage
     const auto isCovered = [&covered](std::size_t i) {
         return covered[i].load(std::memory_order_relaxed) != 0;
     };
-    // Row-loop dispatcher for the pyramid passes: parallelFor spawns real threads per call, and
-    // the coarse levels (a few rows of a few texels) cost more in thread spawn than their work —
-    // a 4K map's ~24 per-level calls otherwise pay hundreds of pointless spawns per import.
+    // Row-loop dispatcher for the pyramid passes: a parallelFor call has a cost of its own —
+    // waking the pool's workers (until 2026-12-02: starting threads, hundreds of pointless
+    // spawns per import for a 4K map's ~24 per-level calls) — and the coarse levels (a few
+    // rows of a few texels) are less work than that: they run on this thread.
     const auto forEachRow = [](int rows, int texels, auto&& fn) {
         if (texels < 65536) {
             for (int y = 0; y < rows; ++y) {

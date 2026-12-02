@@ -10,8 +10,9 @@
  * REFERENCES every model by its import path and stores numbers: so saving is a capture of the
  * live scene into a ProjectDocument, and opening is parse → link pre-flight → resetToEmptyScene →
  * re-import each source and restore its transform, pose, pins and material edits → the
- * environment, the light objects and the camera. Nothing of the scene is touched until the whole
- * document has parsed and every source has been found (or skipped by the caller).
+ * environment, the light objects, the camera and the shade mode the scene was saved in. Nothing
+ * of the scene is touched until the whole document has parsed and every source has been found
+ * (or skipped by the caller).
  *
  * The reader and writer of the file itself are Qt-free (scene/projectfile.{h,cpp}); the shell's
  * dialogs — the unsaved-changes prompt, the missing-file recovery — are MenuManager's.
@@ -21,8 +22,10 @@
 
 #include "importformats.h"
 #include "librarypaths.h"
+#include "rendering/vulkancommon.h" // VulkanError
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
+#include "scene/environment.h" // the procedural studio, put back when no panorama is to light the scene
 #include "scene/model.h"
 #include "scene/scene.h"
 
@@ -45,6 +48,10 @@
 namespace pose {
 
 void VulkanWindow::resetToEmptyScene() {
+    resetScene(QString()); // (lit by the default environment)
+}
+
+void VulkanWindow::resetScene(const QString& environment) {
     if (!m_renderer) {
         return; // no renderer yet: a fresh launch already IS the empty scene
     }
@@ -57,15 +64,44 @@ void VulkanWindow::resetToEmptyScene() {
     m_renderer->clearModels();
     // 3. Camera → home framing (camera.reset + noteView(Home), the Home View / numpad 5 path).
     resetView();
-    // 4. Deferred state → startup defaults: shade mode, skeleton, lighting dials, environment
-    //    path, the import queue and the pending pose all drop.
+    // 4. Deferred state → startup defaults: shade mode, skeleton, lighting dials, the cartoon
+    //    settings, the light objects, the environment path, the import queue and the pending
+    //    pose all drop.
     const bool skeletonWasShown = m_deferred.showSkeleton;
     m_deferred = DeferredSceneState{};
-    // 5. The startup HDRI (default panorama, or the procedural studio) — off-thread, and with
-    //    autoAimKey=false so the AUTHORED default dials win over a key light aimed at whatever
-    //    environment was up before the New (design D2).
-    beginEnvironmentBake(defaultEnvironmentPath(), /*autoAimKey=*/false);
-    // 6. Push the deferred defaults into the scene's UBOs (shade mode / skeleton / lighting).
+    // 5. THE ENVIRONMENT, decided once: the panorama the caller names (a project's own), else
+    //    the default panorama, else the procedural studio.
+    //    - Nothing asked for BEFORE the reset may land after it: the request id moves on first
+    //      (a panorama still baking for the scene that is gone used to land on the new one
+    //      wherever the reset itself started no bake).
+    //    - A panorama that already lights the scene stays as it is (no bake at all).
+    //    - Any other is baked off-thread, with autoAimKey=false so the AUTHORED default dials
+    //      win over a key light aimed at whatever environment was up before (design D2).
+    //    - With NO panorama to use — a copy whose libraries hold none — the procedural studio is
+    //      put BACK: the scene used to stay lit, and rendered, by the previous project's
+    //      panorama, while the Environment tab and the saved file said "none".
+    QString startup = environment;
+    if (startup.isEmpty() || !QFileInfo::exists(startup)) {
+        startup = defaultEnvironmentPath();
+    }
+    ++m_environmentRequestId;
+    if (startup.isEmpty() || !QFileInfo::exists(startup)) {
+        startup.clear();
+        if (!m_appliedEnvironmentPath.isEmpty()) {
+            try {
+                m_renderer->applyBakedEnvironment(bakeEnvironment(generateStudioEnvironment())); // (as the Scene's constructor)
+            } catch (const VulkanError& e) {
+                failDevice("Environment upload", e); // (the upload allocates GPU objects, like a bake's)
+                return;
+            }
+            m_appliedEnvironmentPath.clear();
+            m_appliedEnvironmentScale = 1.0f;
+        }
+    } else if (startup != m_appliedEnvironmentPath) {
+        beginEnvironmentBake(startup, /*autoAimKey=*/false);
+    }
+    // 6. Push the deferred defaults into the scene (shade mode / skeleton / lighting dials /
+    //    cartoon settings / an empty list of lights).
     m_deferred.applyTo(*m_renderer);
     //    … and say so where the shade mode was another (the strip's picker mirrors the signal;
     //    the Rendered mode's engine stops with its row).
@@ -80,6 +116,12 @@ void VulkanWindow::resetToEmptyScene() {
     }
     //    … and the cartoon renderer's settings, back at their defaults: the Cartoon tab follows.
     emit toonRestored(m_deferred.toon);
+    //    … and the Environment tab: its dials and its HDRI caption. Said HERE, so every caller —
+    //    File → New, the scripted `new`, a project opened — leaves the tab in step (it used to be
+    //    the shell's job, and a reset that did not come through the shell left the tab on the
+    //    previous scene's dials, which its next scrub then pushed over the new scene's).
+    emit lightingRestored(m_deferred.lighting);
+    emit environmentRestored(startup);
     syncTracedMode();
     // 7. History cleared LAST — nothing inside New registers an entry (the pre-edit bracket is
     //    closed at step 1), and Ctrl+Z must not undo a New.
@@ -159,16 +201,28 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
     out.camera.pitch = cam.pitch();
     out.camera.distance = cam.distance();
     out.camera.ortho = cam.orthographic();
+
+    // THE VIEW: the shade mode the viewport is in, by its picker row's name (ProjectView) — a
+    // scene set up as a cartoon is opened as a cartoon.
+    out.view.shadeMode = projectShadeModeName(m_deferred.shadeMode);
     return true;
 }
 
-bool VulkanWindow::saveProjectFile(const QString& path) {
-    closeOpenPoseEdits(); // the LANDED pose, not a transient mid-settle / mid-fall frame (as savePose)
+bool VulkanWindow::saveProjectFile(const QString& path, QString* reason) {
+    if (reason != nullptr) {
+        reason->clear();
+    }
+    landAnimatedEdits(); // the pose at rest, not a transient mid-settle / mid-fall frame — and no gesture ended (as savePose)
     ProjectDocument doc;
     if (!captureProjectDocument(doc)) {
         return false;
     }
-    return writeProjectFile(path.toStdString(), doc);
+    std::string why;
+    const bool  written = writeProjectFile(path.toStdString(), doc, &why);
+    if (reason != nullptr) {
+        *reason = QString::fromStdString(why);
+    }
+    return written;
 }
 
 int VulkanWindow::loadProjectFile(const QString& path,
@@ -210,8 +264,30 @@ int VulkanWindow::loadProjectFile(const QString& path,
     }
 
     // 3. RESET — a fresh scene to import into (New's body: models, camera home, deferred state,
-    //    startup HDRI, history cleared).
-    resetToEmptyScene();
+    //    history cleared), lit by the DOCUMENT's panorama from the start: resolved here, before
+    //    the reset, so one environment is baked — the reset used to start the default's bake on
+    //    every core, and step 5 a second one that threw it away, at the busiest moment of an Open.
+    //
+    //    A panorama that is not where the project says is looked for BY NAME among the ones the
+    //    HDRI menu lists: the stock set lay in the user's library up to 0.4.4 and ships in the
+    //    built-in one since, and the application itself may have been moved.
+    QString savedHdri = QString::fromStdString(doc.environment.hdri);
+    if (!savedHdri.isEmpty() && !QFileInfo::exists(savedHdri)) {
+        const QString found = LibraryPaths::hdriNamed(QFileInfo(savedHdri).fileName());
+        if (!found.isEmpty()) {
+            qInfo() << "[project] the saved panorama" << savedHdri << "is not there; using" << found;
+            savedHdri = found;
+        }
+    }
+    const bool hdriFound = !savedHdri.isEmpty() && QFileInfo::exists(savedHdri);
+    if (!savedHdri.isEmpty() && !hdriFound) {
+        qWarning() << "[project] the saved panorama is missing, keeping the default:" << savedHdri;
+    }
+    resetScene(hdriFound ? savedHdri : QString());
+    if (!m_renderer) {
+        error = tr("The graphics device failed while the scene was reset.").toStdString();
+        return -1; // (the reset's own upload lost the device: failDevice has released everything)
+    }
 
     // 4. IMPORT + RESTORE in document order (the order the user had them). A source whose import
     //    adds nothing — a file that can no longer be read (its own import has said why), or one
@@ -227,9 +303,7 @@ int VulkanWindow::loadProjectFile(const QString& path,
         }
         PendingImport import;
         import.path = QString::fromStdString(src);
-        import.kind = ImportFormats::isSplatFile(import.path) ? PendingImport::Kind::Splat
-                      : ImportFormats::isModelFile(import.path) ? PendingImport::Kind::Obj
-                                                                : PendingImport::Kind::Figure;
+        import.kind = importKindOf(import.path);
         // (… or an import that reports success without adding a model: nothing to restore onto.)
         const std::size_t modelsBefore = scene().modelCount();
         Model* model = runImport(import, /*showProgress=*/true) && scene().modelCount() > modelsBefore
@@ -259,62 +333,68 @@ int VulkanWindow::loadProjectFile(const QString& path,
         }
         model->applyPose(rows);
         // The saved material edits, by zone key (a zone the re-imported file no longer has is
-        // left out, as an unknown pose row would be).
-        const int modelIndex = static_cast<int>(scene().modelCount()) - 1;
-        std::vector<std::pair<int, std::vector<MaterialOverlay>>> overlayStacks;
-        for (const ProjectMaterial& m : fig.materials) {
-            model->applyMaterialOverride(m.zone, m.params, &m.named);
-            // … its overlays, painted once every slot below is in place (an overlay image that
-            // is gone is left out of the composite, with a warning in the log; the stack keeps it).
-            if (!m.params.overlays.empty()) {
-                for (std::size_t i = 0; i < model->meshCount(); ++i) {
-                    if (model->zoneKey(i) == m.zone) {
-                        overlayStacks.emplace_back(static_cast<int>(i), m.params.overlays);
+        // left out, as an unknown pose row would be). They create textures and vertex buffers on
+        // the GUI thread, whose VK_CHECKs can throw from inside this menu action — where an
+        // exception that escapes ends the application: the one device-loss path instead
+        // (failDevice releases the renderer, and everything of the scene with it).
+        try {
+            const int modelIndex = static_cast<int>(scene().modelCount()) - 1;
+            std::vector<std::pair<int, std::vector<MaterialOverlay>>> overlayStacks;
+            OverlayBake slotBake; // (one for the model: the zones of one map are handed the same derived image)
+            for (const ProjectMaterial& m : fig.materials) {
+                model->applyMaterialOverride(m.zone, m.params, &m.named);
+                // … its overlays, painted once every slot below is in place (an overlay image that
+                // is gone is left out of the composite, with a warning in the log; the stack keeps it).
+                if (!m.params.overlays.empty()) {
+                    for (std::size_t i = 0; i < model->meshCount(); ++i) {
+                        if (model->zoneKey(i) == m.zone) {
+                            overlayStacks.emplace_back(static_cast<int>(i), m.params.overlays);
+                        }
+                    }
+                }
+                // … and its texture slots: a replaced map decoded from its file (a file that is gone
+                // leaves the import's own, with a warning in the log), a cleared one cleared. ALL OF
+                // A ZONE'S SLOTS AS ONE BATCH (applySlotSources): bound one at a time, each slot of a
+                // packed binding — the parameter map's four, the layer map's four, the base color
+                // and its cutout — packed and uploaded that map again with the partners it found, so
+                // a zone saved with a library material's maps cost about ten upload round trips at
+                // every Open where three or four make the same textures.
+                std::vector<std::pair<MaterialMap, std::string>> zoneSlots; // (not "slots": that word is Qt's)
+                for (const ProjectTexture& t : m.textures) {
+                    MaterialMap map = MaterialMap::BaseColor;
+                    if (materialMapByName(t.slot, map)) {
+                        zoneSlots.emplace_back(map, t.source);
+                    }
+                }
+                if (!zoneSlots.empty()) {
+                    for (std::size_t i = 0; i < model->meshCount(); ++i) {
+                        if (model->zoneKey(i) == m.zone) {
+                            applySlotSources(modelIndex, static_cast<int>(i), zoneSlots, slotBake);
+                        }
                     }
                 }
             }
-            // … and its texture slots: a replaced map decoded from its file (a file that is gone
-            // leaves the import's own, with a warning in the log), a cleared one cleared.
-            for (const ProjectTexture& t : m.textures) {
-                MaterialMap map = MaterialMap::BaseColor;
-                if (!materialMapByName(t.slot, map)) {
-                    continue;
-                }
-                for (std::size_t i = 0; i < model->meshCount(); ++i) {
-                    if (model->zoneKey(i) == m.zone) {
-                        applySlotSource(modelIndex, static_cast<int>(i), map, t.source);
-                    }
-                }
-            }
+            setModelOverlays(modelIndex, overlayStacks);
+            scene().syncSmoothing(modelIndex); // (a zone whose saved smoothing is not the import's: its geometry follows)
+        } catch (const VulkanError& e) {
+            failDevice("Project open", e);
+            error = tr("The graphics device failed while the project's materials were restored. The 3D viewport is "
+                       "unavailable until PoseStudio is restarted.")
+                        .toStdString();
+            return -1;
         }
-        setModelOverlays(modelIndex, overlayStacks);
-        scene().syncSmoothing(modelIndex); // (a zone whose saved smoothing is not the import's: its geometry follows)
     }
 
-    // 5. ENVIRONMENT — the saved dials + HDRI (a no-op path keeps the startup bake, as does a
-    //    saved panorama that is nowhere to be found). The Environment tab is told both ways: its
-    //    dials through lightingRestored (the undo path's signal), its HDRI caption through
+    // 5. ENVIRONMENT — the saved dials; the panorama is the one the reset (step 3) put up, and
+    //    is remembered here as the scene's own (a document that named none, or one nowhere to be
+    //    found, keeps the default and remembers nothing). The Environment tab is told both ways:
+    //    its dials through lightingRestored (the undo path's signal), its HDRI caption through
     //    environmentRestored — without either it kept showing the values from before the Open,
     //    and the next scrub pushed those over the loaded ones.
-    //
-    //    A panorama that is not where the project says is looked for BY NAME among the ones the
-    //    HDRI menu lists: the stock set lay in the user's library up to 0.4.4 and ships in the
-    //    built-in one since, and the application itself may have been moved.
     m_deferred.lighting = doc.environment.settings;
     m_deferred.toon = doc.toon; // (the cartoon renderer's settings: applied with the dials below)
-    QString savedHdri = QString::fromStdString(doc.environment.hdri);
-    if (!savedHdri.isEmpty() && !QFileInfo::exists(savedHdri)) {
-        const QString found = LibraryPaths::hdriNamed(QFileInfo(savedHdri).fileName());
-        if (!found.isEmpty()) {
-            qInfo() << "[project] the saved panorama" << savedHdri << "is not there; using" << found;
-            savedHdri = found;
-        }
-    }
-    if (!savedHdri.isEmpty() && QFileInfo::exists(savedHdri)) {
+    if (hdriFound) {
         m_deferred.environmentPath = savedHdri;
-        beginEnvironmentBake(m_deferred.environmentPath, /*autoAimKey=*/false);
-    } else if (!savedHdri.isEmpty()) {
-        qWarning() << "[project] the saved panorama is missing, keeping the default:" << savedHdri;
     }
     m_deferred.applyTo(*m_renderer);
     applyLights(doc.lights); // the light objects (the frame's notify tells the Lights tab)
@@ -328,6 +408,33 @@ int VulkanWindow::loadProjectFile(const QString& path,
                                        doc.camera.distance);
     m_renderer->camera().setOrthographic(doc.camera.ortho);
     noteView(ViewPreset::Free);
+
+    // 7. THE VIEW — the shade mode the scene was saved in, by its name (ProjectView): a scene set
+    //    up as a cartoon opens as a cartoon, where it used to open in PBR Shaded with its cartoon
+    //    settings waiting. Set LAST, with every model in and the settings applied, and through
+    //    the picker's own path (setShadeMode): the strip's picker follows, the Cartoon Shaded
+    //    mode's cartoon maps are put in the making, and the Rendered row starts the render engine
+    //    on the whole scene — or, in a copy without one, falls back to PBR Shaded and says why,
+    //    exactly as choosing that row there does.
+    //    A document that names NO mode (a project saved before the key) opens in THE DEFAULT
+    //    MODE (kDefaultShadeMode, PBR Shaded) — as every project did before the key, and as the
+    //    reset above (step 3) leaves the viewport, File -> New likewise — and so does a name
+    //    this version has no row for (a newer version's mode), with a line in the log. Never
+    //    "the mode the viewport happened to be in before the Open": what a file opens as must
+    //    not depend on what was looked at before it.
+    //    A view setting, like the camera's place: the mode alone never marks the document changed.
+    int shadeMode = kDefaultShadeMode;
+    if (!doc.view.shadeMode.empty()) {
+        const int row = projectShadeModeRow(doc.view.shadeMode);
+        if (row >= 0) {
+            shadeMode = row;
+        } else {
+            qInfo().noquote() << "[project] the saved shading mode" << QString::fromStdString(doc.view.shadeMode)
+                              << "is not one this version has: the scene opens in the default mode,"
+                              << kShadeModes[kDefaultShadeMode].name;
+        }
+    }
+    setShadeMode(shadeMode);
 
     setProjectPath(path);
     setProjectClean();

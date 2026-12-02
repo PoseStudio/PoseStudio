@@ -190,6 +190,8 @@ A **pin** holds a joint exactly where it is through every later drag: a hand kep
 
 A pose that bends the knees lifts the feet off the floor, because the hips stayed where they were. The **Ground** button on the viewport strip drops the active figure so the lowest point of its current pose rests on the floor — animated as a real fall (a metre takes about half a second). A figure sunk below the floor is lifted out at once. A figure you lifted off the floor and let go of, her feet still hanging, lands on flat feet: they level out during the fall, and the drop is measured to her soles. Grounding is refused while you are dragging. It is a pose edit like any other: one undo step (`Ctrl+Z` puts her back where she was), saved with the pose in a [pose file](pose-files.md), and taken back by **Reset Pose** along with everything else.
 
+**With a prop selected** — an `.obj`, a static model from another format, a Gaussian splat scene — the button sets *that object* on the floor instead: its lowest point comes to rest on the grid in one step, with no fall. Like the object's rows on the Transform tab this is its placement, not a pose: it is not an undo step, and it counts as an unsaved change of the project.
+
 **She lands like a person.** A figure that comes down on her feet absorbs the landing: her knees fold, her hips dip over her planted feet, and she comes back up — all in under half a second. Arms that hang at her sides swing with the landing: forward as she comes down, the elbows bending a little, then back a little past hanging, settling over a second or two. The higher the drop, the deeper the dip and the wider the swing: a few centimetres' drop barely bends the knees, a drop from a metre or more is a real knee bend. It is for the eye only. When it is over she stands in exactly the pose you dropped her in: the dip and the swing leave no trace, and undoing the drop is the one undo step.
 
 - There is no bounce when she lands on anything but her feet — her knees, her hands, her seat — or when her hips are [pinned](#joint-pins).
@@ -204,21 +206,21 @@ The **Edit** menu offers five utilities, each one undo step; the joint's context
 
 | Utility | What it does |
 | --- | --- |
-| **Reset Selected Joint** | Returns the selected joint to its rest rotation. |
+| **Reset Selected Joint** | Returns the selected joint to its rest rotation. On the hips it returns their rotation and keeps the figure where she stands; Reset Limb from the hips, and Reset Pose, take her back to where she was imported as well. |
 | **Reset Limb** | Returns the selected joint and everything below it. |
 | **Reset Pose** | Returns the whole figure to its rest pose — the figure as it was imported. |
 | **Mirror Pose** | Swaps the body's left and right sides: a pose that leans left leans right. |
 | **Mirror Limb to Other Side** | Copies the selected joint's pose, and everything below it, to the matching joint on the other side — pose one arm, then mirror it to the other. From a centre joint such as the chest it mirrors both sides. |
 
-Pins are left alone by all five.
+Pins are left alone by all five. On the Edit menu an entry is greyed while it has nothing to act on: the three per-joint ones until a joint is selected, Reset Pose and Mirror Pose until there is a figure to pose.
 
 ## Undo and redo
 
-**Edit → Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Y`, or `Ctrl+Shift+Z`) walk one history of everything you changed: each drag, each rotation, each dial change on the Transform tab, each pin toggle, each utility, each drop to the ground and each pose file loaded — and each lighting change on the Environment tab, each [material](materials.md#undo-and-projects) edit and each change to a [light](lights.md). An entry is recorded when a gesture ends, so a long drag is one step. Deleting a model clears the history; deleting a light is an undo step like any other change to it.
+**Edit → Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Y`, or `Ctrl+Shift+Z`) walk one history of everything you changed: each drag, each rotation, each dial change on the Transform tab, each pin toggle, each utility, each drop to the ground and each pose file loaded — and each lighting change on the Environment tab, each [material](materials.md#undo-and-projects) edit and each change to a [light](lights.md). An entry is recorded when a gesture ends, so a long drag is one step. Deleting a model cannot be undone, and that model's own steps — its poses, its material edits — leave the history with it; everything else stays, so a lighting change made before the delete can still be undone. Deleting a light is an undo step like any other change to it.
 
 ## Several figures
 
-You can import as many figures as you like. Posing addresses the **active figure** — the one whose joint you clicked last — and the utilities, the pins, the pose files and the Ground button all act on it. Click a joint on another figure to make that one active. While a model that is not a figure (an `.obj`) is the selection, the posing utilities do nothing.
+You can import as many figures as you like. Posing addresses the **active figure** — the one whose joint you clicked last — and the utilities, the pins, the pose files and the Ground button all act on it. Click a joint on another figure to make that one active. While a model that is not a figure (an `.obj`) is the selection, the posing utilities have nothing to act on — the Edit menu greys them — and the Ground button sets that object on the floor.
 
 ## What the figure knows
 

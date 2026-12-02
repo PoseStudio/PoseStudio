@@ -20,6 +20,7 @@
 #define LIGHTSPANEL_H
 
 #include "colorswatch.h"
+#include "propertyrows.h"
 #include "scenelight.h"
 
 #include <QStringList>
@@ -27,18 +28,16 @@
 
 #include <array>
 #include <functional>
-#include <vector>
 
 class QCheckBox;
 class QFormLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
-class QToolButton;
+class QVBoxLayout;
 
 namespace pose {
 
-class DragNumberBox;
 class MenuPickerButton;
 class ViewportWidget;
 
@@ -50,6 +49,9 @@ public:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    /// The Name field's Esc: what was typed is dropped — the light's name back in the field — and
+    /// the focus leaves it.
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     /// The selected light's numbers, in the order of their rows (the scripted test's
@@ -69,17 +71,14 @@ private:
         Tilt,
         FieldCount
     };
-    struct Row {
-        QLabel*        label = nullptr;
-        DragNumberBox* box = nullptr;
-        QToolButton*   restore = nullptr;
-        QWidget*       field = nullptr;
-        QFormLayout*   form = nullptr;
-    };
+    /// One scrub-field row (propertyrows.h); its `form` hides the row for a kind that lacks the field.
+    using Row = propertyrows::ScrubRow;
 
+    /// The whole tab, top to bottom, through the three builders below.
     void buildUi();
-    /// One label column for the tab's two forms (at the first show: the Materials tab's rule).
-    void alignLabelColumn();
+    void buildList(QVBoxLayout* col);           ///< Lights: the picker, Add Light, Delete Light, the empty-scene note
+    void buildLightGroup(QVBoxLayout* col);     ///< Light: name, kind, switch, color, the kind's numbers, shadows
+    void buildPlacementGroup(QVBoxLayout* col); ///< Placement: where it stands and shines, Aim at Subject; the hint
     /// Re-reads the viewport's list and selection into every control (signals blocked).
     void refresh();
     /// One row of @p form for field @p which.
@@ -110,15 +109,15 @@ private:
 
     QWidget*          m_details = nullptr; // everything below the list: greyed with no light selected
     QLineEdit*        m_name = nullptr;
+    int               m_nameLight = -1; // the light the Name field's text belongs to (the one shown at the last refresh)
     MenuPickerButton* m_kind = nullptr;
     QCheckBox*        m_enabled = nullptr;
     QCheckBox*        m_shadow = nullptr;
     QPushButton*      m_color = nullptr;
     QPushButton*      m_aim = nullptr;
     std::array<Row, FieldCount> m_rows{};
-    std::vector<QLabel*>        m_plainLabels; // the Name / Kind / Color rows' labels
+    propertyrows::LabelColumn   m_labelColumn; // every row label (the fields' and Name / Kind / Color): one column over the two forms
     int                         m_restoreTipKind = -1; // the LightKind the restore buttons' tooltips were written for
-    bool                        m_labelsAligned = false;
 
     colorswatch::ColorPick m_colorPick;       // the Color row's dialog, while one is open
     int                    m_colorLight = -1; // the light it edits

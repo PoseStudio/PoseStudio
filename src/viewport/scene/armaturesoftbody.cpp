@@ -4,22 +4,31 @@
 /**
  * @file armaturesoftbody.cpp
  * @brief THE SOFT BODY's common entry points: what the drag tick, the settle, the fall, the landing
- *        and the Soft Body Physics tab call for the breasts and the buttocks TOGETHER — one tick, the
- *        landing's kick, the settle, "still moving", the settings applied — the set-up of the delta
- *        fields the Model bakes at import, the weights the GPU blends them by, and the acceleration
- *        reader both parts read their joint's jolt with.
+ *        and the Soft Body Physics tab call for ALL ITS PARTS TOGETHER — one tick, the landing's
+ *        kick, the settle, "still moving", the settings applied — the set-up of the delta fields
+ *        the Model bakes at import, the weights the GPU blends them by (softBodyWeight: the one
+ *        table of the fields' indices), and the acceleration reader every mass reads its joint's
+ *        jolt with.
  *
- * The parts themselves are armaturebreasts.cpp (the mass a breast is, on a pectoral bone),
- * armaturebreastfield.cpp (the same mass on a rig with no breast bone: a delta field) and
- * armaturebuttocks.cpp (the cheeks: a delta field). Each has its own model and tuning — the two
- * integrators are deliberately not one. OFF unless the Soft Body Physics tab turns a part on
- * (softbodysettings.h): the IK harness runs the engine as it was. Qt-free (std + GLM).
+ * The parts themselves:
+ *   armaturebreasts.cpp      the mass a breast is, on a pectoral bone (a turn of its skin transform)
+ *   armaturebreastfield.cpp  the same mass on a rig with no breast bone: a delta field
+ *   armaturebuttocks.cpp     the cheeks: a delta field, jiggling with the hips
+ *   armaturethighs.cpp       the thighs' flesh: a delta field, jiggling with the legs
+ *   armaturefoldcontact.cpp  FOLD CONTACT at the knees and the elbows: no mass — a baked field per
+ *                            fold angle, weighted by the pose
+ * Each has its own model and tuning: the breasts' integrator (a floor, a wall, a tether) is
+ * deliberately not the delta-field masses' (armaturesoftbodyshared.h has the one step the cheeks
+ * and the thighs share). OFF unless the Soft Body Physics tab turns a part on (softbodysettings.h):
+ * the IK harness runs the engine as it was. Qt-free (std + GLM).
  */
 
 #include "armature.h"
 
 #include "ikmath.h" // normalizedFrame
 #include "softbodysettings.h"
+
+#include <algorithm>
 
 namespace pose {
 
@@ -66,7 +75,14 @@ bool Armature::tickSoftBody(float dt) {
     // (armaturebuttocks.cpp) and the thighs (armaturethighs.cpp), then the skin matrices once —
     // the breasts' skin transform, and the version bump the corrective weights (the buttocks' and
     // the thighs' fields) are re-read on at the next recorded frame.
-    dt = glm::clamp(dt, 1.0f / 240.0f, 1.0f / 20.0f);
+    // TWO LENGTHS OF ONE TICK (2026-12-01). The springs are integrated over at most a twentieth of
+    // a second (`dt`, clamped: a frame stall must not become one giant step), but the acceleration
+    // readers difference the joints' places over the time they REALLY travelled (`readDt`): the
+    // fall and the landing pass wall-clock time, and divided by the clamped length a 200 ms frame
+    // of a fall read four times its speed — 14 g of jolt that never happened, thrown at the caps
+    // and thrown back by the next frame. At a 60 Hz tick the two are one number.
+    const float readDt = std::max(dt, 1.0f / 240.0f);
+    dt = std::min(readDt, 1.0f / 20.0f);
     const bool breasts = softbody::breastMotion() && m_breastsReady && !m_breasts.empty();
     const bool buttocks = softbody::buttockMotion() && m_buttocksReady && !m_buttocks.empty();
     const bool thighs = softbody::thighMotion() && m_thighsReady && !m_thighs.empty();
@@ -75,13 +91,13 @@ bool Armature::tickSoftBody(float dt) {
     }
     bool moving = false;
     if (breasts) {
-        tickBreasts(dt, moving);
+        tickBreasts(dt, readDt, moving);
     }
     if (buttocks) {
-        tickButtocks(dt, moving);
+        tickButtocks(dt, readDt, moving);
     }
     if (thighs) {
-        tickThighs(dt, moving);
+        tickThighs(dt, readDt, moving);
     }
     computeSkinMatrices();
     return moving;
@@ -135,6 +151,12 @@ bool Armature::softBodyMoving() const {
     return breastsMoving() || buttocksMoving() || thighsMoving();
 }
 
+// softBodyWeight decodes an index by these: the folds' block is kMaxFolds x kFoldFields wide,
+// a press and a swell per rung, and the thighs' indices begin where it ends.
+static_assert(Armature::kSoftBodyThighBase == Armature::kSoftBodyFoldBase + Armature::kMaxFolds * Armature::kFoldFields &&
+                  Armature::kFoldFields == 2 * Armature::kFoldSamples,
+              "the soft-body corrective indices: the folds' block, then the thighs'");
+
 float Armature::softBodyWeight(int index) const {
     if (index >= kSoftBodyThighBase) {
         // A thigh's field (armaturethighs.cpp): thigh × 3 + the bind axis.
@@ -143,7 +165,7 @@ float Armature::softBodyWeight(int index) const {
     }
     if (index >= kSoftBodyFoldBase) {
         // A fold's contact field (armaturefoldcontact.cpp): fold × kFoldFields + the rung for its
-        // press, kFoldSamples further on for its spread. Its
+        // press, kFoldSamples further on for its swell. Its
         // weight is the POSE's — a hat about the rung's angle — not a mass's displacement.
         const int k = index - kSoftBodyFoldBase;
         const int r = k % kFoldFields;

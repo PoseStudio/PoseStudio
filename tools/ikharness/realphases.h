@@ -5,8 +5,9 @@
  * @file realphases.h
  * @brief The real-skeleton phases: every user-reported FBIK behaviour, reproduced on a dumped
  *        figure skeleton through the simulator and gated on the measurements that once failed.
- *        realphases.cpp holds them as the RealPhases class — the state every phase shares, the
- *        helpers, and sixteen phase families run in order; `--only <key>` picks phases by the
+ *        They are the RealPhases class (realphases_detail.h) — the state every phase shares,
+ *        the helpers, and eighteen phase families run in order, defined across realphases.cpp
+ *        and realphases_{basic,arm,floor,legs,trunk}.cpp; `--only <key>` picks phases by the
  *        key each `if (report.wants("key"))` block names.
  */
 

@@ -8,8 +8,9 @@
 
 #include "correctiveparser.h"
 
-#include "figureutils.h" // parseChannelRef, valuesArray
+#include "figureutils.h" // parseChannelRef, the tolerant readers
 #include "formulaops.h"
+#include "morphparser.h" // morphVertexCount, readMorphDeltas
 
 #include <nlohmann/json.hpp>
 
@@ -313,30 +314,19 @@ bool parseCorrective(const nlohmann::json& modifier, const CorrectiveContext& ct
     // folder may be another figure's with the same joint names: its deltas, indexed by THAT cage's
     // vertices, would move whichever of ours happen to share the numbers.
     if (ctx.cageVertexCount != 0) {
-        if (const auto vc = morph->find("vertex_count"); vc != morph->end() && vc->is_number_integer()) {
-            const long long authoredFor = vc->get<long long>();
-            if (authoredFor > 0 && static_cast<std::size_t>(authoredFor) != ctx.cageVertexCount) {
-                if (refused) {
-                    *refused = "made for another geometry (" + std::to_string(authoredFor) +
-                               " vertices, this one has " + std::to_string(ctx.cageVertexCount) + ")";
-                }
-                return false;
+        const std::size_t authoredFor = morphVertexCount(*morph);
+        if (authoredFor != 0 && authoredFor != ctx.cageVertexCount) {
+            if (refused) {
+                *refused = "made for another geometry (" + std::to_string(authoredFor) +
+                           " vertices, this one has " + std::to_string(ctx.cageVertexCount) + ")";
             }
+            return false;
         }
     }
 
-    // Sparse deltas: values = [[baseVertexIndex, dx, dy, dz], …].
-    const nlohmann::json& values = valuesArray(*deltas);
-    if (!values.is_array()) {
-        return false;
-    }
-    out.deltas.reserve(values.size());
-    for (const auto& d : values) {
-        if (d.is_array() && d.size() >= 4) {
-            out.deltas.emplace_back(d[0].get<uint32_t>(),
-                                    glm::vec3(d[1].get<float>(), d[2].get<float>(), d[3].get<float>()));
-        }
-    }
+    // Sparse deltas: values = [[baseVertexIndex, dx, dy, dz], …] (morphparser's reading — the
+    // shape bake's).
+    out.deltas = readMorphDeltas(*morph);
     return !out.deltas.empty();
 }
 

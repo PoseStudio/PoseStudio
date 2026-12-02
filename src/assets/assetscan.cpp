@@ -22,7 +22,13 @@ struct ImageFile {
     QString fileName;
     QString stem;      ///< its name without the image extension, lower-cased ("name", "name.duf", "name.tip")
     qint64  bytes = 0;
+    qint64  modifiedMs = 0; ///< its modification time, ms since the epoch (with `bytes`: which file it is)
 };
+
+/// A picture of a listing, as the choice of a thumbnail needs it.
+ImageFile imageFileOf(const QFileInfo& fi) {
+    return {fi.fileName(), fi.completeBaseName().toLower(), fi.size(), fi.lastModified().toMSecsSinceEpoch()};
+}
 
 // THE THUMBNAIL RULE (assetscan.h). `images` are the pictures that share the asset's name up to
 // the first dot — what made the file an asset. Among them the asset's own come first: a picture
@@ -31,7 +37,7 @@ struct ImageFile {
 // ships beside the small one). The largest of its own is its thumbnail; an asset with none of
 // its own wears the largest picture of the group, as every asset did before names with a dot in
 // them ("Material.001", "Material.002") were told apart.
-QString thumbnailFor(const QString& assetFileName, const QList<ImageFile>& images) {
+const ImageFile* thumbnailFor(const QString& assetFileName, const QList<ImageFile>& images) {
     const QString whole = assetFileName.toLower();                            // "name.duf"
     const QString stem = QFileInfo(assetFileName).completeBaseName().toLower(); // "name"
     static const QString kTip = QStringLiteral(".tip");
@@ -42,7 +48,15 @@ QString thumbnailFor(const QString& assetFileName, const QList<ImageFile>& image
         const bool named = image.stem == stem || image.stem == whole || image.stem == stem + kTip || image.stem == whole + kTip;
         if (named && (!own || image.bytes > own->bytes)) own = &image;
     }
-    return own ? own->fileName : (largest ? largest->fileName : QString());
+    return own ? own : largest; // (null: no picture at all)
+}
+
+/// Writes the thumbnail thumbnailFor chose into @p hit: its file name and what identifies the file.
+void wear(AssetScan::AssetHit& hit, const ImageFile* image) {
+    if (!image) return;
+    hit.bestImage = image->fileName;
+    hit.imageBytes = image->bytes;
+    hit.imageModifiedMs = image->modifiedMs;
 }
 
 // Recursive body of classifyFolder: `out` collects every state established during this walk
@@ -59,13 +73,14 @@ AssetScan::HitState classifyInto(const QString& folderPath,
     const QFileInfoList entries = QDir(folderPath).entryInfoList(AssetScan::kEntryFilter, QDir::NoSort);
 
     // (Whether a file IS an asset is the first-dot question alone — a picture shares its name up
-    // to the first dot; which picture it then wears is thumbnailFor's and changes no state.)
+    // to the first dot, WHATEVER THE CASE of either: the module's case policy, assetpaths.h. Which
+    // picture it then wears is thumbnailFor's and changes no state.)
     QSet<QString> images, nonImages;
     for (const QFileInfo& f : entries) {
         if (f.isDir() || HiddenNames::isHidden(f.fileName())) continue;
         const QString suffix = f.suffix().toLower();
         if (kIgnoredAssetExtensions.contains(suffix)) continue; // sidecar file, not an asset
-        const QString base = f.baseName();
+        const QString base = f.baseName().toLower();
         if (AssetScan::isImageSuffix(suffix)) {
             images.insert(base);
             if (nonImages.contains(base)) { out.insert(folderPath, HitState::DirectHit); return HitState::DirectHit; }
@@ -155,8 +170,10 @@ QHash<QString, HitState> classifyFolder(const QString& folderPath,
 QList<AssetHit> scanFolderAssets(const QString& folderPath) {
     const QFileInfoList files = QDir(folderPath).entryInfoList(kFileFilter);
 
-    // The files that share a name up to the first dot: the assets among them and the pictures
-    // one of which each asset wears (thumbnailFor).
+    // The files that share a name up to the first dot — in any case: `Pose 01.duf` beside
+    // `pose 01.png` is a pair, as it is to Favorites and collections (resolveAssetHits) and to
+    // the application that wrote the content on a case-insensitive file system — the assets
+    // among them and the pictures one of which each asset wears (thumbnailFor).
     struct FileGroup {
         QList<QFileInfo> nonImages;
         QList<ImageFile> images;
@@ -168,9 +185,9 @@ QList<AssetHit> scanFolderAssets(const QString& folderPath) {
         if (HiddenNames::isHidden(fi.fileName())) continue; // hidden: neither an asset nor a thumbnail
         const QString suffix = fi.suffix().toLower();
         if (kIgnoredAssetExtensions.contains(suffix)) continue; // sidecar file (e.g. .mtl), not a listable asset
-        const QString base = fi.baseName();
+        const QString base = fi.baseName().toLower();
         if (AssetScan::isImageSuffix(suffix)) {
-            groups[base].images.append({fi.fileName(), fi.completeBaseName().toLower(), fi.size()});
+            groups[base].images.append(imageFileOf(fi));
         } else {
             groups[base].nonImages.append(fi);
         }
@@ -185,7 +202,7 @@ QList<AssetHit> scanFolderAssets(const QString& folderPath) {
                 AssetHit hit;
                 hit.folderPath = folderPath;
                 hit.assetFileName = nonImg.fileName();
-                hit.bestImage = thumbnailFor(hit.assetFileName, g.images);
+                wear(hit, thumbnailFor(hit.assetFileName, g.images));
                 hit.sizeBytes = nonImg.size();
                 hit.lastModified = nonImg.lastModified();
                 finalHits.append(std::move(hit));
@@ -229,7 +246,7 @@ QList<AssetHit> resolveAssetHits(const QStringList& assetPaths) {
             const QString base = fi.baseName().toLower();
             if (!relevantBases.contains(base)) continue;
             if (isImageSuffix(fi.suffix().toLower())) {
-                imagesByBase[base].append({fi.fileName(), fi.completeBaseName().toLower(), fi.size()});
+                imagesByBase[base].append(imageFileOf(fi));
                 continue;
             }
             const auto nameIt = relevantNames.constFind(fi.fileName().toLower());
@@ -239,12 +256,13 @@ QList<AssetHit> resolveAssetHits(const QStringList& assetPaths) {
             hit.assetFileName = fi.fileName();
             hit.sizeBytes = fi.size();
             hit.lastModified = fi.lastModified();
+            hit.sourcePath = nameIt.value(); // (the stored spelling: what the row is known by)
             folderHits.append({nameIt.value(), std::move(hit)});
         }
 
         for (auto& [storedPath, hit] : folderHits) {
             const auto igIt = imagesByBase.constFind(QFileInfo(hit.assetFileName).baseName().toLower());
-            if (igIt != imagesByBase.cend()) hit.bestImage = thumbnailFor(hit.assetFileName, *igIt);
+            if (igIt != imagesByBase.cend()) wear(hit, thumbnailFor(hit.assetFileName, *igIt));
             hitByPath.insert(storedPath, std::move(hit));
         }
     }

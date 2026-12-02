@@ -26,7 +26,6 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QCoreApplication>
-#include <QDebug>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
@@ -137,22 +136,45 @@ QWidget* ViewportWidget::findTestWidget(const QString& id, int index) const {
 }
 
 /// `ui <verb> <id> <n> ...`: the widget driven (see VulkanWindow::uiActionRequested for the verbs).
+/// What it could NOT do goes back to the runner (VulkanWindow::scriptUiProblem), which prints it
+/// in the run's log: a widget that is not there, one of another kind than the verb drives, a
+/// slot or an entry it does not have and a verb there is none of FAIL the run — the script's
+/// line did nothing, and it used to pass without a word; a DISABLED widget is said and left
+/// alone (a script may be showing that it is disabled: `uienabled.` asserts it).
 void ViewportWidget::scriptUiAction(const QString& verb, const QString& id, int index, double value, const QString& text) {
-    QWidget* target = findTestWidget(id, index);
+    const QString which = QStringLiteral("'%1' #%2").arg(id).arg(index);
+    const auto    failed = [this](const QString& why) { m_window->scriptUiProblem(why, /*failure=*/true); };
+    QWidget*      target = findTestWidget(id, index);
     if (target == nullptr) {
-        qWarning().noquote() << "[ui] no widget" << id << index;
+        failed(QStringLiteral("no widget %1").arg(which));
         return;
     }
+    // A widget of another kind than the verb drives.
+    const auto wrongKind = [&](const char* wanted) { failed(QStringLiteral("%1 is no %2").arg(which, QLatin1String(wanted))); };
+    // Whether the widget can be driven at all: a disabled one is left alone, and said.
+    const auto usable = [&]() {
+        if (!target->isEnabled()) {
+            m_window->scriptUiProblem(QStringLiteral("%1 is disabled: left as it is").arg(which), /*failure=*/false);
+            return false;
+        }
+        return true;
+    };
     if (verb == QLatin1String("click")) {
-        if (auto* button = qobject_cast<QAbstractButton*>(target); button != nullptr && button->isEnabled()) {
+        if (auto* button = qobject_cast<QAbstractButton*>(target); button == nullptr) {
+            wrongKind("button");
+        } else if (usable()) {
             button->click();
         }
     } else if (verb == QLatin1String("set")) {
-        if (auto* box = qobject_cast<DragNumberBox*>(target); box != nullptr && box->isEnabled()) {
+        if (auto* box = qobject_cast<DragNumberBox*>(target); box == nullptr) {
+            wrongKind("scrub field");
+        } else if (usable()) {
             box->setValue(value);
         }
     } else if (verb == QLatin1String("check")) {
-        if (auto* box = qobject_cast<QCheckBox*>(target); box != nullptr && box->isEnabled()) {
+        if (auto* box = qobject_cast<QCheckBox*>(target); box == nullptr) {
+            wrongKind("checkbox");
+        } else if (usable()) {
             box->setChecked(value >= 0.5);
         }
     } else if (verb == QLatin1String("call") || verb == QLatin1String("post")) {
@@ -162,28 +184,39 @@ void ViewportWidget::scriptUiAction(const QString& verb, const QString& id, int 
         // dialog, whose exec() would otherwise hold the script that is to look at it.
         const QStringList part = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
         const auto        how = verb == QLatin1String("post") ? Qt::QueuedConnection : Qt::DirectConnection;
-        if (!part.isEmpty() && !QMetaObject::invokeMethod(target, part[0].toLatin1().constData(), how,
-                                                          Q_ARG(int, part.size() > 1 ? part[1].toInt() : 0))) {
-            qWarning().noquote() << "[ui] no slot" << part[0] << "on" << id;
+        if (part.isEmpty()) {
+            failed(QStringLiteral("%1: no slot was named").arg(verb));
+        } else if (!QMetaObject::invokeMethod(target, part[0].toLatin1().constData(), how,
+                                              Q_ARG(int, part.size() > 1 ? part[1].toInt() : 0))) {
+            failed(QStringLiteral("%1 has no slot %2(int)").arg(which, part[0]));
         }
     } else if (verb == QLatin1String("type")) {
-        if (auto* edit = qobject_cast<QLineEdit*>(target); edit != nullptr && edit->isEnabled()) {
+        if (auto* edit = qobject_cast<QLineEdit*>(target); edit == nullptr) {
+            wrongKind("line edit");
+        } else if (usable()) {
             edit->setText(text);
         }
     } else if (verb == QLatin1String("key")) {
         // Enter or Esc to the widget itself, through its event filters: an inline editor's commit and cancel.
-        const int key = text.compare(QLatin1String("esc"), Qt::CaseInsensitive) == 0 ? Qt::Key_Escape : Qt::Key_Return;
-        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
-        QCoreApplication::sendEvent(target, &press);
+        const bool esc = text.compare(QLatin1String("esc"), Qt::CaseInsensitive) == 0;
+        if (!esc && text.compare(QLatin1String("enter"), Qt::CaseInsensitive) != 0) {
+            failed(QStringLiteral("key: '%1' is neither enter nor esc").arg(text));
+        } else {
+            QKeyEvent press(QEvent::KeyPress, esc ? Qt::Key_Escape : Qt::Key_Return, Qt::NoModifier);
+            QCoreApplication::sendEvent(target, &press);
+        }
     } else if (verb == QLatin1String("scrub")) {
         // A SCRUB of a field: a left press at its middle, mouse moves to @p value PERCENT OF ITS
         // WIDTH to the right of it (negative: left) and a release — with Shift held when the
         // text says so — sent to the widget itself, through its own mouse handlers (the snap to
-        // the step, the fine scrub, the edit bracket). "<% of the width> [shift]". A share of
-        // the width, not pixels: a box sweeps its range across its width, so the value a scrub
-        // lands on is the same however wide the panel happens to be.
-        if (target->isEnabled()) {
+        // the step, the fine scrub, the edit bracket). "<% of the width> [shift] [back]". A share
+        // of the width, not pixels: a box sweeps its range across its width, so the value a scrub
+        // lands on is the same however wide the panel happens to be. With "back" the drag goes
+        // out and HOME AGAIN before the release — one gesture that ends where it began (what a
+        // row must survive unchanged: the Materials tab's Roughness row and its two lobes).
+        if (usable()) {
             const bool                  shift = text.contains(QLatin1String("shift"), Qt::CaseInsensitive);
+            const bool                  back = text.contains(QLatin1String("back"), Qt::CaseInsensitive);
             const Qt::KeyboardModifiers mods = shift ? Qt::ShiftModifier : Qt::NoModifier;
             const QPointF               at(target->width() * 0.5, target->height() * 0.5);
             const double                dx = value / 100.0 * std::max(1, target->width());
@@ -196,18 +229,32 @@ void ViewportWidget::scriptUiAction(const QString& verb, const QString& id, int 
             for (int k = 1; k <= steps; ++k) {
                 send(QEvent::MouseMove, at + QPointF(dx * k / steps, 0.0), Qt::NoButton, Qt::LeftButton);
             }
-            send(QEvent::MouseButtonRelease, at + QPointF(dx, 0.0), Qt::LeftButton, Qt::NoButton);
+            if (back) {
+                for (int k = steps - 1; k >= 0; --k) {
+                    send(QEvent::MouseMove, at + QPointF(dx * k / steps, 0.0), Qt::NoButton, Qt::LeftButton);
+                }
+            }
+            send(QEvent::MouseButtonRelease, at + QPointF(back ? 0.0 : dx, 0.0), Qt::LeftButton, Qt::NoButton);
         }
     } else if (verb == QLatin1String("pick")) {
-        if (auto* picker = qobject_cast<MenuPickerButton*>(target); picker != nullptr && picker->isEnabled()) {
-            int entry = 0;
+        if (auto* picker = qobject_cast<MenuPickerButton*>(target); picker == nullptr) {
+            wrongKind("picker");
+        } else if (usable()) {
+            int  entry = 0;
+            bool picked = false;
             for (QAction* action : picker->pickerMenu()->actions()) {
                 if (!action->isSeparator() && entry++ == static_cast<int>(value)) {
                     action->trigger();
+                    picked = true;
                     break;
                 }
             }
+            if (!picked) {
+                failed(QStringLiteral("%1 has no entry %2").arg(which).arg(static_cast<int>(value)));
+            }
         }
+    } else {
+        failed(QStringLiteral("unknown verb '%1'").arg(verb));
     }
 }
 
@@ -291,6 +338,8 @@ void ViewportWidget::scriptAppInput(const QString& what, const QPointF& delta, i
             m_scriptCursor += delta / steps;
             sendMouse(QEvent::MouseMove, Qt::NoButton, Qt::NoButton);
         }
+    } else {
+        m_window->scriptUiProblem(QStringLiteral("unknown input '%1' (b | s | t | esc | enter | click | rclick | move)").arg(what), /*failure=*/true);
     }
 }
 

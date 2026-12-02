@@ -19,11 +19,12 @@
  * AN INTERACTIVE RENDER'S (Settings::interactive: the viewport's) is the same thread kept ALIVE
  * around a Cycles session in its interactive mode — coarse first, at a fraction of the size
  * while things change, refined to the sample count while they do not, then waiting. The thread
- * sleeps until update() leaves it something to take in — a camera, or a whole new description —
- * which it applies under the scene's mutex and RESETS the session for: the device, its kernels
- * and every image both descriptions share are paid for once. Its picture reaches the frame
- * through a DISPLAY driver (Cycles's own path for a viewport: the pixels as half floats at
- * whatever size the session renders at just now), enlarged to the image's size.
+ * sleeps until update() leaves it something to take in — a camera, the lighting alone (the
+ * lights, the environment and the floor: the geometry stays on the device), or a whole new
+ * description — which it applies under the scene's mutex and RESETS the session for: the
+ * device, its kernels and every image both descriptions share are paid for once. Its picture
+ * reaches the frame through a DISPLAY driver (Cycles's own path for a viewport: the pixels as
+ * half floats at whatever size the session renders at just now), enlarged to the image's size.
  *
  * Nothing thrown leaves this file: every entry point and the render thread catch and report
  * through Status.
@@ -56,7 +57,6 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
-#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -316,6 +316,7 @@ public:
                 m_sceneRequested = 0;
                 m_sceneApplied = 0;
                 m_cameraRequested = 0;
+                m_wantPaused = false; // (a render begins unpaused: Engine::setPaused)
                 if (m_interactive) {
                     // The first description is the first update: taken in by the thread as every
                     // later one is.
@@ -387,8 +388,14 @@ public:
 
     void setPaused(int32_t paused) override {
         const std::lock_guard<std::mutex> lock(m_mutex);
+        // REMEMBERED, whether or not there is a session to tell: the session is published only
+        // once the device exists and the first scene is built (runInteractive) — a second or
+        // several after start() — and a pause asked for in that time found none. Dropped, as it
+        // was, the render then came up UNPAUSED and path traced beside the final render it had
+        // been asked to make room for, for that render's whole length.
+        m_wantPaused = paused != 0;
         if (m_interactive && m_session != nullptr) {
-            m_session->set_pause(paused != 0);
+            m_session->set_pause(m_wantPaused);
         }
     }
 
@@ -738,6 +745,13 @@ private:
                     if (!started && !m_cancel) {
                         m_session = session.get();
                         m_state = State::Rendering;
+                        // A pause asked for while there was no session yet (setPaused) holds from
+                        // the first sample: before start(), Cycles's set_pause only sets the flag
+                        // its session thread then waits on. (Under m_mutex: a setPaused that comes
+                        // now finds either the flag here or the session, never neither.)
+                        if (m_wantPaused) {
+                            session->set_pause(true);
+                        }
                         start = true;
                     }
                 }
@@ -799,6 +813,7 @@ private:
     uint64_t                m_sceneApplied = 0;
     uint64_t                m_cameraRequested = 0;
     ccl::Session*           m_session = nullptr; // non-null while the session renders
+    bool                    m_wantPaused = false; // an interactive render's pause as last asked for (setPaused)
     State                   m_state = State::Idle;
     std::string             m_error;
     std::string             m_text;

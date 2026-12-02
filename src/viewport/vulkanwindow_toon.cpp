@@ -5,8 +5,9 @@
  * @file vulkanwindow_toon.cpp
  * @brief THE CARTOON RENDERER, the window's side (a translation unit of VulkanWindow): its
  *        settings as a remembered, undoable part of the scene, the CARTOON MAPS made off the
- *        GUI thread (scene/toonmap.h), a Cartoon render made by the viewport's own renderer,
- *        and the scripted test's `toon` command.
+ *        GUI thread (scene/toonmap.h) — a preview first while a dial moves, and the strip's
+ *        status line saying how far they have come —, a Cartoon render made by the viewport's
+ *        own renderer, and the scripted test's `toon` command.
  *
  * The renderer itself is the viewport's — the "Cartoon Shaded" mode's passes (scene/
  * toonsettings.h has the model; mesh.frag's mode 5, toonedge.frag, toonline.frag) — so a Cartoon
@@ -17,26 +18,29 @@
 
 #include "vulkanwindow.h"
 
+#include "colorcurves.h" // the sRGB curve: the settings hold colors linear, a map and a script speak display values
 #include "ikscript.h"
 #include "renderscene.h"
+#include "rendersession.h" // RenderSession::showPicture: how a Cartoon render becomes the picture shown and saved
 #include "scene.h"
 #include "modeldata.h" // DecodedImage
 #include "toonmap.h"
 #include "toonsettings.h"
 #include "vulkancommon.h" // VulkanError
 #include "vulkanrenderer.h"
+#include "vulkanwindow_script_detail.h" // say: a line of the run's log; channelIndex: a metric's channel letter
 
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFutureWatcher>
 #include <QImage>
+#include <QTimer>
 #include <QtConcurrent>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -53,19 +57,78 @@ int cartoonSupersample() {
     return ok ? std::clamp(asked, 1, 4) : 2;
 }
 
-// THE CARTOON MAPS. What the settings ask of a cartoon map (the eye flag is each map's own).
-ToonMapOptions toonMapOptionsOf(const ToonSettings& toon) {
+// THE CARTOON MAPS.
+
+/// A PREVIEW's longest side, in texels (ToonMapOptions::maxSize): a sixteenth of a full map's
+/// texels and of its work. The filter's reach is a share of the image, so it is the same
+/// picture, softer — sharp enough to judge a Color Merge by while the dial is still in the hand.
+constexpr std::uint32_t kToonPreviewSize = 512;
+
+/// How long the settings a cartoon map is made with must have STOOD before the full maps are
+/// made, in milliseconds: under it they are taken to be moving still (a dial being scrubbed, a
+/// color being picked), and nothing but previews is made. Long enough to span the pauses of a
+/// hand on a dial, short enough that the full maps of a single change start before anyone waits
+/// for them.
+constexpr qint64 kToonSettleMs = 400;
+
+/// kToonSettleMs, unless POSESTUDIO_TOON_SETTLE_MS=<milliseconds> says otherwise (the measuring
+/// lever: a long one holds the previews on screen, to be looked at — see makeToonMapsNow's own).
+qint64 toonSettleMs() {
+    static const qint64 ms = []() {
+        bool      ok = false;
+        const int asked = qEnvironmentVariableIntValue("POSESTUDIO_TOON_SETTLE_MS", &ok);
+        return ok && asked >= 0 ? static_cast<qint64>(asked) : kToonSettleMs;
+    }();
+    return ms;
+}
+
+/// POSESTUDIO_TOON_NO_PREVIEW=1 (the A/B lever): no preview pass — a run of map-making (the mode
+/// entered, a setting the maps are made with moved) makes the full maps at once, the largest
+/// first, as before there were previews.
+bool toonPreviews() {
+    static const bool off = qEnvironmentVariableIsSet("POSESTUDIO_TOON_NO_PREVIEW");
+    return !off;
+}
+
+/// What the settings ask of a cartoon map (the eye flag is each map's own) — the full map, or
+/// with @p preview its small stand-in.
+ToonMapOptions toonMapOptionsOf(const ToonSettings& toon, bool preview = false) {
     ToonMapOptions options;
     options.colorMerge = toon.colorMerge;
     options.boldFeatures = toon.boldFeatures;
     // (The iris's set color: the settings hold it linear, a map is made of display values.)
-    const auto toDisplay = [](float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f; };
     options.irisCustom = toon.irisCustom;
-    options.irisColor[0] = toDisplay(toon.irisColor.x);
-    options.irisColor[1] = toDisplay(toon.irisColor.y);
-    options.irisColor[2] = toDisplay(toon.irisColor.z);
+    options.irisColor[0] = colorcurves::linearToSrgb(toon.irisColor.x);
+    options.irisColor[1] = colorcurves::linearToSrgb(toon.irisColor.y);
+    options.irisColor[2] = colorcurves::linearToSrgb(toon.irisColor.z);
+    options.maxSize = preview ? kToonPreviewSize : kToonMapMaxSize;
     return options;
 }
+
+/// Whether @p a and @p b ask for the same cartoon maps — of a surface of either kind (a skin's
+/// key and an eye's hold different settings: toonMapKey).
+bool sameToonMaps(const ToonSettings& a, const ToonSettings& b) {
+    ToonMapOptions first = toonMapOptionsOf(a);
+    ToonMapOptions second = toonMapOptionsOf(b);
+    for (const bool eye : {false, true}) {
+        first.eye = eye;
+        second.eye = eye;
+        if (toonMapKey(first) != toonMapKey(second)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Whether the settings the maps are made with moved less than the settle time ago (@p movedAt:
+/// when they last did; never started = never).
+bool toonSettingsMoving(const QElapsedTimer& movedAt) {
+    return movedAt.isValid() && movedAt.elapsed() < toonSettleMs();
+}
+
+/// A source's longer side, and its texel count (what "the largest first" goes by).
+std::uint32_t longestSide(const ToonMapOf& one) { return std::max(one.source->width, one.source->height); }
+std::uint64_t texelsOf(const ToonMapOf& one) { return static_cast<std::uint64_t>(one.source->width) * one.source->height; }
 
 // A batch: each wanted map made (null where none could be), and the settings they were made with.
 struct ToonMapBatch {
@@ -98,6 +161,14 @@ ToonMapBatch makeToonMaps(std::vector<ToonMapOf> wanted, const ToonMapOptions& o
     return batch;
 }
 
+/// POSESTUDIO_TOON_MAP_TRACE=1 (a diagnostic lever): every batch of cartoon maps as it is bound —
+/// how many maps it held, the seconds their bake took, the first one's size (and, for a PREVIEW,
+/// the size it was made at), how many zones they were bound to, and how far INTO THE RUN it
+/// landed (milliseconds since the run of map-making began — the mode entered, a model imported —
+/// or since the settings last moved under it) — on stderr, in the scripted test's log format:
+/// what a Color Merge change or a first switch to the Cartoon Shaded mode costs, and how soon
+/// the picture follows. Its twin for WHICH zones the cartoon renderer takes for eyes, lashes and
+/// brows is POSESTUDIO_TOON_TRACE (scene/model.cpp).
 bool toonMapTrace() {
     static const bool on = qEnvironmentVariableIsSet("POSESTUDIO_TOON_MAP_TRACE");
     return on;
@@ -115,23 +186,160 @@ int VulkanWindow::toonMapsPending() const {
     return std::max(waiting, m_toonMapWatcher != nullptr ? m_toonMapsInMaking : 0);
 }
 
-void VulkanWindow::syncToonMaps() {
-    if (!m_renderer || m_toonMapWatcher != nullptr || !m_renderer->scene().isCartoon()) {
-        return; // (one batch at a time: what changed meanwhile is the next batch's)
+// THE STATUS LINE. A character has a dozen base color maps and a cartoon map takes a third of a
+// second and more, so entering the Cartoon Shaded mode, or moving a setting the maps are made
+// with (Color Merge, Bold Features, the iris's color), changes the picture map by map over
+// several seconds — and nothing used to say that work was in progress, or when it was done: the
+// user moved the dial again, or took the half-made picture for the result. The line under the
+// viewport strip (the Rendered mode's; the strip keeps the two apart) counts the maps through —
+// and through a run's preview pass says that what shows is a preview.
+void VulkanWindow::announceToonMaps(int waiting, bool preview) {
+    QString text;
+    if (waiting > 0) {
+        // "of N": the most that waited at once since the run began (a run ends when none waits,
+        // and begins anew when the settings move: setToonSettings). The map counted is the one
+        // in the making, so the line runs "1 of 12" … "12 of 12".
+        m_toonMapsTotal = std::max(m_toonMapsTotal, waiting);
+        text = preview ? tr("Cartoon maps: preview") : tr("Cartoon maps: %1 of %2").arg(m_toonMapsTotal - waiting + 1).arg(m_toonMapsTotal);
+    } else {
+        m_toonMapsTotal = 0;
     }
-    const ToonMapOptions         options = toonMapOptionsOf(m_deferred.toon);
-    const std::vector<ToonMapOf> wanted = m_renderer->scene().toonMapSources(options);
-    if (wanted.empty()) {
+    if (text != m_toonStatus) {
+        m_toonStatus = text;
+        emit toonStatusChanged(text);
+    }
+}
+
+// A frame — a scan — once the settings the maps are made with have stood (in @p ms): the moment
+// the previews give way to the full maps, which nothing else would wake the window for. ONE
+// single-shot timer, started only while previews stand in: nothing ticks once the maps are made.
+void VulkanWindow::wakeWhenToonSettingsStand(qint64 ms) {
+    if (m_toonMapsSettle == nullptr) {
+        m_toonMapsSettle = new QTimer(this);
+        m_toonMapsSettle->setSingleShot(true);
+        connect(m_toonMapsSettle, &QTimer::timeout, this, [this]() {
+            if (m_renderer) {
+                syncToonMaps(); // (the first full map goes into the making; a batch still out lands first and goes on from there)
+            } else {
+                announceToonMaps(0, false);
+            }
+        });
+    }
+    m_toonMapsSettle->start(static_cast<int>(std::max<qint64>(ms, 1)));
+}
+
+void VulkanWindow::syncToonMaps() {
+    if (!m_renderer) {
         return;
+    }
+    if (!m_renderer->scene().isCartoon()) {
+        // Another mode shows no cartoon map: none is put in the making, and the status line is
+        // the mode's no longer. (Costs a comparison of two empty strings a frame.)
+        m_toonMapsIdle = true;
+        m_toonPreviewPass = false;
+        announceToonMaps(0, false);
+        return;
+    }
+    if (m_toonMapWatcher != nullptr) {
+        // One batch at a time: what changed meanwhile is the next batch's. The line stands as
+        // the batch's start left it — said again here for a mode left and entered again while
+        // the batch was in the making (leaving had cleared it), and for a dial that has begun
+        // to move under it. No scan of the scene per frame.
+        announceToonMaps(m_toonMapsWaiting, m_toonPreviewPass);
+        return;
+    }
+    const ToonMapOptions         full = toonMapOptionsOf(m_deferred.toon);
+    const std::vector<ToonMapOf> wanted = m_renderer->scene().toonMapSources(full);
+    m_toonMapsWaiting = static_cast<int>(wanted.size());
+    if (wanted.empty()) {
+        m_toonMapsIdle = true;
+        m_toonPreviewPass = false;
+        announceToonMaps(0, false);
+        return;
+    }
+    if (m_toonMapsIdle) {
+        // A RUN BEGINS — the mode entered, a model imported into it, a map repainted — as it
+        // does when a setting moves under one (setToonSettings): with a preview pass.
+        m_toonMapsIdle = false;
+        m_toonPreviewPass = toonPreviews();
+        m_toonMapsRunClock.start();
     }
     // ONE MAP A BATCH, THE LARGEST FIRST: a map takes most of a second and a character has a
     // dozen, so made as one batch the whole figure stood in her photographed textures for
     // seconds and then changed at once. One at a time each is bound as it lands — her skin
     // first (the large maps are what is seen), her teeth and nails last — and a Color Merge
     // moved meanwhile is picked up after one map, not after twelve.
-    const auto texels = [](const ToonMapOf& one) { return static_cast<std::uint64_t>(one.source->width) * one.source->height; };
-    const std::vector<ToonMapOf> sources = {
-        *std::max_element(wanted.begin(), wanted.end(), [&](const ToonMapOf& a, const ToonMapOf& b) { return texels(a) < texels(b); })};
+    const auto       larger = [](const ToonMapOf* a, const ToonMapOf* b) { return texelsOf(*a) > texelsOf(*b); };
+    const ToonMapOf* pick = nullptr;
+    ToonMapOptions   options = full;
+    if (m_toonPreviewPass) {
+        // A PREVIEW FIRST. A setting the maps are made with has moved (setToonSettings) — a dial
+        // being scrubbed, as likely as not —: a full map made now is made for a setting the
+        // dial will have left by the time it lands, a third of a second and more behind the
+        // hand, and the dozen of a character seconds behind. And a run that begins with no
+        // setting moved — the mode entered on a new character — shows her in her photographed
+        // textures, turning into a cartoon one map at a time over those same seconds. So what
+        // is made first is each map's PREVIEW (kToonPreviewSize: a sixteenth of the work) — the
+        // PREVIEW PASS — and the full maps once the settings have STOOD for kToonSettleMs and
+        // the pass is through:
+        // every map then shows the settings as they stand, softly, before the first is made in
+        // full (ending the pass with the wait alone left the maps it had not reached — half of
+        // a twelve-map character's — on the settings from before the move until their full
+        // maps came, seconds later, and the picture was of two settings at once meanwhile).
+        // A preview has a key of its own (toonMapKey), so the scene goes on listing its map as
+        // lacking the full one, and the preview stays bound until that lands: nothing here has
+        // to remember which map shows which. A picture never shows one: a render and a
+        // scripted `shot` make the full maps first (makeToonMapsNow).
+        const bool moving = toonSettingsMoving(m_toonMapsMovedAt);
+        if (moving) {
+            wakeWhenToonSettingsStand(toonSettleMs() - m_toonMapsMovedAt.elapsed());
+        }
+        const std::vector<ToonMapOf>  unshown = m_renderer->scene().toonMapSources(toonMapOptionsOf(m_deferred.toon, /*preview=*/true));
+        std::vector<const ToonMapOf*> turn;
+        for (const ToonMapOf& one : wanted) {
+            // (A source no larger than a preview IS its preview: the full map is made, as quickly.)
+            const bool small = longestSide(one) <= kToonPreviewSize;
+            const bool previewShown = !small && std::none_of(unshown.begin(), unshown.end(), [&](const ToonMapOf& lacking) {
+                return lacking.source == one.source && lacking.eye == one.eye;
+            });
+            if (!previewShown) {
+                turn.push_back(&one);
+            }
+        }
+        if (!turn.empty()) {
+            // IN TURN, the largest first: while the dial moves faster than previews are made,
+            // every preview that lands is of a setting already left, and all the maps lack
+            // theirs again — "the largest first" alone would then make the largest map's
+            // preview over and over and the others' never (her torso following the dial, her
+            // face not). So the next map made is the one AFTER the last one made, in that
+            // order; with the dial still, the last one made is no longer among them and the
+            // order is simply the largest first.
+            std::stable_sort(turn.begin(), turn.end(), larger);
+            const auto last = std::find_if(turn.begin(), turn.end(), [&](const ToonMapOf* one) {
+                return one->source.get() == m_toonPreviewLast && one->eye == m_toonPreviewLastEye;
+            });
+            pick = last != turn.end() && std::next(last) != turn.end() ? *std::next(last) : turn.front();
+            m_toonPreviewLast = pick->source.get();
+            m_toonPreviewLastEye = pick->eye;
+            if (longestSide(*pick) > kToonPreviewSize) {
+                options = toonMapOptionsOf(m_deferred.toon, /*preview=*/true);
+            }
+        } else if (moving) {
+            announceToonMaps(m_toonMapsWaiting, true);
+            return; // (every map shows its preview of these settings: the full ones wait for the dial to stand)
+        } else {
+            m_toonPreviewPass = false; // (the pass is through and the dial stands: the full maps)
+        }
+    }
+    announceToonMaps(m_toonMapsWaiting, m_toonPreviewPass);
+    if (pick == nullptr) {
+        for (const ToonMapOf& one : wanted) {
+            if (pick == nullptr || larger(&one, pick)) {
+                pick = &one; // (the first of equals, as the scene lists them)
+            }
+        }
+    }
+    const std::vector<ToonMapOf> sources = {*pick};
     auto* watcher = new QFutureWatcher<ToonMapBatch>(this);
     m_toonMapWatcher = watcher;
     m_toonMapsInMaking = static_cast<int>(sources.size());
@@ -142,8 +350,19 @@ void VulkanWindow::syncToonMaps() {
 }
 
 void VulkanWindow::finishToonMaps(QObject* finished) {
+    if (!takeToonMaps(finished)) {
+        return;
+    }
+    // What is still missing goes into the making AT ONCE — not at the frame asked for below,
+    // which shows what was just bound — and the status line counts on, or clears, with the
+    // batch that landed: its word and `toon.mapspending` never disagree for a frame's length.
+    syncToonMaps();
+    requestUpdate();
+}
+
+bool VulkanWindow::takeToonMaps(QObject* finished) {
     if (finished != m_toonMapWatcher) {
-        return; // (already taken in by makeToonMapsNow)
+        return false; // (already taken in by makeToonMapsNow)
     }
     auto* watcher = static_cast<QFutureWatcher<ToonMapBatch>*>(finished);
     m_toonMapWatcher = nullptr;
@@ -154,41 +373,85 @@ void VulkanWindow::finishToonMaps(QObject* finished) {
         batch = watcher->result();
     } catch (...) {
         qWarning() << "[cartoon] the cartoon maps could not be made";
-        return;
+        return false;
     }
     if (!m_renderer) {
-        return; // (the renderer went meanwhile: its meshes with it)
+        announceToonMaps(0, false); // (the renderer went meanwhile, its meshes with it: nothing is being made for it)
+        return false;
     }
     try {
         // Bound to every mesh that still shows the image a map was made of — one whose base
         // color changed meanwhile is simply not among them, and is asked for again below. A
         // batch made with settings the dial has since left is bound all the same: it is nearer
-        // than what shows, and the next batch is on its way.
+        // than what shows, and the next batch is on its way —
+        // — UNLESS WHAT SHOWS IS ALREADY RIGHT: the dial went out and came back to where its
+        // full map stands (35, 36, 35), and the batch for the value between lands after. Bound,
+        // it took the right map away for a wrong one — a preview, at that — and the right one
+        // had then to be made again, twice over. So a map that is not the full map of the
+        // settings as they stand is bound only where that full map is lacking.
+        // (What the worker made, for the trace — as numbers: the thinning below may let a map go.)
+        const int           madeCount = static_cast<int>(batch.maps.size());
+        const DecodedImage* firstSource = batch.maps.empty() ? nullptr : batch.maps.front().source.get();
+        const DecodedImage* firstMap = batch.maps.empty() ? nullptr : batch.maps.front().map.get();
+        const unsigned      sourceSize[2] = {firstSource != nullptr ? firstSource->width : 0u, firstSource != nullptr ? firstSource->height : 0u};
+        const unsigned      mapSize[2] = {firstMap != nullptr ? firstMap->width : 0u, firstMap != nullptr ? firstMap->height : 0u};
+        const ToonMapOptions full = toonMapOptionsOf(m_deferred.toon);
+        const auto           keyOf = [](ToonMapOptions options, bool eye) {
+            options.eye = eye;
+            return toonMapKey(options);
+        };
+        const auto isFullMap = [&](const ToonMapOf& one) { return keyOf(batch.options, one.eye) == keyOf(full, one.eye); };
+        if (!std::all_of(batch.maps.begin(), batch.maps.end(), isFullMap)) {
+            const std::vector<ToonMapOf> lacking = m_renderer->scene().toonMapSources(full);
+            const auto                   rightAlready = [&](const ToonMapOf& one) {
+                return !isFullMap(one) && std::none_of(lacking.begin(), lacking.end(), [&](const ToonMapOf& other) {
+                    return other.source == one.source && other.eye == one.eye;
+                });
+            };
+            batch.maps.erase(std::remove_if(batch.maps.begin(), batch.maps.end(), rightAlready), batch.maps.end());
+        }
         const int taken = m_renderer->scene().setToonMaps(batch.maps, batch.options);
         if (toonMapTrace()) {
-            const DecodedImage* first = batch.maps.empty() ? nullptr : batch.maps.front().source.get();
-            std::fprintf(stderr, "[ikscript]   [cartoon] %d cartoon map(s) made in %.2f s (%u x %u), bound to %d zone(s)\n",
-                         static_cast<int>(batch.maps.size()), batch.seconds, first != nullptr ? first->width : 0u,
-                         first != nullptr ? first->height : 0u, taken);
-            std::fflush(stderr);
+            const bool preview = batch.options.maxSize < kToonMapMaxSize;
+            scriptdetail::say("[ikscript]   [cartoon] %d cartoon map(s) made in %.2f s (%u x %u%s), bound to %d zone(s)", madeCount,
+                              batch.seconds, sourceSize[0], sourceSize[1], preview ? ", a PREVIEW" : "", taken);
+            if (static_cast<int>(batch.maps.size()) < madeCount) {
+                scriptdetail::say(" (what shows was right already)");
+            }
+            if (preview && mapSize[0] > 0) {
+                scriptdetail::say(" at %u x %u", mapSize[0], mapSize[1]);
+            }
+            if (m_toonMapsRunClock.isValid()) {
+                scriptdetail::say(", %lld ms into the run", static_cast<long long>(m_toonMapsRunClock.elapsed()));
+            }
+            scriptdetail::say("\n");
         }
     } catch (const VulkanError& e) {
         failDevice("Cartoon map upload", e);
-        return;
+        announceToonMaps(0, false); // (the renderer is gone: so is the work the line spoke of)
+        return false;
     }
-    requestUpdate(); // the frame shows them — and asks for what is still missing (syncToonMaps)
+    return true;
 }
 
 void VulkanWindow::makeToonMapsNow() {
     if (!m_renderer) {
         return;
     }
+    // POSESTUDIO_TOON_MAPS_AS_THEY_ARE=1 (a lever for LOOKING, never for a picture that is kept):
+    // nothing is made here, so a scripted `shot` shows the viewport as a user at the dial sees
+    // it in the middle of a run — the previews, a character half made — which a shot otherwise
+    // never does. With POSESTUDIO_TOON_SETTLE_MS=<long> the previews stand long enough to shoot.
+    static const bool asTheyAre = qEnvironmentVariableIsSet("POSESTUDIO_TOON_MAPS_AS_THEY_ARE");
+    if (asTheyAre) {
+        return;
+    }
     // A batch in the making is waited for and taken in here (its finished signal, queued, then
-    // finds it gone).
+    // finds it gone) — taken, and no next one started: what is still missing is made below.
     if (m_toonMapWatcher != nullptr) {
         auto* watcher = static_cast<QFutureWatcher<ToonMapBatch>*>(m_toonMapWatcher);
         watcher->waitForFinished();
-        finishToonMaps(watcher);
+        takeToonMaps(watcher);
     }
     if (!m_renderer) {
         return; // (a failed upload took the renderer down)
@@ -202,9 +465,8 @@ void VulkanWindow::makeToonMapsNow() {
     try {
         const int taken = m_renderer->scene().setToonMaps(batch.maps, batch.options);
         if (toonMapTrace()) {
-            std::fprintf(stderr, "[ikscript]   [cartoon] %d cartoon map(s) made in %.2f s (waited for), bound to %d zone(s)\n",
-                         static_cast<int>(batch.maps.size()), batch.seconds, taken);
-            std::fflush(stderr);
+            scriptdetail::say("[ikscript]   [cartoon] %d cartoon map(s) made in %.2f s (waited for), bound to %d zone(s)\n",
+                              static_cast<int>(batch.maps.size()), batch.seconds, taken);
         }
     } catch (const VulkanError& e) {
         failDevice("Cartoon map upload", e);
@@ -212,8 +474,19 @@ void VulkanWindow::makeToonMapsNow() {
 }
 
 void VulkanWindow::setToonSettings(const ToonSettings& settings) {
+    const ToonSettings before = m_deferred.toon;
     m_deferred.toon = clampedToonSettings(settings); // remembered: applies before first expose / after a device loss
     const ToonSettings& toon = m_deferred.toon;
+    if (!sameToonMaps(before, toon)) {
+        // A setting the cartoon maps are made with has moved (Color Merge, Bold Features, the
+        // iris's color): the Cartoon Shaded mode makes PREVIEWS first, so the picture follows
+        // the dial, and the full maps once the settings have stood for kToonSettleMs
+        // (syncToonMaps) — and the status line counts a new run.
+        m_toonMapsMovedAt.start();
+        m_toonMapsRunClock.start();
+        m_toonPreviewPass = toonPreviews();
+        m_toonMapsTotal = 0;
+    }
     withRenderer([&toon](VulkanRenderer& r) { r.scene().setToonSettings(toon); });
 }
 
@@ -240,10 +513,9 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
         return fail(tr("Leave VR Mode to make a Cartoon render."));
     }
     // The picture is of the pose as it RESTS: a settle or a fall still running is landed first
-    // (as a pose save lands it); a drag in flight keeps the pose it has.
-    if (!dragInFlight()) {
-        closeOpenPoseEdits();
-    }
+    // (as a save lands it). It ends no gesture: a drag in flight keeps the pose it has, and a
+    // scrub still open — a dial's, a material's, a light's — stays one undo entry.
+    landAnimatedEdits();
     width = std::clamp(width, 16, 16384);
     height = std::clamp(height, 16, 16384);
     // The picture is of the textures as the settings draw them: the cartoon maps the scene lacks
@@ -283,11 +555,9 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
 //   toon lines <0|1>, toon paper <0|1>, toon pattern <0|1|2|3>
 //   toon undo                    registers what the settings were before the script's last
 //                                `toon` line as one undo entry (the tab's gesture end)
+//   toon wait [<max ticks>]      runs the application until no cartoon map is pending
 void VulkanWindow::scriptToon(const QStringList& w) {
-    const auto say = [](const QString& text) {
-        std::fprintf(stderr, "[ikscript]   toon: %s\n", qPrintable(text));
-        std::fflush(stderr);
-    };
+    const auto say = [](const QString& text) { scriptdetail::say("[ikscript]   toon: %s\n", qPrintable(text)); };
     if (w.size() < 2) {
         return;
     }
@@ -295,9 +565,36 @@ void VulkanWindow::scriptToon(const QStringList& w) {
     const QString  lower = key.toLower();
     ToonSettings   toon = m_deferred.toon;
     const ToonSettings before = toon;
-    const auto     fromDisplay = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
     if (lower == QLatin1String("undo")) {
         registerToonUndo(m_script->toonBefore);
+        return;
+    }
+    if (lower == QLatin1String("wait")) {
+        // toon wait [<max ticks>]: the application runs on — its event loop, here — until no
+        // cartoon map is pending, as a user waits for the picture to finish, or until the budget
+        // of sixtieths of a second is spent (18000, five minutes, unless given: on a machine at
+        // work on something else a map that takes a third of a second has been seen to take
+        // twenty, and a character has a dozen). What a script uses to look at the maps made IN
+        // THE BACKGROUND (the status line, a preview): a `shot` makes them at once instead, and
+        // a plain `wait` of a fixed length is a guess at how fast a worker thread is.
+        const qint64  budgetMs = static_cast<qint64>(w.size() > 2 ? std::max(1, w[2].toInt()) : 18000) * 16;
+        QElapsedTimer clock;
+        QEventLoop    loop;
+        QTimer        poll;
+        clock.start();
+        connect(&poll, &QTimer::timeout, &loop, [&]() {
+            if (toonMapsPending() == 0 || clock.elapsed() >= budgetMs) {
+                loop.quit();
+            }
+        });
+        syncToonMaps(); // (the first batch, if a frame has not put it in the making yet)
+        if (toonMapsPending() > 0) {
+            poll.start(16);
+            loop.exec();
+        }
+        if (toonMapsPending() > 0) {
+            say(QStringLiteral("wait: %1 cartoon map(s) still pending when the wait ran out").arg(toonMapsPending()));
+        }
         return;
     }
     if (lower == QLatin1String("style") && w.size() > 2) {
@@ -326,7 +623,8 @@ void VulkanWindow::scriptToon(const QStringList& w) {
     } else if (lower == QLatin1String("pattern") && w.size() > 2) {
         toon.pattern = w[2].toInt();
     } else if (const ToonColor* color = toonColor(key.toStdString()); color != nullptr && w.size() > 4) {
-        toon.*color->member = glm::vec3(fromDisplay(w[2].toFloat()), fromDisplay(w[3].toFloat()), fromDisplay(w[4].toFloat()));
+        toon.*color->member = glm::vec3(colorcurves::srgbToLinear(w[2].toFloat()), colorcurves::srgbToLinear(w[3].toFloat()),
+                                        colorcurves::srgbToLinear(w[4].toFloat()));
     } else if (const ToonField* field = toonField(key.toStdString()); field != nullptr && w.size() > 2) {
         toon.*field->member = w[2].toFloat() / field->display;
     } else {
@@ -367,10 +665,13 @@ bool VulkanWindow::scriptToonMetric(const QString& name, double& value) const {
     } else if (lower == QLatin1String("style")) {
         value = toonPresetOf(toon);
     } else if (const ToonColor* color = toonColor(key.toStdString()); color != nullptr && parts.size() > 2) {
-        const auto      toDisplay = [](float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f; };
-        const glm::vec3 c = toon.*color->member;
-        const QString   channel = parts[2].toLower();
-        value = toDisplay(channel == QLatin1String("r") ? c.x : channel == QLatin1String("g") ? c.y : c.z);
+        // (STRICT, as every metric with a channel is: a letter that is not r, g or b — a typo, an
+        // "a" — is no metric, where it used to read the blue channel.)
+        const int channel = scriptdetail::channelIndex(parts[2].toLower());
+        if (channel < 0 || channel > 2) {
+            return false;
+        }
+        value = colorcurves::linearToSrgb((toon.*color->member)[channel]);
     } else if (const ToonField* field = toonField(key.toStdString()); field != nullptr) {
         value = static_cast<double>(toon.*field->member) * field->display;
     } else {
@@ -380,15 +681,13 @@ bool VulkanWindow::scriptToonMetric(const QString& name, double& value) const {
 }
 
 // The scripted test's `render <name> cartoon [<width> <height>] [transparent]`: a Cartoon render
-// of the scene as it stands, saved as render/<name>.png — the path the Render window takes with
-// its Engine on Cartoon — and read by the render metrics (render.ok / .seconds / .mean /
-// .covered, `probe`).
+// of the scene as it stands, saved as render/<name>.png — through the path the Render window
+// takes with its Engine on Cartoon (renderCartoon, then RenderSession::showPicture and
+// RenderSession::save: the display conversion and the file a user gets) — and read by the
+// render metrics (render.ok / .seconds / .mean / .covered, `probe`).
 void VulkanWindow::scriptRenderCartoon(const QStringList& words) {
     IkScript& s = *m_script;
-    const auto note = [](const QString& text) {
-        std::fprintf(stderr, "[ikscript]   render: %s\n", qPrintable(text));
-        std::fflush(stderr);
-    };
+    const auto note = [](const QString& text) { scriptdetail::say("[ikscript]   render: %s\n", qPrintable(text)); };
     const QSize  pixels = pixelExtent();
     int          width = pixels.width() & ~1;
     int          height = pixels.height() & ~1;
@@ -413,32 +712,27 @@ void VulkanWindow::scriptRenderCartoon(const QStringList& words) {
         note(QStringLiteral("cartoon: %1").arg(error));
         return;
     }
-    // The picture as displayed: the sRGB curve (the cartoon renderer's colors are display-referred:
-    // no tonemap), straight alpha for a transparent one.
-    QImage image(picture.width, picture.height, QImage::Format_RGBA8888);
-    const auto toByte = [](float linear) {
-        const float c = std::clamp(linear, 0.0f, 1.0f);
-        const float d = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
-        return static_cast<uchar>(std::lround(std::clamp(d, 0.0f, 1.0f) * 255.0f));
-    };
-    for (int y = 0; y < picture.height; ++y) {
-        const float* in = picture.linear.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(picture.width) * 4u;
-        uchar*       out = image.scanLine(y);
-        for (int x = 0; x < picture.width; ++x, in += 4, out += 4) {
-            const float alpha = transparent ? std::clamp(in[3], 0.0f, 1.0f) : 1.0f;
-            const float inv = (transparent && alpha > 1.0e-4f) ? 1.0f / alpha : 1.0f;
-            out[0] = toByte(in[0] * inv);
-            out[1] = toByte(in[1] * inv);
-            out[2] = toByte(in[2] * inv);
-            out[3] = static_cast<uchar>(std::lround(alpha * 255.0f));
-        }
-    }
-    QDir(s.outDir).mkpath(QStringLiteral("render"));
-    const QString path = QDir(s.outDir).filePath(QStringLiteral("render/") + words[1] + QStringLiteral(".png"));
-    if (!image.save(path)) {
-        note(QStringLiteral("could not save %1").arg(path));
+    // The picture as the Render window shows and saves it: handed to a render session exactly as
+    // the window hands a Cartoon render over (the sRGB curve — the cartoon renderer's colors are
+    // display-referred: no tonemap — and straight alpha for a transparent one), so what the
+    // scripts read and compare is the picture a user gets. A session needs no engine for this.
+    const int    pictureWidth = picture.width;
+    const int    pictureHeight = picture.height;
+    const int    pictureSupersample = picture.supersample;
+    const double pictureSeconds = picture.seconds;
+    RenderSession session;
+    session.showPicture(std::move(picture));
+    if (!session.hasImage()) {
+        note(QStringLiteral("cartoon: the picture could not be shown"));
         return;
     }
+    QDir(s.outDir).mkpath(QStringLiteral("render"));
+    const QString path = s.runPath(QStringLiteral("render/") + words[1] + QStringLiteral(".png"));
+    if (!session.save(path, &error)) {
+        note(QStringLiteral("could not save %1 (%2)").arg(path, error));
+        return;
+    }
+    const QImage image = session.image(); // (shared, not copied: the session lets go of its own at the end of this call)
     const QRgb corner = image.pixel(0, 0);
     double     sum = 0.0;
     qint64     covered = 0;
@@ -454,15 +748,15 @@ void VulkanWindow::scriptRenderCartoon(const QStringList& words) {
     }
     const double count = static_cast<double>(image.width()) * image.height();
     s.renderOk = 1.0;
-    s.renderSeconds = picture.seconds;
+    s.renderSeconds = pictureSeconds;
     s.renderMean = sum / count;
     s.renderCovered = 100.0 * static_cast<double>(covered) / count;
     s.renderImage = image;
     note(QStringLiteral("cartoon %1 x %2 at %3x: %4 s, mean %5, covered %6 % -> %7")
-             .arg(picture.width)
-             .arg(picture.height)
-             .arg(picture.supersample)
-             .arg(picture.seconds, 0, 'f', 2)
+             .arg(pictureWidth)
+             .arg(pictureHeight)
+             .arg(pictureSupersample)
+             .arg(pictureSeconds, 0, 'f', 2)
              .arg(s.renderMean, 0, 'f', 1)
              .arg(s.renderCovered, 0, 'f', 1)
              .arg(path));

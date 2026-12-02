@@ -52,9 +52,6 @@ public:
     /// What the viewport draws with, 0..1: the opacity, or 0 while the mark is switched off.
     static double outlineDrawnOpacity() { return outlineEnabled() ? outlineOpacity() / 100.0 : 0.0; }
     static double jointDrawnOpacity() { return jointEnabled() ? jointOpacity() / 100.0 : 0.0; }
-
-    /// Both marks back at their defaults (and on).
-    static void restoreDefaults();
 };
 
 #endif // SELECTIONSETTINGS_H

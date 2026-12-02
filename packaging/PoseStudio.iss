@@ -1,3 +1,6 @@
+; SPDX-License-Identifier: AGPL-3.0-only
+; Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+; Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 ; ==============================================================================
 ; PoseStudio Open Source Project
 ; File: packaging/PoseStudio.iss
@@ -86,6 +89,23 @@ Type: files; Name: "{app}\Maquettes\Maquette 1F.psj"
 Type: files; Name: "{app}\Maquettes\Maquette 1M.png"
 Type: files; Name: "{app}\Maquettes\Maquette 1M.psj"
 Type: dirifempty; Name: "{app}\Maquettes"
+; THE FOLDERS THAT ARE THE APPLICATION'S ALONE are emptied before the new files go in: the
+; compiled shaders and the Qt plugin folders windeployqt makes. An upgrade only adds and
+; replaces, so a file the new version no longer has would otherwise stay — a shader dropped
+; from the build (harmless), and, when the Qt version moves, a plugin the new Qt renamed or
+; dropped, which the new Qt would find beside its own and LOAD. Nothing a user keeps can be
+; in these folders (the stock content is not among them: see above, and [Files] below); they
+; are written again, whole, by this very installation.
+; When windeployqt begins to make another plugin folder, add it here.
+Type: filesandordirs; Name: "{app}\shaders"
+Type: filesandordirs; Name: "{app}\generic"
+Type: filesandordirs; Name: "{app}\iconengines"
+Type: filesandordirs; Name: "{app}\imageformats"
+Type: filesandordirs; Name: "{app}\networkinformation"
+Type: filesandordirs; Name: "{app}\platforms"
+Type: filesandordirs; Name: "{app}\sqldrivers"
+Type: filesandordirs; Name: "{app}\styles"
+Type: filesandordirs; Name: "{app}\tls"
 
 [Files]
 ; The fully-deployed application: PoseStudio.exe, Qt runtime + plugins, the

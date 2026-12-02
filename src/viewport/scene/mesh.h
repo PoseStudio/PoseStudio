@@ -9,13 +9,14 @@
  * A Mesh owns device-local vertex + index buffers, its canonical material (materialparams.h —
  * the values as imported and as they stand, packed for the GPU into the owning Model's material
  * buffer), and its TEXTURE SLOTS (MaterialMap): per slot the plain decoded image the material
- * carries now and the one it was imported with, and the ten sampled textures the slots drive
- * through its own descriptor set (set 1, MaterialBinding below: diffuse with the cutout baked into
- * its alpha, the detail normal/bump, the parameter map — roughness, metalness, ambient occlusion
- * and transmission weight packed —, spec mask, translucency, pore normal, a bump beside a normal,
- * emission, the layer map — coat weight and roughness, sheen weight, thin-film thickness — and
- * the sheen color; each falling back to a shared 1x1 texture when absent). A Model (model.h)
- * groups the meshes of one imported file. Qt-free.
+ * carries now and the one it was imported with, and the eleven sampled textures it binds
+ * through its own descriptor set (set 1, MaterialBinding below) — ten the slots drive: diffuse
+ * with the cutout baked into its alpha, the detail normal/bump, the parameter map — roughness,
+ * metalness, ambient occlusion and transmission weight packed —, spec mask, translucency, pore
+ * normal, a bump beside a normal, emission, the layer map — coat weight and roughness, sheen
+ * weight, thin-film thickness — and the sheen color, each falling back to a shared 1x1 texture
+ * when absent; and the CARTOON MAP of the base color map (scene/toonmap.h), the base color map
+ * itself until one is made. A Model (model.h) groups the meshes of one imported file. Qt-free.
  */
 
 #ifndef MESH_H
@@ -24,6 +25,7 @@
 #include "materialparams.h" // MaterialParams / MaterialMaps / MaterialMap (the Materials tab's values and slots)
 #include "vertex.h"         // Vertex (the CPU copy of the uploaded geometry)
 #include "vulkanbuffer.h"
+#include "zoneclass.h"      // ZoneClass: what the zone is to the cartoon renderer (pure std)
 
 #include <glm/glm.hpp>
 #include <vulkan/vulkan.h>
@@ -237,7 +239,6 @@ public:
     /// cartoon map of an eye, toonmap.h), it is lit flat — no cast shadow under the lid, which
     /// under two tones is a grey eye — and its border with the lids is a feature line.
     bool isEyeSurface() const { return m_eyeSurface; }
-    void setEyeSurface(bool eye) { m_eyeSurface = eye; }
     /// WHICH PART of the eyeball an eye surface is, where the model has a zone for each (the
     /// Model says, by the zone's name): 1 the white, 2 the iris, 3 the pupil — ToonEyeParts'
     /// constants — and 0 where it does not say (one zone for the whole eyeball, a clear shell).
@@ -245,17 +246,11 @@ public:
     /// and takes the texels the iris zone draws from for the iris (Model::eyePartsOf): on a map
     /// that keeps the iris apart from the white, its picture alone does not say which is which.
     int  eyePart() const { return m_eyePart; }
-    void setEyePart(int part) { m_eyePart = part; }
     /// True for a zone a drawing OUTLINES as a feature of its own — lips, a nipple — where the
     /// model's materials set it apart from the skin round it (the Model says which, by the
     /// zone's name). The cartoon renderer draws a feature line along its border, as round an
     /// eye's opening; it is shaded like any surface.
     bool isOutlinedZone() const { return m_outlinedZone; }
-    void setOutlinedZone(bool outlined) { m_outlinedZone = outlined; }
-    /// True for a figure's LASHES, and for a BROW that is a mesh of its own (cards or strands;
-    /// the Model says which, by the zone's name). A drawing does not draw them hair by hair: the
-    /// cartoon renderer gathers a lash card's strands into one stroke along the lid and draws
-    /// it in the line color, and gathers a brow into one shape of a darker shade of its own.
     /// True for an eye's DRESSING: the see-through shells a photoreal eye wears beside its clear
     /// ones — the shadow the lids cast on the eyeball (an "occlusion" shell), the wet line along
     /// the lower lid (a "tear line"); the Model says which, by the zone's name. A drawn eye has
@@ -263,11 +258,17 @@ public:
     /// picture is a cartoon (Scene::record). Also: a painted reflection's shell, and a cornea
     /// that is a masked card and not a clear shell (older figures').
     bool isEyeDressing() const { return m_eyeDressing; }
-    void setEyeDressing(bool dressing) { m_eyeDressing = dressing; }
+    /// True for a figure's LASHES, and for a BROW that is a mesh of its own (cards or strands;
+    /// the Model says which, by the zone's name). A drawing does not draw them hair by hair: the
+    /// cartoon renderer gathers a lash card's strands into one stroke along the lid and draws
+    /// it in the line color, and gathers a brow into one shape of a darker shade of its own.
     bool isLashZone() const { return m_lashZone; }
-    void setLashZone(bool lashes) { m_lashZone = lashes; }
     bool isBrowZone() const { return m_browZone; }
-    void setBrowZone(bool brow) { m_browZone = brow; }
+    /// WHAT THE ZONE IS TO THE CARTOON RENDERER, all six readings above at once: the owning
+    /// Model classifies its zones when it is built (zoneclass.h: by the rig's Eye role and the
+    /// zone's name) and tells each mesh once — BEFORE the first frame: with the class known the
+    /// mesh also settles what its cartoon map is made of (a masked card has none; see toonSource).
+    void setZoneClass(const zoneclass::ZoneClass& zone);
 
     /// The material zone's name (MeshData::name) — the Materials tab's label and a project's key.
     const std::string& name() const { return m_name; }
@@ -340,11 +341,26 @@ public:
     /// a masked card (isCutoutCard: drawn by the cut-out shader, which reads the base color
     /// alone). Kept alive here for the bake — for a zone with overlays that is the composite,
     /// which nothing else holds.
+    /// WHEN IT IS SETTLED: where the base color binding is set (the constructor, setSlotImage)
+    /// and where the Model says what the zone is (setZoneClass). NOT when a material edit alone
+    /// makes a zone a card or stops it being one — an eye's see-through surface whose Opacity is
+    /// dialled across 0.9: letting go of the map there would need the descriptor set rewritten,
+    /// which only the slot path does behind its device wait. Such a zone keeps what it had
+    /// until its base color is next bound.
+    /// WHAT THAT COSTS, in memory: nothing for a zone whose binding uploads its plain image (the
+    /// slot keeps that image anyway). But a COMPOSITE — a map with overlays painted in, or an
+    /// import's base color with a cutout baked into its alpha — was freed as soon as it was
+    /// uploaded until the cartoon renderer came, and is now held for as long as the model is in
+    /// the scene, in Cartoon Shaded or not: 4 bytes a texel, 64 MB for a 4096 x 4096 map, so a
+    /// character with overlays on her four skin maps holds about 256 MB of it. Left so on
+    /// purpose: letting go of it outside the cartoon mode needs a second way to get the image
+    /// back when the mode is entered (the window would have to composite the zone again), and
+    /// that path has not been worth its risk yet.
     const std::shared_ptr<const DecodedImage>& toonSource() const { return m_toonSource; }
     /// True if what is bound was made of toonSource() with the settings @p key (toonMapKey) —
     /// or was TRIED and came to nothing: asked again every frame, a source no map can be made of
     /// would be baked for ever.
-    bool toonMapCurrent(std::int64_t key) const { return m_toonKey == key && m_toonMadeOf == m_toonSource.get() && m_toonMadeOf != nullptr; }
+    bool toonMapCurrent(std::int64_t key) const { return m_toonKey == key && m_toonSource != nullptr && m_toonMadeOf.lock() == m_toonSource; }
     /// Binds @p map (null: none could be made) as the cartoon map of @p source, made with
     /// @p key. Uploads on its own submit and rewrites the descriptor set: THE CALLER HAS WAITED
     /// FOR THE DEVICE. Ignored if @p source is no longer toonSource() (the base color changed
@@ -470,9 +486,16 @@ private:
     // color map stands in), and of which image and with which settings that one was made — a
     // texture made of an EARLIER image stays bound until the new one lands (the base color map
     // flashing through at every step of an overlay's scrub is worse than a map a moment old).
+    // WHICH image is remembered WEAKLY, not as an address: the image may well be gone while its
+    // map is still bound (that is the point of the sentence above), and a freed image's address
+    // can be the next image's — a later composite allocated where the old one was would read as
+    // "its map is bound" and never be given one. A weak reference that has expired equals no
+    // live image, and one that has not keeps the address from being handed out again (the
+    // images are make_shared blocks; SlotUploads, above, holds them the same way for the same
+    // reason).
     std::shared_ptr<const DecodedImage> m_toonSource;
     std::shared_ptr<VulkanTexture>      m_toonTexture;
-    const DecodedImage*                 m_toonMadeOf = nullptr; // (an identity, never read through)
+    std::weak_ptr<const DecodedImage>   m_toonMadeOf;     // (an identity, never read through)
     std::int64_t                        m_toonKey = -1;   // (a ToonMapKey; -1 = none)
     /// m_toonSource from the base color binding's image as it stands (see toonSource).
     void refreshToonSource(const std::shared_ptr<const DecodedImage>& boundBaseColor);

@@ -54,6 +54,7 @@
 #include "rendering/vulkanrenderer.h"
 
 #include <QElapsedTimer>
+#include <QGuiApplication>
 #include <QSize>
 #include <QString>
 #include <QTimer>
@@ -96,7 +97,7 @@ struct SceneSignature {
     }
 };
 struct LightingSignature {
-    LightingSettings        dials;
+    LightingSettings        dials; // (as a render reads them: renderLightingDials)
     std::vector<SceneLight> lights;
     QString                 environment;
     float                   environmentScale = 1.0f;
@@ -222,7 +223,7 @@ void VulkanWindow::startTraced() {
         // No engine in this copy, or one that will not load: say so, and stay in the PBR mode.
         const QString why = RenderSession::engineInstalled()
                                 ? error
-                                : tr("This copy of PoseStudio has no render engine, so the Rendered mode is not available.");
+                                : tr("This copy of PoseStudio has no Cycles render engine, so the Rendered mode is not available.");
         setShadeMode(kDefaultShadeMode);
         emit tracedModeFailed(why);
         return;
@@ -265,7 +266,11 @@ void VulkanWindow::stopTraced(const QString& error) {
     TracedState& t = *m_traced;
     t.poll.stop();
     if (t.engine && t.engine->get() != nullptr) {
-        t.engine->get()->cancel(); // (returns once the engine reads nothing of ours)
+        // (Returns once the engine reads nothing of ours: at once while it renders, seconds while
+        // it is still creating its device or taking a scene in — under the busy pointer.)
+        QGuiApplication::setOverrideCursor(Qt::BusyCursor);
+        t.engine->get()->cancel();
+        QGuiApplication::restoreOverrideCursor();
     }
     m_traced.reset();
     if (m_renderer) {
@@ -295,20 +300,63 @@ void VulkanWindow::onRenderActivity(int running) {
     }
 }
 
+/// What the live scene is at one tick: the three signatures tracedTick compares with what the
+/// engine was last sent, and what a description sent this tick is made with.
+struct VulkanWindow::TracedNow {
+    SceneSignature    scene;
+    LightingSignature lighting;
+    CameraSignature   camera;
+    QSize             pixels;          // the viewport's size in pixels (16 a side at least here)
+    float             exposure = 1.0f; // the Exposure dial
+};
+
 void VulkanWindow::tracedTick() {
     if (!m_traced || !m_renderer) {
         return;
     }
-    TracedState&       t = *m_traced;
-    renderapi::Engine* engine = t.engine->get();
-    const QSize        pixels = pixelExtent();
+    const QSize pixels = pixelExtent();
     if (pixels.width() < 16 || pixels.height() < 16) {
         return; // (minimised)
     }
+    TracedNow now;
+    tracedReadNow(pixels, now);
 
-    // --- What the scene is now ---
-    Scene&         live = scene();
-    SceneSignature sceneNow;
+    // A pose in the making (a drag, its settle, a fall, a dial being turned), a material being
+    // scrubbed, VR Mode, a final render running: the rasterized shading shows, nothing is sent.
+    const bool busy = m_ik.dragging || m_ik.settling || (m_fall.timer != nullptr && m_fall.timer->isActive()) ||
+                      m_transformEdit || m_materialEdit || vrModeActive() || m_traced->paused;
+
+    // (A step that stops the mode — the engine refused or failed: stopTraced — frees m_traced:
+    // each such step is the tick's last.)
+    if (!m_traced->started) {
+        tracedStartFirst(now, busy);
+        return;
+    }
+    if (!tracedPollEngine()) {
+        return;
+    }
+    tracedReleaseHeld();
+    if (!(now.scene == m_traced->sentScene)) {
+        tracedSendScene(now, busy);
+        return;
+    }
+    TracedState& t = *m_traced;
+    t.scenePending = false;
+    if (busy) {
+        tracedShow(false);
+        tracedAnnounce(t.paused ? tr("Rendered: paused while an image renders") : tr("Rendered: waiting for the pose"));
+        return;
+    }
+    tracedSendLightingOrCamera(now);
+    const bool sceneShown = tracedTakePicture(now);
+    tracedReportLatency(sceneShown);
+    tracedAnnounceProgress(sceneShown);
+}
+
+// --- What the scene is now ---
+void VulkanWindow::tracedReadNow(const QSize& pixels, TracedNow& now) {
+    Scene&          live = scene();
+    SceneSignature& sceneNow = now.scene;
     for (std::size_t i = 0; i < live.modelCount(); ++i) {
         const Model* model = live.modelAt(i);
         if (model == nullptr || model->splats() != nullptr) {
@@ -318,75 +366,86 @@ void VulkanWindow::tracedTick() {
     }
     sceneNow.revision = live.modelsRevision();
     sceneNow.subsurface = live.lightingSettings().subsurface;
-    LightingSignature lightingNow;
-    lightingNow.dials = live.lightingSettings();
+    LightingSignature& lightingNow = now.lighting;
+    // (Only the dials a render READS: Specular, Rim, the shadow's Intensity and Reach, the
+    // backdrop's Blur, the tonemap — the composite's own — change nothing in a path-traced
+    // picture, and must not send it back to its first sample. renderexport.h: renderLightingDials.)
+    lightingNow.dials = renderLightingDials(live.lightingSettings());
     lightingNow.lights = live.lights();
     lightingNow.environment = m_appliedEnvironmentPath;
     lightingNow.environmentScale = m_appliedEnvironmentScale;
-    CameraSignature cameraNow;
+    CameraSignature& cameraNow = now.camera;
     cameraNow.view = m_renderer->camera().view();
     cameraNow.projection = m_renderer->camera().projection();
     cameraNow.width = pixels.width();
     cameraNow.height = pixels.height();
+    now.pixels = pixels;
+    now.exposure = live.lightingSettings().exposure;
+}
 
-    // A pose in the making (a drag, its settle, a fall, a dial being turned), a material being
-    // scrubbed, VR Mode, a final render running: the rasterized shading shows, nothing is sent.
-    const bool busy = m_ik.dragging || m_ik.settling || (m_fall.timer != nullptr && m_fall.timer->isActive()) ||
-                      m_transformEdit || m_materialEdit || vrModeActive() || t.paused;
+void VulkanWindow::tracedShow(bool shown) {
+    if (m_renderer->tracedShown() != shown) {
+        m_renderer->setTracedShown(shown);
+        requestUpdate();
+    }
+}
 
-    const auto show = [&](bool shown) {
-        if (m_renderer->tracedShown() != shown) {
-            m_renderer->setTracedShown(shown);
-            requestUpdate();
-        }
-    };
-    const auto announce = [&](const QString& text) {
-        if (text != t.lastStatusText) {
-            t.lastStatusText = text;
-            emit tracedStatusChanged(text);
-        }
-    };
-    const float exposure = live.lightingSettings().exposure;
+void VulkanWindow::tracedAnnounce(const QString& text) {
+    TracedState& t = *m_traced;
+    if (text != t.lastStatusText) {
+        t.lastStatusText = text;
+        emit tracedStatusChanged(text);
+    }
+}
 
-    // --- The engine's first description ---
-    if (!t.started) {
-        show(false);
-        if (busy) {
-            return;
-        }
-        std::shared_ptr<RenderSceneHolder> captured = captureRenderSceneWith(t.composites);
-        if (!captured) {
-            return;
-        }
-        const renderapi::Settings settings = tracedSettings(t.deviceId, pixels, exposure);
-        if (!engine->start(captured->scene(), settings)) {
-            renderapi::Status status;
-            engine->status(status);
-            stopTraced(QString::fromUtf8(status.error));
-            return;
-        }
-        t.started = true;
-        t.updatesSent = 0;
-        t.scenesSent = 1;
-        t.sceneVersion = 1;
-        t.sceneUpdate = 0;
-        t.scenes.push_back({1, std::move(captured)});
-        t.sentScene = sceneNow;
-        t.sentLighting = lightingNow;
-        t.sentCamera = cameraNow;
-        t.scenePending = false;
-        t.mark("the first scene");
-        announce(tr("Rendered: starting…"));
+// --- The engine's first description ---
+void VulkanWindow::tracedStartFirst(const TracedNow& now, bool busy) {
+    TracedState&       t = *m_traced;
+    renderapi::Engine* engine = t.engine->get();
+    tracedShow(false);
+    if (busy) {
         return;
     }
+    std::shared_ptr<RenderSceneHolder> captured = captureRenderSceneWith(t.composites);
+    if (!captured) {
+        return;
+    }
+    const renderapi::Settings settings = tracedSettings(t.deviceId, now.pixels, now.exposure);
+    if (!engine->start(captured->scene(), settings)) {
+        renderapi::Status status;
+        engine->status(status);
+        stopTraced(QString::fromUtf8(status.error));
+        return;
+    }
+    t.started = true;
+    t.updatesSent = 0;
+    t.scenesSent = 1;
+    t.sceneVersion = 1;
+    t.sceneUpdate = 0;
+    t.scenes.push_back({1, std::move(captured)});
+    t.sentScene = now.scene;
+    t.sentLighting = now.lighting;
+    t.sentCamera = now.camera;
+    t.scenePending = false;
+    t.mark("the first scene");
+    tracedAnnounce(tr("Rendered: starting…"));
+}
 
-    // --- The engine's state; the descriptions it has let go of ---
-    engine->status(t.status);
+// --- The engine's state ---
+bool VulkanWindow::tracedPollEngine() {
+    TracedState& t = *m_traced;
+    t.engine->get()->status(t.status);
     if (t.status.state == renderapi::State::Failed) {
         stopTraced(QString::fromUtf8(t.status.error));
-        return;
+        return false;
     }
-    const auto release = [&](std::deque<HeldScene>& held, std::uint64_t alsoBelow) {
+    return true;
+}
+
+// --- The descriptions the engine has let go of ---
+void VulkanWindow::tracedReleaseHeld() {
+    TracedState& t = *m_traced;
+    const auto   release = [&](std::deque<HeldScene>& held, std::uint64_t alsoBelow) {
         // The newest description of this kind the engine has taken in is the one it reads; every
         // older one — and, for the lighting ones, every one older than the scene now in — is free.
         std::uint64_t current = alsoBelow;
@@ -407,94 +466,101 @@ void VulkanWindow::tracedTick() {
         }
     }
     release(t.lightings, sceneIn);
+}
 
-    // --- The scene changed: the PBR shading shows until the new picture is in ---
-    if (!(sceneNow == t.sentScene)) {
-        show(false);
-        if (busy) {
-            t.scenePending = false;
-            announce(tr("Rendered: waiting for the pose"));
-            return;
-        }
-        if (!t.scenePending || !(sceneNow == t.pendingScene)) {
-            t.pendingScene = sceneNow;
-            t.scenePending = true;
-            t.sceneChangedAt.restart();
-        }
-        if (t.sceneChangedAt.elapsed() < kSceneSettleMs) {
-            return; // (the poll timer comes back)
-        }
-        if (t.status.sceneVersion < t.sceneVersion) {
-            // The engine is still taking the LAST scene in (seconds, on a heavy or displaced
-            // one): a scene captured now — every posed vertex, every composite — would only
-            // replace one it has not read, and be held here until a later one is. It is sent
-            // once that one is in; the rasterized shading shows meanwhile either way.
-            announce(tr("Rendered: updating…"));
-            return; // (the poll timer comes back)
-        }
-        std::shared_ptr<RenderSceneHolder> captured = captureRenderSceneWith(t.composites);
-        if (!captured) {
-            return;
-        }
-        const std::uint64_t version =
-            engine->update(captured->scene(), tracedSettings(t.deviceId, pixels, exposure), renderapi::kUpdateScene);
-        if (version == 0) {
-            stopTraced(tr("The render engine stopped."));
-            return;
-        }
-        ++t.updatesSent;
-        ++t.scenesSent;
-        t.sceneVersion = version;
-        t.sceneUpdate = t.updatesSent;
-        t.scenes.push_back({version, std::move(captured)});
-        t.sentScene = sceneNow;
-        t.sentLighting = lightingNow;
-        t.sentCamera = cameraNow;
-        t.scenePending = false;
-        t.mark("a scene update");
-        announce(tr("Rendered: updating…"));
-        return;
-    }
-    t.scenePending = false;
+// --- The scene changed: the PBR shading shows until the new picture is in ---
+void VulkanWindow::tracedSendScene(const TracedNow& now, bool busy) {
+    TracedState&       t = *m_traced;
+    renderapi::Engine* engine = t.engine->get();
+    tracedShow(false);
     if (busy) {
-        show(false);
-        announce(t.paused ? tr("Rendered: paused while an image renders") : tr("Rendered: waiting for the pose"));
+        t.scenePending = false;
+        tracedAnnounce(tr("Rendered: waiting for the pose"));
         return;
     }
+    if (!t.scenePending || !(now.scene == t.pendingScene)) {
+        t.pendingScene = now.scene;
+        t.scenePending = true;
+        t.sceneChangedAt.restart();
+    }
+    if (t.sceneChangedAt.elapsed() < kSceneSettleMs) {
+        return; // (the poll timer comes back)
+    }
+    if (t.status.sceneVersion < t.sceneVersion) {
+        // The engine is still taking the LAST scene in (seconds, on a heavy or displaced
+        // one): a scene captured now — every posed vertex, every composite — would only
+        // replace one it has not read, and be held here until a later one is. It is sent
+        // once that one is in; the rasterized shading shows meanwhile either way.
+        tracedAnnounce(tr("Rendered: updating…"));
+        return; // (the poll timer comes back)
+    }
+    std::shared_ptr<RenderSceneHolder> captured = captureRenderSceneWith(t.composites);
+    if (!captured) {
+        return;
+    }
+    const std::uint64_t version =
+        engine->update(captured->scene(), tracedSettings(t.deviceId, now.pixels, now.exposure), renderapi::kUpdateScene);
+    if (version == 0) {
+        stopTraced(tr("The render engine stopped."));
+        return;
+    }
+    ++t.updatesSent;
+    ++t.scenesSent;
+    t.sceneVersion = version;
+    t.sceneUpdate = t.updatesSent;
+    t.scenes.push_back({version, std::move(captured)});
+    t.sentScene = now.scene;
+    t.sentLighting = now.lighting;
+    t.sentCamera = now.camera;
+    t.scenePending = false;
+    t.mark("a scene update");
+    tracedAnnounce(tr("Rendered: updating…"));
+}
 
-    // --- The lighting or the camera changed: sent once the last update's picture has been shown ---
-    const bool caughtUp = t.status.updatesShown >= t.updatesSent;
-    if (caughtUp && !(lightingNow == t.sentLighting)) {
+// --- The lighting or the camera changed: sent once the last update's picture has been shown ---
+void VulkanWindow::tracedSendLightingOrCamera(const TracedNow& now) {
+    TracedState&       t = *m_traced;
+    renderapi::Engine* engine = t.engine->get();
+    const bool         caughtUp = t.status.updatesShown >= t.updatesSent;
+    if (caughtUp && !(now.lighting == t.sentLighting)) {
         if (std::shared_ptr<RenderSceneHolder> captured = captureRenderLightingOnly()) {
             const std::uint64_t version =
-                engine->update(captured->scene(), tracedSettings(t.deviceId, pixels, exposure), renderapi::kUpdateLighting);
+                engine->update(captured->scene(), tracedSettings(t.deviceId, now.pixels, now.exposure), renderapi::kUpdateLighting);
             if (version != 0) {
                 ++t.updatesSent;
                 ++t.lightingsSent;
                 t.lightings.push_back({version, std::move(captured)});
-                t.sentLighting = lightingNow;
+                t.sentLighting = now.lighting;
                 t.mark("a lighting update");
             }
         }
-    } else if (caughtUp && !(cameraNow == t.sentCamera)) {
+    } else if (caughtUp && !(now.camera == t.sentCamera)) {
         renderapi::Scene cameraOnly;
         cameraOnly.camera = renderCamera(m_renderer->camera());
-        if (engine->update(cameraOnly, tracedSettings(t.deviceId, pixels, exposure), renderapi::kUpdateCamera) != 0) {
+        if (engine->update(cameraOnly, tracedSettings(t.deviceId, now.pixels, now.exposure), renderapi::kUpdateCamera) != 0) {
             ++t.updatesSent;
-            t.sentCamera = cameraNow;
+            t.sentCamera = now.camera;
             t.mark("a camera update");
         }
     }
+}
 
-    // --- The picture: shown once it is a picture of the scene as it stands ---
+// --- The picture: shown once it is a picture of the scene as it stands ---
+bool VulkanWindow::tracedTakePicture(const TracedNow& now) {
+    TracedState&       t = *m_traced;
+    renderapi::Engine* engine = t.engine->get();
     const bool sceneShown = t.status.sceneVersion >= t.sceneVersion && t.status.updatesShown >= t.sceneUpdate &&
                             t.status.imageWidth > 0 && t.status.imageHeight > 0;
-    if (sceneShown && t.status.imageVersion != t.imageVersion) {
+    // (A picture of ANOTHER SIZE than the viewport — the window is being resized, the engine has
+    // not delivered the new size yet — is not even copied out: it would not be shown (below), and
+    // a copy of it is tens of megabytes at every step of the resize.)
+    const bool viewportSized = t.status.imageWidth == now.pixels.width() && t.status.imageHeight == now.pixels.height();
+    if (sceneShown && viewportSized && t.status.imageVersion != t.imageVersion) {
         // (Copied ONCE, from the engine into the buffer the renderer uploads from: a full-size
         // float picture is tens of megabytes, and this runs thirty times a second.)
-        float* const pixels = m_renderer->beginTracedImage(static_cast<uint32_t>(t.status.imageWidth),
+        float* const buffer = m_renderer->beginTracedImage(static_cast<uint32_t>(t.status.imageWidth),
                                                            static_cast<uint32_t>(t.status.imageHeight));
-        if (pixels != nullptr && engine->copyImage(pixels, t.status.imageWidth, t.status.imageHeight)) {
+        if (buffer != nullptr && engine->copyImage(buffer, t.status.imageWidth, t.status.imageHeight)) {
             m_renderer->commitTracedImage();
             t.imageVersion = t.status.imageVersion;
             t.shownWidth = t.status.imageWidth;
@@ -505,8 +571,14 @@ void VulkanWindow::tracedTick() {
     // (A picture of ANOTHER SIZE than the viewport — the window is being resized, the engine has
     // not delivered the new size yet — is not shown: drawn over the new viewport it would be the
     // old picture stretched. The rasterized shading stands in until the sizes agree.)
-    const bool sized = t.shownWidth == pixels.width() && t.shownHeight == pixels.height();
-    show(sceneShown && t.imageVersion != 0 && sized);
+    const bool sized = t.shownWidth == now.pixels.width() && t.shownHeight == now.pixels.height();
+    tracedShow(sceneShown && t.imageVersion != 0 && sized);
+    return sceneShown;
+}
+
+// --- POSESTUDIO_TRACED_TRACE: how long the last description's pictures took ---
+void VulkanWindow::tracedReportLatency(bool sceneShown) {
+    TracedState& t = *m_traced;
     if (t.traceKind != nullptr) {
         if (!t.traceShown && sceneShown && t.status.updatesShown >= t.traceUpdate && t.status.imageVersion != t.traceImageAtSend) {
             t.traceShown = true;
@@ -521,12 +593,17 @@ void VulkanWindow::tracedTick() {
             t.traceKind = nullptr;
         }
     }
+}
+
+// --- The line under the viewport strip ---
+void VulkanWindow::tracedAnnounceProgress(bool sceneShown) {
+    TracedState& t = *m_traced;
     if (!sceneShown) {
-        announce(tr("Rendered: updating…"));
+        tracedAnnounce(tr("Rendered: updating…"));
     } else if (t.status.samples > 0 && t.status.sample < t.status.samples) {
-        announce(tr("Rendered: %1 / %2 samples").arg(t.status.sample).arg(t.status.samples));
+        tracedAnnounce(tr("Rendered: %1 / %2 samples").arg(t.status.sample).arg(t.status.samples));
     } else {
-        announce(tr("Rendered"));
+        tracedAnnounce(tr("Rendered"));
     }
 }
 

@@ -12,8 +12,9 @@
 
 #include "constants.h"
 #include "materialthumbbutton.h"
-#include "modeldata.h" // DecodedImage (the thumbnails)
+#include "decodedimage.h" // DecodedImage (the thumbnails)
 #include "preferencesmanager.h"
+#include "propertyrows.h"
 #include "viewportwidget.h"
 
 #include <QDesktopServices>
@@ -24,10 +25,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
-#include <QScrollArea>
-#include <QScrollBar>
 #include <QStandardPaths>
-#include <QTimer>
 #include <QUrl>
 
 #include <algorithm>
@@ -69,8 +67,9 @@ QPixmap MaterialPanel::slotPixmap(MaterialMap map, const std::shared_ptr<const D
     if (cache.size() >= 64) {
         cache.clear();
     }
-    // Strided nearest sample into a small image (at most four times the thumbnail each way), then
-    // a smooth scale to size: a 4096-square map is read at 240-square, not 16 million texels.
+    // Strided nearest sample into a small image (at most four times the picture each way), then
+    // a smooth scale to size: a 4096-square map is read at 156-square for a thumbnail and at
+    // 960-square for a hover preview (four times kThumbPx / kPreviewPx), not 16 million texels.
     const qreal dpr = devicePixelRatioF();
     const int   target = std::max(1, static_cast<int>(std::lround(px * dpr)));
     const int   sw = static_cast<int>(std::min<uint32_t>(image->width, static_cast<uint32_t>(target * 4)));
@@ -82,13 +81,13 @@ QPixmap MaterialPanel::slotPixmap(MaterialMap map, const std::shared_ptr<const D
         uchar*         dst = small.scanLine(y);
         for (int x = 0; x < sw; ++x) {
             const uint32_t sx = static_cast<uint32_t>((static_cast<uint64_t>(x) * image->width) / sw);
-            const uint8_t* px = &image->pixels[(static_cast<size_t>(sy) * image->width + sx) * 4];
+            const uint8_t* texel = &image->pixels[(static_cast<size_t>(sy) * image->width + sx) * 4];
             if (grey) {
-                dst[0] = dst[1] = dst[2] = px[ch];
+                dst[0] = dst[1] = dst[2] = texel[ch];
             } else {
-                dst[0] = px[0];
-                dst[1] = px[1];
-                dst[2] = px[2];
+                dst[0] = texel[0];
+                dst[1] = texel[1];
+                dst[2] = texel[2];
             }
             dst[3] = 255; // (a cutout's alpha is shown as the base color's own picture)
             dst += 4;
@@ -153,8 +152,10 @@ void MaterialPanel::chooseTexture(MaterialMap map) {
     const QString       key = QString::fromLatin1(Constants::PREF_LAST_TEXTURE_DIR);
     const QString       start = prefs.rememberedDirectory(key, QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
     const QString       slot = m_slots[at(map)].label;
-    const QString       path = QFileDialog::getOpenFileName(this, tr("Choose a %1 map").arg(slot), start,
-                                                            tr("Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.tga *.webp *.gif);;All files (*)"));
+    // ("Choose an Image for …": the slots' names begin with vowels and consonants alike, and one
+    // of them ends in "Map" — "Choose a Emission map", "Choose a Detail Normal Map map".)
+    const QString       path =
+        QFileDialog::getOpenFileName(this, tr("Choose an Image for %1").arg(slot), start, propertyrows::imageFileFilter());
     if (path.isEmpty()) {
         return;
     }
@@ -177,11 +178,8 @@ void MaterialPanel::applyScrollLever() {
     // POSESTUDIO_MATERIALS_SCROLL=<0..1> to that fraction of the way down.)
     static const bool  scrollEnd = qEnvironmentVariableIsSet("POSESTUDIO_MATERIALS_SCROLL_END");
     static const float scrollFrac = qEnvironmentVariableIsSet("POSESTUDIO_MATERIALS_SCROLL") ? qEnvironmentVariable("POSESTUDIO_MATERIALS_SCROLL").toFloat() : -1.0f;
-    if ((scrollEnd || scrollFrac >= 0.0f) && m_scroll) {
-        const float frac = scrollEnd ? 1.0f : scrollFrac;
-        QTimer::singleShot(0, m_scroll, [scroll = m_scroll, frac]() {
-            scroll->verticalScrollBar()->setValue(static_cast<int>(std::lround(frac * scroll->verticalScrollBar()->maximum())));
-        });
+    if (scrollEnd || scrollFrac >= 0.0f) {
+        propertyrows::scrollToFraction(m_scroll, scrollEnd ? 1.0f : scrollFrac);
     }
 }
 

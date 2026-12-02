@@ -11,7 +11,8 @@
  * A self-contained docker panel (its own module, like EnvironmentPanel and TransformPanel), built
  * from the shared row builders (propertyrows.h):
  *
- *   Enable soft body physics   the master switch: off, every figure keeps both as sculpted
+ *   Enable soft body physics   the master switch: off, every figure keeps its breasts, buttocks
+ *                              and thighs as sculpted, and a folded knee or elbow is not pressed
  *   Breasts                    their own switch; Softness (%) scales everything they do — the
  *                              hang in a pose and the bounce alike — and Bounce (%) only how much
  *                              a quick move or a landing sets them bouncing, on top of it
@@ -26,6 +27,9 @@
  * engine's process-wide settings (softbody::setBreastMotion …) by applyStoredSettings — at
  * startup before any figure is imported (main.cpp), and by the panel after every change, which
  * then has the viewport re-pose the figures at once (ViewportWidget::applySoftBodySettings).
+ * A dial that is being DRAGGED applies live — the engine is set straight from the widgets at
+ * every value it passes through — and is stored once, when the drag (or the type-in) ends: a
+ * stored preference is a database write, and one a mouse move is a disk sync a mouse move.
  * Nothing here is a pose edit: no undo entry, nothing in a pose file. Until 2026-11-07 these
  * switches were a Preferences → Posing page (PosingPreferencesPanel); the user asked for a tab
  * with controls in it ("a toggle on/off, and a slider to control the Softness of the breasts and
@@ -35,14 +39,16 @@
 #ifndef SOFTBODYPANEL_H
 #define SOFTBODYPANEL_H
 
+#include "propertyrows.h"
+
 #include <QWidget>
 
 class QCheckBox;
+class QFormLayout;
 class QPushButton;
 
 namespace pose {
 
-class DragNumberBox;
 class ViewportWidget;
 
 class SoftBodyPanel : public QWidget {
@@ -61,27 +67,44 @@ public:
     /// engine: applyStoredSettings does that.
     static void storeDefaults();
 
+protected:
+    /// The first show: one label column over the tab's groups.
+    void showEvent(QShowEvent* event) override;
+
 private:
+    /// One dial row (propertyrows.h): its label, its 0–200 % scrub field and its restore arrow.
+    using Row = propertyrows::ScrubRow;
+
     void buildUi();
+    /// A percent dial for preference @p key — 0 to 200, 100 the calibrated amount, the bar filling
+    /// from it either way — appended to @p form: its changes stored, its arrow back to 100.
+    Row addPercentRow(QFormLayout* form, const char* key, const QString& label, const QString& tip, const char* testId);
     /// Mirrors the stored preferences into the widgets (signals blocked: nothing re-poses).
     void refresh();
     /// Writes one preference, applies the stored settings to the engine and re-poses the figures.
     void store(const char* key, const QString& value);
+    /// The engine set from the WIDGETS as they stand — the switches, and every dial at the whole
+    /// percent it would be stored as — and the figures re-posed; nothing is stored. A dial's live
+    /// path while a gesture on it is open.
+    void applyFromWidgets();
     /// Every preference back to its default (written as such: on, 100), applied and mirrored.
     void restoreDefaults();
 
     ViewportWidget* m_viewport = nullptr;
     QCheckBox*      m_enabled = nullptr;
     QCheckBox*      m_breasts = nullptr;
-    DragNumberBox*  m_breastSoftness = nullptr;
-    DragNumberBox*  m_breastBounce = nullptr;
+    Row             m_breastSoftness;
+    Row             m_breastBounce;
     QCheckBox*      m_buttocks = nullptr;
-    DragNumberBox*  m_buttockSoftness = nullptr;
-    QCheckBox*      m_thighs = nullptr;        ///< SOFT THIGHS: the thighs jiggle with the legs' movement.
-    DragNumberBox*  m_thighSoftness = nullptr;
+    Row             m_buttockSoftness;
+    QCheckBox*      m_thighs = nullptr; ///< SOFT THIGHS: the thighs jiggle with the legs' movement.
+    Row             m_thighSoftness;
     QCheckBox*      m_folds = nullptr; ///< FOLD CONTACT: a knee's and an elbow's skins press where the limb folds.
-    DragNumberBox*  m_foldAmount = nullptr; ///< ... and how far (the fields' weight: press, spread and the crease's shadow alike).
+    Row             m_foldAmount;      ///< ... and how far: the fields' weight — the press whole from 100, the swell beside
+                                       ///< the crease going on past it at half the dial's pace (armaturefoldcontact.cpp).
     QPushButton*    m_reset = nullptr;
+    int             m_gestureDepth = 0; ///< open scrubs / type-ins on the dials (their values apply live, unstored)
+    propertyrows::LabelColumn m_labelColumn; ///< the dials' labels: one column over the tab's groups
 };
 
 } // namespace pose

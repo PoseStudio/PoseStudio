@@ -85,7 +85,7 @@
  */
 
 #include "armature.h"
-#include "armaturesoftbodyshared.h" // the env levers' reader, the trace switches, "still moving"
+#include "armaturesoftbodyshared.h" // the env levers' reader, the trace switches, "at rest", the substep rule
 
 #include "ikmath.h" // normalizedFrame
 #include "ikrig.h"
@@ -164,27 +164,27 @@ constexpr float kBreastPressMax = 0.65f;            // (0.40 until the same look
 constexpr float kBreastSpreadOnBackDefault = 0.030f;  // (0.018 until the same look)
 
 /// A/B levers for the look (mm per g: POSESTUDIO_BREAST_DOWN, _SIDE, _HANG; _SPLAY share; _LEVER mm; _CAP and _CAPMAX mm; _WALL, _FLOOR and _FLOOR_DAMPING; _HZ; _DAMPING): read once.
-const float kBreastDown = softBodyEnv("POSESTUDIO_BREAST_DOWN", kBreastDownDefault * 1000.0f) / 1000.0f;
-const float kBreastSide = softBodyEnv("POSESTUDIO_BREAST_SIDE", kBreastSideDefault * 1000.0f) / 1000.0f;
-const float kBreastHangOut = softBodyEnv("POSESTUDIO_BREAST_HANG", kBreastHangOutDefault * 1000.0f) / 1000.0f;
-const float kBreastSplay = softBodyEnv("POSESTUDIO_BREAST_SPLAY", kBreastSplayDefault);
-const float kBreastTiltShare = softBodyEnv("POSESTUDIO_BREAST_TILT", kBreastTiltShareDefault);
-const float kBreastTiltShareSide = softBodyEnv("POSESTUDIO_BREAST_TILT_SIDE", kBreastTiltShareSideDefault);
-const float kBreastSpreadOnBack = softBodyEnv("POSESTUDIO_BREAST_SPREAD", kBreastSpreadOnBackDefault * 1000.0f) / 1000.0f;
-const float kBreastAcross = softBodyEnv("POSESTUDIO_BREAST_ACROSS", kBreastAcrossDefault * 1000.0f) / 1000.0f;
-const float kBreastLever = softBodyEnv("POSESTUDIO_BREAST_LEVER", kBreastLeverDefault * 1000.0f) / 1000.0f;
-const float kBreastBounceCap = softBodyEnv("POSESTUDIO_BREAST_CAP", kBreastBounceCapDefault * 1000.0f) / 1000.0f;
-const float kBreastJiggleCapMax = softBodyEnv("POSESTUDIO_BREAST_CAPMAX", kBreastJiggleCapMaxDefault * 1000.0f) / 1000.0f;
-const float kBreastWallStiffen = softBodyEnv("POSESTUDIO_BREAST_WALL", kBreastWallStiffenDefault);
-const float kBreastFloorStiffen = softBodyEnv("POSESTUDIO_BREAST_FLOOR", kBreastFloorStiffenDefault);
-const float kBreastFloorDamping = softBodyEnv("POSESTUDIO_BREAST_FLOOR_DAMPING", kBreastFloorDampingDefault);
-const float kBreastHz = softBodyEnv("POSESTUDIO_BREAST_HZ", kBreastHzDefault);
-const float kBreastDamping = softBodyEnv("POSESTUDIO_BREAST_DAMPING", kBreastDampingDefault);
-const float kBreastJoltShare = softBodyEnv("POSESTUDIO_BREAST_JOLT", kBreastJoltShareDefault);
-const float kBreastJoltGainG = softBodyEnv("POSESTUDIO_BREAST_JOLT_GAIN", kBreastJoltGainGDefault);
-const float kBreastVelSmooth = softBodyEnv("POSESTUDIO_BREAST_VEL_SMOOTH", kBreastVelSmoothDefault);
-const float kBreastAccelSmooth = softBodyEnv("POSESTUDIO_BREAST_ACCEL_SMOOTH", kBreastAccelSmoothDefault);
-const float kBreastAccelDeadG = softBodyEnv("POSESTUDIO_BREAST_DEAD_G", kBreastAccelDeadGDefault);
+const float kBreastDown = envNonEmptyOr("POSESTUDIO_BREAST_DOWN", kBreastDownDefault * 1000.0f) / 1000.0f;
+const float kBreastSide = envNonEmptyOr("POSESTUDIO_BREAST_SIDE", kBreastSideDefault * 1000.0f) / 1000.0f;
+const float kBreastHangOut = envNonEmptyOr("POSESTUDIO_BREAST_HANG", kBreastHangOutDefault * 1000.0f) / 1000.0f;
+const float kBreastSplay = envNonEmptyOr("POSESTUDIO_BREAST_SPLAY", kBreastSplayDefault);
+const float kBreastTiltShare = envNonEmptyOr("POSESTUDIO_BREAST_TILT", kBreastTiltShareDefault);
+const float kBreastTiltShareSide = envNonEmptyOr("POSESTUDIO_BREAST_TILT_SIDE", kBreastTiltShareSideDefault);
+const float kBreastSpreadOnBack = envNonEmptyOr("POSESTUDIO_BREAST_SPREAD", kBreastSpreadOnBackDefault * 1000.0f) / 1000.0f;
+const float kBreastAcross = envNonEmptyOr("POSESTUDIO_BREAST_ACROSS", kBreastAcrossDefault * 1000.0f) / 1000.0f;
+const float kBreastLever = envNonEmptyOr("POSESTUDIO_BREAST_LEVER", kBreastLeverDefault * 1000.0f) / 1000.0f;
+const float kBreastBounceCap = envNonEmptyOr("POSESTUDIO_BREAST_CAP", kBreastBounceCapDefault * 1000.0f) / 1000.0f;
+const float kBreastJiggleCapMax = envNonEmptyOr("POSESTUDIO_BREAST_CAPMAX", kBreastJiggleCapMaxDefault * 1000.0f) / 1000.0f;
+const float kBreastWallStiffen = envNonEmptyOr("POSESTUDIO_BREAST_WALL", kBreastWallStiffenDefault);
+const float kBreastFloorStiffen = envNonEmptyOr("POSESTUDIO_BREAST_FLOOR", kBreastFloorStiffenDefault);
+const float kBreastFloorDamping = envNonEmptyOr("POSESTUDIO_BREAST_FLOOR_DAMPING", kBreastFloorDampingDefault);
+const float kBreastHz = envNonEmptyOr("POSESTUDIO_BREAST_HZ", kBreastHzDefault);
+const float kBreastDamping = envNonEmptyOr("POSESTUDIO_BREAST_DAMPING", kBreastDampingDefault);
+const float kBreastJoltShare = envNonEmptyOr("POSESTUDIO_BREAST_JOLT", kBreastJoltShareDefault);
+const float kBreastJoltGainG = envNonEmptyOr("POSESTUDIO_BREAST_JOLT_GAIN", kBreastJoltGainGDefault);
+const float kBreastVelSmooth = envNonEmptyOr("POSESTUDIO_BREAST_VEL_SMOOTH", kBreastVelSmoothDefault);
+const float kBreastAccelSmooth = envNonEmptyOr("POSESTUDIO_BREAST_ACCEL_SMOOTH", kBreastAccelSmoothDefault);
+const float kBreastAccelDeadG = envNonEmptyOr("POSESTUDIO_BREAST_DEAD_G", kBreastAccelDeadGDefault);
 
 /// The weight a breast's motion is scaled by: its fullness (0 flat .. 1 the base female .. 3) to kBreastFullnessPower.
 float breastWeight(float fullness) {
@@ -192,6 +192,182 @@ float breastWeight(float fullness) {
 }
 
 } // namespace
+
+// ONE READING PER CANDIDATE, THE CHOICE AFTER. A side may carry more than one Pectoral-role
+// bone (a game rig's rib twist beside its breast bone), and the breast is the one with the
+// BIGGEST PATCH of skin — 175 points against the twist's 17 on one character-creation rig,
+// 3,436 on another; a native pectoral is its side's only candidate. Chosen by the largest
+// protrusion instead (until 2026-11-05), a 17-point rib twist's "overhang" of 13 mm read as a
+// full breast on one side while the breast bone on the other read a quarter: the two
+// measures (an overhang, a depth) are not commensurate, and a tiny patch's extremes are noise.
+struct Armature::BreastReading {
+    int   bone = -1, parent = -1, points = 0, underPoints = 0, wallPoints = 0;
+    float overhang = 0.0f, depth = 0.0f, zUnder = 0.0f, wallZ = 0.0f, bindZ = 0.0f, xTip = 0.0f, yTip = 0.0f;
+    float zMax = 0.0f, yMin = 0.0f, yMax = 0.0f;
+    float area = 0.0f; ///< THE PROFILE: the skin's bulge beyond the chest wall integrated over the breast's height at the nipple's x (cm², figure-scaled).
+    float baseZ = -std::numeric_limits<float>::max(); ///< The chest wall's skin at the breast's x just below the patch (the ribs under the fold), where found.
+    int   basePoints = 0;
+    bool  flush = true; ///< The patch's bottom row within kFlushBand of the chest wall (or no wall / no bottom row read).
+};
+
+/// setupBreasts' reading of ONE candidate: what the body mesh sample says of the patch of skin
+/// pectoral @p bone dominates (@p left: her left side's; @p scale the rig's size scale) — its
+/// extent and tip, the fold under it, the chest wall beside and below it, and THE PROFILE, the
+/// size as the eye reads it from the side. `points` 0: the bone owns no skin.
+Armature::BreastReading Armature::readBreastPatch(int bone, bool left, float scale) const {
+    const RigRoles&               roles = m_ikRig->roles();
+    const std::vector<glm::vec3>& bind = m_ikBindPos; // (model space; binds are translation-only)
+    // THE BREAST'S PROTRUSION BEYOND THE CHEST WALL: its skin's furthest point forward,
+    // less the furthest point of the chest wall beside it — the sternum's skin, which the
+    // spine link the pectoral hangs from owns, within kWallBand of the midline and within
+    // the breast's own height. The joint says nothing (behind the breast on the native
+    // figures, at its tip on a character-creation rig), and the bone's own skin DEPTH
+    // read a flat native male chest at 70 mm (its pectoral owns a broad patch of chest
+    // wall) against a full character-creation breast's 54.
+    BreastReading r;
+    r.bone = bone;
+    r.parent = m_bones[static_cast<std::size_t>(bone)].parent;
+    r.bindZ = bind[static_cast<std::size_t>(bone)].z;
+    float zMin = std::numeric_limits<float>::max(), zMax = -std::numeric_limits<float>::max();
+    float yMin = std::numeric_limits<float>::max(), yMax = -std::numeric_limits<float>::max();
+    for (const BodyMeshPoint& p : m_bodyMesh) {
+        if (p.bone != bone) {
+            continue;
+        }
+        zMin = std::min(zMin, p.pos.z);
+        yMin = std::min(yMin, p.pos.y);
+        yMax = std::max(yMax, p.pos.y);
+        if (p.pos.z > zMax) {
+            zMax = p.pos.z;
+            r.zMax = zMax;
+            r.yTip = p.pos.y; // (the breast's furthest point forward: the nipple)
+            r.xTip = p.pos.x;
+        }
+        ++r.points;
+    }
+    if (r.points == 0) {
+        return r; // (no skin of its own: the caller passes it over)
+    }
+    r.yMin = yMin;
+    r.yMax = yMax;
+    // THE OVERHANG: the breast's tip against the skin at the BOTTOM of its own patch — the
+    // fold, where the breast meets the ribs. A full breast hangs over its fold by a few
+    // centimetres; a man's pectoral is flush with the ribs below it.
+    r.zUnder = -std::numeric_limits<float>::max();
+    for (const BodyMeshPoint& p : m_bodyMesh) {
+        if (p.bone != bone || p.pos.y > yMin + kFoldBand * scale) {
+            continue;
+        }
+        r.zUnder = std::max(r.zUnder, p.pos.z);
+        ++r.underPoints;
+    }
+    r.overhang = r.underPoints > 0 ? std::max(0.0f, zMax - r.zUnder) : 0.0f;
+    int wall = r.parent;
+    while (wall >= 0 && roles.role(wall) != RigRole::Spine && m_bones[static_cast<std::size_t>(wall)].parent >= 0) {
+        wall = m_bones[static_cast<std::size_t>(wall)].parent;
+    }
+    r.wallZ = -std::numeric_limits<float>::max();
+    if (wall >= 0) {
+        // THE BASE'S DEPTH: the chest wall's skin at the breast's own x just BELOW the patch —
+        // the ribs under the fold, which the spine link owns on every rig. On the base
+        // female they stand 25 mm behind the nipple where the fold's own skin (the patch's
+        // bottom row, the first pivot depth) stands 13: a pivot at the fold tilted the
+        // breast about a point a finger's breadth behind the nipple.
+        for (const BodyMeshPoint& p : m_bodyMesh) {
+            if (p.bone != wall || std::abs(p.pos.x - r.xTip) > kWallHeight * scale || p.pos.y > yMin || p.pos.y < yMin - kBaseBelowFold * scale) {
+                continue;
+            }
+            r.baseZ = std::max(r.baseZ, p.pos.z);
+            ++r.basePoints;
+        }
+        // The sternum AT THE NIPPLE'S HEIGHT (a band of kWallHeight about it; twice that if
+        // the skin is sparse there): over the breast's whole height the upper chest's bulge
+        // stood in for the wall, and every figure read 1-18 mm.
+        for (const float band : {kWallHeight * scale, 2.0f * kWallHeight * scale}) {
+            for (const BodyMeshPoint& p : m_bodyMesh) {
+                if (p.bone != wall || std::abs(p.pos.x) > kWallBand * scale || std::abs(p.pos.y - r.yTip) > band) {
+                    continue;
+                }
+                r.wallZ = std::max(r.wallZ, p.pos.z);
+                ++r.wallPoints;
+            }
+            if (r.wallPoints > 0) {
+                break;
+            }
+        }
+    }
+    r.depth = zMax - zMin;
+    r.flush = r.wallPoints == 0 || r.underPoints == 0 || r.zUnder - r.wallZ < kFlushBand * scale;
+    // THE PROFILE AREA — the breast's size as the eye reads it from the side. The chest wall
+    // is a LINE through the ribs under the fold (above) and the wall bone's skin just over the
+    // patch's top where it has any in front of the patch's own rearmost skin, else the patch's
+    // own top rows (a native pectoral's top is the upper chest by the collarbone, flush with
+    // the wall); every patch point within kBulgeBand of the nipple's x contributes what it
+    // stands forward of that line, summed over the patch's height. The nipple's protrusion
+    // alone under-read every heavy build (the ribs under the fold bulge forward: one read 18 mm
+    // against the base female's 22 while plainly fuller, 46 cm² against 39 here) and the
+    // overhang could not tell a large breast from the base at all (9.6 against 10.0 mm).
+    if (r.basePoints > 0) {
+        const float band = kBulgeBand * scale;
+        float yUp = 0.0f, zUp = -std::numeric_limits<float>::max();
+        int   upPoints = 0;
+        if (wall >= 0) {
+            for (const BodyMeshPoint& p : m_bodyMesh) {
+                if (p.bone != wall || std::abs(p.pos.x - r.xTip) > band || p.pos.y < yMax || p.pos.y > yMax + band || p.pos.z <= zMin) {
+                    continue;
+                }
+                yUp += p.pos.y;
+                zUp = std::max(zUp, p.pos.z);
+                ++upPoints;
+            }
+        }
+        if (upPoints == 0) {
+            for (const BodyMeshPoint& p : m_bodyMesh) {
+                if (p.bone != bone || std::abs(p.pos.x - r.xTip) > band || p.pos.y < yMax - 0.02f * scale) {
+                    continue;
+                }
+                yUp += p.pos.y;
+                zUp = std::max(zUp, p.pos.z);
+                ++upPoints;
+            }
+        }
+        float yRibs = 0.0f;
+        int   ribPoints = 0;
+        for (const BodyMeshPoint& p : m_bodyMesh) {
+            if (p.bone != wall || std::abs(p.pos.x - r.xTip) > kWallHeight * scale || p.pos.y > yMin || p.pos.y < yMin - kBaseBelowFold * scale) {
+                continue;
+            }
+            yRibs += p.pos.y;
+            ++ribPoints;
+        }
+        if (upPoints > 0 && ribPoints > 0) {
+            yUp /= static_cast<float>(upPoints);
+            yRibs /= static_cast<float>(ribPoints);
+            const float zRibs = r.baseZ;
+            float       bulge = 0.0f;
+            int         bandPoints = 0;
+            for (const BodyMeshPoint& p : m_bodyMesh) {
+                if (p.bone != bone || std::abs(p.pos.x - r.xTip) > band) {
+                    continue;
+                }
+                const float zLine = zRibs + (zUp - zRibs) * (p.pos.y - yRibs) / std::max(1e-4f, yUp - yRibs);
+                bulge += std::max(0.0f, p.pos.z - zLine);
+                ++bandPoints;
+            }
+            if (bandPoints > 0) {
+                r.area = bulge * ((yMax - yMin) / static_cast<float>(bandPoints)) * 1e4f / (scale * scale);
+            }
+        }
+    }
+    if (kSoftBodyTrace) {
+        const float beyondWall = r.wallPoints > 0 ? std::max(0.0f, zMax - r.wallZ) : 0.0f;
+        std::fprintf(stderr, "[breast] %s %-24s bottom row %s: profile %.1f cm2, overhang %.1f mm (bottom row %.1f forward of the wall), depth %.1f, beyond the wall %.1f (%s), %d points, scale %.2f\n",
+                     left ? "L" : "R", m_boneNames[static_cast<std::size_t>(bone)].c_str(), r.flush ? "flush with the ribs" : "forward of the wall",
+                     r.area, r.overhang * 1000.0f, r.underPoints > 0 && r.wallPoints > 0 ? (r.zUnder - r.wallZ) * 1000.0f : 0.0f, r.depth * 1000.0f, beyondWall * 1000.0f,
+                     wall >= 0 ? m_boneNames[static_cast<std::size_t>(wall)].c_str() : "-", r.points, scale);
+    }
+    return r;
+}
 
 void Armature::setupBreasts() {
     m_breasts.clear();
@@ -206,178 +382,17 @@ void Armature::setupBreasts() {
     if (!m_breastFieldsReady) {
         setupBreastFields();
     }
-    const std::vector<glm::vec3>& bind = m_ikBindPos; // (model space; binds are translation-only)
-    // ONE READING PER CANDIDATE, THE CHOICE AFTER. A side may carry more than one Pectoral-role
-    // bone (a game rig's rib twist beside its breast bone), and the breast is the one with the
-    // BIGGEST PATCH of skin — 175 points against the twist's 17 on one character-creation rig,
-    // 3,436 on another; a native pectoral is its side's only candidate. Chosen by the largest
-    // protrusion instead (until 2026-11-05), a 17-point rib twist's "overhang" of 13 mm read as a
-    // full breast on one side while the breast bone on the other read a quarter: the two
-    // measures (an overhang, a depth) are not commensurate, and a tiny patch's extremes are noise.
-    struct Reading {
-        int   bone = -1, parent = -1, points = 0, underPoints = 0, wallPoints = 0;
-        float overhang = 0.0f, depth = 0.0f, zUnder = 0.0f, wallZ = 0.0f, bindZ = 0.0f, xTip = 0.0f, yTip = 0.0f;
-        float zMax = 0.0f, yMin = 0.0f, yMax = 0.0f;
-        float area = 0.0f; ///< THE PROFILE: the skin's bulge beyond the chest wall integrated over the breast's height at the nipple's x (cm², figure-scaled).
-        float baseZ = -std::numeric_limits<float>::max(); ///< The chest wall's skin at the breast's x just below the patch (the ribs under the fold), where found.
-        int   basePoints = 0;
-        bool  flush = true; ///< The patch's bottom row within kFlushBand of the chest wall (or no wall / no bottom row read).
-    };
-    Reading chosen[2];
+    // (One reading per candidate, the choice after: BreastReading, readBreastPatch — above.)
+    BreastReading chosen[2];
     for (const RigSide side : {RigSide::Left, RigSide::Right}) {
-        Reading& pick = chosen[side == RigSide::Left ? 0 : 1];
+        BreastReading& pick = chosen[side == RigSide::Left ? 0 : 1];
         for (const int bone : roles.all(RigRole::Pectoral, side)) {
             if (bone < 0 || static_cast<std::size_t>(bone) >= m_bones.size()) {
                 continue;
             }
-            // THE BREAST'S PROTRUSION BEYOND THE CHEST WALL: its skin's furthest point forward,
-            // less the furthest point of the chest wall beside it — the sternum's skin, which the
-            // spine link the pectoral hangs from owns, within kWallBand of the midline and within
-            // the breast's own height. The joint says nothing (behind the breast on the native
-            // figures, at its tip on a character-creation rig), and the bone's own skin DEPTH
-            // read a flat native male chest at 70 mm (its pectoral owns a broad patch of chest
-            // wall) against a full character-creation breast's 54.
-            Reading r;
-            r.bone = bone;
-            r.parent = m_bones[static_cast<std::size_t>(bone)].parent;
-            r.bindZ = bind[static_cast<std::size_t>(bone)].z;
-            float zMin = std::numeric_limits<float>::max(), zMax = -std::numeric_limits<float>::max();
-            float yMin = std::numeric_limits<float>::max(), yMax = -std::numeric_limits<float>::max();
-            for (const BodyMeshPoint& p : m_bodyMesh) {
-                if (p.bone != bone) {
-                    continue;
-                }
-                zMin = std::min(zMin, p.pos.z);
-                yMin = std::min(yMin, p.pos.y);
-                yMax = std::max(yMax, p.pos.y);
-                if (p.pos.z > zMax) {
-                    zMax = p.pos.z;
-                    r.zMax = zMax;
-                    r.yTip = p.pos.y; // (the breast's furthest point forward: the nipple)
-                    r.xTip = p.pos.x;
-                }
-                ++r.points;
-            }
+            const BreastReading r = readBreastPatch(bone, side == RigSide::Left, scale);
             if (r.points == 0) {
                 continue;
-            }
-            r.yMin = yMin;
-            r.yMax = yMax;
-            // THE OVERHANG: the breast's tip against the skin at the BOTTOM of its own patch — the
-            // fold, where the breast meets the ribs. A full breast hangs over its fold by a few
-            // centimetres; a man's pectoral is flush with the ribs below it.
-            r.zUnder = -std::numeric_limits<float>::max();
-            for (const BodyMeshPoint& p : m_bodyMesh) {
-                if (p.bone != bone || p.pos.y > yMin + kFoldBand * scale) {
-                    continue;
-                }
-                r.zUnder = std::max(r.zUnder, p.pos.z);
-                ++r.underPoints;
-            }
-            r.overhang = r.underPoints > 0 ? std::max(0.0f, zMax - r.zUnder) : 0.0f;
-            int wall = r.parent;
-            while (wall >= 0 && roles.role(wall) != RigRole::Spine && m_bones[static_cast<std::size_t>(wall)].parent >= 0) {
-                wall = m_bones[static_cast<std::size_t>(wall)].parent;
-            }
-            r.wallZ = -std::numeric_limits<float>::max();
-            if (wall >= 0) {
-                // THE BASE'S DEPTH: the chest wall's skin at the breast's own x just BELOW the patch —
-                // the ribs under the fold, which the spine link owns on every rig. On the base
-                // female they stand 25 mm behind the nipple where the fold's own skin (the patch's
-                // bottom row, the first pivot depth) stands 13: a pivot at the fold tilted the
-                // breast about a point a finger's breadth behind the nipple.
-                for (const BodyMeshPoint& p : m_bodyMesh) {
-                    if (p.bone != wall || std::abs(p.pos.x - r.xTip) > kWallHeight * scale || p.pos.y > yMin || p.pos.y < yMin - kBaseBelowFold * scale) {
-                        continue;
-                    }
-                    r.baseZ = std::max(r.baseZ, p.pos.z);
-                    ++r.basePoints;
-                }
-                // The sternum AT THE NIPPLE'S HEIGHT (a band of kWallHeight about it; twice that if
-                // the skin is sparse there): over the breast's whole height the upper chest's bulge
-                // stood in for the wall, and every figure read 1-18 mm.
-                for (const float band : {kWallHeight * scale, 2.0f * kWallHeight * scale}) {
-                    for (const BodyMeshPoint& p : m_bodyMesh) {
-                        if (p.bone != wall || std::abs(p.pos.x) > kWallBand * scale || std::abs(p.pos.y - r.yTip) > band) {
-                            continue;
-                        }
-                        r.wallZ = std::max(r.wallZ, p.pos.z);
-                        ++r.wallPoints;
-                    }
-                    if (r.wallPoints > 0) {
-                        break;
-                    }
-                }
-            }
-            r.depth = zMax - zMin;
-            r.flush = r.wallPoints == 0 || r.underPoints == 0 || r.zUnder - r.wallZ < kFlushBand * scale;
-            // THE PROFILE AREA — the breast's size as the eye reads it from the side. The chest wall
-            // is a LINE through the ribs under the fold (above) and the wall bone's skin just over the
-            // patch's top where it has any in front of the patch's own rearmost skin, else the patch's
-            // own top rows (a native pectoral's top is the upper chest by the collarbone, flush with
-            // the wall); every patch point within kBulgeBand of the nipple's x contributes what it
-            // stands forward of that line, summed over the patch's height. The nipple's protrusion
-            // alone under-read every heavy build (the ribs under the fold bulge forward: one read 18 mm
-            // against the base female's 22 while plainly fuller, 46 cm² against 39 here) and the
-            // overhang could not tell a large breast from the base at all (9.6 against 10.0 mm).
-            if (r.basePoints > 0) {
-                const float band = kBulgeBand * scale;
-                float yUp = 0.0f, zUp = -std::numeric_limits<float>::max();
-                int   upPoints = 0;
-                if (wall >= 0) {
-                    for (const BodyMeshPoint& p : m_bodyMesh) {
-                        if (p.bone != wall || std::abs(p.pos.x - r.xTip) > band || p.pos.y < yMax || p.pos.y > yMax + band || p.pos.z <= zMin) {
-                            continue;
-                        }
-                        yUp += p.pos.y;
-                        zUp = std::max(zUp, p.pos.z);
-                        ++upPoints;
-                    }
-                }
-                if (upPoints == 0) {
-                    for (const BodyMeshPoint& p : m_bodyMesh) {
-                        if (p.bone != bone || std::abs(p.pos.x - r.xTip) > band || p.pos.y < yMax - 0.02f * scale) {
-                            continue;
-                        }
-                        yUp += p.pos.y;
-                        zUp = std::max(zUp, p.pos.z);
-                        ++upPoints;
-                    }
-                }
-                float yRibs = 0.0f;
-                int   ribPoints = 0;
-                for (const BodyMeshPoint& p : m_bodyMesh) {
-                    if (p.bone != wall || std::abs(p.pos.x - r.xTip) > kWallHeight * scale || p.pos.y > yMin || p.pos.y < yMin - kBaseBelowFold * scale) {
-                        continue;
-                    }
-                    yRibs += p.pos.y;
-                    ++ribPoints;
-                }
-                if (upPoints > 0 && ribPoints > 0) {
-                    yUp /= static_cast<float>(upPoints);
-                    yRibs /= static_cast<float>(ribPoints);
-                    const float zRibs = r.baseZ;
-                    float       bulge = 0.0f;
-                    int         bandPoints = 0;
-                    for (const BodyMeshPoint& p : m_bodyMesh) {
-                        if (p.bone != bone || std::abs(p.pos.x - r.xTip) > band) {
-                            continue;
-                        }
-                        const float zLine = zRibs + (zUp - zRibs) * (p.pos.y - yRibs) / std::max(1e-4f, yUp - yRibs);
-                        bulge += std::max(0.0f, p.pos.z - zLine);
-                        ++bandPoints;
-                    }
-                    if (bandPoints > 0) {
-                        r.area = bulge * ((yMax - yMin) / static_cast<float>(bandPoints)) * 1e4f / (scale * scale);
-                    }
-                }
-            }
-            if (kSoftBodyTrace) {
-                const float beyondWall = r.wallPoints > 0 ? std::max(0.0f, zMax - r.wallZ) : 0.0f;
-                std::fprintf(stderr, "[breast] %s %-24s bottom row %s: profile %.1f cm2, overhang %.1f mm (bottom row %.1f forward of the wall), depth %.1f, beyond the wall %.1f (%s), %d points, scale %.2f\n",
-                             side == RigSide::Left ? "L" : "R", m_boneNames[static_cast<std::size_t>(bone)].c_str(), r.flush ? "flush with the ribs" : "forward of the wall",
-                             r.area, r.overhang * 1000.0f, r.underPoints > 0 && r.wallPoints > 0 ? (r.zUnder - r.wallZ) * 1000.0f : 0.0f, r.depth * 1000.0f, beyondWall * 1000.0f,
-                             wall >= 0 ? m_boneNames[static_cast<std::size_t>(wall)].c_str() : "-", r.points, scale);
             }
             if (r.points > pick.points || (r.points == pick.points && r.depth > pick.depth)) {
                 pick = r;
@@ -386,21 +401,23 @@ void Armature::setupBreasts() {
     }
     // TWO KINDS OF PATCH, ONE KIND PER RIG. The native figures' pectoral owns the whole breast
     // down to the ribs (its bottom row sits FLUSH with the chest wall, within kFlushBand, on BOTH
-    // sides): the OVERHANG says the size — 10 mm on the base female, 5 on the androgynous base, 0
-    // on the males. A game rig's breast bone owns the dome alone (its bottom row stands a
-    // centimetre and more forward of the wall: the fold is the spine's skin): there the patch's
-    // DEPTH says it — a dome's skin wraps 5 cm back on a full breast, 4 on a flat chest. The kind
+    // sides): there the PROFILE AREA says the size (Reading::area, read above: 40 cm² on the base
+    // female, under kBreastAreaFlat on the males). The OVERHANG said it until the user's third
+    // look — 10 mm on the base female, and every larger bust the same — and is still computed,
+    // for the trace line alone. A game rig's breast bone owns the dome alone (its bottom row
+    // stands a centimetre and more forward of the wall: the fold is the spine's skin): there the
+    // patch's DEPTH says it — a dome's skin wraps 5 cm back on a full breast, 4 on a flat chest. The kind
     // is the rig's weighting convention, so it is decided for the two sides TOGETHER: a side that
     // reads flush while the other does not is a dome patch whose lowest vertex happens to sit low
     // (one character's sides read 7 and 15 mm forward of the wall and fell on either side of the
     // band: a full breast and a flat chest on one woman).
     bool holdsFold = true;
-    for (const Reading& r : chosen) {
+    for (const BreastReading& r : chosen) {
         if (r.points > 0 && !r.flush) {
             holdsFold = false;
         }
     }
-    for (const Reading& r : chosen) {
+    for (const BreastReading& r : chosen) {
         // A BONELESS BREAST (armaturebreastfield.cpp): no pectoral bone of this side carries the
         // breast's apex — the rig has none, or only helpers beside it — and the chest's own skin
         // is full enough to move: the mass is this file's, and its displacement reaches the skin as
@@ -414,7 +431,6 @@ void Armature::setupBreasts() {
             b.parent = field.chest;
             b.size = field.size;
             b.protrusion = std::max(0.005f, field.apexBind.z - field.wallZ);
-            b.pivotBind = glm::vec3(field.apexBind.x, field.apexBind.y, field.wallZ);
             b.pivotTopBind = glm::vec3(field.apexBind.x, field.apexBind.y + kBreastLever * scale, field.wallZ);
             b.lever = std::sqrt(kBreastLever * scale * kBreastLever * scale + b.protrusion * b.protrusion);
             b.side = sideIndex == 0 ? 1.0f : -1.0f;
@@ -447,7 +463,6 @@ void Armature::setupBreasts() {
         // along the chest, not toward the floor).
         const float wallDepth = r.basePoints > 0 ? r.baseZ : holdsFold && r.underPoints > 0 ? r.zUnder : r.wallPoints > 0 ? r.wallZ : r.bindZ;
         best.protrusion = std::max(0.005f, r.zMax - wallDepth);
-        best.pivotBind = glm::vec3(r.xTip, r.yTip, wallDepth);
         // THE SWING'S PIVOT: the breast's upper attachment, kBreastLever over the nipple on the chest
         // wall — the point a hanging breast swings from; the nipple is `lever` from it.
         best.pivotTopBind = glm::vec3(r.xTip, r.yTip + kBreastLever * scale, wallDepth);
@@ -530,7 +545,7 @@ glm::mat4 Armature::breastSwingMatrix(const Breast& b) const {
     return glm::translate(glm::mat4(1.0f), pivot + shift) * glm::rotate(glm::mat4(1.0f), angle, axis) * glm::translate(glm::mat4(1.0f), -pivot);
 }
 
-void Armature::tickBreasts(float dt, bool& movingOut) {
+void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
     if (!m_breastDynamic) {
         m_breastReader.reset(); // (the first tick of a sequence: no velocity to read yet, no acceleration carried over)
         for (Breast& b : m_breasts) {
@@ -544,7 +559,7 @@ void Armature::tickBreasts(float dt, bool& movingOut) {
     // the tremble), the dead band, the cap, and the share of it the mass feels.
     const std::size_t chestBone = static_cast<std::size_t>(m_breasts.front().parent);
     float             mag = 0.0f;
-    const glm::vec3   felt = m_breastReader.sample(glm::vec3(m_transform * m_poseGlobal[chestBone][3]), dt, kBreastVelSmooth,
+    const glm::vec3   felt = m_breastReader.sample(glm::vec3(m_transform * m_poseGlobal[chestBone][3]), readDt, kBreastVelSmooth, // (readDt: the tick's real length — tickSoftBody)
                                                    kBreastAccelSmooth, kBreastAccelDeadG, kBreastAccelMaxG, mag);
     // The share, and the fast motion's emphasis on top of it: the faster the move, the more of its
     // acceleration the mass feels (kBreastJoltGainG; a slow move is under the dead band and feels
@@ -578,7 +593,7 @@ void Armature::tickBreasts(float dt, bool& movingOut) {
         // and a longer tick (the fall's and the landing's wall-clock dt, clamped at 1/20 s) takes
         // proportionally more, so a frame stall never lengthens a substep (at ten it was 2.7: the
         // mass ejected from the floor at several times its entry speed, 2026-11-07).
-        const int   substeps = std::max(kBreastSubsteps, static_cast<int>(std::ceil(dt * 60.0f * static_cast<float>(kBreastSubsteps))));
+        const int   substeps = softBodySubsteps(dt * 60.0f, static_cast<float>(kBreastSubsteps), kBreastSubsteps); // (the tick in 60 Hz ticks, kBreastSubsteps a tick)
         const float h = dt / static_cast<float>(substeps);
         glm::vec3   rest = restEffective;
         for (int k = 0; k < substeps; ++k) {
@@ -639,7 +654,7 @@ void Armature::tickBreasts(float dt, bool& movingOut) {
                 m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
             }
         }
-        if (glm::length(rest - b.disp) > kSoftBodyRestDistance || glm::length(b.vel) > kSoftBodyRestSpeed) {
+        if (!softBodyAtRest(rest - b.disp, b.vel)) {
             moving = true;
         }
     }
@@ -675,7 +690,7 @@ void Armature::kickBreasts(float impactSpeed) {
     // 30) and the float's weightlessness ends with the impact.
     m_breastReader.reset();
     m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
-    static const float kShare = softBodyEnv("POSESTUDIO_BREAST_IMPACT", kBreastImpactShare);
+    static const float kShare = envNonEmptyOr("POSESTUDIO_BREAST_IMPACT", kBreastImpactShare);
     for (Breast& b : m_breasts) {
         if (b.parent < 0 || static_cast<std::size_t>(b.parent) >= m_poseGlobal.size()) {
             continue;
@@ -707,7 +722,7 @@ bool Armature::breastsMoving() const {
         return false;
     }
     for (const Breast& b : m_breasts) {
-        if (glm::length(breastRestDisplacement(b) - b.disp) > kSoftBodyRestDistance || glm::length(b.vel) > kSoftBodyRestSpeed) {
+        if (!softBodyAtRest(breastRestDisplacement(b) - b.disp, b.vel)) {
             return true;
         }
     }

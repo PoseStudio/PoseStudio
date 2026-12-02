@@ -27,7 +27,7 @@ HOW TO RUN
 STOCK CONTENT: NOTHING TO SET UP
 --------------------------------
 The "Built-In" folder next to this file is PoseStudio's
-built-in library: free (CC0) HDR lighting environments (its HDRI
+built-in library: free (CC0) HDR lighting environments (its HDRIs
 folder) and materials (Materials) from polyhaven.com, a set of
 physically based materials, and the base figures (Reflex). PoseStudio
 reads it where it is - the Environment tab's HDRI picker and the

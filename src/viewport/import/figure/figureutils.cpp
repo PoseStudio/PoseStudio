@@ -8,27 +8,26 @@
 
 #include "figureutils.h"
 
-#include "figuredocument.h" // isGzip / gunzip (figureFileKind)
+#include "asciilower.h"
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
-#include <cctype>
-#include <exception>
 #include <filesystem>
-#include <string_view>
+#include <initializer_list>
+#include <utility>
 
 namespace pose {
 
 ChannelRef parseChannelRef(const std::string& ref) {
     ChannelRef out;
     std::string rest = ref;
-    // Strip a leading "NodeName:" scope — but only when the colon precedes any '/', so a colon
-    // inside a path or fragment ("/data/x.dsf#Some:Channel") isn't mistaken for a scope
-    // separator.
+    // Strip a leading "NodeName:" scope — but only when the colon precedes any '/' AND any '#',
+    // so a colon inside a path or fragment ("/data/x.dsf#Some:Channel", "#Some:Channel") isn't
+    // mistaken for a scope separator. (No scope holds a '#': it is a node's name.)
     if (const std::size_t colon = rest.find(':'); colon != std::string::npos) {
         const std::size_t slash = rest.find('/');
-        if (slash == std::string::npos || colon < slash) {
+        const std::size_t hash = rest.find('#');
+        if ((slash == std::string::npos || colon < slash) && (hash == std::string::npos || colon < hash)) {
             out.scope = rest.substr(0, colon);
             rest = rest.substr(colon + 1);
         }
@@ -81,14 +80,17 @@ int axisIndex(char letter) {
 }
 
 std::string toLowerAscii(std::string s) {
-    for (char& c : s) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return s;
+    // util/asciilower.h's rule — A-Z only, whatever the process locale. (std::tolower, which
+    // stood here, follows the locale: in a single-byte one it rewrites the bytes of a UTF-8 name.)
+    return asciiLower(std::move(s));
 }
 
 std::string directoryOf(const std::string& path) {
     return std::filesystem::path(path).parent_path().string();
+}
+
+bool channelDefault(const nlohmann::json& channel, double& out) {
+    return numberOf(channel, "value", out) || numberOf(channel, "current_value", out);
 }
 
 const nlohmann::json& valuesArray(const nlohmann::json& node) {
@@ -188,164 +190,6 @@ std::size_t geometryVertexCount(const nlohmann::json& doc) {
     return (values != verts->end() && values->is_array()) ? values->size() : 0;
 }
 
-namespace {
-
-// True for a scene node that IS a figure of the file: it carries a geometry, by a reference that
-// leads somewhere. A wearable saved to be ADDED to a figure lists that figure first as a
-// placeholder — "name://@selection…", whatever is selected when it is loaded — which is no figure
-// of the file: taken for one, such a preset could not be imported at all (its "base geometry" is
-// the selection), and read as a character where its wearable has bones enough.
-bool isFigureInstance(const nlohmann::json& node) {
-    if (!node.is_object()) {
-        return false;
-    }
-    const auto geos = node.find("geometries");
-    if (geos == node.end() || !geos->is_array() || geos->empty() || !(*geos)[0].is_object()) {
-        return false;
-    }
-    const std::string url = stringOf((*geos)[0], "url");
-    return !url.empty() && url.rfind("name:", 0) != 0;
-}
-
-} // namespace
-
-const nlohmann::json* findFigureNode(const nlohmann::json& root) {
-    const auto scene = root.find("scene");
-    if (scene == root.end() || !scene->contains("nodes")) {
-        return nullptr;
-    }
-    for (const auto& node : (*scene)["nodes"]) {
-        if (isFigureInstance(node)) {
-            return &node;
-        }
-    }
-    return nullptr;
-}
-
-std::string findGeometryUri(const nlohmann::json& root) {
-    const nlohmann::json* node = findFigureNode(root);
-    return node ? stringOf((*node)["geometries"][0], "url") : std::string();
-}
-
-bool FigureScope::owns(const std::string& reference) const {
-    if (!scoped || reference.empty()) {
-        return true;
-    }
-    const std::string id = referencedId(reference);
-    return id == nodeId || std::find(geometryIds.begin(), geometryIds.end(), id) != geometryIds.end();
-}
-
-bool FigureScope::namesAnotherFigure(const std::string& name) const {
-    return scoped && !name.empty() &&
-           std::find(otherFigures.begin(), otherFigures.end(), name) != otherFigures.end();
-}
-
-FigureScope figureScopeOf(const nlohmann::json& root, const nlohmann::json* figureNode) {
-    FigureScope scope;
-    if (!figureNode) {
-        figureNode = findFigureNode(root);
-    }
-    if (!figureNode) {
-        return scope;
-    }
-    const ChannelRef asset = parseChannelRef(stringOf(*figureNode, "url"));
-    scope.nodeId = stringOf(*figureNode, "id");
-    scope.assetId = asset.decodedKey;
-    if (const std::size_t hash = asset.fileUrl.find('#'); hash != std::string::npos && hash > 0) {
-        scope.assetFile = asset.fileUrl.substr(0, hash);
-    }
-    if (const auto geos = figureNode->find("geometries"); geos != figureNode->end() && geos->is_array()) {
-        for (const auto& geo : *geos) {
-            if (geo.is_object()) {
-                scope.geometryIds.push_back(stringOf(geo, "id"));
-            }
-        }
-    }
-    // One figure in the scene: nothing to tell apart, and a preset that names its parents some
-    // other way keeps importing as it always did.
-    int figures = 0;
-    if (const auto scene = root.find("scene"); scene != root.end() && scene->contains("nodes")) {
-        for (const auto& node : (*scene)["nodes"]) {
-            if (!isFigureInstance(node)) {
-                continue;
-            }
-            ++figures;
-            if (&node == figureNode) {
-                continue;
-            }
-            // A second instance of the SAME figure shares the asset id (two characters on one
-            // base): only what tells the two apart is recorded.
-            for (const std::string& name : {stringOf(node, "id"),
-                                            parseChannelRef(stringOf(node, "url")).decodedKey}) {
-                if (!name.empty() && name != scope.nodeId && name != scope.assetId) {
-                    scope.otherFigures.push_back(name);
-                }
-            }
-        }
-    }
-    scope.scoped = figures > 1;
-    return scope;
-}
-
-bool isFigureRoot(const nlohmann::json& root) {
-    if (!root.is_object()) {
-        return false;
-    }
-    if (const auto gl = root.find("geometry_library"); gl != root.end()) {
-        return gl->is_array() && !gl->empty();
-    }
-    return findFigureNode(root) != nullptr;
-}
-
-FigureFileKind figureFileKind(std::vector<std::uint8_t> bytes) {
-    try {
-        if (isGzip(bytes)) {
-            bytes = gunzip(bytes.data(), bytes.size());
-        }
-    } catch (const std::exception&) {
-        return FigureFileKind::NotAFigure;
-    }
-    // A figure names its geometry: a base file its "geometry_library", a preset a scene node's
-    // "geometries". A pose, material or shape preset names neither (a material preset's key is
-    // the singular "geometry"), so most of a content folder never reaches the parse.
-    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    if (text.find("\"geometries\"") == std::string_view::npos &&
-        text.find("\"geometry_library\"") == std::string_view::npos) {
-        return FigureFileKind::NotAFigure;
-    }
-    const nlohmann::json root = nlohmann::json::parse(bytes.begin(), bytes.end(), nullptr, false);
-    // The caller is a GUI slot asking about every file of a folder, with no handler of its own:
-    // whatever a wrongly typed file makes the walk below throw is "not a figure" too.
-    try {
-        if (root.is_discarded() || !isFigureRoot(root)) {
-            return FigureFileKind::NotAFigure;
-        }
-        // A wearable's figure node is fitted onto another figure ("conform_target": the figure it
-        // was saved on, or the scene's selection) or hangs from one of its bones ("parent": a prop
-        // attached to "name://@selection/hip:") — a character's figure node is neither.
-        const nlohmann::json* node = findFigureNode(root);
-        if (!node) {
-            return FigureFileKind::Character; // a base figure file (its geometry_library)
-        }
-        if (node->contains("conform_target") || node->contains("parent")) {
-            return FigureFileKind::Wearable;
-        }
-        // Its skeleton: the scene nodes the file parents within itself ("#hip" under "#Figure" …).
-        // Every human figure generation lists a hundred and more; a prop, none or a hinge or two.
-        constexpr std::size_t kCharacterMinBones = 20;
-        std::size_t bones = 0;
-        for (const auto& n : root.at("scene").at("nodes")) {
-            const auto parent = n.find("parent");
-            if (parent != n.end() && parent->is_string() && parent->get_ref<const std::string&>().rfind('#', 0) == 0) {
-                ++bones;
-            }
-        }
-        return bones >= kCharacterMinBones ? FigureFileKind::Character : FigureFileKind::Prop;
-    } catch (const std::exception&) {
-        return FigureFileKind::NotAFigure;
-    }
-}
-
 const nlohmann::json* findModifierById(const nlohmann::json& doc, const std::string& id) {
     const auto lib = doc.find("modifier_library");
     if (lib == doc.end() || !lib->is_array()) {
@@ -393,16 +237,89 @@ bool channelBool(const nlohmann::json& channel, bool fallback) {
     return fallback;
 }
 
+bool rgbOf(const nlohmann::json& value, glm::vec3& out) {
+    if (value.is_array() && value.size() >= 3 && value[0].is_number() && value[1].is_number() &&
+        value[2].is_number()) {
+        out = glm::vec3(value[0].get<float>(), value[1].get<float>(), value[2].get<float>());
+        return true;
+    }
+    return false;
+}
+
 bool channelColor(const nlohmann::json& channel, glm::vec3& out) {
     for (const char* key : {"current_value", "value"}) {
         const auto it = channel.find(key);
-        if (it != channel.end() && it->is_array() && it->size() >= 3 && (*it)[0].is_number() &&
-            (*it)[1].is_number() && (*it)[2].is_number()) {
-            out = glm::vec3((*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>());
+        if (it != channel.end() && rgbOf(*it, out)) {
             return true;
         }
     }
     return false;
+}
+
+namespace {
+
+// The URI of one image_library entry: its first layer that IS an image (see imageValueUri), and
+// how many layers it has.
+std::string libraryEntryUri(const nlohmann::json& entry, int* layers) {
+    const auto map = entry.find("map");
+    if (map == entry.end() || !map->is_array() || map->empty()) {
+        return std::string();
+    }
+    if (layers != nullptr) {
+        *layers = static_cast<int>(map->size());
+    }
+    for (const nlohmann::json& layer : *map) {
+        if (std::string url = stringOf(layer, "url"); !url.empty()) {
+            return url;
+        }
+    }
+    return std::string();
+}
+
+} // namespace
+
+std::string imageValueUri(const nlohmann::json& value, const nlohmann::json& imageLibrary, int* layers) {
+    if (layers != nullptr) {
+        *layers = 0;
+    }
+    if (value.is_string()) {
+        const std::string& text = value.get_ref<const std::string&>();
+        if (text.empty() || text[0] != '#') {
+            if (layers != nullptr && !text.empty()) {
+                *layers = 1;
+            }
+            return text;
+        }
+        const std::string id = urlDecode(text.substr(1));
+        if (imageLibrary.is_array()) {
+            for (const nlohmann::json& entry : imageLibrary) {
+                if (stringOf(entry, "id") == id || stringOf(entry, "name") == id) {
+                    return libraryEntryUri(entry, layers);
+                }
+            }
+        }
+        return std::string();
+    }
+    // (A boolean is no index: is_number_integer is false for one.)
+    if (value.is_number_integer() && imageLibrary.is_array()) {
+        const long long index = value.get<long long>();
+        if (index >= 0 && static_cast<unsigned long long>(index) < imageLibrary.size()) {
+            return libraryEntryUri(imageLibrary[static_cast<std::size_t>(index)], layers);
+        }
+    }
+    return std::string();
+}
+
+std::string channelImageUri(const nlohmann::json& channel, const nlohmann::json& imageLibrary) {
+    // (An EMPTY path names nothing: the library reference beside it is then the map.)
+    if (const auto file = channel.find("image_file");
+        file != channel.end() && file->is_string() && !file->get_ref<const std::string&>().empty()) {
+        return imageValueUri(*file, imageLibrary);
+    }
+    if (const auto image = channel.find("image"); image != channel.end()) {
+        return imageValueUri(*image, imageLibrary);
+    }
+    return std::string();
 }
 
 glm::vec3 restVec3Channels(const nlohmann::json& arr) {

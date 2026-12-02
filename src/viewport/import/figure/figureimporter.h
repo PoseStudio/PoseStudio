@@ -22,10 +22,43 @@
 
 #include "figuredata.h"
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace pose {
+
+/**
+ * @class FigureImportError
+ * @brief An import failure the CALLER can do something about, told apart by its kind.
+ *
+ * Most failures of an import are what they say — a file that cannot be opened, is not JSON, has
+ * no geometry in its library — and are thrown as plain std::runtime_error. Two are different,
+ * because the application answers each in its own way, and it used to tell them apart by
+ * searching the message for words ("no geometry reference", "resolve"): a message that embeds
+ * the file's PATH matched by accident (every failure of a file under a folder called "Resolved
+ * Content" was "content not found"), and a reworded message would have switched the recovery
+ * prompt off in silence. The kind is the contract now; the text is for the person reading it.
+ */
+class FigureImportError : public std::runtime_error {
+public:
+    enum class Kind {
+        /// The file is a scene document that names no figure: a pose, material, shape or light
+        /// preset — they share the `.duf` extension and lie beside the characters.
+        NotAFigure,
+        /// The file IS a figure, and the base geometry it names is under none of the content
+        /// roots: its "data" library lies elsewhere (a presets-only folder). Recoverable — the
+        /// application asks where the content folder is and tries again.
+        ContentNotFound,
+    };
+
+    FigureImportError(Kind kind, const std::string& what) : std::runtime_error(what), m_kind(kind) {}
+
+    Kind kind() const { return m_kind; }
+
+private:
+    Kind m_kind;
+};
 
 /**
  * @class FigureImporter
@@ -35,9 +68,11 @@ class FigureImporter {
 public:
     /// Imports @p path (a `.duf` preset or a base `.dsf`). @p contentRoots are the library roots the
     /// figure's `/data/...` and `/Runtime/...` URIs resolve against (each directly containing the
-    /// `data/` folder). Throws std::runtime_error on IO/parse failure or if the base geometry can't
-    /// be located/resolved. Texture paths that don't resolve are left empty (the zone renders with
-    /// its base color), so a missing map degrades gracefully rather than failing the import.
+    /// `data/` folder). Throws FigureImportError where the file names no figure (NotAFigure) or
+    /// its base geometry is under none of the roots (ContentNotFound), and std::runtime_error on
+    /// every other failure (the file cannot be read or parsed, its geometry is malformed).
+    /// Texture paths that don't resolve are left empty (the zone renders with its base color), so
+    /// a missing map degrades gracefully rather than failing the import.
     FigureData load(const std::string& path, const std::vector<std::string>& contentRoots) const;
 
     /// The content root the file at @p path lies in: the first folder above it that contains

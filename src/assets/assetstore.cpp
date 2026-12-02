@@ -365,10 +365,22 @@ QStringList iconsOf(const QString& assetPath) {
     QStringList     icons;
     const QFileInfo info(assetPath);
     const QString   name = info.completeBaseName();
+    // A picture the asset itself SAMPLES is its texture, whatever it is called. A save names a
+    // texture that lies beside the asset where it is (TextureCollector::addFile), and one called
+    // like the material — "Wood.jpg" beside "Wood.psm" — was taken for an icon: renamed away
+    // from the source that names it, removed with the asset, and on a move taken out of the old
+    // folder for good, where another material may sample it too.
+    QSet<QString> sampled;
+    if (isOwnAsset(assetPath)) {
+        for (const QString& file : materialOwnFiles(assetPath)) {
+            sampled.insert(key(file));
+        }
+    }
     const QFileInfoList files = info.absoluteDir().entryInfoList(AssetScan::kFileFilter, QDir::Name);
     for (const QFileInfo& f : files) {
         // (A picture, by the library browser's own list: an image beside an asset is its icon.)
-        if (AssetScan::isImageSuffix(f.suffix().toLower()) && f.completeBaseName().compare(name, Qt::CaseInsensitive) == 0) {
+        if (AssetScan::isImageSuffix(f.suffix().toLower()) && f.completeBaseName().compare(name, Qt::CaseInsensitive) == 0 &&
+            !sampled.contains(key(f.absoluteFilePath()))) {
             icons.append(clean(f.absoluteFilePath()));
         }
     }

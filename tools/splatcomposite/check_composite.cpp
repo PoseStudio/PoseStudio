@@ -18,6 +18,8 @@
 
 #include "splatcomposite.h"
 
+#include "checktool.h"
+
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -28,20 +30,8 @@ using pose::SplatComposite;
 
 namespace {
 
-int failures = 0;
-int checks = 0;
-
-void check(bool ok, const char* name) {
-    ++checks;
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
-
-bool nearly(float a, float b, float tolerance) {
-    return std::abs(a - b) <= tolerance;
-}
+using checktool::check;
+using checktool::nearly;
 
 /// A picture of one pixel: the layers' values, the render's, and what came out.
 struct Pixel {
@@ -193,6 +183,33 @@ void checkRenderOverPlate() {
               "the floor's shadow halves the capture's light (not its display value)");
         check(p.out8[0] < byteOf(captureDisplay) - 20, "… and the capture is visibly darker in it");
     }
+    // THE SAME TWO WITH THE TONEMAP ON — the application's default, and the one place where the
+    // inverse of the ACES fit meets a blend: the capture is taken into linear light through it,
+    // mixed there with the render, and shown through the curve again. (Without the inverse — the
+    // capture taken back through the sRGB curve alone — the edge comes out levels away.)
+    {
+        SplatComposite::View mapped; // (tonemapped)
+        Pixel                edge;
+        edge.all[0] = edge.all[1] = edge.all[2] = captureDisplay;
+        edge.all[3] = 1.0f;
+        edge.render[0] = edge.render[1] = edge.render[2] = 0.5f * 0.8f;
+        edge.render[3] = 0.5f;
+        edge.compose(mapped);
+        const float   edgeExpect = pose::displayEncode(0.4f + 0.5f * pose::displayDecode(captureDisplay, true), true);
+        const float   edgeWrong = pose::displayEncode(0.4f + 0.5f * pose::displayDecode(captureDisplay, false), true);
+        Pixel         shadow;
+        shadow.all[0] = shadow.all[1] = shadow.all[2] = captureDisplay;
+        shadow.all[3] = 1.0f;
+        shadow.render[3] = 0.5f;
+        shadow.compose(mapped);
+        const float shadowExpect = pose::displayEncode(0.5f * pose::displayDecode(captureDisplay, true), true);
+        checktool::note("(tonemapped: the edge %d of %d, the shadow %d of %d; through the sRGB curve alone the edge would be %d)", edge.out8[0],
+                        byteOf(edgeExpect), shadow.out8[0], byteOf(shadowExpect), byteOf(edgeWrong));
+        check(std::abs(static_cast<int>(edge.out8[0]) - static_cast<int>(byteOf(edgeExpect))) <= 1 &&
+                  std::abs(static_cast<int>(shadow.out8[0]) - static_cast<int>(byteOf(shadowExpect))) <= 1 &&
+                  std::abs(static_cast<int>(byteOf(edgeWrong)) - static_cast<int>(byteOf(edgeExpect))) > 3,
+              "with the tonemap on, the edge and the shadow are mixed in the light the tonemap's inverse gives");
+    }
 }
 
 void checkFront() {
@@ -306,15 +323,58 @@ void checkPicture() {
     check(ok, "a whole picture: every pixel its own, rows of any stride, composited in place");
 }
 
+void checkShortLayers() {
+    // A READBACK THAT FAILED hands over layers shorter than the picture, or none. The picture is
+    // then what there is: the capture where its values reach, and beyond them the render over
+    // the backdrop — never a read past a vector's end.
+    const int         w = 4;
+    const int         h = 2;
+    RenderSplatLayers layers;
+    layers.width = w;
+    layers.height = h;
+    layers.all.assign(static_cast<std::size_t>(w) * 4u, 0.0f); // the first ROW alone, an opaque mid grey
+    for (int x = 0; x < w; ++x) {
+        layers.all[static_cast<std::size_t>(x) * 4u] = layers.all[static_cast<std::size_t>(x) * 4u + 1] = layers.all[static_cast<std::size_t>(x) * 4u + 2] = 0.5f;
+        layers.all[static_cast<std::size_t>(x) * 4u + 3] = 1.0f;
+    }
+    // (No front layer at all.)
+    SplatComposite::View view;
+    view.tonemap = false;
+    view.backdropColor[0] = view.backdropColor[1] = view.backdropColor[2] = pose::displayDecode(0.2f, false);
+    std::vector<float> render(static_cast<std::size_t>(w * h * 4), 0.0f);
+    const std::size_t  lit = static_cast<std::size_t>(1 * w + 2) * 4u; // the scene covers one pixel of the second row
+    render[lit] = render[lit + 1] = render[lit + 2] = 0.3f;
+    render[lit + 3] = 1.0f;
+    const SplatComposite       composite(std::move(layers), view);
+    std::vector<unsigned char> out(static_cast<std::size_t>(w * h * 4), 0);
+    std::vector<float>         linear(static_cast<std::size_t>(w * h * 4), 0.0f);
+    composite.compose(render.data(), out.data(), static_cast<std::size_t>(w) * 4u, linear.data());
+    bool ok = composite.width() == w && composite.height() == h;
+    for (int x = 0; x < w && ok; ++x) {
+        const unsigned char second = x == 2 ? byteOf(pose::displayEncode(0.3f, false)) : byteOf(0.2f);
+        ok = std::abs(static_cast<int>(out[static_cast<std::size_t>(x) * 4u]) - static_cast<int>(byteOf(0.5f))) <= 1 &&
+             std::abs(static_cast<int>(out[static_cast<std::size_t>(w + x) * 4u]) - static_cast<int>(second)) <= 1 &&
+             out[static_cast<std::size_t>(w + x) * 4u + 3] == 255;
+    }
+    check(ok, "layers shorter than the picture: the capture where its values reach, the render over the backdrop beyond them");
+}
+
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioSplatCompositeCheck    the checks of a render's Gaussian splat composite (CTest splat-composite-check); it takes no arguments\n";
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {}, kUsage); code >= 0) {
+        return code;
+    }
     checkTransform();
     checkPlate();
     checkRenderOverPlate();
     checkFront();
     checkTransparent();
     checkPicture();
-    std::printf("\n%d checks, %d failure(s)\n", checks, failures);
-    return failures;
+    checkShortLayers();
+    return checktool::finish();
 }

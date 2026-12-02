@@ -60,17 +60,34 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// The file NAME of a source path (what follows its last '/' or '\\'). __FILE__ is, with most
+/// compilers, the path the build machine compiled the file at — a CI runner's checkout folder, a
+/// developer's home directory — and a VulkanError's text is shown to the USER (a Cartoon render
+/// that does not fit the device, a headset whose targets cannot be made, a lost device): the
+/// name and the line are what a bug report needs, the rest of the path means nothing to its
+/// reader and says something about the machine that built the program.
+inline const char* sourceFileName(const char* path) {
+    const char* name = path;
+    for (const char* p = path; *p != '\0'; ++p) {
+        if (*p == '/' || *p == '\\') {
+            name = p + 1;
+        }
+    }
+    return name;
+}
+
 /**
  * @brief Aborts the current operation (by throwing VulkanError) if @p result is not
- *        VK_SUCCESS, tagging the message with the call site.
+ *        VK_SUCCESS, tagging the message with the call site (the failed expression, the result's
+ *        name, the source file's name and the line).
  *
  * Use the VK_CHECK macro rather than calling this directly so __FILE__/__LINE__ are
  * captured automatically.
  */
 inline void vkCheckImpl(VkResult result, const char* expr, const char* file, int line) {
     if (result != VK_SUCCESS) {
-        throw VulkanError(std::string("Vulkan call failed: ") + expr + " -> " +
-                          vkResultString(result) + " (" + file + ":" + std::to_string(line) + ")");
+        throw VulkanError(std::string("Vulkan call failed: ") + expr + " -> " + vkResultString(result) + " (" +
+                          sourceFileName(file) + ":" + std::to_string(line) + ")");
     }
 }
 

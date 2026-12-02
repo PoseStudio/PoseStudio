@@ -30,6 +30,11 @@
  * gl_VertexIndex the quad corner — four vertex invocations a splat where six plain vertices
  * were six. The draw goes into the PHOTO PASS (hdrtarget.h), single-sample, after the scene.
  *
+ * THE CLASS IS THREE TRANSLATION UNITS: splatcloud.cpp (the upload, the teardown, the draw),
+ * splatcloud_sort.cpp (the far-first order: sortForView, prepareFrame, the worker thread and its
+ * hand-over) and splatcloud_pick.cpp (the CPU pick), over splatcloud_detail.h (the sort's bin
+ * count and chunk rule, which the constructor sizes the scratch by).
+ *
  * Qt-free (Vulkan + std + GLM).
  */
 
@@ -62,7 +67,7 @@ struct SplatPushConstants {
     glm::mat4 model;
     glm::vec4 focal;  ///< x = fx, y = fy (pixels), z = viewport width, w = height
     glm::vec4 params; ///< x = SH degree, y = harmonics uints per splat, z = the tiny-quad probe (POSESTUDIO_SPLAT_TINY, 0/1), w = orthographic (0/1)
-    glm::vec4 camPos; ///< xyz = the eye in the splat's own (model) frame; w = 1 for the opacity compensation (every scene; 0 = the A/B off)
+    glm::vec4 camPos; ///< xyz = the eye in the splat's own (model) frame (an orthographic view: the direction to it); w = 1 for the opacity compensation (every scene; 0 = the A/B off)
     glm::vec4 cut;    ///< THE FLOOR CUT: x = a world height, y = +1 / -1 (the eye above / below that plane: splats beyond it are left out) or 0 = none
 };
 static_assert(sizeof(SplatPushConstants) == 128, "must match splat.vert's push block");

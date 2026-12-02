@@ -7,7 +7,8 @@
  *        classified, how paths are compared. QtCore only, no widgets, no database.
  *
  * The one rule everything here implements: an ASSET is a non-image file (sidecar extensions
- * such as .mtl excluded) with a picture beside it that shares its name UP TO THE FIRST DOT.
+ * such as .mtl excluded) with a picture beside it that shares its name UP TO THE FIRST DOT
+ * (compared without case, like every path of the browsers: assetpaths.h).
  * WHICH picture is its thumbnail is the narrower question: the largest one NAMED AFTER THE
  * ASSET — for `Name.duf` that is `Name.png`, `Name.duf.png` (the whole file name), or either
  * with `.tip` before the picture's extension (`Name.tip.png`, the larger preview some content
@@ -61,6 +62,17 @@ struct AssetHit {
     QString folderPath;     ///< Absolute path to the directory containing the asset
     QString assetFileName;  ///< Filename of the asset (e.g. model.obj, figure.duf)
     QString bestImage;      ///< Filename of its thumbnail (the file banner's rule), or empty
+    /// The thumbnail file's size and modification time (ms since the epoch), from the same
+    /// listing: together with its path they say WHICH picture it is, so a decoded thumbnail can
+    /// be kept and a changed file told from the one that was decoded (AssetThumbnailLoader).
+    /// Meaningless while bestImage is empty.
+    qint64 imageBytes = 0;
+    qint64 imageModifiedMs = 0;
+    /// The path this asset was ASKED FOR by — a Favorites or Collections row as the database
+    /// stores it (resolveAssetHits) — which need not be how the disk spells the file: the two
+    /// are matched without case. Empty for an asset found by listing its folder. Whatever names
+    /// the ROW (remove it, move it, reorder it) must use this spelling: SQL compares exactly.
+    QString sourcePath;
     qint64 sizeBytes = 0;   ///< Asset file size
     QDateTime lastModified; ///< Asset file mtime
 };
@@ -121,7 +133,9 @@ QList<AssetHit> scanFolderAssets(const QString& folderPath);
  *        Each folder is listed once (paths grouped by folder internally), and the result is
  *        returned in the caller's INPUT order: Favorites and Collections rely on this to
  *        preserve the user's manual drag order. Paths whose file no longer exists are dropped;
- *        an asset whose thumbnail has gone comes back with an empty bestImage.
+ *        an asset whose thumbnail has gone comes back with an empty bestImage. Each hit carries
+ *        the path it was asked for by (AssetHit::sourcePath) beside the file's name as the disk
+ *        spells it.
  */
 QList<AssetHit> resolveAssetHits(const QStringList& assetPaths);
 

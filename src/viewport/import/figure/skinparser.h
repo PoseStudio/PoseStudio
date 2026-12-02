@@ -36,7 +36,9 @@ const nlohmann::json* findSkinBinding(const nlohmann::json& modifierLibrary);
 /// isn't found are skipped. Each vertex keeps its 4 strongest influences, renormalized to sum to 1.
 /// @p vertexCount is the binding's own `vertex_count` (falling back to the cage size): weights for
 /// vertices at or beyond it are dropped, and if it is SMALLER than the cage the tail cage vertices
-/// simply have no entry — subdivision pads them as zero-weight (unskinned) vertices.
+/// simply have no entry — subdivision pads them as zero-weight (unskinned) vertices. It SIZES the
+/// result and a working array of the same length: the caller holds it to the cage's vertex count
+/// (a file's own number is not to be trusted with an allocation).
 std::vector<VertexSkin> parseSkinWeights(const nlohmann::json& skin, int vertexCount,
                                          const std::unordered_map<std::string, int>& boneNameToIndex);
 

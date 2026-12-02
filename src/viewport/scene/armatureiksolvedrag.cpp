@@ -5,14 +5,15 @@
  * @file armatureiksolvedrag.cpp
  * @brief The solve's first stages — what the drag IS and which channels answer it (see
  *        armatureiksolve.cpp for the map): the unknowns, the trunk's policy for the tick, the
- *        stiffness classes, and the foot / knee / elbow drag geometry. Also ensureHandMaps, the
- *        per-rig structural map of the hands (found once, read by the rows and the post-steps).
+ *        stiffness classes (ikStiffnessClasses for the pins' limbs, ikDraggedLimbClasses for the
+ *        dragged ones), and the foot / knee / elbow drag geometry.
  *
  * Every stage is a member function over the tick's IkSolveScratch (armatureiksolvestate.h) and
  * begins by naming the members it reads and writes. Qt-free (std + GLM).
  */
 
 #include "armature.h"
+#include "armatureiksolvegeometry.h" // wrapEulerNear
 #include "armatureiksolvestate.h"
 #include "armatureiksolvetuning.h"
 
@@ -262,7 +263,6 @@ void Armature::ikChooseUnknowns(IkSolveScratch& s) {
     s.rootTurns = (effector == root || rising > 1.0e-3f) && kRootRot > 0.0;
     const bool& rootTurns = s.rootTurns;
     dofBone[static_cast<std::size_t>(root)] = rootTurns ? 1 : 0;
-    s.rootDofMark = static_cast<std::size_t>(root);
     // A SCOPED drag (IkScope::Chain — Ctrl+drag, 2026-09-26): the unknowns are the grabbed CHAIN
     // alone — the bones from the effector up to, not including, its limb junction (IkRig's
     // mass-based one, so the chain IS what the plain drag classes as the dragged limb: an arm up
@@ -305,6 +305,7 @@ void Armature::ikTrunkPolicy(IkSolveScratch& s) {
     // follow, no hinge, no sway, no reach fold, no unfold — and the root is none of its unknowns
     // (ikChooseUnknowns). Every member the policy would set is left off.
     if (m_ikScope == IkScope::Chain) {
+        s.swayChest = -1; // (no chest is kept level: the sway's, the contrapposto's and the stride's row is theirs)
         m_jsTrunkFollow = glm::vec2(0.0f);
         m_jsTrunkCounter = 0.0f;
         m_jsTrunkHinge = 0.0f;
@@ -322,8 +323,9 @@ void Armature::ikTrunkPolicy(IkSolveScratch& s) {
     ikTrunkUnknowns(s);
 }
 
-/// ikTrunkPolicy's first part — THE LIFT-OFF RE-BASES THE POSE: a mutation of the drag's references, not a
-/// policy of the tick; before the scoped drag's return, which it must not be skipped by.
+/// ikTrunkPolicy's first part — THE LIFT-OFF RE-BASES THE POSE, and pays the trunk's share of the re-base
+/// back over the ticks that follow: a mutation of the drag's references, not a policy of the tick; before
+/// the scoped drag's return, which it must not be skipped by.
 void Armature::ikLiftOffRebase(IkSolveScratch& s) {
     IkRig& rig = s.rig;
     const std::size_t n = s.n;
@@ -335,9 +337,75 @@ void Armature::ikLiftOffRebase(IkSolveScratch& s) {
     // pulled on; the stand-up off all fours ended in a squat 22cm under the cursor. A hand's
     // lift-off keeps its drag-start references: it begins standing, and its gates are calibrated
     // on them.
+    //
+    // ... AND THE TRUNK'S SHARE OF IT IS PAID BACK (2026-12-01; IK_LIFTOFF_REBASE_ALL=1 is the A/B:
+    // every bone's re-base kept for good, as it was). Under a PELVIS drag that began STANDING the
+    // trunk — the root's rotation, the pelvis bone, the spine chain — is none of the limbs the feet's
+    // pins held away from their references. What stands in its channels at the lift-off tick, over
+    // those references, is THE HIP SWAY's answer to a stance the lift-off has just taken away: the
+    // pelvis's roll, the spine bent against it by the sway's level chest, the pelvis bone's share of
+    // both (and the hip hinge's lean, where the hips went back). Re-based for good with the legs, it
+    // was what she hung in and what she landed with: a figure whose hips walked 90cm sideways, lifted
+    // off and came back stood with her pelvis rolled 15.7 degrees on one generation, over feet she
+    // stood centred on (the stance's bookkeeping hid most of that until it was put right the same
+    // day: IkRig::referenceRoot; the harness's walk-lift-land phase is its guard).
+    //   Left OUT of the re-base (tried first), the root's reference went from the sway's roll to the
+    // press's rotation in the lift-off tick and the solve followed in full: the legs swung 12-17cm in
+    // that tick on five rigs; and with the root alone left out the spine kept its counter-bend, the
+    // head 105mm off where it began. So the trunk IS re-based with the rest — nothing moves in the
+    // lift-off tick — and what that gave it over the drag's own references is a debt, paid back at
+    // the dangle's pace (kLiftOffTrunkPayStep a tick: over the half second her legs take to hang):
+    // she straightens as she comes off the floor, and lands as the drag found her.
+    //   By how far the drag BEGAN STANDING (the hip hinge's own measure: the height the legs had
+    // left at the press). A drag that began low — the sit's fold, the kneel — keeps the whole
+    // re-base, which is what it is for: no sway runs there, its trunk has its own way home while the
+    // body rises (m_jsTrunkHomeShare), and its pelvis bone's rise-home reference goes with the pins.
+    // The legs' re-base is never paid back (the hanging feet are read off it: armaturehangfeet.cpp),
+    // nor a chest's or a head's lift-off's: there the spine is the chain she was pulled up by.
+    static const bool kRebaseAll = std::getenv("IK_LIFTOFF_REBASE_ALL") != nullptr; // A/B probe
+    if (!m_jsWasSuspended) {
+        m_jsLiftOffOwedShare = 0.0f; // (per drag: m_jsWasSuspended is reset at the press)
+    }
     if (rig.suspended() && !m_jsWasSuspended && rig.trunkEffector()) {
+        m_jsLiftOffTrunk.clear();
+        m_jsLiftOffHome.clear();
+        m_jsLiftOffOwed.clear();
+        const float standingStart =
+            1.0f - glm::smoothstep(kRootYieldRoomFrom * rig.sizeScale(), kRootYieldRoomFull * rig.sizeScale(), m_jsRootRiseRoom);
+        if (!kRebaseAll && s.effector == s.root && standingStart > 0.0f) {
+            // (What each trunk bone's reference returns to: the drag's own — in full for a drag that
+            // began standing, the lift-off pose's for one that began low — and what the re-base
+            // below gives it over that.)
+            const auto owe = [&](int bone) {
+                const std::size_t b = static_cast<std::size_t>(bone);
+                if (bone < 0 || b >= m_ikStartEuler.size() || b >= m_boneEuler.size()) {
+                    return;
+                }
+                const glm::vec3 home = glm::mix(m_boneEuler[b], m_ikStartEuler[b], standingStart);
+                m_jsLiftOffTrunk.push_back(bone);
+                m_jsLiftOffHome.push_back(home);
+                m_jsLiftOffOwed.push_back(m_boneEuler[b] - home);
+            };
+            owe(s.root);
+            for (std::size_t b = 0; b < n; ++b) {
+                if (static_cast<int>(b) != s.root && rig.isPelvisBone(static_cast<int>(b))) {
+                    owe(static_cast<int>(b));
+                }
+            }
+            ensureSpineChain();
+            for (std::size_t k = 1; k < m_jsSpineChain.size(); ++k) { // ([0] is the "searched" marker)
+                owe(m_jsSpineChain[k]);
+            }
+            m_jsLiftOffOwedShare = m_jsLiftOffTrunk.empty() ? 0.0f : 1.0f;
+        }
         for (std::size_t b = 0; b < n && b < m_ikStartEuler.size() && b < m_boneEuler.size(); ++b) {
             m_ikStartEuler[b] = m_boneEuler[b];
+        }
+    } else if (m_jsLiftOffOwedShare > 0.0f) {
+        // (On every later tick of the drag, suspended or landed again: a debt, not a mode.)
+        m_jsLiftOffOwedShare = std::max(0.0f, m_jsLiftOffOwedShare - kLiftOffTrunkPayStep);
+        for (std::size_t k = 0; k < m_jsLiftOffTrunk.size(); ++k) {
+            m_ikStartEuler[static_cast<std::size_t>(m_jsLiftOffTrunk[k])] = m_jsLiftOffHome[k] + m_jsLiftOffOwed[k] * m_jsLiftOffOwedShare;
         }
     }
     m_jsWasSuspended = m_jsWasSuspended || rig.suspended();
@@ -442,7 +510,6 @@ void Armature::ikTrunkFollow(IkSolveScratch& s) {
             if (went > 0.5f * free && static_cast<std::size_t>(root) < m_jsStartPos.size()) {
                 // The lean balance has room for (kTrunkLeanBalanced), the way the drag goes.
                 if (m_jsLeanMoment < 0.0f) {
-                    std::vector<int> parents(n);
                     std::vector<char> upper(n, 0), hasFoot(n, 0);
                     for (std::size_t i = n; i-- > 0;) { // children follow parents
                         hasFoot[i] = hasFoot[i] || rig.isFootClass(static_cast<int>(i));
@@ -454,7 +521,6 @@ void Armature::ikTrunkFollow(IkSolveScratch& s) {
                     const std::vector<float>& masses = rig.masses();
                     float total = 0.0f, moment = 0.0f;
                     for (std::size_t i = 0; i < n; ++i) {
-                        parents[i] = m_bones[i].parent;
                         const int par = m_bones[i].parent;
                         upper[i] = par >= 0 && ((par == root && !hasFoot[i]) || upper[static_cast<std::size_t>(par)]);
                         const float mass = i < masses.size() ? masses[i] : 0.0f;
@@ -464,7 +530,7 @@ void Armature::ikTrunkFollow(IkSolveScratch& s) {
                         }
                     }
                     m_jsLeanMoment = total > 1.0e-6f ? std::max(moment / total, 1.0e-3f) : 1.0e-3f;
-                    const glm::vec3 com = BalanceController::centerOfMass(m_jsStartPos, parents, masses);
+                    const glm::vec3 com = BalanceController::centerOfMass(m_jsStartPos, rig.parents(), masses);
                     m_jsStartCom = glm::vec2(com.x, com.z);
                     m_jsStartStanceNodes.clear();
                     for (std::size_t p = 0; p < rig.pins().size(); ++p) {
@@ -473,7 +539,12 @@ void Armature::ikTrunkFollow(IkSolveScratch& s) {
                         }
                     }
                 }
-                const glm::vec2 way = across / went;
+                // (`went` is 0 here where the lever is not positive — a kneel or a floor-seat start, whose
+                // "upper body" is the bind's word: `free` is then negative and the test above passes. 0 / 0
+                // was a NaN that every reading below absorbed in a comparison; nothing of this block is
+                // read while `went` is under a tenth of a millimetre, but the once-per-drag lean moment
+                // above must still be taken on this tick.)
+                const glm::vec2 way = went > 0.0f ? across / went : glm::vec2(0.0f);
                 // (The STANCE the lean is measured against is the feet's — as the rig has stepped
                 // them — and the live contacts the drag FOUND (a kneel's knees), never a contact the
                 // drag itself makes. A hand that lands is a support the balance row reads at once;
@@ -629,36 +700,57 @@ void Armature::ikTrunkFollow(IkSolveScratch& s) {
                 // hips (5 before the bow's follow was cut), the trunk reaching a chest target the
                 // hips stood behind. Standing starts only: a kneeling trunk's target is not over
                 // its hips (the kneel-up's seat lift), a seat rocks on its pin.
-                static const bool kNoUnfold = std::getenv("IK_JS_NO_UNFOLD") != nullptr; // A/B probe
-                m_jsUnfoldShift = glm::vec2(0.0f);
-                if (!kNoUnfold && !m_jsKneelStart && !m_jsFloorSeatStart && rig.seatPin() < 0 && m_jsTrunkHinge > 1.0e-3f &&
-                    static_cast<std::size_t>(root) < m_jsStartPos.size()) {
-                    const float reach = glm::length(m_jsStartGrabFromRoot);
-                    const float tiltStart = reach > 1.0e-4f ? std::acos(glm::clamp(m_jsStartGrabFromRoot.y / reach, -1.0f, 1.0f)) : 0.0f;
-                    const glm::vec3 fromRoot = *dragTarget - m_jsStartPos[static_cast<std::size_t>(root)];
-                    const float len = glm::length(fromRoot);
-                    const float tiltTarget = len > 1.0e-4f ? std::acos(glm::clamp(fromRoot.y / len, -1.0f, 1.0f)) : 0.0f;
-                    if (tiltStart > glm::radians(kUnfoldFromDeg)) {
-                        const float progress = glm::clamp(1.0f - tiltTarget / tiltStart, 0.0f, 1.0f) *
-                                               glm::smoothstep(glm::radians(kUnfoldFromDeg), glm::radians(kUnfoldFullDeg), tiltStart);
-                        // (the standing offset of the grab over the root, turned to the heading)
-                        const glm::vec3 bindOff = m_ikBindPos[static_cast<std::size_t>(effector)] - m_ikBindPos[static_cast<std::size_t>(root)];
-                        const glm::vec2 offXZ(std::cos(m_jsRootHeading) * bindOff.x + std::sin(m_jsRootHeading) * bindOff.z,
-                                              -std::sin(m_jsRootHeading) * bindOff.x + std::cos(m_jsRootHeading) * bindOff.z);
-                        const glm::vec2 under(dragTarget->x - offXZ.x, dragTarget->z - offXZ.y);
-                        const glm::vec2 home(m_jsStartPos[static_cast<std::size_t>(root)].x + rig.stanceShift().x + m_jsTrunkFollow.x,
-                                             m_jsStartPos[static_cast<std::size_t>(root)].z + rig.stanceShift().z + m_jsTrunkFollow.y);
-                        m_jsUnfoldShift = (under - home) * progress;
-                    }
-                }
+                // (Computed after this block: it reads nothing of the travel across the floor.)
                 static const bool kFollowTrace = std::getenv("IK_JS_FOLLOW_TRACE") != nullptr;
                 if (kFollowTrace) {
                     std::fprintf(stderr, "[follow] went %.4f free %.4f width %.4f follow %.4f walk %.2f standRoom %.4f moment %.4f lever %.3f arc %.4f counter %.2f\n",
                                  went, free, width, follow, m_jsTrunkWalk, standRoom, m_jsLeanMoment, lever, leanArc,
                                  m_jsTrunkCounter);
-                    std::fprintf(stderr, "[follow]   unfold(%.4f %.4f)\n", m_jsUnfoldShift.x, m_jsUnfoldShift.y);
                 }
             }
+            // (... whether or not the grab has travelled ACROSS the floor: inside the block above, as
+            // it stood until 2026-12-01, an exactly vertical trunk drag — a joint grabbed by name, or
+            // snapped to in a side view and moved straight up — got no unfold at all and came up
+            // leaning at the hips, and the hips' home jumped by centimetres in the tick the cursor
+            // first left the vertical. m_jsTrunkFollow is zero where the follow did not run.)
+            ikUnfoldShift(s);
+            static const bool kUnfoldTrace = std::getenv("IK_JS_FOLLOW_TRACE") != nullptr; // (the follow trace's last line)
+            if (kUnfoldTrace) {
+                std::fprintf(stderr, "[follow]   unfold(%.4f %.4f)\n", m_jsUnfoldShift.x, m_jsUnfoldShift.y);
+            }
+        }
+    }
+}
+
+/// ... THE UNFOLD BRINGS THE HIPS UNDER (ikTrunkFollow's last step; its reasoning stands at the call):
+/// m_jsUnfoldShift, the hips' home under a trunk that comes MORE UPRIGHT than the drag found it — a
+/// function of the target (and of the follow, m_jsTrunkFollow, which ikTrunkFollow sets first).
+void Armature::ikUnfoldShift(IkSolveScratch& s) {
+    IkRig& rig = s.rig;
+    const int root = s.root;
+    const int effector = s.effector;
+    const glm::vec3* const dragTarget = s.dragTarget;
+
+    static const bool kNoUnfold = std::getenv("IK_JS_NO_UNFOLD") != nullptr; // A/B probe
+    m_jsUnfoldShift = glm::vec2(0.0f);
+    if (!kNoUnfold && !m_jsKneelStart && !m_jsFloorSeatStart && rig.seatPin() < 0 && m_jsTrunkHinge > 1.0e-3f &&
+        static_cast<std::size_t>(root) < m_jsStartPos.size()) {
+        const float reach = glm::length(m_jsStartGrabFromRoot);
+        const float tiltStart = reach > 1.0e-4f ? std::acos(glm::clamp(m_jsStartGrabFromRoot.y / reach, -1.0f, 1.0f)) : 0.0f;
+        const glm::vec3 fromRoot = *dragTarget - m_jsStartPos[static_cast<std::size_t>(root)];
+        const float len = glm::length(fromRoot);
+        const float tiltTarget = len > 1.0e-4f ? std::acos(glm::clamp(fromRoot.y / len, -1.0f, 1.0f)) : 0.0f;
+        if (tiltStart > glm::radians(kUnfoldFromDeg)) {
+            const float progress = glm::clamp(1.0f - tiltTarget / tiltStart, 0.0f, 1.0f) *
+                                   glm::smoothstep(glm::radians(kUnfoldFromDeg), glm::radians(kUnfoldFullDeg), tiltStart);
+            // (the standing offset of the grab over the root, turned to the heading)
+            const glm::vec3 bindOff = m_ikBindPos[static_cast<std::size_t>(effector)] - m_ikBindPos[static_cast<std::size_t>(root)];
+            const glm::vec2 offXZ(std::cos(m_jsRootHeading) * bindOff.x + std::sin(m_jsRootHeading) * bindOff.z,
+                                  -std::sin(m_jsRootHeading) * bindOff.x + std::cos(m_jsRootHeading) * bindOff.z);
+            const glm::vec2 under(dragTarget->x - offXZ.x, dragTarget->z - offXZ.y);
+            const glm::vec2 home(m_jsStartPos[static_cast<std::size_t>(root)].x + rig.stanceShift().x + m_jsTrunkFollow.x,
+                                 m_jsStartPos[static_cast<std::size_t>(root)].z + rig.stanceShift().z + m_jsTrunkFollow.y);
+            m_jsUnfoldShift = (under - home) * progress;
         }
     }
 }
@@ -671,7 +763,6 @@ void Armature::ikReachHinge(IkSolveScratch& s) {
     const int effector = s.effector;
     const glm::vec3* const dragTarget = s.dragTarget;
     std::vector<char>& dofBone = s.dofBone;
-    const std::size_t& rootDofMark = s.rootDofMark;
 
     // REACHING DOWN (2026-09-25; IK_JS_NO_REACH_HINGE): a HAND pushed down from a standing start
     // folds the trunk at the hips as well as bending the knees — the bow's hinge (the root's
@@ -712,7 +803,7 @@ void Armature::ikReachHinge(IkSolveScratch& s) {
         }
     }
     if (m_jsTrunkHinge > 1.0e-3f) {
-        dofBone[rootDofMark] = 1;
+        dofBone[static_cast<std::size_t>(root)] = 1; // (the root's pitch: an unknown wherever a hinge is on)
     }
 }
 
@@ -808,15 +899,7 @@ void Armature::ikHipSway(IkSolveScratch& s) {
                                                              : glm::mat3(1.0f);
                 const glm::mat3 local =
                     glm::mat3(bone.invOrient) * glm::transpose(parentRot) * roll * m_jsEffectorStartRot * glm::mat3(bone.orient);
-                swayEuler = eulerFromMatrix(local, bone.rotationOrder);
-                for (int a = 0; a < 3; ++a) {
-                    while (swayEuler[a] - m_ikStartEuler[static_cast<std::size_t>(root)][a] > 180.0f) {
-                        swayEuler[a] -= 360.0f;
-                    }
-                    while (swayEuler[a] - m_ikStartEuler[static_cast<std::size_t>(root)][a] < -180.0f) {
-                        swayEuler[a] += 360.0f;
-                    }
-                }
+                swayEuler = wrapEulerNear(eulerFromMatrix(local, bone.rotationOrder), m_ikStartEuler[static_cast<std::size_t>(root)]);
                 swayValid = true;
             }
         }
@@ -929,7 +1012,7 @@ void Armature::ikTrunkUnknowns(IkSolveScratch& s) {
     // as the hips rose, and it sprang back the tick the pins went — 271mm at a fingertip, 105 at the
     // brow. This term alone does not keep the spine out: it lies on a pinned hand's active path and is
     // among the unknowns then anyway (ikChooseUnknowns) — which is why the trunk the hands curl is
-    // re-based as their hold fades (rebaseContactArm, ikPinRowLiveContact) and the trunk's home is
+    // re-based as their hold fades (ikRebaseContactArm, from ikPinRowLiveContact) and the trunk's home is
     // frozen meanwhile (m_jsTrunkHomeShare, ikPosturePolicy).)
     m_jsHandsPlanted = false;
     for (std::size_t p = 0; p < pins.size(); ++p) {
@@ -1046,6 +1129,9 @@ void Armature::ikTrunkUnknowns(IkSolveScratch& s) {
         for (std::size_t k = 1; k < m_jsSpineChain.size(); ++k) {
             dofBone[static_cast<std::size_t>(m_jsSpineChain[k])] = 1;
         }
+        // (The chest JUNCTION — none where the chain ran out before a bone three big branches leave.
+        // CONTRAPPOSTO and the stride, ikPosturePolicy, take the chain's LAST link whatever it is: the
+        // same bone on every rig seen; the note there says where the two readings would part.)
         swayChest = m_jsSpineChainChest;
         if (!swayValid) {
             swayChest = -1; // (the chest's level row is the sway's)
@@ -1085,10 +1171,11 @@ void Armature::ikStiffnessClasses(IkSolveScratch& s) {
     s.girdle.assign(n, 0); // under an elbow drag: the bones above the arm's socket (the collar)
     for (std::size_t pinIndex = 0; pinIndex < pins.size(); ++pinIndex) {
         const IkEffector& pin = pins[pinIndex];
-        const int junction = rig.limbJunction(pin.node);
-        if (pin.node >= 0 && static_cast<std::size_t>(pin.node) < n) {
-            pinNode[static_cast<std::size_t>(pin.node)] = 1;
+        if (pin.node < 0 || static_cast<std::size_t>(pin.node) >= n) {
+            continue; // (no pin of the rig's is without a joint today: the guard every other pin loop has)
         }
+        const int junction = rig.limbJunction(pin.node);
+        pinNode[static_cast<std::size_t>(pin.node)] = 1;
         if (junction >= 0 && junction != root && !rig.pinIsLive(pinIndex)) {
             pinJunction[static_cast<std::size_t>(junction)] = 1;
         }
@@ -1250,7 +1337,7 @@ void Armature::ikFootDrag(IkSolveScratch& s) {
     const float& footFloor = s.footFloor;
     static const bool kNoSlide = std::getenv("IK_JS_NO_SLIDE") != nullptr; // A/B probe
     s.slide = (footDrag && !kNoSlide)
-                  ? 1.0f - glm::smoothstep(0.03f * legScale, 0.12f * legScale, goalPoint->y - footFloor)
+                  ? 1.0f - glm::smoothstep(kSlideBandFrom * legScale, kSlideBandGone * legScale, goalPoint->y - footFloor)
                   : 0.0f;
     const float& slide = s.slide;
     if (footDrag && !kNoSlide) {
@@ -1348,9 +1435,9 @@ void Armature::ikKneeDrag(IkSolveScratch& s) {
             // shin about the planted ankle to come up through first — a lunge, a leg straightened
             // — and must not shed its foot 8cm into it. (The reach alone will not do either: a
             // knee swung 20cm sideways at the cursor's height is 5cm "beyond" it.)
+            const glm::vec3 ankle = pins[static_cast<std::size_t>(kneeFootPin)].target;
+            const float     shin = chainLength(pins[static_cast<std::size_t>(kneeFootPin)].node, effector);
             {
-                const glm::vec3 ankle = pins[static_cast<std::size_t>(kneeFootPin)].target;
-                const float     shin = chainLength(pins[static_cast<std::size_t>(kneeFootPin)].node, effector);
                 const glm::vec2 across(goalPoint->x - ankle.x, goalPoint->z - ankle.z);
                 const float top = ankle.y + std::sqrt(std::max(0.0f, shin * shin - glm::dot(across, across)));
                 kneeLift = std::max(0.0f, std::min(goalPoint->y - m_jsStartTarget.y, goalPoint->y - top));
@@ -1367,8 +1454,7 @@ void Armature::ikKneeDrag(IkSolveScratch& s) {
             // out is taken back along the line to the ankle — by the plant — or the cursor's
             // pull, with nowhere else to go, lifted the soft heel (a knee swung 15cm sideways at
             // the cursor's height stood on tiptoe to stay under it).
-            const glm::vec3 ankle = pins[static_cast<std::size_t>(kneeFootPin)].target;
-            const float     reach = chainLength(pins[static_cast<std::size_t>(kneeFootPin)].node, effector);
+            const float     reach = shin;
             const glm::vec3 out = kneeGoal - ankle;
             const float dist = glm::length(out);
             // (In full until the foot's hold is SOFT — its last quarter, the ball's 1e8 down to
@@ -1428,7 +1514,14 @@ void Armature::ikKneeDrag(IkSolveScratch& s) {
                     const float     lat = glm::dot(v, lateral);
                     const float     along = glm::dot(v, fore);
                     const float     flexion = std::atan2(std::max(along, 0.0f), std::max(-v.y, 0.0f)); // 0 hanging, pi/2 horizontal forward
-                    const bool      outward = lat * socket.x > 0.0f; // (away from the midline)
+                    // (WHICH LIMIT: `lat` > 0 takes rotMax and `lat` < 0 rotMin on EITHER leg — the mirrored
+                    // limits make +lateral the rotMax side on both — which is what the two nested choices
+                    // below come to for every lat != 0. `socket.x` is the socket's MODEL-space x, not its
+                    // side of the hips: read alone, "outward" would be wrong for a figure moved or turned;
+                    // the two uses cancel. And the abduction is read as the thigh's Z channel, where
+                    // ikPosturePolicy finds the abduction channel by structure: every rig seen abducts on
+                    // z — on one that does not, this reads the wrong limit.)
+                    const bool      outward = lat * socket.x > 0.0f;
                     const glm::vec3& lim = outward ? (socket.x >= 0.0f ? m_bones[static_cast<std::size_t>(top)].rotMax : m_bones[static_cast<std::size_t>(top)].rotMin)
                                                    : (socket.x >= 0.0f ? m_bones[static_cast<std::size_t>(top)].rotMin : m_bones[static_cast<std::size_t>(top)].rotMax);
                     const float     abduct = glm::radians(std::min(std::abs(lim.z), 89.0f));
@@ -1455,7 +1548,7 @@ void Armature::ikKneeDrag(IkSolveScratch& s) {
                 kneeGoal = glm::mix(kneeGoal, lifted, 1.0f - glm::smoothstep(0.0f, static_cast<float>(kLiftBlend), plant));
                 // ... AND THE LAST CENTIMETRE IS THE FOOT'S (2026-09-22): a knee at hip height in a
                 // half kneel is a centimetre short of a shin's length over the floor on every rig,
-                // and the hang's target (kneeHangOffset) asks the foot under it; the ankle's
+                // and the hang's target (ikKneeHangOffset) asks the foot under it; the ankle's
                 // floor contact should lift the knee that centimetre, but the knee sits inside
                 // its cursor row's Huber knee, where the model sees the row's whole 1e6 and
                 // never proposes the rise the true cost (2 against the hang's 7) would take —
@@ -1491,7 +1584,8 @@ void Armature::ikKneeDrag(IkSolveScratch& s) {
     }
 }
 
-/// An ELBOW drag: the elbow's goal on the upper arm's reach, the hand that tends to stay, a pin below the elbow that holds.
+/// An ELBOW drag: the elbow's goal on the upper arm's reach, the hand that tends to stay, a pin below the
+/// elbow that holds, and the girdle above the arm's socket (its price is the posture model's).
 void Armature::ikElbowDrag(IkSolveScratch& s) {
     IkRig& rig = s.rig;
     const int root = s.root;
@@ -1499,7 +1593,6 @@ void Armature::ikElbowDrag(IkSolveScratch& s) {
     const std::vector<IkEffector>& pins = s.pins;
     std::vector<char>& dofBone = s.dofBone;
     std::vector<char>& cls = s.cls;
-    std::vector<char>& twistPriced = s.twistPriced;
     std::vector<char>& girdle = s.girdle;
     const float& legScale = s.legScale;
     bool& legDrag = s.legDrag;
@@ -1524,25 +1617,7 @@ void Armature::ikElbowDrag(IkSolveScratch& s) {
     s.elbowGoal = glm::vec3(0.0f);
     glm::vec3& elbowGoal = s.elbowGoal;
     if (!kNoElbowDrag && effectorFolds && !kneeDrag && !legDrag && goalPoint != nullptr) {
-        int cur = effector;
-        for (int depth = 0; depth < 4 && elbowWrist < 0; ++depth) {
-            int main = -1;
-            float longest = 0.0f;
-            for (const int c : m_children[static_cast<std::size_t>(cur)]) {
-                const float len = glm::length(glm::vec3(m_bones[static_cast<std::size_t>(c)].localBind[3]));
-                if (len > longest) {
-                    longest = len;
-                    main = c;
-                }
-            }
-            if (main < 0) {
-                break;
-            }
-            if (freeChannelCount(main) >= 2) {
-                elbowWrist = main;
-            }
-            cur = main;
-        }
+        elbowWrist = limbEndBelowFold(effector); // (down the longest child, past the forearm's twist bones)
         elbowDrag = elbowWrist >= 0 && static_cast<std::size_t>(elbowWrist) < m_jsStartPos.size();
     }
     if (elbowDrag) {
@@ -1622,6 +1697,19 @@ void Armature::ikElbowDrag(IkSolveScratch& s) {
             }
         }
     }
+}
+
+/// The DRAGGED LIMBS' stiffness classes, under ANY drag (the last of the "what the drag is" stages): the
+/// dragged joint's limb is class 1 from the joint's parent up to its junction — with the limb twist
+/// price under a foot drag — and each of THE GROUP's secondaries' limbs likewise.
+void Armature::ikDraggedLimbClasses(IkSolveScratch& s) {
+    IkRig& rig = s.rig;
+    const int root = s.root;
+    const int effector = s.effector;
+    std::vector<char>& cls = s.cls;
+    std::vector<char>& twistPriced = s.twistPriced;
+    bool& legDrag = s.legDrag;
+
     {
         const int junction = rig.limbJunction(effector);
         for (int cur = m_bones[static_cast<std::size_t>(effector)].parent;
@@ -1666,91 +1754,6 @@ void Armature::ikElbowDrag(IkSolveScratch& s) {
             s.twistPriced[static_cast<std::size_t>(cur)] = secLeg ? 1 : 0;
         }
     }
-}
-
-void Armature::ensureHandMaps() const {
-    const std::size_t n = m_bones.size();
-    if (m_jsWristOf.size() == n || !m_ikRig) {
-        return;
-    }
-    m_jsWristOf.assign(n, -1);
-    m_jsHandTip.assign(n, -1);
-    const IkRig& rig = *m_ikRig;
-    for (std::size_t e = 0; e < n; ++e) {
-        const bool folds = foldAxisOf(static_cast<int>(e)) >= 0; // an ELBOW: a fold joint ...
-        if (!folds || static_cast<int>(e) == rig.rootNode()) {
-            continue;
-        }
-        bool leg = false; // ... with no foot below it (that is a knee)
-        for (std::size_t i = 0; i < n && !leg; ++i) {
-            leg = rig.isFootClass(static_cast<int>(i)) && boneUnder(static_cast<int>(i), static_cast<int>(e));
-        }
-        if (leg) {
-            continue;
-        }
-        int wrist = -1;
-        int cur = static_cast<int>(e);
-        for (int depth = 0; depth < 4 && wrist < 0; ++depth) {
-            int   main = -1;
-            float longest = 0.0f;
-            for (const int c : m_children[static_cast<std::size_t>(cur)]) {
-                const float len = glm::length(glm::vec3(m_bones[static_cast<std::size_t>(c)].localBind[3]));
-                if (len > longest) {
-                    longest = len;
-                    main = c;
-                }
-            }
-            if (main < 0) {
-                break;
-            }
-            if (freeChannelCount(main) >= 2) {
-                wrist = main;
-            }
-            cur = main;
-        }
-        if (wrist < 0 || m_jsWristOf[static_cast<std::size_t>(wrist)] >= 0) {
-            continue; // (a finger's middle joint is a fold joint too: its "wrist" is inside a hand already found)
-        }
-        float reach = 0.0f;
-        for (std::size_t i = static_cast<std::size_t>(wrist); i < n; ++i) {
-            if (!boneUnder(static_cast<int>(i), wrist)) {
-                continue;
-            }
-            m_jsWristOf[i] = wrist;
-            const float d = glm::length(m_ikBindPos[i] - m_ikBindPos[static_cast<std::size_t>(wrist)]);
-            if (d > reach) {
-                reach = d;
-                m_jsHandTip[static_cast<std::size_t>(wrist)] = static_cast<int>(i);
-            }
-        }
-    }
-}
-
-glm::vec3 Armature::handPalmNormal(int wrist) const {
-    ensureHandMaps();
-    const std::size_t n = m_bones.size();
-    if (wrist < 0 || static_cast<std::size_t>(wrist) >= n || m_jsWristOf.size() != n ||
-        m_jsWristOf[static_cast<std::size_t>(wrist)] != wrist || m_jsHandTip[static_cast<std::size_t>(wrist)] < 0) {
-        return glm::vec3(0.0f);
-    }
-    // The bind's fingers line and palm normal (every bind is translation-only: the bone's local
-    // axes are the world's there — the floor palm's frame, see ikPinRows).
-    const std::size_t tip = static_cast<std::size_t>(m_jsHandTip[static_cast<std::size_t>(wrist)]);
-    const glm::vec3   fingers = m_ikBindPos[tip] - m_ikBindPos[static_cast<std::size_t>(wrist)];
-    const float       reach = glm::length(fingers);
-    if (reach < 1.0e-4f) {
-        return glm::vec3(0.0f);
-    }
-    const glm::vec3 f = fingers / reach;
-    const glm::vec3 down(0.0f, -1.0f, 0.0f);
-    glm::vec3       palm = down - f * glm::dot(down, f);
-    if (glm::length(palm) < 0.2f) {
-        return glm::vec3(0.0f);
-    }
-    palm = glm::normalize(palm);
-    const glm::vec3 posed = glm::mat3(m_transform) * (glm::mat3(m_poseGlobal[static_cast<std::size_t>(wrist)]) * palm);
-    const float     len = glm::length(posed);
-    return len > 1.0e-6f ? posed / len : glm::vec3(0.0f);
 }
 
 } // namespace pose

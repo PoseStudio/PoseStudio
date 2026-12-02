@@ -20,8 +20,12 @@
 #include "morphresolver.h"
 
 #include "figuredocument.h"
+#include "figurescope.h" // FigureScope: which figure of the file the dials are read for
 #include "figureutils.h"
 #include "formulaops.h"
+#include "knotspline.h" // evalKnotSpline: a formula's spline (util/)
+#include "morphnameindex.h"
+#include "morphparser.h" // morphVertexCount
 #include "uriresolver.h"
 
 #include <nlohmann/json.hpp>
@@ -47,47 +51,20 @@ namespace {
 const bool kTrace = std::getenv("POSESTUDIO_MORPH_TRACE") != nullptr;
 const bool kNoLimits = std::getenv("POSESTUDIO_MORPH_NO_LIMITS") != nullptr;
 
+// In the walk's double, two knots closer than this in x are one place (the earlier one's value).
+constexpr double kCoincidentKnots = 1e-12;
+
 // The spline through @p knots (ascending in x) at @p x: flat outside the knot range; inside it a
 // straight line for spline_linear, the earlier knot's value for spline_constant, else a
-// Catmull-Rom Hermite clamped to its segment's end values — the corrective evaluator's reading of
-// the same knots (scene/correctiveset.cpp), so a control and a corrective written alike come out
-// alike.
+// Catmull-Rom Hermite clamped to its segment's end values — util/knotspline.h's arithmetic, the
+// one the engine's corrective evaluator runs on the same knots (scene/correctiveset.cpp), so a
+// control and a corrective written alike come out alike. (No knots: 0, as the gate's and the
+// engine's evaluators read it.)
 double evalSpline(const std::vector<FormulaKnot>& knots, double x, FormulaOp::Interpolation interpolation) {
-    if (knots.empty()) {
-        return x;
-    }
-    if (knots.size() == 1 || x <= knots.front().x) {
-        return knots.front().y;
-    }
-    if (x >= knots.back().x) {
-        return knots.back().y;
-    }
-    std::size_t i = 0;
-    while (i + 1 < knots.size() && x > knots[i + 1].x) {
-        ++i;
-    }
-    const FormulaKnot& p1 = knots[i];
-    const FormulaKnot& p2 = knots[i + 1];
-    const double       h = p2.x - p1.x;
-    if (h <= 1e-12) {
-        return p1.y;
-    }
-    if (interpolation == FormulaOp::Interpolation::Step) {
-        return x >= p2.x ? p2.y : p1.y; // a knot's value holds from the knot on
-    }
-    const double u = (x - p1.x) / h;
-    if (interpolation == FormulaOp::Interpolation::Linear) {
-        return p1.y + (p2.y - p1.y) * u;
-    }
-    const double y0 = (i > 0) ? knots[i - 1].y : p1.y; // one-sided at the ends
-    const double y3 = (i + 2 < knots.size()) ? knots[i + 2].y : p2.y;
-    const double m1 = 0.5 * (p2.y - y0);
-    const double m2 = 0.5 * (y3 - p1.y);
-    const double u2 = u * u;
-    const double u3 = u2 * u;
-    const double y = (2.0 * u3 - 3.0 * u2 + 1.0) * p1.y + (u3 - 2.0 * u2 + u) * m1 +
-                     (-2.0 * u3 + 3.0 * u2) * p2.y + (u3 - u2) * m2;
-    return std::clamp(y, std::min(p1.y, p2.y), std::max(p1.y, p2.y));
+    const KnotInterpolation how = interpolation == FormulaOp::Interpolation::Linear ? KnotInterpolation::Linear
+                                  : interpolation == FormulaOp::Interpolation::Step ? KnotInterpolation::Step
+                                                                                    : KnotInterpolation::Smooth;
+    return evalKnotSpline(knots, x, how, kCoincidentKnots);
 }
 
 // One pre-compiled formula operation. The evaluation runs several fixed-point rounds over every
@@ -102,16 +79,35 @@ struct CompiledOp {
 };
 
 // Evaluates a compiled formula — a small stack machine — against the current channel values.
-double evalOperations(const std::vector<CompiledOp>& operations, const std::vector<double>& values) {
-    std::vector<double> stack;
-    auto pop = [&stack]() -> double {
-        if (stack.empty()) {
-            return 0.0;
+// @p stack is the caller's scratch (cleared here): the evaluation runs thousands of formulas for
+// up to sixteen rounds, and a vector of its own per formula per round was an allocation each.
+//
+// ONE LANGUAGE, THREE EVALUATORS — this one (a preset's dials, double precision), the corrective
+// translator's evalGate (a gate folded to a constant at import) and the engine's
+// CorrectiveSet::evalWeight (a driver, at pose time) — and on a program that is WELL FORMED they
+// agree. On one that is not, they follow one convention since 2026-12-01 (this one differed):
+// an operation that finds too few operands on the stack does NOTHING (it used to take the
+// missing ones as 0: a `mult` with one operand zeroed it), a spline with no knots gives 0 (it
+// gave its input back), and an empty program is nothing at all (the caller never compiles one).
+// What stays each evaluator's own: the gate looks a spline up as a STEP on purpose (see
+// evalGate), and this one alone has the step spline, sub / div / inv / neg at run time — the
+// engine's program has push, spline, mult and add, the rest folded at import.
+double evalOperations(const std::vector<CompiledOp>& operations, const std::vector<double>& values,
+                      std::vector<double>& stack) {
+    stack.clear();
+    // The top two operands of a binary operation, popped: false — and the stack untouched —
+    // where there are not two.
+    const auto popTwo = [&stack](double& a, double& b) {
+        if (stack.size() < 2) {
+            return false;
         }
-        const double v = stack.back();
+        b = stack.back();
         stack.pop_back();
-        return v;
+        a = stack.back();
+        stack.pop_back();
+        return true;
     };
+    double a = 0.0, b = 0.0;
     for (const CompiledOp& op : operations) {
         switch (op.kind) {
             case CompiledOp::Kind::PushValue:
@@ -120,32 +116,42 @@ double evalOperations(const std::vector<CompiledOp>& operations, const std::vect
             case CompiledOp::Kind::PushChannel:
                 stack.push_back(values[static_cast<std::size_t>(op.channel)]);
                 break;
-            case CompiledOp::Kind::Mult: {
-                const double b = pop();
-                stack.push_back(pop() * b);
+            case CompiledOp::Kind::Mult:
+                if (popTwo(a, b)) {
+                    stack.push_back(a * b);
+                }
                 break;
-            }
             case CompiledOp::Kind::Add:
-                stack.push_back(pop() + pop());
+                if (popTwo(a, b)) {
+                    stack.push_back(b + a);
+                }
                 break;
-            case CompiledOp::Kind::Sub: {
-                const double b = pop();
-                stack.push_back(pop() - b);
+            case CompiledOp::Kind::Sub:
+                if (popTwo(a, b)) {
+                    stack.push_back(a - b);
+                }
                 break;
-            }
-            case CompiledOp::Kind::Div: {
-                const double b = pop();
-                stack.push_back(b != 0.0 ? pop() / b : (pop(), 0.0));
+            case CompiledOp::Kind::Div:
+                if (popTwo(a, b)) {
+                    stack.push_back(b != 0.0 ? a / b : 0.0);
+                }
                 break;
-            }
             case CompiledOp::Kind::Inv:
-                stack.push_back(invert(pop()));
+                if (!stack.empty()) {
+                    stack.back() = invert(stack.back());
+                }
                 break;
             case CompiledOp::Kind::Neg:
-                stack.push_back(-pop());
+                if (!stack.empty()) {
+                    stack.back() = -stack.back();
+                }
                 break;
             case CompiledOp::Kind::Spline:
-                stack.push_back(evalSpline(op.knots, pop(), op.interpolation));
+                if (!stack.empty()) {
+                    stack.back() = evalSpline(op.knots, stack.back(), op.interpolation);
+                } else {
+                    stack.push_back(evalSpline(op.knots, 0.0, op.interpolation)); // (as the gate reads it: an input of 0)
+                }
                 break;
         }
     }
@@ -226,8 +232,9 @@ double bindValueOf(const std::string& property) {
 class Walk {
 public:
     Walk(const nlohmann::json& presetRoot, UriResolver& resolver, const std::string& presetDir,
-         const FigureScope& scope)
-        : m_presetRoot(presetRoot), m_resolver(resolver), m_presetDir(presetDir), m_scope(scope) {}
+         const FigureScope& scope, std::size_t cageVertexCount, MorphNameIndex& names)
+        : m_presetRoot(presetRoot), m_resolver(resolver), m_presetDir(presetDir), m_scope(scope),
+          m_cageVertexCount(cageVertexCount), m_names(names) {}
 
     ResolvedShape run() {
         ResolvedShape out;
@@ -323,31 +330,19 @@ private:
     // A reference that names a channel by id ALONE ("Figure:#Other?value") means "that channel of
     // this figure", whichever file defines it. The format's own loader knows every morph of the
     // figure; this one looks where the file nearly always is — under the figure's Morphs folder,
-    // named after the id (the folder's names are listed once, on first need; nothing is opened
-    // but the one file).
+    // named after the id (MorphNameIndex: the folder's names are listed once, on first need, for
+    // this walk and the corrective scan's gates alike; nothing is opened but the one file).
     const nlohmann::json* findByName(Channel& c) {
-        if (!m_nameIndexBuilt) {
-            m_nameIndexBuilt = true;
-            const std::size_t slash = m_scope.assetFile.find_last_of('/');
-            if (slash != std::string::npos) {
-                for (std::string& uri :
-                     m_resolver.listFiles(m_scope.assetFile.substr(0, slash) + "/Morphs", ".dsf")) {
-                    const std::size_t nameAt = uri.find_last_of('/') + 1;
-                    std::string stem = toLowerAscii(urlDecode(uri.substr(nameAt, uri.size() - nameAt - 4)));
-                    m_nameIndex.emplace(std::move(stem), std::move(uri)); // the first content root's wins
-                }
-            }
-        }
-        const auto named = m_nameIndex.find(toLowerAscii(c.id));
-        if (named == m_nameIndex.end()) {
+        const std::string& named = m_names.fileNamed(c.id);
+        if (named.empty()) {
             return nullptr;
         }
         try {
-            std::shared_ptr<const FigureDocument> doc = m_resolver.loadDocument(named->second, m_presetDir);
+            std::shared_ptr<const FigureDocument> doc = m_resolver.loadDocument(named, m_presetDir);
             const nlohmann::json* modifier = findModifierById(doc->root(), c.id);
             if (modifier) {
                 m_documents.push_back(std::move(doc));
-                c.url = named->second + '#' + c.rawId;
+                c.url = named + '#' + c.rawId;
                 c.fileGuessed = false;
             }
             return modifier;
@@ -391,11 +386,31 @@ private:
                 c.why = "named by id alone, and no file of the figure's Morphs folder is named after it";
             }
         }
+        // A MORPH MADE FOR ANOTHER GEOMETRY is another figure's modifier, all of it. The bake
+        // refuses its deltas (indexed by that other cage's vertices); until 2026-12-01 the walk
+        // had by then compiled and run its FORMULAS — the joint centres, the height and the
+        // morphs it drives — so the mesh stayed the base figure's while the skeleton and the
+        // scale became the other shape's. Refused here, before anything of it is read: it is
+        // reported with the bake's own words and treated as a channel no file defines. (The
+        // bake's rule exactly: a morph that MOVES VERTICES and says another count. A control
+        // whose morph block is there and empty is a control, whatever count it states.)
+        if (c.modifier && m_cageVertexCount != 0) {
+            if (const auto morph = c.modifier->find("morph"); morph != c.modifier->end() && morph->is_object()) {
+                const std::size_t madeFor = morphVertexCount(*morph);
+                const auto        deltas = morph->find("deltas");
+                const bool        movesVertices = deltas != morph->end() && valuesArray(*deltas).is_array() &&
+                                                  !valuesArray(*deltas).empty();
+                if (madeFor != 0 && madeFor != m_cageVertexCount && movesVertices) {
+                    c.why = "made for another geometry (" + std::to_string(madeFor) +
+                            " vertices, this one has " + std::to_string(m_cageVertexCount) + ")";
+                    c.modifier = nullptr;
+                    c.fileGuessed = false; // (its `url` names the file it was found in)
+                }
+            }
+        }
         if (c.modifier) {
             if (const auto ch = c.modifier->find("channel"); ch != c.modifier->end() && ch->is_object()) {
-                if (!numberOf(*ch, "value", c.defaultValue)) {
-                    numberOf(*ch, "current_value", c.defaultValue);
-                }
+                channelDefault(*ch, c.defaultValue);
                 c.limits.read(*ch);
             }
         }
@@ -571,6 +586,14 @@ private:
                     }
                     continue;
                 }
+                if (cf.ops.empty()) {
+                    // A program that pushes nothing says nothing: `"operations": []`, or knots
+                    // with no spline to consume them. Evaluated, it came to 0 — nothing for a sum,
+                    // but in the MULT stage it zeroed its channel, and the morph that channel
+                    // gates silently went (the corrective translator reads the same program as
+                    // "no gate", 1).
+                    continue;
+                }
                 m_formulas.push_back(std::move(cf));
             }
         }
@@ -592,54 +615,129 @@ private:
     // 3. To a fixed point. Discovery order is breadth-first, not topological: a channel can be
     // reached before everything that drives its own drivers, so each round re-derives every value
     // from the dials plus the previous round's values. A control → head/body controls → component
-    // morphs graph is three or four deep; the cap also ends a cycle.
+    // morphs graph is three or four deep, and settles in as many rounds plus one: sixteen rounds
+    // are several times what content needs.
+    //
+    // WHAT DOES NOT SETTLE IN SIXTEEN is given time (kPatientRounds: a chain deeper than the cap
+    // only needs more rounds, and a loop that converges, converges), and what then still moves is
+    // A LOOP THAT RUNS AWAY — two channels that drive each other, a channel its own formula reads,
+    // with a gain of one or more and no limits. Its values used to stand at whatever the sixteenth
+    // round had made of them (gain^16 times the dial, baked into the cage; or infinity, which the
+    // "has it moved" test read as settled). The channels of the loop are HELD at their own dials
+    // instead — what the preset says of them without the loop — what they drive is evaluated from
+    // there, and the report names them.
     void evaluate(ResolvedShape& out) {
         const std::size_t n = m_channels.size();
         std::vector<double> base(n), values(n), sum(n), product(n);
+        std::vector<char>   held(n, 0); // a channel taken out of the iteration (see above)
         for (std::size_t i = 0; i < n; ++i) {
             const Channel& c = m_channels[i];
             base[i] = c.dialed ? c.dial : c.defaultValue;
             values[i] = c.limits.apply(base[i]);
         }
-        double scale = 0.0;
-        for (int round = 0; round < 16; ++round) {
-            std::fill(sum.begin(), sum.end(), 0.0);
-            std::fill(product.begin(), product.end(), 1.0);
-            double             roundScale = 0.0;
-            JointCenterOffsets roundOffsets;
-            for (const CompiledFormula& f : m_formulas) {
-                const double r = evalOperations(f.ops, values);
-                switch (f.target) {
-                    case CompiledFormula::Target::Channel:
-                        if (f.mult) {
-                            product[static_cast<std::size_t>(f.channel)] *= r;
-                        } else {
-                            sum[static_cast<std::size_t>(f.channel)] += r;
+        double              scale = 0.0;
+        std::vector<double> stack; // evalOperations' scratch
+        // Iterates until no value moves: false when @p rounds ended it first, or a value left the
+        // numbers (nothing comes back from infinity: more rounds say nothing). @p moved (optional)
+        // then receives which channels still moved in the pass's LAST ROUNDS — kNotedRounds of
+        // them: two channels that drive each other move on ALTERNATE rounds, so the last round
+        // alone shows half a loop, and none of it to a search for the loop.
+        constexpr int    kNotedRounds = 16;
+        std::vector<int> lastMoved; // per channel, the round it last moved in (a pass that notes)
+        const auto       settle = [&](int rounds, std::vector<char>* moved) {
+            if (moved != nullptr) {
+                lastMoved.assign(n, -1 - kNotedRounds);
+            }
+            const auto unsettled = [&](int endedIn) {
+                if (moved != nullptr) {
+                    for (std::size_t i = 0; i < n; ++i) {
+                        (*moved)[i] = lastMoved[i] > endedIn - kNotedRounds ? char(1) : char(0);
+                    }
+                }
+                return false;
+            };
+            for (int round = 0; round < rounds; ++round) {
+                std::fill(sum.begin(), sum.end(), 0.0);
+                std::fill(product.begin(), product.end(), 1.0);
+                double             roundScale = 0.0;
+                JointCenterOffsets roundOffsets;
+                for (const CompiledFormula& f : m_formulas) {
+                    const double r = evalOperations(f.ops, values, stack);
+                    switch (f.target) {
+                        case CompiledFormula::Target::Channel:
+                            if (f.mult) {
+                                product[static_cast<std::size_t>(f.channel)] *= r;
+                            } else {
+                                sum[static_cast<std::size_t>(f.channel)] += r;
+                            }
+                            break;
+                        case CompiledFormula::Target::JointCenter:
+                            roundOffsets[f.bone][f.axis] += static_cast<float>(r);
+                            break;
+                        case CompiledFormula::Target::FigureScale:
+                            roundScale += r;
+                            break;
+                    }
+                }
+                bool stable = true;
+                bool finite = true;
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (held[i]) {
+                        continue;
+                    }
+                    const double v = m_channels[i].limits.apply((base[i] + sum[i]) * product[i]);
+                    // (Not finite is not settled: infinity less infinity is no number, and no
+                    // number compares as "has not moved".)
+                    const bool still = std::isfinite(v) && std::abs(v - values[i]) <= 1e-9;
+                    if (!still) {
+                        stable = false;
+                        finite = finite && std::isfinite(v);
+                        if (moved != nullptr) {
+                            lastMoved[i] = round;
                         }
-                        break;
-                    case CompiledFormula::Target::JointCenter:
-                        roundOffsets[f.bone][f.axis] += static_cast<float>(r);
-                        break;
-                    case CompiledFormula::Target::FigureScale:
-                        roundScale += r;
-                        break;
+                    }
+                    values[i] = v;
+                }
+                scale = roundScale;
+                out.jointCenterOffsets = std::move(roundOffsets);
+                if (stable) {
+                    return true;
+                }
+                if (!finite) {
+                    return unsettled(round);
                 }
             }
-            bool stable = true;
+            return unsettled(rounds - 1);
+        };
+        constexpr int     kRounds = 16;
+        constexpr int     kPatientRounds = 256;
+        std::vector<char> moved(n, 0);
+        if (!settle(kRounds, nullptr) && !settle(kPatientRounds, &moved)) {
+            holdRunawayLoops(moved, held);
+            // Once more FROM THE DIALS, the loops held at theirs: what hangs below a loop has
+            // run away with it, and is found again from where the loop is held.
             for (std::size_t i = 0; i < n; ++i) {
-                const double v = m_channels[i].limits.apply((base[i] + sum[i]) * product[i]);
-                if (std::abs(v - values[i]) > 1e-9) {
-                    stable = false;
-                }
-                values[i] = v;
+                values[i] = m_channels[i].limits.apply(base[i]);
             }
-            scale = roundScale;
-            out.jointCenterOffsets = std::move(roundOffsets);
-            if (stable) {
-                break;
-            }
+            settle(kPatientRounds, nullptr);
         }
-        out.figureScale = static_cast<float>(1.0 + scale);
+        // The figure's scale is 1 plus what the formulas add to it. A sum that leaves no size —
+        // at zero the figure is a point, below it inside out — is no height: the figure keeps its
+        // own, and the report says so. A size no figure has is held to the nearest one has.
+        constexpr double kLeastScale = 0.05, kMostScale = 20.0;
+        const double     figureScale = 1.0 + scale;
+        if (!std::isfinite(figureScale) || figureScale <= 0.0) {
+            m_unreadable.push_back("the figure's scale: the dials come to " + std::to_string(figureScale) +
+                                   ", which is no size: left at 1");
+            out.figureScale = 1.0f;
+        } else if (figureScale < kLeastScale || figureScale > kMostScale) {
+            const double kept = figureScale < kLeastScale ? kLeastScale : kMostScale;
+            m_unreadable.push_back("the figure's scale: the dials come to " + std::to_string(figureScale) +
+                                   ": held to " + std::to_string(kept));
+            out.figureScale = static_cast<float>(kept);
+        } else {
+            out.figureScale = static_cast<float>(figureScale);
+        }
         if (kTrace) {
             // POSESTUDIO_MORPH_TRACE=1: every channel of the walk and what it came to — which dial
             // drives what, where a limit bit (raw != value), what could not be found.
@@ -656,6 +754,66 @@ private:
             }
         }
         m_values = std::move(values);
+    }
+
+    // Of the channels that would not settle (@p moved), marks those that are IN A LOOP — that
+    // read their own value, through any number of other channels that would not settle either —
+    // to be held at their own dials (@p held), and says which in the report. A channel that only
+    // hangs BELOW a loop keeps moving because the loop does: it is left to the next evaluation,
+    // which finds it from the held values.
+    void holdRunawayLoops(const std::vector<char>& moved, std::vector<char>& held) {
+        const std::size_t n = m_channels.size();
+        // Which channel's value goes into which: from every channel a formula reads to the one
+        // it drives.
+        std::vector<std::vector<int>> drives(n);
+        for (const CompiledFormula& f : m_formulas) {
+            if (f.target != CompiledFormula::Target::Channel) {
+                continue;
+            }
+            for (const CompiledOp& op : f.ops) {
+                if (op.kind == CompiledOp::Kind::PushChannel) {
+                    drives[static_cast<std::size_t>(op.channel)].push_back(f.channel);
+                }
+            }
+        }
+        std::string names;
+        int         listed = 0, more = 0;
+        for (std::size_t start = 0; start < n; ++start) {
+            if (!moved[start]) {
+                continue;
+            }
+            bool              loops = false;
+            std::vector<char> seen(n, 0);
+            std::vector<int>  todo(drives[start].begin(), drives[start].end());
+            while (!todo.empty() && !loops) {
+                const auto c = static_cast<std::size_t>(todo.back());
+                todo.pop_back();
+                if (c == start) {
+                    loops = true;
+                } else if (!seen[c] && moved[c]) {
+                    seen[c] = 1;
+                    todo.insert(todo.end(), drives[c].begin(), drives[c].end());
+                }
+            }
+            if (!loops) {
+                continue;
+            }
+            held[start] = 1;
+            if (listed < 6) {
+                names += (listed++ ? ", " : "") + m_channels[start].id;
+            } else {
+                ++more;
+            }
+        }
+        if (listed == 0) {
+            m_unreadable.push_back("the preset's dials did not settle: their values are left as they stand");
+            return;
+        }
+        if (more > 0) {
+            names += " and " + std::to_string(more) + " more";
+        }
+        m_unreadable.push_back("the preset's dials did not settle (a channel drives itself): " + names +
+                               ": held at their own dials");
     }
 
     // Every reached channel with a meaningful value that was FOUND in a file: the caller loads each
@@ -692,6 +850,8 @@ private:
     UriResolver&          m_resolver;
     const std::string&    m_presetDir;
     const FigureScope&    m_scope;
+    std::size_t           m_cageVertexCount; ///< The figure's cage size; 0 = not known (no test).
+    MorphNameIndex&       m_names;           ///< The figure's morph files by name (findByName).
 
     std::vector<Channel>                               m_channels;
     std::unordered_map<std::string, int>               m_index; ///< decoded id -> m_channels index
@@ -700,16 +860,16 @@ private:
     std::vector<std::string>                           m_unreadable; ///< formulas left out, for the report
     std::vector<std::shared_ptr<const FigureDocument>> m_documents; ///< keeps the walked files alive
     std::vector<double>                                m_values;
-    bool                                               m_nameIndexBuilt = false;
-    std::unordered_map<std::string, std::string>       m_nameIndex; ///< lowercase file stem -> root-relative uri (findByName)
 };
 
 } // namespace
 
 ResolvedShape resolveDialedMorphs(const nlohmann::json& presetRoot, UriResolver& resolver,
-                                  const std::string& presetDir, const FigureScope& scope) {
+                                  const std::string& presetDir, const FigureScope& scope,
+                                  std::size_t cageVertexCount, MorphNameIndex* names) {
     try {
-        return Walk(presetRoot, resolver, presetDir, scope).run();
+        MorphNameIndex own(resolver, scope.assetFile); // (lists nothing unless it is asked)
+        return Walk(presetRoot, resolver, presetDir, scope, cageVertexCount, names ? *names : own).run();
     } catch (const std::exception& e) {
         // Every read of the walk is a tolerant one (figureutils' stringOf / numberOf, formulaops),
         // so no file of any shape is known to get here. Should one: the base figure, and why —

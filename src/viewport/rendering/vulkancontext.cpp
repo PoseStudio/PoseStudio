@@ -39,9 +39,26 @@ VulkanContext::VulkanContext(VkInstance instance, VkSurfaceKHR surface, uint32_t
                              const VulkanContextOptions& options)
     : m_instance(instance), m_surface(surface) {
     pickPhysicalDevice(options.preferredDevice);
-    createLogicalDevice(options.extraDeviceExtensions);
-    createAllocator(apiVersion);
-    m_samplers = std::make_unique<SamplerCache>(m_device);
+    // From here on the context owns raw handles (the device, the allocator): a throw must free
+    // them, or the VkDevice outlives this object — and then the VkInstance, which the window
+    // destroys with a child device still alive (invalid usage; undefined on drivers).
+    try {
+        createLogicalDevice(options.extraDeviceExtensions);
+        createAllocator(apiVersion);
+        m_samplers = std::make_unique<SamplerCache>(m_device);
+    } catch (...) {
+        destroy();
+        throw;
+    }
+
+    // The device's pipeline cache (see pipelineCache()): empty, in memory. A failure here is no
+    // reason to fail the device — pipelines are then created without a cache, as they always were.
+    VkPipelineCacheCreateInfo cacheInfo{};
+    cacheInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    VkPipelineCache cache = VK_NULL_HANDLE;
+    if (vkCreatePipelineCache(m_device, &cacheInfo, nullptr, &cache) == VK_SUCCESS) {
+        m_pipelineCache.reset(m_device, cache);
+    }
 
     // Pick the MSAA level once: the highest of {4x, 2x} the device supports for BOTH color and depth
     // framebuffers, else single-sample. 4x is the quality/perf sweet spot for a viewport; the HDR
@@ -62,15 +79,23 @@ VulkanContext::VulkanContext(VkInstance instance, VkSurfaceKHR surface, uint32_t
 }
 
 VulkanContext::~VulkanContext() {
-    // Reverse construction order. The samplers must go before the device that owns them (a
-    // member would otherwise be destroyed AFTER this body, i.e. after vkDestroyDevice). The
-    // instance and surface are borrowed (owned by QVulkanInstance), so we never destroy them here.
+    destroy();
+}
+
+void VulkanContext::destroy() noexcept {
+    // Reverse construction order. The pipeline cache and the samplers must go before the device
+    // that owns them (a member would otherwise be destroyed AFTER the destructor's body, i.e.
+    // after vkDestroyDevice). The instance and surface are borrowed (owned by QVulkanInstance),
+    // so we never destroy them here.
+    m_pipelineCache.reset();
     m_samplers.reset();
     if (m_allocator != VK_NULL_HANDLE) {
         vmaDestroyAllocator(m_allocator);
+        m_allocator = VK_NULL_HANDLE;
     }
     if (m_device != VK_NULL_HANDLE) {
         vkDestroyDevice(m_device, nullptr);
+        m_device = VK_NULL_HANDLE;
     }
 }
 
@@ -232,7 +257,7 @@ void VulkanContext::createLogicalDevice(const std::vector<std::string>& extraExt
         // The headset runtime's extensions (VulkanContextOptions): all of them or none — a
         // partially satisfied runtime cannot drive the device, and the desktop needs none of
         // them. Already-listed names are skipped (vkCreateDevice rejects duplicates).
-        const auto supported = [&available](const std::string& name) {
+        const auto deviceOffers = [&available](const std::string& name) {
             for (const auto& ext : available) {
                 if (name == ext.extensionName) {
                     return true;
@@ -242,7 +267,7 @@ void VulkanContext::createLogicalDevice(const std::vector<std::string>& extraExt
         };
         bool allSupported = true;
         for (const std::string& name : extraExtensions) {
-            if (!supported(name)) {
+            if (!deviceOffers(name)) {
                 std::fprintf(stderr, "[Vulkan] device lacks %s (the headset runtime requires it)\n", name.c_str());
                 allSupported = false;
             }

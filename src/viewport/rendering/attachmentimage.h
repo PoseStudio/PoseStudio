@@ -33,6 +33,12 @@ namespace pose {
 
 class VulkanContext;
 
+/// THE depth format of every offscreen depth target (the scene's depth, the photo pass's resolved
+/// depth, the shadow map). D32 is mandatory optimal-tiling depth-attachment support in every
+/// Vulkan implementation, so no format probing is needed. (A headset's depth swapchain is the
+/// one depth image of another format: the runtime chooses it — openxrsession.cpp.)
+inline constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
+
 /**
  * @class AttachmentImage
  * @brief One 2D, single-mip, single-layer image with a matching view. Move-only; empty by default.

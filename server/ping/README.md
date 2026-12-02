@@ -34,8 +34,21 @@ X-PoseStudio-Signature: <lowercase hex HMAC-SHA256 over the raw body, keyed with
    Generate a fresh one with `openssl rand -hex 32`. Keep it hex: it travels through a CMake compile
    definition on the client side. If the constant is missing, the handler rejects everything
    (`no_key_configured`) rather than counting unsigned pings.
+
+   Beside it, define a SECOND value, generated the same way and given to nobody — no build, no
+   GitHub secret:
+   ```php
+   define('POSESTUDIO_IP_HASH_KEY', 'paste-another-hex-secret-here');
+   ```
+   It keys the hash the tables store in place of an address. The ping key cannot do that job: it
+   is compiled into every release, and with it whoever reads the tables could recover an IPv4
+   address by trying them all. A deployment without this constant keeps working — the ping key
+   stands in, as it did before the constant existed — but the hashes are then only as secret as a
+   shipped executable. (Defining or changing it changes every hash once: that day's per-address
+   quota starts over, nothing else.)
 3. **Handler**: make [`ping.php`](ping.php) the script that serves `/ping` (replace the current
-   one's contents). It includes `../includes/posestudio_inc.php` exactly as the existing script does.
+   one's contents). It includes `../includes/posestudio_inc.php` — looked for beside the script's
+   own folder first, then, as the existing script does, against the working directory.
 4. **Proxy check**: if the site sits behind Cloudflare or another proxy, `getUserIP()` must return
    the real client address (`CF-Connecting-IP` / `X-Forwarded-For`), or every visitor hashes to the
    proxy's address and the per-address quota bites real users.
@@ -63,7 +76,10 @@ cmake --build build --config Release
 build\Release\PoseStudio.exe      # a few seconds after the window shows, a row arrives
 ```
 
-The app logs what it did (`[ping] delivered, HTTP 204`, or the reason it skipped) on stderr.
+The app logs what it did (`[ping] delivered, HTTP 204`, or the reason it skipped) on stderr —
+seen in the terminal it was started from, or in a file: `build\Release\PoseStudio.exe > log.txt 2>&1`
+with `QT_FORCE_STDERR_LOGGING=1` set (PoseStudio is a windowed program: it has no console of its
+own).
 Besides a missing key, three things keep a launch from pinging: `POSESTUDIO_NO_PING` in the
 environment, the switch in Preferences → General, and a run that a script or a probe drives
 (`POSESTUDIO_IK_SCRIPT`, `POSESTUDIO_IK_BENCH`, `POSESTUDIO_MANUAL_SHOT`,
@@ -121,6 +137,12 @@ The quotas and windows are the `PING_*` constants at the top of `ping.php`.
 
 ## Reading the numbers
 
+Every time and date in the three tables is **UTC**: the handler puts its database session on UTC,
+so a "day" in the quotas, in `ping_days` and in the queries below is a UTC day, the same day the
+address hash rotates on. (Rows written before the handler did so hold the database server's
+local time: a one-off shift of a few hours, which none of these queries minds. Run them from a
+session on UTC too — `SET time_zone = '+00:00';` — or `NOW()` is your client's local time.)
+
 ```sql
 -- Active installs: seen in the last 30 days
 SELECT COUNT(*) FROM installs WHERE last_seen >= NOW() - INTERVAL 30 DAY;
@@ -162,4 +184,6 @@ WHERE received_at >= NOW() - INTERVAL 7 DAY GROUP BY reason ORDER BY hits DESC;
   that is the intended way to retire a version from the count.
 - **Privacy**: the tables hold a random install id, version and platform strings, timestamps, and
   a daily-rotating keyed hash of the address. No raw addresses, names, paths, or usage data,
-  matching what the app discloses in Preferences → General and in the installation guide.
+  matching what the app discloses in Preferences → General and in the installation guide. The
+  hash is not reversible for as long as its key is the server's alone: define
+  `POSESTUDIO_IP_HASH_KEY` (Deploy, step 2).

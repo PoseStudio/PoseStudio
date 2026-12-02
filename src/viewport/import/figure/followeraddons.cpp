@@ -196,21 +196,41 @@ void followParentShape(FigureData& addon, const std::vector<glm::vec3>& baseCage
                 }
             }
         };
-        // Expand the search shell-by-shell until a candidate appears. Radius 1 scans the full
-        // 3^3 cube (center included); each later radius scans only its new outer shell — the
-        // inner cells were covered by earlier radii, so rescanning them is pure waste (a query
-        // far from any eligible vertex would otherwise cost O(r^4) cell visits).
-        for (int radius = 1; radius <= 64 && !found; ++radius) {
+        // Scans the cells whose largest offset from the center is exactly @p radius — the cube
+        // of that radius less the cube inside it, which earlier radii covered — in the cube's
+        // own order (z, then y, then x: the order decides which of two equally near vertices is
+        // kept). A row that lies on one of the shell's four z / y faces is scanned whole; any
+        // other row touches the shell at its two ends only, so the walk steps through the
+        // shell's cells and no others (it used to step through the whole cube and skip the
+        // inside: about 35 million steps for a vertex with nothing within 64 cells).
+        const auto scanShell = [&](int radius) {
             for (int dz = -radius; dz <= radius; ++dz) {
                 for (int dy = -radius; dy <= radius; ++dy) {
-                    for (int dx = -radius; dx <= radius; ++dx) {
-                        if (radius > 1 &&
-                            std::max({std::abs(dx), std::abs(dy), std::abs(dz)}) < radius) {
-                            continue; // shell only — inner radii already scanned
+                    if (std::abs(dz) == radius || std::abs(dy) == radius) {
+                        for (int dx = -radius; dx <= radius; ++dx) {
+                            scanCell(center + glm::ivec3(dx, dy, dz));
                         }
-                        scanCell(center + glm::ivec3(dx, dy, dz));
+                    } else {
+                        scanCell(center + glm::ivec3(-radius, dy, dz));
+                        scanCell(center + glm::ivec3(radius, dy, dz));
                     }
                 }
+            }
+        };
+        // Expand the search shell-by-shell until a candidate appears. Radius 1 scans the full
+        // 3^3 cube (center included); each later radius scans only its new outer shell — the
+        // inner cells were covered by earlier radii.
+        for (int radius = 1; radius <= 64 && !found; ++radius) {
+            if (radius == 1) {
+                for (int dz = -1; dz <= 1; ++dz) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            scanCell(center + glm::ivec3(dx, dy, dz));
+                        }
+                    }
+                }
+            } else {
+                scanShell(radius);
             }
             if (found) {
                 // One explicit safety shell at radius+1: the first hit may sit just inside its
@@ -220,17 +240,7 @@ void followParentShape(FigureData& addon, const std::vector<glm::vec3>& baseCage
                 // can lie (r+1)·√3 cells away while shell r+2 begins (r+1) cells away. On a dense
                 // cage the first hit comes at radius 1 and the difference is a neighbouring
                 // vertex's delta.
-                const int r1 = radius + 1;
-                for (int dz = -r1; dz <= r1; ++dz) {
-                    for (int dy = -r1; dy <= r1; ++dy) {
-                        for (int dx = -r1; dx <= r1; ++dx) {
-                            if (std::max({std::abs(dx), std::abs(dy), std::abs(dz)}) <= radius) {
-                                continue; // inner cells already scanned
-                            }
-                            scanCell(center + glm::ivec3(dx, dy, dz));
-                        }
-                    }
-                }
+                scanShell(radius + 1);
                 break;
             }
         }

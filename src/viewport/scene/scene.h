@@ -10,8 +10,9 @@
  * Kept self-contained so VulkanRenderer doesn't accumulate per-feature pipeline/descriptor code:
  * the renderer just constructs a Scene, forwards imports to addModel() / addSplatModel(), and
  * calls the record entry points in order each frame — recordShadowPass() and recordOutlinePass()
- * before the scene pass; record() inside it (before the transparent grid), or, in the Rendered
- * mode, whose surfaces are the path-traced picture, recordOverlays(); recordSplatOccluders()
+ * before the scene pass; record() inside it (before the transparent grid) and
+ * recordLineOverlay() after the grid, or, in the Rendered mode, whose surfaces are the
+ * path-traced picture, recordOverlays() alone; recordSplatOccluders()
  * last in the scene pass where a splat scene needs the see-through meshes' depth; and
  * recordSplats() in the photo pass after it. The posing API is a set of thin forwarders to the
  * ACTIVE figure; the heavy lifting lives in Model/Armature. Qt-free (Vulkan + std + GLM).
@@ -31,7 +32,7 @@
 #include "shademode.h"
 #include "toonmap.h"      // ToonMapOptions, ToonMapOf (the cartoon maps)
 #include "toonsettings.h" // ToonSettings (the cartoon renderer)
-#include "armature.h" // IkScope
+#include "armaturetypes.h" // IkScope (the Armature itself is only named here: scene.cpp and its siblings include armature.h)
 #include "foldcontact.h" // foldcontact::Report (foldOverlap)
 #include "jointtransform.h"
 #include "lineoverlay.h" // PointerLine (setVrPointerLines)
@@ -56,6 +57,7 @@ class LineOverlay;
 class Mesh;
 class Armature;
 class Model;
+struct JointDialSweep; // armature.h (selectedJointDialSweep)
 class OutlineMask;
 class OutlinePass;
 class ScenePipelines;
@@ -132,11 +134,10 @@ public:
     /// Whether the current shade mode is the cartoon renderer's (its surface is mesh.frag's
     /// cartoon mode): the renderer then runs the line passes and, with a Glow, the bloom.
     bool isCartoon() const { return shadeModeSpec().fragMode == kFragModeToon && shadeModeSpec().fill == FillKind::Shaded; }
-    /// A CLEAN FRAME is a picture, not the viewport: record() then draws no line overlay
-    /// (skeleton, pins, light markers, the floor line) and no selected-joint tint. Set around an
+    /// A CLEAN FRAME is a picture, not the viewport: recordLineOverlay() then draws nothing
+    /// (skeleton, pins, light markers, the floor line) and record() no selected-joint tint. Set around an
     /// offscreen render (VulkanRenderer::renderCartoon) and cleared after it.
     void setCleanFrame(bool clean) { m_cleanFrame = clean; }
-    bool cleanFrame() const { return m_cleanFrame; }
 
     // --- The LIGHT OBJECTS (scenelight.h): point, spot, area and sun lights the user places ---
     /// The scene's light objects, in the order they were added. The PBR mode shades with the
@@ -222,13 +223,20 @@ public:
 
     /// Updates this frame's camera UBO, then records in order: the HDRI backdrop (PBR mode),
     /// the surface passes (opaque, then every model's transparent meshes sorted back-to-front
-    /// together, or the hidden-line depth fill), the wireframe overlay, and the line overlay
-    /// (skeleton / pins / the orthographic floor line — always, even with no models). The caller
-    /// has begun the render pass and set the dynamic viewport/scissor.
+    /// together, or the hidden-line depth fill) and the wireframe overlay. NOT the line overlay:
+    /// the renderer draws the floor grid next and then calls recordLineOverlay. The caller has
+    /// begun the render pass and set the dynamic viewport/scissor.
     void record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex);
+    /// The line overlays alone (skeleton, pin markers, light markers, VR pointers, the
+    /// orthographic floor line — even with no models), without touching the camera block: for
+    /// the renderer to call AFTER the floor grid, inside the pass record() ran in, so the grid's
+    /// lines and its contact shadow never blend over a marker. Nothing is drawn for a clean
+    /// frame (a picture: setCleanFrame).
+    void recordLineOverlay(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex);
     /// THE RENDERED MODE's scene pass: this frame's camera block and the LINE OVERLAYS alone (the
-    /// light objects' markers, the pins, the skeleton, the floor line) — the meshes and the
-    /// backdrop are in the path-traced picture the renderer has drawn first (tracedview.h).
+    /// light objects' markers, the pins, the skeleton, the floor line: recordLineOverlay) — the
+    /// meshes and the backdrop are in the path-traced picture the renderer has drawn first
+    /// (tracedview.h).
     void recordOverlays(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex);
     /// The GAUSSIAN SPLAT pass (splatcloud.h): every splat model's cloud, sorted far-first for
     /// this view and alpha-blended, depth-tested against the opaque geometry. Recorded by the
@@ -531,6 +539,10 @@ private:
     /// that isn't the outlined selection.
     Model*       figureModel();
     const Model* figureModel() const;
+    /// Model @p index, or null where the index names none — a negative one included (-1 is "no
+    /// model" throughout the Scene's API: selectedModelIndex, activeFigureIndex, a caller's own).
+    Model*       modelOrNull(int index);
+    const Model* modelOrNull(int index) const;
     /// The selected model when it is STATIC (no skeleton: an OBJ, a splat scene) and no figure is
     /// active — what the Transform tab's Figure group places then; else null.
     Model*       selectedStaticModel();

@@ -21,7 +21,7 @@ The *subject* a light is placed around, and aimed at, is the figure you are posi
 
 ## Lights in the viewport
 
-Every light draws a small **marker** where it stands: rings for a point light, a cone for a spotlight, a rectangle with a line showing which way it shines for an area light, a disc with rays for a sun. Markers are yellow; the selected light's is orange, and a light that is switched off is grey. Markers are never part of a render.
+Every light draws a small **marker** where it stands: rings for a point light, a cone for a spotlight, a rectangle with a line showing which way it shines for an area light, a disc with rays for a sun. Markers are yellow; the selected light's is orange, and a light that is switched off is grey. They are drawn over the floor grid and its shadow, in an orthographic axis view they all keep one size on screen, and they are never part of a render.
 
 | Gesture | What it does |
 | --- | --- |
@@ -43,7 +43,7 @@ Every value is a scrub field: drag across it, hold **Shift** for fine steps, or 
 
 | Setting | Kinds | Range | What it does |
 | --- | --- | --- | --- |
-| **Name** | all | | The light's name, as the picker lists it. |
+| **Name** | all | | The light's name, as the picker lists it. `Enter`, or a click elsewhere, keeps what you typed; `Esc` drops it. |
 | **Kind** | all | | Changes the light into another kind, where it stands. Its Intensity number stays, and means what it means for the new kind: a lamp two metres away turned into a Sun lights the figure four times as brightly until you lower it. |
 | **Switched on** | all | | Off, the light lights nothing and keeps its place and settings. |
 | **Color** | all | | The light's color. Click the swatch to choose one. |

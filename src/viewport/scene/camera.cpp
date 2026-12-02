@@ -174,6 +174,21 @@ Ray Camera::screenPointToRay(float px, float py, float viewportWidth, float view
     return ray;
 }
 
+float Camera::orthoDepthScale() const {
+    return projectionIsOrthographic() ? 1.0f / std::max(m_distance, 1.0e-3f) : 0.0f;
+}
+
+bool Camera::floorEdgeOn() const {
+    return !m_explicit && m_orthographic && std::abs(m_pitch) < 1e-3f;
+}
+
+float Camera::orthoBehind() const {
+    if (m_explicit || !m_orthographic) {
+        return 0.0f;
+    }
+    return std::max(kOrthoNearReach - m_distance, 0.0f);
+}
+
 float Camera::orthographicHeight() const {
     return 2.0f * m_distance * std::tan(0.5f * m_fovYRadians);
 }
@@ -187,7 +202,12 @@ void Camera::rebuildProjection() {
         // target keeps its on-screen size across a projection switch and dolly still zooms.
         const float halfH = m_distance * std::tan(0.5f * m_fovYRadians);
         const float halfW = halfH * m_aspect;
-        m_projection = glm::ortho(-halfW, halfW, -halfH, halfH, m_nearPlane, m_farPlane);
+        // The near plane never comes closer to the target than kOrthoNearReach (camera.h):
+        // zoomed in past that, it lies orthoBehind() BEHIND the eye plane, so that zooming in
+        // cuts nothing of the subject away. (glm's zero-to-one ortho is linear in z and takes a
+        // negative near. Not zoomed in, orthoBehind() is 0 and this is the projection as it
+        // always was.)
+        m_projection = glm::ortho(-halfW, halfW, -halfH, halfH, m_nearPlane - orthoBehind(), m_farPlane);
     } else {
         m_projection = glm::perspective(m_fovYRadians, m_aspect, m_nearPlane, m_farPlane);
     }

@@ -1,3 +1,6 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+-- Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 -- PoseStudio SQLite schema (posestudio.db). Executed on EVERY launch by initializeDatabase() in
 -- src/core/database.cpp, so every statement must be CREATE ... IF NOT EXISTS: a new table or
 -- index added here reaches existing databases by itself. A new COLUMN of an existing table does

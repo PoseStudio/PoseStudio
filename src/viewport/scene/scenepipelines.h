@@ -6,8 +6,8 @@
  * @brief The scene's shared GPU plumbing: the five descriptor set layouts, the per-frame camera
  *        UBO sets, the scene-wide IBL/shadow set, the 1x1 fallback textures, and the pipelines
  *        of the scene and photo passes (the mesh variants — opaque, transparent, the
- *        transmission pair, wire, hidden-line fill, the splat layer's depth cutout —, the
- *        backdrop, and the Gaussian splats').
+ *        transmission pair, wire, hidden-line fill, the splat layer's depth cutout, the cartoon
+ *        renderer's cut cards —, the backdrop, and the Gaussian splats').
  *
  * Everything here is created once when the Scene is built and shared by every model and pass:
  * the layouts define the descriptor contract of the mesh shaders (set 0 = camera, 1 = material
@@ -40,6 +40,7 @@ class ShadowMap;
 class VulkanContext;
 class VulkanPipeline;
 class VulkanTexture;
+struct PipelineConfig;
 
 class ScenePipelines {
 public:
@@ -111,6 +112,13 @@ public:
     const VulkanPipeline& splat() const { return *m_splat; }             // Gaussian splats, far-first alpha-blended (splatcloud.h)
 
 private:
+    /// A fresh mesh-pass PipelineConfig: the shared state EVERY mesh variant starts from — the
+    /// push block (MeshPushConstants, both stages), depth test + write, no blending, both HDR
+    /// color attachments declared with the second masked, no culling, the mesh vertex layout
+    /// (import/vertex.h) and the four set layouts. A variant then sets only its own deltas, so no
+    /// state leaks from one variant's configuration into the next.
+    PipelineConfig meshConfig() const;
+
     VkDevice m_device = VK_NULL_HANDLE;
 
     // Declaration order = reverse destruction order: layouts outlive the pools and pipelines
@@ -121,9 +129,12 @@ private:
     // (normal/bump) map, 2 = the parameter map (roughness, metalness, ambient occlusion,
     // transmission weight), 3 = spec-mask map, 4 = translucency map, 5 = micro-detail (pore)
     // normal map, 6 = a bump map beside a normal map, 7 = emission, 8 = the layer map (coat
-    // weight and roughness, sheen weight, thin-film thickness), 9 = sheen color. The packed maps
-    // are per-texel multipliers on the material's scalars; absent maps bind the fallbacks. The
-    // layout is shared; each Model owns the pool/sets for its meshes.
+    // weight and roughness, sheen weight, thin-film thickness), 9 = sheen color, 10 = the
+    // CARTOON MAP (kBindToonColor: the base color map repainted for the cartoon renderer; the
+    // base color map itself until one is made). The packed maps are per-texel multipliers on the
+    // material's scalars; absent maps bind the fallbacks. The layout is shared; each Model owns
+    // the pool/sets for its meshes. (With set 3's four that is FIFTEEN fragment-stage samplers,
+    // one under the sixteen Metal allows: the next map is packed into a channel, not bound.)
     UniqueDescriptorSetLayout m_materialSetLayout;
     // Set 2: the per-model storage buffers — binding 0 = the skinning dual quaternions (and, in
     // the buffer's second half, the joints lit with the selection), 1 = this frame's

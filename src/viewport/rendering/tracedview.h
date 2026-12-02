@@ -63,7 +63,9 @@ public:
     /// draws: the caller must then not have written to the buffer, or must commit.
     float* beginImage(uint32_t width, uint32_t height);
     void   commitImage();
-    /// Forgets the picture (hasImage() false until the next commitImage).
+    /// Forgets the picture (hasImage() false until the next commitImage) and frees its memory —
+    /// the buffers and the image go back to one texel. Call BETWEEN frames (it waits for the
+    /// device when there is an image to replace).
     void clear();
     /// Whether there is a picture to draw.
     bool hasImage() const { return m_hasImage; }

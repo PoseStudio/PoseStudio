@@ -25,7 +25,8 @@ layout(set = 0, binding = 0) uniform CameraUbo {
     mat4 viewProj;
     mat4 view;
     mat4 lightViewProj; // key light's ortho view-projection (shadow-map space)
-    vec4 cameraPos;
+    vec4 cameraPos;   // xyz = the eye (w = 1); in an ORTHOGRAPHIC view the unit direction TO the eye
+                      // (w = 0): a view vector is normalize(cameraPos.xyz - worldPos * cameraPos.w)
     vec4 lightDir;    // key light (direction TO the light)
     vec4 lightColor;
     vec4 fillDir;     // fill light (softer, opposite the key)

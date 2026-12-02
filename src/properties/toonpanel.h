@@ -24,22 +24,24 @@
 #define TOONPANEL_H
 
 #include "colorswatch.h"
+#include "editbracket.h"
+#include "propertyrows.h"
 #include "toonsettings.h"
 
 #include <QWidget>
 
 #include <array>
-#include <vector>
 
 class QCheckBox;
 class QFormLayout;
 class QLabel;
 class QPushButton;
+class QScrollArea;
 class QToolButton;
+class QVBoxLayout;
 
 namespace pose {
 
-class DragNumberBox;
 class MenuPickerButton;
 class ViewportWidget;
 
@@ -59,26 +61,34 @@ protected:
     void showEvent(QShowEvent* event) override;
 
 private:
-    /// One scalar row: a field of kToonFields and its widgets.
+    /// One scalar row: a field of kToonFields and its widgets (propertyrows.h).
     struct Row {
-        const ToonField* field = nullptr;
-        QLabel*          label = nullptr;
-        DragNumberBox*   box = nullptr;
-        QToolButton*     restore = nullptr;
+        const ToonField*       field = nullptr;
+        propertyrows::ScrubRow ui;
     };
     /// One color row: a color of kToonColors and its swatch.
     struct ColorRow {
         const ToonColor* color = nullptr;
         QLabel*          label = nullptr;
         QPushButton*     swatch = nullptr;
+        QToolButton*     restore = nullptr; ///< greyed with the row (a greyed row's value is not to be changed unseen)
         QString          title; ///< the color dialog's title
     };
 
+    /// The whole tab, top to bottom, through the group builders below.
     void buildUi();
+    void buildStyleGroup(QVBoxLayout* col);   ///< Cartoon: the style picker, Show in Viewport, Render
+    void buildShadingGroup(QVBoxLayout* col); ///< Shading: the level, the tones, the shadow and its pattern
+    void buildLinesGroup(QVBoxLayout* col);   ///< Lines: the switch, the widths, what is outlined
+    void buildEyesGroup(QVBoxLayout* col);    ///< Eyes: the custom iris color (the character's, not a style's)
+    void buildPaperGroup(QVBoxLayout* col);   ///< Paper & Glow
+    void buildFooter(QVBoxLayout* col);       ///< Restore Defaults and the hint
     /// A scrub row for the field named @p key, appended to @p form.
     void addRow(QFormLayout* form, const char* key, const QString& label, const QString& tip);
-    /// A swatch row for the color named @p key.
-    void addColorRow(QFormLayout* form, const char* key, const QString& label, const QString& tip);
+    /// A swatch row for the color named @p key. @p dialogTitle titles its color dialog where the
+    /// label alone would not say which color it is (the Lines group's row is just "Color").
+    void addColorRow(QFormLayout* form, const char* key, const QString& label, const QString& tip,
+                     const QString& dialogTitle = QString());
     /// A switch bound to a bool member.
     QCheckBox* addSwitch(QFormLayout* form, const QString& label, const QString& tip, bool ToonSettings::*member,
                          const char* testId);
@@ -88,8 +98,8 @@ private:
     /// The UI shot's developer lever (POSESTUDIO_CARTOON_SCROLL): the tab scrolled for a picture.
     void applyScrollLever();
     void pushSettings();
-    // The undo bracket (the Environment tab's): one entry per outermost gesture that changed
-    // something.
+    // The undo bracket (EditBracket, shared with the Environment tab): one entry per outermost
+    // gesture that changed something.
     void beginEdit();
     void commitEdit();
     /// A whole gesture in one call: @p change applied, pushed, registered, the controls refreshed.
@@ -103,23 +113,25 @@ private:
     void applyRestored(const ToonSettings& settings);
     void pickColor(int row);
 
-    ViewportWidget* m_viewport = nullptr;
-    ToonSettings    m_settings;      // the source of truth pushed to the viewport
-    ToonSettings    m_preEdit;       // … as the outermost gesture found it
-    int             m_editDepth = 0;
+    ViewportWidget*           m_viewport = nullptr;
+    QScrollArea*              m_scroll = nullptr; // the tab's scroll area (the UI shot's scroll lever)
+    ToonSettings              m_settings;         // the source of truth pushed to the viewport
+    EditBracket<ToonSettings> m_edit;             // the open gesture: its depth and the settings as it found them
 
     MenuPickerButton* m_style = nullptr;   // the styles (kToonPresetNames); "Custom" when none matches
     MenuPickerButton* m_pattern = nullptr; // how the shadow tone is drawn
     QCheckBox*        m_lines = nullptr;
     QCheckBox*        m_paper = nullptr;
     QCheckBox*        m_iris = nullptr;
-    std::array<Row, kToonFieldCount>      m_rows{};   // in kToonFields order (the scripts' `ui set toon.field <n>`)
-    std::array<ColorRow, kToonColorCount> m_colors{}; // in kToonColors order
-    std::vector<QLabel*>                  m_plainLabels; // the picker rows' labels (the one label column)
-    bool                                  m_labelsAligned = false;
+    /// In kToonFields order — which is also the order the tab BUILDS the rows in, and so the
+    /// scripts' `ui set toon.field <n>` (the `ui` hook counts widgets in the order they were made).
+    std::array<Row, kToonFieldCount> m_rows{};
+    /// In kToonColors order (shadow, line, paper, iris). The scripts' `ui click toon.color <n>`
+    /// counts in the order the tab BUILDS the swatches instead: shadow, line, iris, paper.
+    std::array<ColorRow, kToonColorCount> m_colors{};
+    propertyrows::LabelColumn             m_labelColumn; // every row label: one column over the tab's forms
 
-    colorswatch::ColorPick m_colorPick;      // the one color dialog, while open
-    int                    m_colorRow = -1;  // … and the row it edits
+    colorswatch::ColorPick m_colorPick; // the one color dialog, while open
 };
 
 } // namespace pose

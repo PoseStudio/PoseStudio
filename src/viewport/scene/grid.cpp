@@ -28,8 +28,9 @@ Grid::Grid(VulkanContext& context, VkRenderPass renderPass,
     config.depthWriteEnable = false;  // but the transparent ground plane must not occlude
     config.colorWriteAlpha = false;   // the HDR target's alpha is the SSS mask — leave it alone
     config.colorAttachmentCount = 2;  // the pass's spec target is present but masked off for the grid
-    // Set 0 = the scene's set-3 layout: the fragment shader samples only its binding 2 (the key
-    // light's shadow map) for the ground/contact shadow under the figure.
+    // Set 0 = the scene's set-3 layout: the fragment shader samples only its bindings 2 and 3
+    // (the key light's shadow map: the comparison sampler, and the raw depths for the blocker
+    // search) for the ground/contact shadow under the figure.
     config.descriptorSetLayouts = {sceneSet3Layout};
     m_pipeline = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
 }

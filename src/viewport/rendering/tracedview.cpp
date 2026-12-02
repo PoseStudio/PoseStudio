@@ -15,6 +15,7 @@
 #include "vulkanpipeline.h"
 
 #include <cstring>
+#include <exception>
 
 namespace pose {
 
@@ -59,6 +60,7 @@ TracedView::~TracedView() = default;
 void TracedView::createImage(uint32_t width, uint32_t height) {
     m_staging.clear();
     m_image.reset();
+    m_imageWritten = false; // (from here on there is no image to sample, whatever happens below)
     m_extent = {width, height};
     m_image = AttachmentImage(m_context, kTracedFormat, m_extent, VK_SAMPLE_COUNT_1_BIT,
                               VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -104,6 +106,24 @@ void TracedView::commitImage() {
 void TracedView::clear() {
     m_hasImage = false;
     m_dirty = false;
+    // The picture's MEMORY goes with it: the buffer it was handed over in, the staging buffers
+    // (one per frame in flight) and the image are each a float picture of the viewport's size —
+    // about 100 MB between them at a 1.5-megapixel viewport, half a gigabyte at 4K — and a
+    // session that left the Rendered mode would otherwise carry them to its end. Back to the
+    // texel of nothing the view was built with (never under a frame in flight: the wait).
+    std::vector<float>().swap(m_pending);
+    m_pendingWidth = 0;
+    m_pendingHeight = 0;
+    if (m_extent.width != 1 || m_extent.height != 1) {
+        try {
+            vkDeviceWaitIdle(m_context.device());
+            createImage(1, 1);
+        } catch (const std::exception&) {
+            // (A device that is failing: the mode is being left BECAUSE of it, or the renderer is
+            // on its way down. Nothing is drawn from this view until a picture is committed, and
+            // that begins by making the image anew — so what could not be made here is not missed.)
+        }
+    }
 }
 
 void TracedView::prepare(VkCommandBuffer cmd, uint32_t frameIndex) {

@@ -4,7 +4,9 @@
 # against POSESTUDIO_IK_SCRIPT_ASSETS, else the output folder). The torso imports with a
 # base-color map and no cutout: a file replaces the map, undo brings the import's back, the slot
 # is cleared and restored; a cutout chosen on a zone without one makes it a cutout zone and the
-# arrow takes it away again; a project round trip carries a chosen map and a cleared slot.
+# arrow takes it away again; a project round trip carries a chosen map and a cleared slot; and
+# Reset Zone / Reset All Zones bring the imported MAPS back with the values (the last section;
+# LOOK at 07 / 08: glass, then the skin again — the picture of 06).
 view front
 click chest
 expect zonename.Torso == 1
@@ -164,3 +166,85 @@ material geometryenabled 0
 expect mat.geometryenabled == 0
 material geometryenabled 1
 expect mat.baseenabled == 1
+
+# RESET ZONE BRINGS THE IMPORTED MAPS BACK (2026-12-01). A zone "as imported" is its values AND
+# its maps: a map replaced, a map added and a value moved go back in ONE edit, and Undo returns
+# them together. (Until then Reset Zone reset the values alone: a zone whose maps a library
+# material had emptied got its sliders back and stayed untextured.)
+# (First everything the sections above set goes back — on the torso and, through the linked
+# edits, on the other skin zones: a tiling turned 45 degrees, a coat. The shots below are then
+# of this section alone.)
+matlink on
+matreset all
+expect mat.tilingrotation == 0
+expect mat.topcoat == matimported.topcoat
+shot 06_as_imported
+shotref
+# The zone alone.
+matlink off
+texture basecolor tex_red.png
+texture emission tex_red.png
+material roughness 20
+expect mattex.basecolor == 2
+expect mattex.emission == 2
+matreset
+expect mattex.basecolor == 1
+expect matmap.basecolor == 1
+expect mattex.emission < 2
+expect mat.roughness == matimported.roughness
+undo
+expect mattex.basecolor == 2
+expect mattex.emission == 2
+expect mat.roughness == 20
+matreset
+expect mattex.basecolor == 1
+# A material put on the skin from a file — this one has no map, so every slot is emptied — and
+# Reset Zone: the skin's own maps are back. Undo returns the applied material, its empty slots
+# and all; once more, the skin.
+applymaterial materials.mtlx glass
+expect matfile.ok == 1
+expect mattex.basecolor == 0
+expect matmap.basecolor == 0
+expect mat.transmission == 100
+shot 07_glass_applied
+matreset
+expect mattex.basecolor == 1
+expect matmap.basecolor == 1
+expect mat.transmission == matimported.transmission
+# (The picture is the one from before the material was applied: 06.)
+shot 08_reset_zone
+expect shot.fromref < 0.01
+undo
+expect mattex.basecolor == 0
+expect mat.transmission == 100
+undo
+expect mattex.basecolor == 1
+# With the matching zones edited together, the reset reaches THEIR maps too: a map replaced on
+# the arms goes back when the torso is reset.
+matlink on
+zone Arms
+texture basecolor tex_red.png
+expect mattex.basecolor == 2
+zone Torso
+matreset
+zone Arms
+expect mattex.basecolor == 1
+zone Torso
+# Reset All Zones: every zone's maps.
+zone Arms
+texture basecolor none
+zone Torso
+texture basecolor tex_red.png
+matreset all
+expect mattex.basecolor == 1
+zone Arms
+expect mattex.basecolor == 1
+zone Torso
+# The overlays are the object's, not the material's: Reset Zone leaves them where they are.
+overlay add overlay_dots.png
+texture basecolor tex_red.png
+matreset
+expect overlays == 1
+expect mattex.basecolor == 1
+overlay remove 0
+expect overlays == 0

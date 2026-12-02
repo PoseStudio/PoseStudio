@@ -33,7 +33,7 @@
 #define OVERLAYCOMPOSITOR_H
 
 #include "materialparams.h" // MaterialMap, MaterialOverlay, overlayAffects
-#include "modeldata.h"      // DecodedImage
+#include "decodedimage.h"   // DecodedImage
 
 #include <cstdint>
 #include <functional>
@@ -80,7 +80,9 @@ using OverlayImageSource = std::function<std::shared_ptr<const OverlayImage>(con
 /// The image slot @p map binds once @p overlays are painted over @p base (the slot's own plain
 /// image; null = the zone has none, and a neutral canvas the size of the largest overlay stands
 /// in: white for the color and roughness maps, mid grey for a height, flat for a normal).
-/// @p channel is the channel a packed map's value rides in (the roughness map's; 0 otherwise).
+/// @p channel is the channel a packed map's value rides in (the roughness map's; 0 otherwise) —
+/// of @p base: with a null @p base the value is in the canvas's RED whatever @p channel says
+/// (the canvas is this function's own image, and its callers read it so).
 /// @p map is BaseColor, Roughness, Metalness, Bump, Normal — or Displacement, for an export.
 /// For METALNESS the composite is the zone's ABSOLUTE metalness: @p baseScale is the zone's
 /// Metallic value, multiplied into @p base's channel (or the canvas) before the overlays' metal

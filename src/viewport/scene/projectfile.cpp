@@ -9,11 +9,16 @@
 #include "projectfile.h"
 
 #include "materialjson.h" // the material's own JSON: shared with the .psm material file
+#include "shademode.h"    // kShadeModes: the names a document stores the viewport's shade mode by
+#include "textfile.h"     // utf8Path, writeTextFileSafely: a path is UTF-8, a save replaces the file in one step
 
 #include <nlohmann/json.hpp>
 
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <system_error>
 
 namespace pose {
 
@@ -84,40 +89,73 @@ bool readSetting(const json& j, const char* field, int& out) {
     return true;
 }
 
-/// The environment's `settings` object: every LightingSettings field by name (absent = default).
-bool readLightingSettings(const json& j, LightingSettings& s) {
+// WHERE A FILE IS WRONG. The readers below return false for the first value they cannot take,
+// and say WHICH in @p at — a few words that finish the sentence "malformed <section> entry: …"
+// (readProjectFile adds the entry's number and name): a project edited by hand with one bad
+// value used to answer "malformed figure entry" for a file of twenty figures.
+
+/// `"key"`, as an error names a value. (Not called `quoted`: an unqualified call with a
+/// std::string would find std::quoted.)
+std::string inQuotes(const std::string& key) { return "\"" + key + "\""; }
+
+/// readSetting / readJsonBool, saying which key was malformed.
+template <typename T>
+bool readNamed(const json& j, const char* key, T& out, std::string& at) {
+    if (readSetting(j, key, out)) {
+        return true;
+    }
+    at = inQuotes(key) + " is not a number this value can take";
+    return false;
+}
+bool readNamed(const json& j, const char* key, bool& out, std::string& at) {
+    if (readJsonBool(j, key, out)) {
+        return true;
+    }
+    at = inQuotes(key) + " is not true or false";
+    return false;
+}
+
+/// The array @p key of @p j as three finite numbers into @p out (absent: left as it is).
+bool readNamedVec3(const json& j, const char* key, glm::vec3& out, std::string& at) {
+    const auto it = j.find(key);
+    if (it == j.end() || readJsonVec3(*it, out)) {
+        return true;
+    }
+    at = inQuotes(key) + " is not three finite numbers";
+    return false;
+}
+
+/// The environment's `settings` object: every LightingSettings dial by its key from the
+/// settings' own tables (lightingsettings.h; absent = default).
+bool readLightingSettings(const json& j, LightingSettings& s, std::string& at) {
     if (!j.is_object()) {
+        at = "\"settings\" is not an object";
         return false;
     }
-    return readSetting(j, "exposure",               s.exposure) &&
-           readSetting(j, "diffuseIntensity",       s.diffuseIntensity) &&
-           readSetting(j, "specularIntensity",      s.specularIntensity) &&
-           readSetting(j, "ambientFill",            s.ambientFill) &&
-           readSetting(j, "keyIntensity",           s.keyIntensity) &&
-           readSetting(j, "environmentRotationDeg", s.environmentRotationDeg) &&
-           readSetting(j, "keyAzimuthDeg",          s.keyAzimuthDeg) &&
-           readSetting(j, "keyElevationDeg",        s.keyElevationDeg) &&
-           readSetting(j, "subsurface",             s.subsurface) &&
-           readSetting(j, "rimIntensity",           s.rimIntensity) &&
-           readJsonBool(j, "tonemap",               s.tonemap) &&
-           readSetting(j, "backdropMode",           s.backdropMode) &&
-           readSetting(j, "backdropBlur",           s.backdropBlur) &&
-           readSetting(j, "backdropBrightness",     s.backdropBrightness) &&
-           readSetting(j, "domeRadius",             s.domeRadius) &&
-           readJsonBool(j, "shadowsEnabled",        s.shadowsEnabled) &&
-           readSetting(j, "shadowIntensity",        s.shadowIntensity) &&
-           readSetting(j, "shadowSoftness",         s.shadowSoftness) &&
-           readSetting(j, "shadowReach",            s.shadowReach);
+    for (const LightingFloat& dial : kLightingFloats) {
+        if (!readNamed(j, dial.key, s.*dial.member, at)) {
+            return false;
+        }
+    }
+    for (const LightingSwitch& dial : kLightingSwitches) {
+        if (!readNamed(j, dial.key, s.*dial.member, at)) {
+            return false;
+        }
+    }
+    return readNamed(j, kLightingBackdropModeKey, s.backdropMode, at);
 }
 
 /// One figure entry: `source` (a non-empty string), `pose` rows of [name, rx, ry, rz], `pins`
-/// names, `rootTranslation`, and the `transform` TRS. A malformed row rejects the WHOLE file.
-bool readFigure(const json& j, ProjectFigure& fig) {
+/// names, `rootTranslation`, and the `transform` TRS. A malformed row rejects the WHOLE file;
+/// @p at says which part it was (fig.source is filled first, for the caller's message).
+bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
     if (!j.is_object()) {
+        at = "it is not an object";
         return false;
     }
     const auto sourceIt = j.find("source");
     if (sourceIt == j.end() || !sourceIt->is_string() || sourceIt->get<std::string>().empty()) {
+        at = "it names no \"source\" file";
         return false;
     }
     fig.source = sourceIt->get<std::string>();
@@ -125,16 +163,17 @@ bool readFigure(const json& j, ProjectFigure& fig) {
     const auto poseIt = j.find("pose");
     if (poseIt != j.end()) {
         if (!poseIt->is_array()) {
+            at = "\"pose\" is not a list";
             return false;
         }
+        std::size_t rowNumber = 0;
         for (const json& row : *poseIt) {
-            if (!row.is_array() || row.size() != 4 || !row[0].is_string()) {
-                return false;
-            }
+            ++rowNumber;
             // The row is [name, rx, ry, rz] — the angle triple is the last three cells.
-            const json angles = json::array({row[1], row[2], row[3]});
             glm::vec3 v;
-            if (!readVec3Degrees(angles, v)) {
+            if (!row.is_array() || row.size() != 4 || !row[0].is_string() ||
+                !readVec3Degrees(json::array({row[1], row[2], row[3]}), v)) {
+                at = "pose row " + std::to_string(rowNumber) + " is not a bone's name and three finite numbers";
                 return false;
             }
             fig.pose.emplace_back(row[0].get<std::string>(), v);
@@ -144,10 +183,12 @@ bool readFigure(const json& j, ProjectFigure& fig) {
     const auto pinsIt = j.find("pins");
     if (pinsIt != j.end()) {
         if (!pinsIt->is_array()) {
+            at = "\"pins\" is not a list";
             return false;
         }
         for (const json& name : *pinsIt) {
             if (!name.is_string()) {
+                at = "\"pins\" holds something that is no bone's name";
                 return false;
             }
             fig.pins.push_back(name.get<std::string>());
@@ -161,23 +202,38 @@ bool readFigure(const json& j, ProjectFigure& fig) {
     const auto materialsIt = j.find("materials");
     if (materialsIt != j.end()) {
         if (!materialsIt->is_array()) {
+            at = "\"materials\" is not a list";
             return false;
         }
+        std::size_t entryNumber = 0;
         for (const json& entry : *materialsIt) {
+            ++entryNumber;
+            const std::string which = "material entry " + std::to_string(entryNumber);
             if (!entry.is_object()) {
+                at = which + " is not an object";
                 return false;
             }
             const auto zoneIt = entry.find("zone");
             if (zoneIt == entry.end() || !zoneIt->is_string()) {
+                at = which + " names no \"zone\"";
                 return false;
             }
             ProjectMaterial m;
             m.zone = zoneIt->get<std::string>();
-            if (!materialFromJson(entry, m.params, m.textures)) {
+            std::string badKey; // (the key the material's codec stopped at: "roughness", "overlays[1].opacity")
+            if (!materialFromJson(entry, m.params, m.textures, &badKey)) {
+                at = which + " (zone " + inQuotes(m.zone) + ")" +
+                     (badKey.empty() ? std::string(" holds a value") : ": " + inQuotes(badKey) + " is a value") +
+                     " of the wrong kind, or one that is no finite number";
                 return false;
             }
+            // (A `null` is a value the file does NOT have — the codec reads it as absent and keeps
+            // what is there — so it is not among the named: named, the zone would have been given
+            // the struct's default for it, where the re-imported zone's own value is meant.)
             for (const auto& item : entry.items()) {
-                m.named.push_back(item.key());
+                if (!item.value().is_null()) {
+                    m.named.push_back(item.key());
+                }
             }
             fig.materials.push_back(std::move(m));
         }
@@ -186,32 +242,32 @@ bool readFigure(const json& j, ProjectFigure& fig) {
     const auto rootBoneIt = j.find("rootBone");
     if (rootBoneIt != j.end()) {
         if (!rootBoneIt->is_string()) {
+            at = "\"rootBone\" is not a bone's name";
             return false;
         }
         fig.rootBone = rootBoneIt->get<std::string>();
     }
 
-    const auto transIt = j.find("rootTranslation");
-    if (transIt != j.end() && !readJsonVec3(*transIt, fig.rootTranslation)) {
+    if (!readNamedVec3(j, "rootTranslation", fig.rootTranslation, at)) {
         return false;
     }
 
     const auto transformIt = j.find("transform");
     if (transformIt != j.end()) {
         if (!transformIt->is_object()) {
+            at = "\"transform\" is not an object";
             return false;
         }
         const json& t = *transformIt;
-        const auto tr = t.find("translation");
-        if (tr != t.end() && !readJsonVec3(*tr, fig.translation)) {
+        if (!readNamedVec3(t, "translation", fig.translation, at)) {
             return false;
         }
         const auto ro = t.find("rotation");
         if (ro != t.end() && !readQuat(*ro, fig.rotation)) {
+            at = "\"rotation\" is not a quaternion of four finite numbers";
             return false;
         }
-        const auto sc = t.find("scale");
-        if (sc != t.end() && !readJsonVec3(*sc, fig.scale)) {
+        if (!readNamedVec3(t, "scale", fig.scale, at)) {
             return false;
         }
     }
@@ -220,101 +276,170 @@ bool readFigure(const json& j, ProjectFigure& fig) {
 }
 
 /// The `environment` object: `hdri` path + the `settings` dials.
-bool readEnvironment(const json& j, ProjectEnvironment& env) {
+bool readEnvironment(const json& j, ProjectEnvironment& env, std::string& at) {
     if (!j.is_object()) {
+        at = "it is not an object";
         return false;
     }
     const auto hdriIt = j.find("hdri");
     if (hdriIt != j.end()) {
         if (!hdriIt->is_string()) {
+            at = "\"hdri\" is not a file's path";
             return false;
         }
         env.hdri = hdriIt->get<std::string>();
     }
     const auto settingsIt = j.find("settings");
-    if (settingsIt != j.end() && !readLightingSettings(*settingsIt, env.settings)) {
+    if (settingsIt != j.end() && !readLightingSettings(*settingsIt, env.settings, at)) {
         return false;
     }
     return true;
 }
 
 /// One light object (scenelight.h): every field by name, absent = the struct's default; a kind
-/// this build does not know keeps Point. False on a value of the wrong type or a non-finite one.
-bool readLight(const json& j, SceneLight& light) {
+/// this build does not know keeps Point. False on a value of the wrong type or a non-finite one
+/// (@p at: which; light.name is filled first, for the caller's message).
+bool readLight(const json& j, SceneLight& light, std::string& at) {
     if (!j.is_object()) {
+        at = "it is not an object";
         return false;
     }
     if (const auto it = j.find("name"); it != j.end()) {
         if (!it->is_string()) {
+            at = "\"name\" is not text";
             return false;
         }
         light.name = it->get<std::string>();
     }
     if (const auto it = j.find("kind"); it != j.end()) {
         if (!it->is_string()) {
+            at = "\"kind\" is not text";
             return false;
         }
         light.kind = LightKind::Point;
         lightKindFromKey(it->get<std::string>(), light.kind); // (scenelight.h's keys: "point", "spot", "area", "sun")
     }
-    if (const auto it = j.find("position"); it != j.end() && !readJsonVec3(*it, light.position)) {
-        return false;
-    }
-    if (const auto it = j.find("color"); it != j.end() && !readJsonVec3(*it, light.color)) {
-        return false;
-    }
-    return readJsonBool(j, "enabled", light.enabled) && readSetting(j, "turnDeg", light.turnDeg) &&
-           readSetting(j, "tiltDeg", light.tiltDeg) && readSetting(j, "intensity", light.intensity) &&
-           readSetting(j, "radius", light.radius) && readSetting(j, "coneDeg", light.coneDeg) &&
-           readSetting(j, "blend", light.blend) && readSetting(j, "width", light.width) &&
-           readSetting(j, "height", light.height) && readSetting(j, "sunAngleDeg", light.sunAngleDeg) &&
-           readJsonBool(j, "castShadow", light.castShadow);
+    return readNamedVec3(j, "position", light.position, at) && readNamedVec3(j, "color", light.color, at) &&
+           readNamed(j, "enabled", light.enabled, at) && readNamed(j, "turnDeg", light.turnDeg, at) &&
+           readNamed(j, "tiltDeg", light.tiltDeg, at) && readNamed(j, "intensity", light.intensity, at) &&
+           readNamed(j, "radius", light.radius, at) && readNamed(j, "coneDeg", light.coneDeg, at) &&
+           readNamed(j, "blend", light.blend, at) && readNamed(j, "width", light.width, at) &&
+           readNamed(j, "height", light.height, at) && readNamed(j, "sunAngleDeg", light.sunAngleDeg, at) &&
+           readNamed(j, "castShadow", light.castShadow, at);
 }
 
 /// The `cartoon` object (toonsettings.h): every scalar and color by its key from the settings'
 /// own tables, the three switches by name. Absent keeps the default; a value of the wrong type
-/// or a non-finite one rejects the file; one out of its range is brought into it.
-bool readToon(const json& j, ToonSettings& toon) {
+/// or a non-finite one rejects the file (@p at: which); one out of its range is brought into it.
+bool readToon(const json& j, ToonSettings& toon, std::string& at) {
     if (!j.is_object()) {
+        at = "it is not an object";
         return false;
     }
     for (const ToonField& field : kToonFields) {
-        if (!readSetting(j, field.key, toon.*field.member)) {
+        if (!readNamed(j, field.key, toon.*field.member, at)) {
             return false;
         }
     }
     for (const ToonColor& color : kToonColors) {
-        if (const auto it = j.find(color.key); it != j.end() && !readJsonVec3(*it, toon.*color.member)) {
+        if (!readNamedVec3(j, color.key, toon.*color.member, at)) {
             return false;
         }
     }
-    if (!readSetting(j, "pattern", toon.pattern) || !readJsonBool(j, "lines", toon.lines) ||
-        !readJsonBool(j, "paperBackground", toon.paperBackground) || !readJsonBool(j, "irisCustom", toon.irisCustom)) {
+    if (!readNamed(j, "pattern", toon.pattern, at) || !readNamed(j, "lines", toon.lines, at) ||
+        !readNamed(j, "paperBackground", toon.paperBackground, at) || !readNamed(j, "irisCustom", toon.irisCustom, at)) {
         return false;
     }
     toon = clampedToonSettings(toon);
     return true;
 }
 
-/// The `camera` object: target + yaw/pitch/distance/ortho.
-bool readCamera(const json& j, ProjectCamera& cam) {
+/// The `view` object: how the scene was looked at — today its `shadeMode`, the shading picker
+/// row's NAME. Absent keeps "" (nothing said: whoever opens the document shows the default
+/// mode); a name is kept AS WRITTEN, known to this build or not (a mode a newer build has is
+/// no error: projectShadeModeRow tells, and the opener shows the default and says so); anything
+/// that is not text rejects the file, like every other malformed value (@p at: which).
+bool readView(const json& j, ProjectView& view, std::string& at) {
     if (!j.is_object()) {
+        at = "it is not an object";
         return false;
     }
-    const auto targetIt = j.find("target");
-    if (targetIt != j.end() && !readJsonVec3(*targetIt, cam.target)) {
+    if (const auto it = j.find("shadeMode"); it != j.end()) {
+        if (!it->is_string()) {
+            at = "\"shadeMode\" is not a shading mode's name";
+            return false;
+        }
+        view.shadeMode = it->get<std::string>();
+    }
+    return true;
+}
+
+/// The `camera` object: target + yaw/pitch/distance/ortho (@p at: which value was malformed).
+bool readCamera(const json& j, ProjectCamera& cam, std::string& at) {
+    if (!j.is_object()) {
+        at = "it is not an object";
         return false;
     }
     // (Absent keeps the struct's default; non-numeric or no finite float rejects the file.)
-    return readJsonFloat(j, "yaw", cam.yaw) &&
-           readJsonFloat(j, "pitch", cam.pitch) &&
-           readJsonFloat(j, "distance", cam.distance) &&
-           readJsonBool(j, "ortho", cam.ortho);
+    return readNamedVec3(j, "target", cam.target, at) && readNamed(j, "yaw", cam.yaw, at) &&
+           readNamed(j, "pitch", cam.pitch, at) && readNamed(j, "distance", cam.distance, at) &&
+           readNamed(j, "ortho", cam.ortho, at);
 }
+
+/// SCENE-6's walk: where in the document @p j (at @p where, a JSON pointer) a number is not
+/// finite; "" when every number is. The serializer writes such a number as `null`, and the
+/// reader then refuses the whole file: a document that holds one is not written.
+std::string firstNonFinite(const json& j, const std::string& where) {
+    if (j.is_number_float()) {
+        return std::isfinite(j.get<double>()) ? std::string() : (where.empty() ? std::string("/") : where);
+    }
+    if (j.is_object()) {
+        for (const auto& item : j.items()) {
+            const std::string found = firstNonFinite(item.value(), where + "/" + item.key());
+            if (!found.empty()) {
+                return found;
+            }
+        }
+    } else if (j.is_array()) {
+        for (std::size_t i = 0; i < j.size(); ++i) {
+            const std::string found = firstNonFinite(j[i], where + "/" + std::to_string(i));
+            if (!found.empty()) {
+                return found;
+            }
+        }
+    }
+    return std::string();
+}
+
+/// @p c as an ASCII lower-case letter where it is an upper-case one (a mode's name is ASCII).
+char lowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
 } // namespace
 
-bool writeProjectFile(const std::string& path, const ProjectDocument& doc) {
+std::string projectShadeModeName(int row) {
+    return row >= 0 && row < kShadeModeCount ? std::string(kShadeModes[row].name) : std::string();
+}
+
+int projectShadeModeRow(const std::string& name) {
+    // (A row renamed in scene/shademode.h keeps its old name HERE, as a second spelling of its
+    // row: `if (same(name, "<the old name>")) return <the row by its new name>;` before the walk.)
+    for (int row = 0; row < kShadeModeCount; ++row) {
+        const char* known = kShadeModes[row].name;
+        std::size_t i = 0;
+        while (i < name.size() && known[i] != '\0' && lowerAscii(name[i]) == lowerAscii(known[i])) {
+            ++i;
+        }
+        if (i == name.size() && known[i] == '\0' && i > 0) {
+            return row;
+        }
+    }
+    return -1;
+}
+
+bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::string* reason) {
+    if (reason != nullptr) {
+        reason->clear();
+    }
     json root;
     root["format"]  = kFormatMarker;
     root["version"] = kVersion;
@@ -357,29 +482,21 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc) {
     }
     root["figures"] = std::move(figures);
 
+    // The environment: the panorama's path and every lighting dial by its key (the settings'
+    // own tables, lightingsettings.h — the order of keys in the file is the serializer's,
+    // alphabetical, whatever order they are set in).
     const LightingSettings& s = doc.environment.settings;
+    json settings = json::object();
+    for (const LightingFloat& dial : kLightingFloats) {
+        settings[dial.key] = s.*dial.member;
+    }
+    for (const LightingSwitch& dial : kLightingSwitches) {
+        settings[dial.key] = s.*dial.member;
+    }
+    settings[kLightingBackdropModeKey] = s.backdropMode;
     root["environment"] = {
         {"hdri", doc.environment.hdri},
-        {"settings",
-         {{"exposure",               s.exposure},
-          {"diffuseIntensity",       s.diffuseIntensity},
-          {"specularIntensity",      s.specularIntensity},
-          {"ambientFill",            s.ambientFill},
-          {"keyIntensity",           s.keyIntensity},
-          {"environmentRotationDeg", s.environmentRotationDeg},
-          {"keyAzimuthDeg",          s.keyAzimuthDeg},
-          {"keyElevationDeg",        s.keyElevationDeg},
-          {"subsurface",             s.subsurface},
-          {"rimIntensity",           s.rimIntensity},
-          {"tonemap",                s.tonemap},
-          {"backdropMode",           s.backdropMode},
-          {"backdropBlur",           s.backdropBlur},
-          {"backdropBrightness",     s.backdropBrightness},
-          {"domeRadius",             s.domeRadius},
-          {"shadowsEnabled",         s.shadowsEnabled},
-          {"shadowIntensity",        s.shadowIntensity},
-          {"shadowSoftness",         s.shadowSoftness},
-          {"shadowReach",            s.shadowReach}}},
+        {"settings", std::move(settings)},
     };
 
     // The light objects (scenelight.h): every field by name.
@@ -429,31 +546,54 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc) {
         {"ortho",    cam.ortho},
     };
 
-    // The text is made BEFORE the file is opened: opening truncates, and a document that cannot
-    // be put into words must not cost the project that was there. A name that is not valid UTF-8
-    // (a zone or a bone named by a model file in another encoding) is written with the
-    // replacement character in the bad bytes' place — the strict default THROWS on one, which
-    // left an empty file behind and took the application down with it.
+    // The view: the shade mode BY NAME (ProjectView). A document that names none writes no
+    // `view` at all — which is what a file from before the key reads as.
+    if (!doc.view.shadeMode.empty()) {
+        root["view"] = {{"shadeMode", doc.view.shadeMode}};
+    }
+
+    // A NUMBER THAT IS NOT FINITE is written as `null`, which the reader refuses — with the
+    // whole file: the save would report success and the project could never be opened again.
+    // Such a document is not written (the file that was there stays), and the log says where
+    // the number is.
+    if (const std::string bad = firstNonFinite(root, std::string()); !bad.empty()) {
+        std::fprintf(stderr, "[project] not saved: the value at %s is not a finite number\n", bad.c_str());
+        if (reason != nullptr) {
+            *reason = "the value at " + bad + " is not a finite number";
+        }
+        return false;
+    }
+
+    // The text is made BEFORE any file is touched, and the file is then replaced in ONE step by
+    // the whole text or left as it was (textfile.h): a stream opened on the file itself empties
+    // it first, and its state read before the flush called a save to a full disk a success — an
+    // empty file where the last good project was. A name that is not valid UTF-8 (a zone or a
+    // bone named by a model file in another encoding) is written with the replacement character
+    // in the bad bytes' place — the strict default THROWS on one, which left an empty file
+    // behind and took the application down with it.
     std::string text;
     try {
         text = root.dump(2, ' ', false, json::error_handler_t::replace);
-    } catch (const json::exception&) {
+    } catch (const json::exception& e) {
+        if (reason != nullptr) {
+            *reason = std::string("the document could not be written as text (") + e.what() + ")";
+        }
         return false;
     }
-    std::ofstream out(path);
-    if (!out) {
-        return false;
-    }
-    out << text << '\n';
-    return static_cast<bool>(out);
+    text += '\n';
+    return writeTextFileSafely(path, text);
 }
 
 bool readProjectFile(const std::string& path, ProjectDocument& doc, std::string& error) {
     doc = ProjectDocument{};
 
-    std::ifstream in(path);
+    std::ifstream in(utf8Path(path));
     if (!in) {
-        error = "file not found: " + path;
+        // (Not there, or there and not ours to read — in use by another program, no permission:
+        // two different things to a user looking for the file.)
+        std::error_code ec;
+        const bool      there = std::filesystem::exists(utf8Path(path), ec) && !ec;
+        error = (there ? "the file could not be opened (is it in use, or not readable?): " : "file not found: ") + path;
         return false;
     }
     json root;
@@ -491,19 +631,24 @@ bool readProjectFile(const std::string& path, ProjectDocument& doc, std::string&
             error = "malformed document: \"figures\" is not an array";
             return false;
         }
+        // (Each failure names its entry — "malformed figure entry 3 of 12 (C:/…/hero.duf): pose
+        // row 7 is not …" — so a file edited by hand can be put right.)
+        std::string at;
         for (const json& entry : *figuresIt) {
             ProjectFigure fig;
-            if (!readFigure(entry, fig)) {
-                error = "malformed figure entry";
+            if (!readFigure(entry, fig, at)) {
+                error = "malformed figure entry " + std::to_string(read.figures.size() + 1) + " of " +
+                        std::to_string(figuresIt->size()) + (fig.source.empty() ? std::string() : " (" + fig.source + ")") + ": " + at;
                 return false;
             }
             read.figures.push_back(std::move(fig));
         }
     }
 
-    const auto environmentIt = root.find("environment");
-    if (environmentIt != root.end() && !readEnvironment(*environmentIt, read.environment)) {
-        error = "malformed environment entry";
+    std::string at;
+    const auto  environmentIt = root.find("environment");
+    if (environmentIt != root.end() && !readEnvironment(*environmentIt, read.environment, at)) {
+        error = "malformed environment entry: " + at;
         return false;
     }
     const auto lightsIt = root.find("lights");
@@ -514,21 +659,27 @@ bool readProjectFile(const std::string& path, ProjectDocument& doc, std::string&
         }
         for (const json& entry : *lightsIt) {
             SceneLight light;
-            if (!readLight(entry, light)) {
-                error = "malformed light entry";
+            if (!readLight(entry, light, at)) {
+                error = "malformed light entry " + std::to_string(read.lights.size() + 1) + " of " + std::to_string(lightsIt->size()) +
+                        (light.name.empty() ? std::string() : " (" + inQuotes(light.name) + ")") + ": " + at;
                 return false;
             }
             read.lights.push_back(std::move(light));
         }
     }
     const auto cameraIt = root.find("camera");
-    if (cameraIt != root.end() && !readCamera(*cameraIt, read.camera)) {
-        error = "malformed camera entry";
+    if (cameraIt != root.end() && !readCamera(*cameraIt, read.camera, at)) {
+        error = "malformed camera entry: " + at;
         return false;
     }
     const auto cartoonIt = root.find("cartoon");
-    if (cartoonIt != root.end() && !readToon(*cartoonIt, read.toon)) {
-        error = "malformed cartoon entry";
+    if (cartoonIt != root.end() && !readToon(*cartoonIt, read.toon, at)) {
+        error = "malformed cartoon entry: " + at;
+        return false;
+    }
+    const auto viewIt = root.find("view");
+    if (viewIt != root.end() && !readView(*viewIt, read.view, at)) {
+        error = "malformed view entry: " + at;
         return false;
     }
 

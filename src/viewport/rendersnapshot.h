@@ -18,7 +18,7 @@
 #define RENDERSNAPSHOT_H
 
 #include "model.h"       // Model::PosedMesh
-#include "modeldata.h"   // DecodedImage
+#include "decodedimage.h" // DecodedImage
 #include "renderscene.h" // RenderSceneHolder
 
 #include <glm/glm.hpp>
@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pose {
@@ -74,6 +75,28 @@ public:
         const int index = static_cast<int>(images.size());
         images.push_back(out);
         imageIndex.emplace(key, index);
+        return index;
+    }
+
+    /// The environment as PIXELS of the caller's (an equirectangular image of linear RGB floats,
+    /// row 0 the +Y pole): held here, entered as an image under @p id — one of the two reserved
+    /// ids above — and named as the description's environment. Returns the image's index.
+    /// (Before link(), like everything that fills.)
+    int setEnvironmentPixels(std::uint64_t id, std::shared_ptr<const std::vector<glm::vec3>> pixels, int width, int height,
+                             const char* name) {
+        environmentPixels = std::move(pixels);
+        renderapi::Image image;
+        image.id = id;
+        image.pixels = environmentPixels->data();
+        image.width = width;
+        image.height = height;
+        image.channels = 3;
+        image.format = renderapi::PixelFormat::Float32;
+        image.colorSpace = renderapi::ColorSpace::Linear;
+        image.name = name;
+        const int index = static_cast<int>(images.size());
+        description.environment.image = static_cast<int32_t>(index);
+        images.push_back(image);
         return index;
     }
 

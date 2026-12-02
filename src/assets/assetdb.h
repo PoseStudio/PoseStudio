@@ -67,13 +67,21 @@ QString collectionName(int collectionId);
 
 /// Deletes the collection AND its items in one transaction (the tree row must only go when
 /// this returns true). Sub-collections are the caller's concern: the UI only offers Delete
-/// for collections that are empty (see collectionIsEmpty).
+/// for a collection that has none and shows no asset (see subCollectionCount).
 bool deleteCollection(int collectionId);
 
 /// Re-parents one collection; descendants keep referencing its id, so they move with it.
 bool reparentCollection(int collectionId, int newParentId);
 
-/// True when the collection holds neither asset items nor sub-collections.
+/// How many asset items the collection holds (the rows, whether or not their files are still
+/// there), and how many sub-collections. -1 when the query failed: UNKNOWN, which a caller must
+/// not read as "none" (a collection deleted over its sub-collections orphans them for good —
+/// rows whose parent no longer exists are never listed again).
+int collectionItemCount(int collectionId);
+int subCollectionCount(int collectionId);
+
+/// True when the collection holds neither asset items nor sub-collections — and false when
+/// either count could not be read.
 bool collectionIsEmpty(int collectionId);
 
 /// Every collection's item paths, keyed by collection id: the one aggregate query behind the
@@ -94,7 +102,9 @@ bool removeCollectionItem(const QString& path, int collectionId);
 bool addFavorite(const QString& path);
 bool removeFavorite(const QString& path);
 
-/// Files many paths into a collection in one transaction (the "folder as collection" fill).
+/// Files many paths into a collection in one transaction (the "folder as collection" fill): each
+/// appended after the collection's last item, in the order given, as addCollectionItem files one
+/// (a path the collection already holds is passed over).
 bool addCollectionItems(int collectionId, const QStringList& paths);
 
 /// Where an asset is filed: Favorites, or a collection by id. Used to describe both halves of

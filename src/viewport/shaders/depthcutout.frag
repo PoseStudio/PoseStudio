@@ -33,7 +33,8 @@
 
 layout(push_constant) uniform Push {
     mat4 model;
-    vec4 meta; // x = the mesh's material index, y = the draw kind (+ the highlight packing)
+    vec4 meta; // x = the mesh's material index, y = the draw kind (+ the highlight packing);
+               // z, w = the cartoon renderer's zone kind and eye part (mesh.frag's: unread here)
 } pc;
 
 layout(set = 1, binding = 0) uniform sampler2D uDiffuse; // the cutout mask rides in its alpha

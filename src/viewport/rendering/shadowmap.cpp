@@ -8,6 +8,7 @@
 
 #include "shadowmap.h"
 
+#include "descriptorutil.h"
 #include "renderpassbuilder.h"
 #include "samplercache.h"
 #include "vulkancommands.h"
@@ -15,10 +16,6 @@
 #include "vulkancontext.h"
 
 namespace pose {
-
-namespace {
-constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT; // mandatory depth-attachment support
-} // namespace
 
 ShadowMap::ShadowMap(VulkanContext& context, uint32_t size) : m_context(context), m_size(size) {
     // --- Depth-only render pass: clear -> raster depth -> leave in shader-read layout. The
@@ -67,11 +64,7 @@ ShadowMap::ShadowMap(VulkanContext& context, uint32_t size) : m_context(context)
 }
 
 VkDescriptorImageInfo ShadowMap::descriptorInfo() const {
-    VkDescriptorImageInfo info{};
-    info.sampler = m_sampler;
-    info.imageView = m_image.view();
-    info.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    return info;
+    return sampledImageInfo(m_image.view(), m_sampler, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
 }
 
 VkDescriptorImageInfo ShadowMap::rawDescriptorInfo() const {

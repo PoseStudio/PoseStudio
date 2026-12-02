@@ -10,6 +10,7 @@
 
 #include "figuredata.h"
 #include "figuredocument.h"
+#include "figurescope.h" // FigureScope: which figure of the file a material belongs to
 #include "figureutils.h"
 #include "materialparser.h"
 #include "uriresolver.h"
@@ -229,7 +230,11 @@ void applySceneMaterials(FigureData& fig, const nlohmann::json& root, UriResolve
 // single-key animation tracks — each entry's url addresses one material property:
 //   "<node>#materials/<zone>:?diffuse/image_file"
 //   "<node>#materials/<zone>:?extra/studio_material_channels/channels/<Channel>/value"
-// with keys[0][1] holding the value. Only the properties the renderer consumes are read; the rest
+// with keys[0][1] holding the value. A MAP is set by either of two tracks, as a channel carries
+// it in either of two fields: "…/image_file" (a path) or "…/image" (an entry of the preset's
+// image_library, by index or by "#id" — figureutils' imageValueUri reads both). A track that
+// names NO map (null, an empty path: the usual companion of the other track) leaves the zone's
+// map alone. Only the properties the renderer consumes are read; the rest
 // (tiling, gloss layering, …) are skipped. Zones are matched by name; the node prefix is ignored
 // for a preset applied to the follower whose own slot lists it (within one figure-plus-addons
 // import, zone names don't collide in practice), and is REQUIRED to name the figure's node when
@@ -241,6 +246,16 @@ void applyAnimationMaterials(FigureData& fig, const nlohmann::json& root, UriRes
     if (!animations || !animations->is_array()) {
         return;
     }
+
+    static const nlohmann::json kNoLibrary = nlohmann::json::array();
+    const auto                  library = root.find("image_library");
+    const nlohmann::json&       imageLibrary = library != root.end() ? *library : kNoLibrary;
+    // Sets @p uri to the map a track's @p value names, where it names one.
+    const auto takeMap = [&imageLibrary](const nlohmann::json& value, std::string& uri) {
+        if (std::string named = imageValueUri(value, imageLibrary); !named.empty()) {
+            uri = std::move(named);
+        }
+    };
 
     struct ZoneOverride {
         glm::vec3   baseColor{0.0f};
@@ -297,35 +312,32 @@ void applyAnimationMaterials(FigureData& fig, const nlohmann::json& root, UriRes
         ZoneOverride& zo = zones[zone];
 
         constexpr const char* kChannelsPrefix = "extra/studio_material_channels/channels/";
-        if (prop == "diffuse/value" && value.is_array() && value.size() >= 3 && value[0].is_number() &&
-            value[1].is_number() && value[2].is_number()) {
-            zo.baseColor = glm::vec3(value[0].get<float>(), value[1].get<float>(),
-                                     value[2].get<float>());
+        if (prop == "diffuse/value" && rgbOf(value, zo.baseColor)) {
             zo.hasBaseColor = true;
-        } else if (prop == "diffuse/image_file" && value.is_string()) {
-            zo.diffuseUri = value.get<std::string>();
+        } else if (prop == "diffuse/image_file" || prop == "diffuse/image") {
+            takeMap(value, zo.diffuseUri);
         } else if (prop == "transparency/value" && value.is_number()) {
-            zo.cutout = value.get<float>(); // legacy core opacity property (see parseMaterials)
+            zo.cutout = value.get<float>(); // legacy core opacity property (materialparser's readTransparency)
             zo.hasCutout = true;
-        } else if (prop == "transparency/image_file" && value.is_string()) {
-            zo.opacityUri = value.get<std::string>();
+        } else if (prop == "transparency/image_file" || prop == "transparency/image") {
+            takeMap(value, zo.opacityUri);
         } else if (prop.rfind(kChannelsPrefix, 0) == 0) {
             const std::string channel = prop.substr(std::string(kChannelsPrefix).size());
             if (channel == "Cutout Opacity/value" && value.is_number()) {
                 zo.cutout = value.get<float>();
                 zo.hasCutout = true;
-            } else if (channel == "Cutout Opacity/image_file" && value.is_string()) {
-                zo.opacityUri = value.get<std::string>();
+            } else if (channel == "Cutout Opacity/image_file" || channel == "Cutout Opacity/image") {
+                takeMap(value, zo.opacityUri);
             } else if (channel == "Refraction Weight/value" && value.is_number()) {
                 zo.refraction = value.get<float>();
                 zo.hasRefraction = true;
             } else if (channel == "Glossy Roughness/value" && value.is_number()) {
                 zo.roughness = value.get<float>();
                 zo.hasRoughness = true;
-            } else if (channel == "Normal Map/image_file" && value.is_string()) {
-                zo.normalUri = value.get<std::string>();
-            } else if (channel == "Bump Strength/image_file" && value.is_string()) {
-                zo.bumpUri = value.get<std::string>();
+            } else if (channel == "Normal Map/image_file" || channel == "Normal Map/image") {
+                takeMap(value, zo.normalUri);
+            } else if (channel == "Bump Strength/image_file" || channel == "Bump Strength/image") {
+                takeMap(value, zo.bumpUri);
             }
         }
     }
@@ -342,8 +354,12 @@ void applyAnimationMaterials(FigureData& fig, const nlohmann::json& root, UriRes
         if (zo.hasRoughness) {
             mesh.material.roughness = zo.roughness;
         }
-        // Same transparency rule as parseMaterials: cutout is the opacity, and a strong refraction
-        // weight marks a clear shell (here: the anime eye's lens over the iris card).
+        // The OPACITY half of materialparser's readTransparency: cutout is the opacity, and a strong
+        // refraction weight marks a clear shell (here: the anime eye's lens over the iris card).
+        // Only that half, on purpose: readTransparency also sets what PASSES THROUGH — transmission,
+        // the index, the refraction's own roughness — which this form does not read yet (nor the
+        // specular lobes: see the hierarchical form's note in scenematerials.h). A zone given its
+        // opacity here keeps the transmission its own file's material gave it.
         if (zo.hasCutout || zo.hasRefraction) {
             mesh.material.opacity = zo.hasCutout ? zo.cutout : 1.0f;
             if (zo.refraction > 0.5f) {

@@ -46,11 +46,14 @@
 // Creases and texture lines lie INSIDE a surface, which is shaded once a pixel: they stay per
 // pixel, and are smoothed by the second pass alone.
 //
-// Pass:    PostProcess::recordToonLines, into the full-size scratch target.
+// Pass:    ToonLines::record (rendering/toonlines.h), into the full-size scratch target.
 // Inputs:  set 0.0 the scene's color (alpha = the second color signature), 0.1 the record
 //          (normal.xy, depth, the first signature + the surface's class), 0.2 the scene's depth, multisampled (the
-//          variant alone); push: ToonPush (postprocess.cpp).
+//          variant alone); push: ToonPush (toonlines.cpp).
 // Outputs: location 0 -> rgb = the line's color × its strength, a = its strength.
+
+#extension GL_GOOGLE_include_directive : enable
+#include "toon_record.glsl" // the record's layout, and how it is read
 
 layout(set = 0, binding = 0) uniform sampler2D uColor;
 layout(set = 0, binding = 1) uniform sampler2D uRecord;
@@ -72,16 +75,11 @@ layout(push_constant) uniform PC {
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
-vec3 normalOf(vec4 record) {
-    vec2 xy = record.xy;
-    return vec3(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
-}
-
 #ifdef TOON_EDGE_MS
-// The scene's depth at sample @p s of pixel @p p, as the quantity the scene pass records (mesh.frag,
-// toonShade): one over the distance in a perspective view, 2 less the distance in units of the
-// camera's own in an orthographic one — both straight lines across the screen on a flat surface
-// — and 0 for the backdrop.
+// The scene's depth at sample @p s of pixel @p p, as the quantity the scene pass records
+// (toon_record.glsl: record.z): one over the distance in a perspective view, 2 less the distance
+// in units of the camera's own in an orthographic one — both straight lines across the screen on
+// a flat surface — and 0 for the backdrop.
 float lineDepth(ivec2 p, int s) {
     const float z = texelFetch(uDepth, p, s).r;
     if (z >= 1.0) {
@@ -89,25 +87,23 @@ float lineDepth(ivec2 p, int s) {
     }
     if (pc.texel.w > 0.0) {
         const float distance = (pc.weights.w - z) / pc.thresholds.w;
-        return max(2.0 - distance * pc.texel.w, 0.05);
+        return toonRecordOrthoDepth(distance, pc.texel.w);
     }
     return (z + pc.thresholds.w) / pc.weights.w;
 }
 #endif
 
 void main() {
-    const vec2 kDirs[4] = vec2[4](vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.70710678, 0.70710678),
-                                  vec2(0.70710678, -0.70710678));
     const vec4  centre = textureLod(uRecord, vUv, 0.0);
-    const vec3  centreN = normalOf(centre);
+    const vec3  centreN = toonRecordNormal(centre);
     const float centreSig2 = textureLod(uColor, vUv, 0.0).a;
     const bool  surface = centre.z > 0.0;
-    // The first signature carries the surface's CLASS in its whole part (mesh.frag: 0 an ordinary
-    // surface, 2 an eyeball's, something between where a pixel is shared). Signatures are
-    // compared within a class: the border BETWEEN two — an eye's opening — is a feature line
-    // (toonfeature.frag), with that family's width.
-    const float centreClass = floor(centre.w + 1.0e-3);
-    const float centreSig = fract(centre.w);
+    // The record's fourth value carries the surface's CLASS with the first signature
+    // (toon_record.glsl: 0 an ordinary surface, 2 one set apart — an eyeball's —, 1 a pixel the
+    // two share, whose signature is a mix and is compared with nothing). Signatures are compared within a class: the border BETWEEN two — an eye's opening
+    // — is a feature line (toonfeature.frag), with that family's width.
+    const float centreClass = toonRecordClass(centre.w);
+    const float centreSig = toonRecordSignature(centre.w);
 
     float outline = 0.0;
     float crease = 0.0;
@@ -115,7 +111,7 @@ void main() {
     float nearest = centre.z;
     vec2  nearestUv = vUv;
     for (int i = 0; i < 4; ++i) {
-        const vec2 offset = kDirs[i] * pc.texel.xy * pc.texel.z;
+        const vec2 offset = kToonDirs[i] * pc.texel.xy * pc.texel.z;
         vec4       side[2];
         vec2       sideUv[2];
         sideUv[0] = vUv + offset;
@@ -138,18 +134,16 @@ void main() {
             if (abs(side[s].z - centre.z) > 0.06 * max(side[s].z, centre.z)) {
                 continue;
             }
-            const vec3 sideN = normalOf(side[s]);
+            const vec3 sideN = toonRecordNormal(side[s]);
             if (centreN.z <= sideN.z + 0.01) {
                 crease = max(crease, 1.0 - dot(centreN, sideN));
             }
-            if (floor(side[s].w + 1.0e-3) != centreClass || centreClass == 1.0) {
+            if (toonRecordClass(side[s].w) != centreClass || centreClass == 1.0) {
                 continue;
             }
-            const float sideSig = fract(side[s].w);
+            const float sideSig = toonRecordSignature(side[s].w);
             const float sideSig2 = textureLod(uColor, sideUv[s], 0.0).a;
-            if (centreSig <= sideSig + 0.004) {
-                paint = max(paint, max(sideSig - centreSig, abs(sideSig2 - centreSig2) * 0.8));
-            }
+            paint = max(paint, toonPaintedBorder(centreSig, centreSig2, sideSig, sideSig2));
         }
     }
 
@@ -166,7 +160,7 @@ void main() {
             const float own = lineDepth(pixel, s);
             float       most = 0.0;
             for (int i = 0; i < 4; ++i) {
-                const ivec2 reach = ivec2(round(kDirs[i] * max(pc.texel.z, 1.0)));
+                const ivec2 reach = ivec2(round(kToonDirs[i] * max(pc.texel.z, 1.0)));
                 const float a = lineDepth(clamp(pixel + reach, ivec2(0), last), s);
                 const float b = lineDepth(clamp(pixel - reach, ivec2(0), last), s);
                 most = max(most, (a + b - 2.0 * own) / max(max(a, b), max(own, 1.0e-6)));
@@ -188,13 +182,11 @@ void main() {
         outColor = vec4(0.0);
         return;
     }
-    // The line's color: the line color, or — by the tint — the surface's own, deepened: a color
-    // multiplied by itself darkens and gains saturation, as a line drawn in a darker shade of
-    // the same paint does.
+    // The line's color: the line color, or — by the tint — the surface's own, deepened
+    // (toonLineColor, toon_record.glsl).
     vec3 color = pc.lineColor.rgb;
     if (pc.lineColor.a > 0.0) {
-        const vec3 surfaceColor = clamp(textureLod(uColor, nearestUv, 0.0).rgb, vec3(0.0), vec3(1.0));
-        color = mix(color, surfaceColor * surfaceColor * 0.45, pc.lineColor.a);
+        color = toonLineColor(color, pc.lineColor.a, textureLod(uColor, nearestUv, 0.0).rgb);
     }
     outColor = vec4(color * strength, strength);
 }

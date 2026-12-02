@@ -44,14 +44,17 @@ class UriResolver;
 /// also what every corrective's own vertex count must agree with). Failures in any one file or
 /// modifier skip just that file/modifier — a malformed pack never sinks the import. A corrective
 /// that is live for this figure and refused all the same — and that no other file supplied — is
-/// named in @p skipped (optional), each once, as "corrective '<id>': <why>".
+/// named in @p skipped (optional), each once, as "corrective '<id>': <why>". @p names (optional)
+/// is the import's index of the figure's morph files by name: where a gate that names its
+/// channel by id alone is looked for once the file it stands in turns out not to define it.
 std::vector<PoseCorrective> discoverCorrectives(UriResolver& resolver, const std::string& baseDir,
                                                 const std::unordered_set<std::string>& boneNames,
                                                 const std::vector<DialedMorph>& dialed,
                                                 const std::unordered_map<std::string, float>& channelValues,
                                                 const std::string& baseGeometryFile,
                                                 std::size_t cageVertexCount,
-                                                std::vector<std::string>* skipped = nullptr);
+                                                std::vector<std::string>* skipped = nullptr,
+                                                MorphNameIndex* names = nullptr);
 
 } // namespace pose
 

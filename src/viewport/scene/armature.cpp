@@ -191,11 +191,11 @@ void Armature::build(const std::vector<ArmatureBone>& bones) {
         // bone of the palm on the left and ANOTHER on the right, 2cm apart. A name pair whose bind
         // positions do not mirror each other is dissolved, and its bones are paired by place below —
         // with each other again, if an asymmetric character's rig is all that was wrong.)
-        const float mirrored = 0.005f * height;
+        const float mirrorWithin = 0.005f * height; // (how far a name twin may stand from the bone's mirrored place)
         for (std::size_t i = 0; i < m_bones.size(); ++i) {
             const int j = m_mirrorBone[i];
             if (j > static_cast<int>(i) &&
-                glm::length(glm::vec3(-bindGlobal[i].x, bindGlobal[i].y, bindGlobal[i].z) - bindGlobal[static_cast<std::size_t>(j)]) > mirrored) {
+                glm::length(glm::vec3(-bindGlobal[i].x, bindGlobal[i].y, bindGlobal[i].z) - bindGlobal[static_cast<std::size_t>(j)]) > mirrorWithin) {
                 m_mirrorBone[static_cast<std::size_t>(j)] = j;
                 m_mirrorBone[i] = static_cast<int>(i);
             }
@@ -395,6 +395,16 @@ void Armature::shiftPoseY(float dy) {
 void Armature::setTransform(const glm::mat4& transform) {
     m_transform = transform;
     computeSkinMatrices(); // refresh the transform-dependent bone world positions (picking/markers)
+}
+
+/// Every joint's place as the pose stands (model space: the translation of its pose matrix), into
+/// @p out, resized to the bone count — what the rig's per-tick queries, the volume clamp and the
+/// balance reading take.
+void Armature::jointPositions(std::vector<glm::vec3>& out) const {
+    out.resize(m_bones.size());
+    for (std::size_t i = 0; i < m_bones.size(); ++i) {
+        out[i] = glm::vec3(m_poseGlobal[i][3]);
+    }
 }
 
 void Armature::computeSkinMatrices() {
@@ -679,9 +689,16 @@ bool Armature::resetBone(int index, bool subtree) {
     } else {
         bones.push_back(index);
     }
+    // (Reset JOINT on the hips returns their ROTATION and keeps the figure's PLACE — the root's pose
+    // translation is where she stands since 2026-09-28: zeroed with the rotation, a figure placed
+    // or walked three metres away jumped back to her import spot when her tilted hips were reset.
+    // Reset LIMB from the hips is the whole figure and returns her, as Reset Pose does.)
+    const int keepsPlace = subtree ? -1 : figureRoot();
     for (const int b : bones) {
         m_boneEuler[static_cast<std::size_t>(b)] = glm::vec3(0.0f);
-        m_boneTranslation[static_cast<std::size_t>(b)] = glm::vec3(0.0f);
+        if (b != keepsPlace) {
+            m_boneTranslation[static_cast<std::size_t>(b)] = glm::vec3(0.0f);
+        }
     }
     reposeAll();
     return true;
@@ -689,6 +706,10 @@ bool Armature::resetBone(int index, bool subtree) {
 
 void Armature::resetPose() {
     clearHangBases();
+    // (The Figure group's branch memory with it: a figure reset after a Turn of 180 and a Tip past
+    // level read Turn 180 / Tip 180 / Tilt 180 standing exactly as imported — the flipped branch was
+    // the nearer to the values last shown. The identity is read on its own branch.)
+    m_figureRotationShown = glm::vec3(0.0f);
     for (glm::vec3& e : m_boneEuler) {
         e = glm::vec3(0.0f);
     }
@@ -707,11 +728,14 @@ void Armature::mirrorPose() {
     // Read the whole pose first: a left/right pair writes each other's slot.
     const std::vector<glm::vec3> euler = m_boneEuler;
     const std::vector<glm::vec3> translation = m_boneTranslation;
+    std::vector<int>             all(m_bones.size());
     for (std::size_t i = 0; i < m_bones.size(); ++i) {
         const auto j = static_cast<std::size_t>(m_mirrorBone[i]);
         m_boneEuler[j] = mirrorEuler(euler[i]);
         m_boneTranslation[j] = mirrorTranslation(translation[i]);
+        all[i] = static_cast<int>(i);
     }
+    mirrorHangFeetMemory(all); // (THE HANGING FEET's memory changes sides with the pose: armaturehangfeet.cpp)
     reposeAll();
 }
 
@@ -730,6 +754,7 @@ bool Armature::mirrorSubtreeToOpposite(int index) {
         m_boneEuler[j] = mirrorEuler(euler[i]);
         m_boneTranslation[j] = mirrorTranslation(translation[i]);
     }
+    mirrorHangFeetMemory(bones); // (as mirrorPose: a mirrored leg's hanging foot is remembered on the side it is now)
     reposeAll();
     return true;
 }

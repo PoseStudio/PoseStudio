@@ -11,25 +11,29 @@
  * GPU-side corrective-run handle. It lives in import/ (alongside ModelData) because it defines what
  * an importer hands back; scene/ consumes it when uploading to the GPU. UVs are always carried (even
  * by importers that ignore textures) so adding texturing is additive and never re-churns the vertex
- * format. Pure GLM + Vulkan, no Qt.
+ * format. Plain data: std + GLM — no Qt and no Vulkan (the pipelines' vertex-input description of
+ * this layout is scene/vertexlayout.h).
  */
 
 #ifndef VERTEX_H
 #define VERTEX_H
 
 #include <glm/glm.hpp>
-#include <vulkan/vulkan.h>
 
-#include <array>
-#include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace pose {
 
 struct Vertex {
-    glm::vec3  pos;
-    glm::vec3  normal;
-    glm::vec2  uv;
+    // Every member has an initialiser: GLM's vectors construct UNINITIALISED (the project builds
+    // without GLM_FORCE_CTOR_INIT), and a `Vertex v;` whose reader then set two of these three
+    // handed the third on as whatever the stack held — which smoothByAngle compares bytewise and
+    // the device is sent as it is. A zero normal is also "no normal" to fillMissingNormals
+    // (meshrepair.h).
+    glm::vec3  pos{0.0f};
+    glm::vec3  normal{0.0f};
+    glm::vec2  uv{0.0f};
     // Skinning: up to 4 influencing joints (indices into the model's joint-matrix buffer) and their
     // weights. The defaults bind the vertex fully to joint 0, so meshes that don't skin (OBJ) — and
     // the model's single identity joint — leave the vertex untransformed. Figure importers overwrite
@@ -54,55 +58,16 @@ struct Vertex {
     // range before skinning, so joint-driven correctives blend live on the GPU (see mesh.vert).
     uint32_t   correctiveRange = 0;
 
-    /// Single interleaved binding at slot 0.
-    static VkVertexInputBindingDescription bindingDescription() {
-        VkVertexInputBindingDescription binding{};
-        binding.binding = 0;
-        binding.stride = sizeof(Vertex);
-        binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-        return binding;
-    }
-
-    /// loc0 = pos (vec3), loc1 = normal (vec3), loc2 = uv (vec2), loc3 = joints (uvec4),
-    /// loc4 = weights (vec4), loc5 = ao (float), loc6 = tangent (vec4),
-    /// loc7 = correctiveRange (uint) — matches mesh.vert / shadow.vert.
-    static std::array<VkVertexInputAttributeDescription, 8> attributeDescriptions() {
-        std::array<VkVertexInputAttributeDescription, 8> attrs{};
-        attrs[0].location = 0;
-        attrs[0].binding = 0;
-        attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
-        attrs[0].offset = offsetof(Vertex, pos);
-        attrs[1].location = 1;
-        attrs[1].binding = 0;
-        attrs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
-        attrs[1].offset = offsetof(Vertex, normal);
-        attrs[2].location = 2;
-        attrs[2].binding = 0;
-        attrs[2].format = VK_FORMAT_R32G32_SFLOAT;
-        attrs[2].offset = offsetof(Vertex, uv);
-        attrs[3].location = 3;
-        attrs[3].binding = 0;
-        attrs[3].format = VK_FORMAT_R32G32B32A32_UINT;
-        attrs[3].offset = offsetof(Vertex, joints);
-        attrs[4].location = 4;
-        attrs[4].binding = 0;
-        attrs[4].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-        attrs[4].offset = offsetof(Vertex, weights);
-        attrs[5].location = 5;
-        attrs[5].binding = 0;
-        attrs[5].format = VK_FORMAT_R32_SFLOAT;
-        attrs[5].offset = offsetof(Vertex, ao);
-        attrs[6].location = 6;
-        attrs[6].binding = 0;
-        attrs[6].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-        attrs[6].offset = offsetof(Vertex, tangent);
-        attrs[7].location = 7;
-        attrs[7].binding = 0;
-        attrs[7].format = VK_FORMAT_R32_UINT;
-        attrs[7].offset = offsetof(Vertex, correctiveRange);
-        return attrs;
-    }
+    // (How a pipeline's vertex-input state describes these fields — the Vulkan binding and the
+    // eight attribute locations mesh.vert / shadow.vert read — is scene/vertexlayout.h's:
+    // vertexBindingDescription() / vertexAttributeDescriptions(). Add a field there too.)
 };
+
+// The layout is a contract with the vertex shaders and with every place that copies or compares
+// vertices as bytes (the device upload, Model's smoothing, smoothByAngle's keys): no padding, and
+// plain bytes.
+static_assert(sizeof(Vertex) == 88, "Vertex: 22 four-byte fields, no padding (mesh.vert / shadow.vert read this layout)");
+static_assert(std::is_trivially_copyable<Vertex>::value, "Vertex is copied and compared as bytes");
 
 } // namespace pose
 

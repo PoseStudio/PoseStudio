@@ -58,6 +58,11 @@ public:
     bool           readable()      const { return m_readable; }
     VkImage        image(uint32_t imageIndex) const { return m_images[imageIndex]; }
     VkFormat       colorFormat()   const { return m_colorFormat; }
+    /// Whether the images' STORE gamma-encodes (an sRGB format: the engine writes linear values
+    /// and relies on it). False for the fallback format of a surface that offers no sRGB one —
+    /// the composite then encodes in the shader (CompositeOptions::encodeSrgb), as it does for a
+    /// UNORM headset swapchain (OpenXrSession::formatIsSrgb).
+    bool           storesSrgb()    const { return m_storesSrgb; }
     VkFramebuffer  framebuffer(uint32_t imageIndex) const { return m_framebuffers[imageIndex].get(); }
 
 private:
@@ -80,6 +85,7 @@ private:
     UniqueRenderPass               m_renderPass;
     UniqueSwapchain                m_swapchain;
     VkFormat                       m_colorFormat = VK_FORMAT_UNDEFINED;
+    bool                           m_storesSrgb = false; ///< See storesSrgb().
     bool                           m_readable = false; ///< See readable().
     VkExtent2D                     m_extent      = {0, 0};
     std::vector<VkImage>           m_images;      // owned by the swapchain, not destroyed individually

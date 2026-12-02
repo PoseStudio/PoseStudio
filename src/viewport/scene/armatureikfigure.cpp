@@ -233,8 +233,9 @@ bool Armature::dragFigureTo(const glm::vec3& targetWorld) {
         computeSkinMatrices();
     }
     // THE SOFT BODY RIDES THE MOVE (2026-11-06): the chest and the hips go at the cursor's speed —
-    // the sharpest jolt a user makes — and the breasts and the buttocks feel its acceleration as
-    // under any drag (armaturebreasts.cpp, armaturebuttocks.cpp); the settle ticks them on alone
+    // the sharpest jolt a user makes — and the breasts, the buttocks and the thighs feel its
+    // acceleration as under any drag (armaturebreasts.cpp, armaturebuttocks.cpp,
+    // armaturethighs.cpp); the settle ticks them on alone
     // once the figure stops (settleIkTick). Until this day the move never ticked them: a figure
     // carried by Ctrl rode dead still. Off, tickSoftBody returns at once.
     m_jsSoftBodyMoving = tickSoftBody(kTickSeconds);

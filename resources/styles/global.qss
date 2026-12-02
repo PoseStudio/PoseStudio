@@ -1,7 +1,8 @@
 /**
  * @file global.qss
  * @brief Primary application stylesheet for PoseStudio.
- * * This file establishes the foundational dark theme and sets the baseline rules 
+ *
+ * This file establishes the foundational dark theme and sets the baseline rules 
  * for standard Qt widgets (MainWindow, Splitters, Tabs). Module-specific styling 
  * (e.g., Asset Manager, Menus) should be handled in their respective _module.qss files.
  */
@@ -92,7 +93,7 @@ QTabBar::tab:hover:!selected {
 /* [ TOOLTIPS ]                                                              */
 /* ========================================================================= */
 QToolTip {
-    background-color: #1e1f22; /* Matches your viewport background */
+    background-color: #1e1f22; /* a shade lighter than the window's own background (#191a1b) */
     color: #e0e0e0;
     border: 1px solid #3a3b3c;
     border-radius: 4px;

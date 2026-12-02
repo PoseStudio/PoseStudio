@@ -14,7 +14,10 @@
  * `scene.animations` tracks instead (applyAnimationMaterials), and a stylized character's follower
  * addons only turn their lens/iris shells transparent through that form. Both appliers no-op when
  * their section is absent, so a non-material document passes through harmlessly and the addon
- * loop can hand every preset to both. Cross-file material bases ("/data/…#<SkinShaderBase>") are
+ * loop can hand every preset to both. (The hierarchical form reads the properties the viewport
+ * draws from a track — base color and map, opacity and its mask, the refraction weight as "a
+ * clear shell", the glossy roughness, the normal and bump maps — and no more: the specular
+ * lobes and the transmission's own values are not read from tracks yet.) Cross-file material bases ("/data/…#<SkinShaderBase>") are
  * pre-resolved here for the parser, which only knows same-file "#id" references.
  * Pure std + GLM + nlohmann (+ UriResolver) — no Qt, no Vulkan.
  */

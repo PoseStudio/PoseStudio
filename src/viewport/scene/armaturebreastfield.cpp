@@ -113,15 +113,15 @@ constexpr float kFieldCarriedShare = 0.25f;   ///< ... (a native pectoral owns a
 constexpr float kFieldReachMin = 0.04f;       ///< No reach under this (m, figure-scaled) ...
 constexpr float kFieldReachMax = 0.14f;       ///< ... or over this.
 
-const float kFieldReachOut = softBodyEnv("POSESTUDIO_BREAST_FIELD_OUT", 1.5f);       ///< Its reach toward the armpit, as a share of the apex's distance from the midline (its reach toward the sternum is that distance itself: the two fields meet at nothing).
-const float kFieldReachUp = softBodyEnv("POSESTUDIO_BREAST_FIELD_UP", 1.5f);         ///< ... and up the chest.
-const float kFieldReachBelowFold = softBodyEnv("POSESTUDIO_BREAST_FIELD_BELOW", 30.0f) / 1000.0f; ///< Its reach down: this far below the fold (m, figure-scaled).
-const float kFieldPlateau = softBodyEnv("POSESTUDIO_BREAST_FIELD_PLATEAU", 0.25f);   ///< The share of the reach over which the field is 1: the breast's core moves as one piece.
-const float kFieldDepthFull = softBodyEnv("POSESTUDIO_BREAST_FIELD_DEPTH_FULL", 15.0f) / 1000.0f; ///< The field is whole on skin no further than this behind the wall under the fold (m, figure-scaled) ...
-const float kFieldDepthGone = softBodyEnv("POSESTUDIO_BREAST_FIELD_DEPTH_GONE", 70.0f) / 1000.0f; ///< ... and gone this far behind it: the chest's front and the breast's side, never the back.
-const float kFieldTravelShare = softBodyEnv("POSESTUDIO_BREAST_FIELD_TRAVEL", 0.5f); ///< THE SKIN DOES NOT FOLD OVER ITSELF: the field carries a displacement across the chest only up to this share of the band it falls off over, that way (softly: a rigid patch slides as far as it is asked, a field must stay a one-to-one map of the skin).
+const float kFieldReachOut = envNonEmptyOr("POSESTUDIO_BREAST_FIELD_OUT", 1.5f);       ///< Its reach toward the armpit, as a share of the apex's distance from the midline (its reach toward the sternum is that distance itself: the two fields meet at nothing).
+const float kFieldReachUp = envNonEmptyOr("POSESTUDIO_BREAST_FIELD_UP", 1.5f);         ///< ... and up the chest.
+const float kFieldReachBelowFold = envNonEmptyOr("POSESTUDIO_BREAST_FIELD_BELOW", 30.0f) / 1000.0f; ///< Its reach down: this far below the fold (m, figure-scaled).
+const float kFieldPlateau = envNonEmptyOr("POSESTUDIO_BREAST_FIELD_PLATEAU", 0.25f);   ///< The share of the reach over which the field is 1: the breast's core moves as one piece.
+const float kFieldDepthFull = envNonEmptyOr("POSESTUDIO_BREAST_FIELD_DEPTH_FULL", 15.0f) / 1000.0f; ///< The field is whole on skin no further than this behind the wall under the fold (m, figure-scaled) ...
+const float kFieldDepthGone = envNonEmptyOr("POSESTUDIO_BREAST_FIELD_DEPTH_GONE", 70.0f) / 1000.0f; ///< ... and gone this far behind it: the chest's front and the breast's side, never the back.
+const float kFieldTravelShare = envNonEmptyOr("POSESTUDIO_BREAST_FIELD_TRAVEL", 0.5f); ///< THE SKIN DOES NOT FOLD OVER ITSELF: the field carries a displacement across the chest only up to this share of the band it falls off over, that way (softly: a rigid patch slides as far as it is asked, a field must stay a one-to-one map of the skin).
 
-const bool kFieldAlways = std::getenv("POSESTUDIO_BREAST_AS_FIELD") != nullptr; ///< The A/B: every breast a field, whatever bone carries it (the bone path beside the field's, on one figure).
+const bool kFieldAlways = envSet("POSESTUDIO_BREAST_AS_FIELD"); ///< The A/B: every breast a field, whatever bone carries it (the bone path beside the field's, on one figure).
 
 /// The fullness a profile's bulge reads as (0 flat .. 1 the base female .. kFieldFullnessMax).
 float fieldFullness(float areaCm2) {
@@ -132,11 +132,6 @@ float fieldFullness(float areaCm2) {
         return (areaCm2 - kFieldAreaFlat) / (kFieldAreaFull - kFieldAreaFlat);
     }
     return std::min(kFieldFullnessMax, 1.0f + (areaCm2 - kFieldAreaFull) / kFieldAreaAbove);
-}
-
-float smooth01(float edge0, float edge1, float x) {
-    const float t = glm::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
 }
 
 } // namespace
@@ -448,8 +443,8 @@ void Armature::breastFieldWeights(const glm::vec3& bindPos, int dominantBone, fl
             continue;
         }
         // 1 over the core, smoothly to 0 at the reach; and only on the chest's front.
-        const float across = 1.0f - smooth01(kFieldPlateau, 1.0f, std::sqrt(d2));
-        const float front = smooth01(f.wallZ - kFieldDepthGone * scale, f.wallZ - kFieldDepthFull * scale, bindPos.z);
+        const float across = 1.0f - glm::smoothstep(kFieldPlateau, 1.0f, std::sqrt(d2));
+        const float front = glm::smoothstep(f.wallZ - kFieldDepthGone * scale, f.wallZ - kFieldDepthFull * scale, bindPos.z);
         out[s] = across * front;
     }
 }

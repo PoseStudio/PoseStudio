@@ -9,7 +9,7 @@
 #include "splatimporter.h"
 
 #include "asciilower.h"
-#include "figuredocument.h" // gunzip (miniz): an .spz is one gzip stream
+#include "gzipinflate.h" // an .spz is one gzip stream, inflated as far as its header says it reaches
 
 #include <glm/gtc/packing.hpp>
 
@@ -36,21 +36,23 @@ std::string lowerExtension(const std::string& path) {
     return asciiLower(path.substr(dot));
 }
 
+// (No message below names the file: the import service that shows it names the file itself, and
+// the path in both read twice over.)
 std::vector<char> readWholeFile(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        throw std::runtime_error("cannot open " + path);
+        throw std::runtime_error("the file cannot be opened");
     }
     in.seekg(0, std::ios::end);
     const std::streamoff size = in.tellg();
     in.seekg(0, std::ios::beg);
     if (size <= 0) {
-        throw std::runtime_error("empty file: " + path);
+        throw std::runtime_error("the file is empty");
     }
     std::vector<char> bytes(static_cast<std::size_t>(size));
     in.read(bytes.data(), size);
     if (!in) {
-        throw std::runtime_error("could not read " + path);
+        throw std::runtime_error("the file could not be read");
     }
     return bytes;
 }
@@ -98,7 +100,7 @@ SplatData loadPly(const std::string& path) {
         }
     }
     if (headerEnd == nullptr) {
-        throw std::runtime_error("not a PLY file (no end_header): " + path);
+        throw std::runtime_error("not a PLY file (no end_header)");
     }
     std::istringstream header(std::string(begin, headerEnd));
     std::string        line;
@@ -139,7 +141,7 @@ SplatData loadPly(const std::string& path) {
             std::string type, name;
             ls >> type;
             if (type == "list") {
-                throw std::runtime_error("a PLY with list properties on its vertices is not a splat scene: " + path);
+                throw std::runtime_error("a PLY with list properties on its vertices is not a splat scene");
             }
             ls >> name;
             PlyProperty p;
@@ -161,7 +163,7 @@ SplatData loadPly(const std::string& path) {
             } else if (type == "int" || type == "int32") {
                 p.size = 4; p.isFloat = false;
             } else {
-                throw std::runtime_error("unknown PLY property type '" + type + "' in " + path);
+                throw std::runtime_error("unknown PLY property type '" + type + "'");
             }
             p.offset = recordSize;
             recordSize += static_cast<std::size_t>(p.size);
@@ -169,19 +171,19 @@ SplatData loadPly(const std::string& path) {
         }
     }
     if (chunked) {
-        throw std::runtime_error("a compressed (chunked) splat PLY is not supported yet; export an uncompressed PLY: " + path);
+        throw std::runtime_error("a compressed (chunked) splat PLY is not supported yet; export an uncompressed PLY");
     }
     if (!binaryLittle) {
-        throw std::runtime_error("only binary little-endian PLY files are read (this one is ASCII or big-endian): " + path);
+        throw std::runtime_error("only binary little-endian PLY files are read (this one is ASCII or big-endian)");
     }
     if (vertexCount == 0 || props.empty()) {
-        throw std::runtime_error("the PLY has no vertices: " + path);
+        throw std::runtime_error("the PLY has no vertices");
     }
     if (!elementBeforeVertex.empty()) {
         // (The records are read from the first data byte on: another element's data ahead of
         // them would be read as splats.)
         throw std::runtime_error("the PLY's vertices are not its first element ('" + elementBeforeVertex +
-                                 "' comes before them), which this reader does not take: " + path);
+                                 "' comes before them), which this reader does not take");
     }
     std::unordered_map<std::string, const PlyProperty*> byName;
     for (const PlyProperty& p : props) {
@@ -199,10 +201,10 @@ SplatData loadPly(const std::string& path) {
     const PlyProperty* po = find("opacity");
     const PlyProperty* pdc[3] = {find("f_dc_0"), find("f_dc_1"), find("f_dc_2")};
     if (!px || !py || !pz) {
-        throw std::runtime_error("the PLY has no x/y/z positions: " + path);
+        throw std::runtime_error("the PLY has no x/y/z positions");
     }
     if (!ps[0] || !ps[1] || !ps[2] || !pr[0] || !pr[1] || !pr[2] || !pr[3]) {
-        throw std::runtime_error("not a Gaussian splat PLY (no scale_0..2 / rot_0..3 per vertex — a plain point cloud?): " + path);
+        throw std::runtime_error("not a Gaussian splat PLY (no scale_0..2 / rot_0..3 per vertex — a plain point cloud?)");
     }
     // The higher harmonics: f_rest_0 .. f_rest_(3*(coeffs-1)-1), channel-major in the reference's
     // layout (every coefficient of R, then G, then B).
@@ -223,7 +225,7 @@ SplatData loadPly(const std::string& path) {
     const std::size_t dataBytes = static_cast<std::size_t>(end - headerEnd);
     if (vertexCount > dataBytes / recordSize) { // (a division: the product could wrap for a hostile count)
         throw std::runtime_error("the PLY is truncated (" + std::to_string(dataBytes) + " bytes of vertex data for " +
-                                 std::to_string(vertexCount) + " splats of " + std::to_string(recordSize) + "): " + path);
+                                 std::to_string(vertexCount) + " splats of " + std::to_string(recordSize) + ")");
     }
 
     auto readValue = [](const char* rec, const PlyProperty& p) -> float {
@@ -300,7 +302,7 @@ SplatData loadSplat(const std::string& path) {
     const std::vector<char> bytes = readWholeFile(path);
     constexpr std::size_t kRecord = 32;
     if (bytes.size() % kRecord != 0) {
-        throw std::runtime_error("not a .splat file (its size is not a multiple of 32 bytes): " + path);
+        throw std::runtime_error("not a .splat file (its size is not a multiple of 32 bytes)");
     }
     const std::size_t count = bytes.size() / kRecord;
     SplatData         data;
@@ -333,7 +335,8 @@ SplatData loadSplat(const std::string& path) {
 
 /// The Niantic SPZ layout, versions 1-3 (one gzip stream): a 16-byte header — the magic "NGSP"
 /// (0x5053474e little-endian), the version, the point count, the harmonics' degree, the
-/// positions' fractional bits, a flags byte (bit 0: trained antialiased) and a reserved byte —
+/// positions' fractional bits, a flags byte (bit 0: trained antialiased — not read, the renderer
+/// compensates every scene's opacity alike) and a reserved byte —
 /// then the attributes as WHOLE ARRAYS in this order: positions (version 1: three float16; else
 /// three 24-bit signed fixed-point integers over 2^fractionalBits), alphas (one byte: the opacity
 /// × 255), colors (three bytes: the degree-0 coefficient × 0.15 + 0.5, × 255), scales (three
@@ -349,43 +352,55 @@ SplatData loadSpz(const std::string& path) {
     const std::vector<char> file = readWholeFile(path);
     const auto*             raw = reinterpret_cast<const uint8_t*>(file.data());
     if (file.size() >= 4 && raw[0] == 'N' && raw[1] == 'G' && raw[2] == 'S' && raw[3] == 'P') {
-        throw std::runtime_error("this .spz is version 4 (ZSTD-compressed), which is not read yet; save it as SPZ version 3 or earlier, or as a .ply: " + path);
+        throw std::runtime_error("this .spz is version 4 (ZSTD-compressed), which is not read yet; save it as SPZ version 3 or earlier, or as a .ply");
     }
     if (file.size() < 2 || raw[0] != 0x1f || raw[1] != 0x8b) {
-        throw std::runtime_error("not an .spz file (no gzip stream): " + path);
+        throw std::runtime_error("not an .spz file (no gzip stream)");
     }
-    const std::vector<uint8_t> bytes = gunzip(raw, file.size());
+    // THE HEADER FIRST, then exactly as many bytes as it says a sound file holds: the stream is
+    // never inflated whole to find out what it is (gzipinflate.h — a few megabytes of packed
+    // zeros would ask for gigabytes before the header was looked at).
+    GzipInflater         stream(raw, file.size());
+    std::vector<uint8_t> bytes;
+    stream.inflateTo(bytes, 16);
     if (bytes.size() < 16) {
-        throw std::runtime_error("the .spz is truncated (no header): " + path);
+        throw std::runtime_error("the .spz is truncated (no header)");
     }
     const auto u32 = [&](std::size_t o) {
         return static_cast<uint32_t>(bytes[o]) | (static_cast<uint32_t>(bytes[o + 1]) << 8) |
                (static_cast<uint32_t>(bytes[o + 2]) << 16) | (static_cast<uint32_t>(bytes[o + 3]) << 24);
     };
     if (u32(0) != 0x5053474eu) {
-        throw std::runtime_error("not an .spz file (bad magic): " + path);
+        throw std::runtime_error("not an .spz file (bad magic)");
     }
     const uint32_t version = u32(4);
     if (version < 1 || version > 3) {
-        throw std::runtime_error("SPZ version " + std::to_string(version) + " is not read (versions 1 to 3 are): " + path);
+        throw std::runtime_error("SPZ version " + std::to_string(version) + " is not read (versions 1 to 3 are)");
     }
     const std::size_t count = u32(8);
     const int         fileDegree = bytes[12];
     const int         fracBits = std::min<int>(bytes[13], 30);
-    const uint8_t     flags = bytes[14];
     if (fileDegree < 0 || fileDegree > 4) {
-        throw std::runtime_error("the .spz names a harmonics degree of " + std::to_string(fileDegree) + " (0 to 4 are defined): " + path);
+        throw std::runtime_error("the .spz names a harmonics degree of " + std::to_string(fileDegree) + " (0 to 4 are defined)");
     }
     if (count == 0) {
-        throw std::runtime_error("the .spz holds no splats: " + path);
+        throw std::runtime_error("the .spz holds no splats");
     }
     const int         shDim = fileDegree == 0 ? 0 : fileDegree == 1 ? 3 : fileDegree == 2 ? 8 : fileDegree == 3 ? 15 : 24;
     const std::size_t posBytes = version == 1 ? 6 : 9;
     const std::size_t rotBytes = version >= 3 ? 4 : 3;
     const std::size_t perPoint = posBytes + 1 + 3 + 3 + rotBytes + static_cast<std::size_t>(shDim) * 3;
-    if (bytes.size() < 16 + count * perPoint) {
+    const std::size_t expected = 16 + count * perPoint; // (a 32-bit count of at most 92 bytes each: no wrap)
+    if (expected / GzipInflater::kMaxRatio > stream.compressedSize()) {
+        // (More than a stream of this size can inflate to: cut short, and said before a byte is
+        // allocated for a count the file does not have.)
+        throw std::runtime_error("the .spz is truncated (" + std::to_string(stream.compressedSize()) + " compressed bytes cannot hold " +
+                                 std::to_string(count) + " splats of " + std::to_string(perPoint) + ")");
+    }
+    stream.inflateTo(bytes, expected); // (what a stream holds beyond its header's count is not read)
+    if (bytes.size() < expected) {
         throw std::runtime_error("the .spz is truncated (" + std::to_string(bytes.size()) + " bytes for " + std::to_string(count) +
-                                 " splats of " + std::to_string(perPoint) + "): " + path);
+                                 " splats of " + std::to_string(perPoint) + ")");
     }
     const uint8_t* positions = bytes.data() + 16;
     const uint8_t* alphas = positions + count * posBytes;
@@ -397,7 +412,6 @@ SplatData loadSpz(const std::string& path) {
     SplatData data;
     data.format = "spz";
     data.yDown = false;
-    data.antialiased = (flags & 0x1u) != 0;
     data.shDegree = std::min(fileDegree, 3); // (a degree-4 band is left out: the renderer evaluates to 3)
     const int coeffs = data.coefficients();
     data.positions.resize(count);
@@ -555,9 +569,9 @@ SplatData loadSplatFile(const std::string& path) {
     } else if (ext == ".spz") {
         data = loadSpz(path);
     } else if (ext == ".ksplat") {
-        throw std::runtime_error("the .ksplat format is not supported yet; export a .ply, a .splat or an .spz: " + path);
+        throw std::runtime_error("the .ksplat format is not supported yet; export a .ply, a .splat or an .spz");
     } else {
-        throw std::runtime_error("not a Gaussian splat file (.ply, .splat or .spz): " + path);
+        throw std::runtime_error("not a Gaussian splat file (.ply, .splat or .spz)");
     }
     dropNonFiniteSplats(data);
     return data;

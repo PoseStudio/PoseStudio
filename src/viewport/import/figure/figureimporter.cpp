@@ -10,12 +10,16 @@
  * order and every stage lives in its own module — geometryparser (the cage), morphresolver +
  * morphparser (the character's shape), nodeparser + bonefixups (the skeleton), skinparser (the
  * weights), correctivescan (the pose correctives), uvparser + subdivision (the render mesh),
- * scenematerials (the materials), followeraddons (the followers). Three things stay here, each a
- * function above loadFigureFile: the dialed-morph bake (bakeDialedMorphs — the one place the cage
- * is mutated in place), which UV set each material zone reads (resolveZoneUvSets — it joins the
- * geometry, the scene's materials and the resolver), and the per-addon loop, which recurses into
+ * scenematerials (the materials), followeraddons (the followers). What stays here is what JOINS
+ * modules, each a function above loadFigureFile, in the order it runs: where the base geometry
+ * is (locateBaseGeometry), the dialed-morph bake (bakeDialedMorphs — the one place the cage is
+ * mutated in place), which UV set each material zone reads (resolveZoneUvSets — it joins the
+ * geometry, the scene's materials and the resolver), the skeleton and its skin
+ * (loadSkeletonAndSkin), and the per-addon loop (mergePostLoadAddons), which recurses into
  * loadFigureFile itself. One UriResolver serves the whole import, addons included (same roots;
- * the document cache is what keeps a shared base file from being inflated once per addon).
+ * the document cache is what keeps a shared base file from being inflated once per addon) — and
+ * the figure's own documents are let go of as soon as its correctives are found, before the
+ * render mesh is assembled (see loadFigureFile).
  */
 
 #include "figureimporter.h"
@@ -23,9 +27,11 @@
 #include "bonefixups.h"
 #include "correctivescan.h"
 #include "figuredocument.h"
+#include "figurescope.h"
 #include "figureutils.h"
 #include "followeraddons.h"
 #include "geometryparser.h"
+#include "morphnameindex.h"
 #include "morphparser.h"
 #include "morphresolver.h"
 #include "nodeparser.h"
@@ -64,8 +70,9 @@ namespace {
 // scale and the joint-centre offsets the same formulas drive.
 ResolvedShape bakeDialedMorphs(const nlohmann::json& presetRoot, UriResolver& resolver,
                                const std::string& presetDir, const FigureScope& scope,
-                               GeometryData& geo, ShapeReport& report) {
-    ResolvedShape shape = resolveDialedMorphs(presetRoot, resolver, presetDir, scope);
+                               MorphNameIndex& morphNames, GeometryData& geo, ShapeReport& report) {
+    ResolvedShape shape =
+        resolveDialedMorphs(presetRoot, resolver, presetDir, scope, geo.positions.size(), &morphNames);
     report.missing = shape.missing;
     // (Every morph document the loop below asks for is in the resolver's cache already: the walk
     // read each reached channel's file to find its formulas — across cores, a wave at a time.)
@@ -104,7 +111,8 @@ ResolvedShape bakeDialedMorphs(const nlohmann::json& presetRoot, UriResolver& re
         }
         // A morph says how many vertices the geometry it was made for has. One made for another
         // geometry indexes other vertices: added to this cage it moves whichever of ours happen to
-        // share the numbers.
+        // share the numbers. (The walk refuses such a morph before it reads anything of it, so
+        // none reaches this loop: the test stays as the bake's own guard.)
         if (authoredFor != 0 && authoredFor != geo.positions.size()) {
             report.missing.push_back(dialed.id + ": made for another geometry (" +
                                      std::to_string(authoredFor) + " vertices, this one has " +
@@ -147,14 +155,22 @@ struct ZoneUvSets {
 // set cannot be read does. POSESTUDIO_UV_DEFAULT_ONLY is the A/B: the default for every zone.
 void resolveZoneUvSets(const GeometryData& geo, const nlohmann::json& root, const FigureScope& scope,
                        UriResolver& resolver, const std::string& baseDir,
-                       const std::string& presetDir, ZoneUvSets& sets) {
+                       const std::string& presetDir, ZoneUvSets& sets, std::vector<std::string>& skipped) {
     std::string defaultUvKey; // the resolved "path#fragment": a material naming it shares the parse
     if (!geo.defaultUvSetUri.empty()) {
         const ResolvedUri uru = resolver.resolve(geo.defaultUvSetUri, baseDir);
         if (uru.resolved()) {
-            std::shared_ptr<const FigureDocument> uvDoc = resolver.loadDocument(uru);
-            sets.defaultSet = parseUvSet(uvDoc->root(), uru.fragment);
-            defaultUvKey = uru.path + '#' + uru.fragment;
+            // The mapping is an OPTIONAL part of a figure: a UV file that is missing leaves it
+            // unmapped, and so does one that is there and cannot be read — said, where it used to
+            // fail the whole import (every zone's own set, below, was already guarded so).
+            try {
+                std::shared_ptr<const FigureDocument> uvDoc = resolver.loadDocument(uru);
+                sets.defaultSet = parseUvSet(uvDoc->root(), uru.fragment);
+                defaultUvKey = uru.path + '#' + uru.fragment;
+            } catch (const std::exception& e) {
+                sets.defaultSet = UvSet();
+                skipped.push_back(std::string("the default UV set: ") + e.what());
+            }
         }
     }
     // At least one entry: untagged geometry is one zone to the assembly (subdivision.cpp's
@@ -199,85 +215,60 @@ void resolveZoneUvSets(const GeometryData& geo, const nlohmann::json& root, cons
     }
 }
 
-// The full loader. `includeAddons` is true for the user-facing entry point and false for the
-// follower-addon recursion (an addon must not pull in further addons — one level is what the
-// format's addon loader does, and it also bounds the recursion). The same flag also means "this is
-// the top-level figure": pose correctives are only discovered and carried for it, since a merged
-// follower's correctives are dropped anyway (their delta indices mean nothing in the merged
-// base-vertex space). @p resolver is shared with the recursion — same roots, one document cache.
-FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool includeAddons) {
-    const std::string presetDir = directoryOf(path);
+FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool includeAddons);
 
-    FigureDocument presetDoc = FigureDocument::loadFromFile(path);
-    const nlohmann::json& root = presetDoc.root();
+// Where a file's figure geometry is, and the file it is in.
+struct BaseGeometry {
+    const nlohmann::json*                 entry = nullptr; ///< The geometry_library entry (never null once located).
+    std::shared_ptr<const FigureDocument> document;        ///< The referenced base file, kept alive; null when the geometry is the loaded file's own.
+    std::string                           directory;       ///< The base file's folder (its Morphs tree, its UV references).
+    std::string                           file;            ///< The base figure .dsf itself (sibling-base corrective matching).
+};
 
-    // Locate the base geometry: the one the scene's figure node names. For a preset that is another
-    // file (geometries[0].url = "/data/…/Figure.dsf#geometry"); for a base .dsf it is the file's
-    // own geometry_library ("#geometry", or no figure node at all). The figure node is asked
-    // FIRST: a user-saved character can carry a geometry_library of its own — a prop that was never
-    // saved as an asset is embedded in the scene file — and taken for a base file on the strength
-    // of that key, one such character imported as her prop (found 2026-11-10).
-    const nlohmann::json* geomEntry = nullptr;
-    std::shared_ptr<const FigureDocument> baseDoc; // keeps the referenced base file alive
-    std::string baseDir = presetDir;
-    std::string baseFile = path; // the base figure .dsf itself (sibling-base corrective matching)
+// Locate the base geometry: the one the scene's figure node names. For a preset that is another
+// file (geometries[0].url = "/data/…/Figure.dsf#geometry"); for a base .dsf it is the file's
+// own geometry_library ("#geometry", or no figure node at all). The figure node is asked
+// FIRST: a user-saved character can carry a geometry_library of its own — a prop that was never
+// saved as an asset is embedded in the scene file — and taken for a base file on the strength
+// of that key, one such character imported as her prop (found 2026-11-10).
+BaseGeometry locateBaseGeometry(const nlohmann::json& root, const std::string& path,
+                                const std::string& presetDir, UriResolver& resolver) {
+    BaseGeometry base;
+    base.directory = presetDir;
+    base.file = path;
 
     const std::string geomUri = findGeometryUri(root);
     if (geomUri.empty() || geomUri[0] == '#') {
         if (!root.contains("geometry_library")) {
-            throw std::runtime_error("figure import: no geometry reference found in " + path);
+            throw FigureImportError(FigureImportError::Kind::NotAFigure,
+                                    "figure import: no geometry reference found in " + path);
         }
-        geomEntry = findGeometryEntry(root, referencedId(geomUri));
+        base.entry = findGeometryEntry(root, referencedId(geomUri));
     } else {
         const ResolvedUri ru = resolver.resolve(geomUri, presetDir);
         if (!ru.resolved()) {
-            throw std::runtime_error("figure import: cannot resolve base geometry '" + geomUri + "'");
+            throw FigureImportError(FigureImportError::Kind::ContentNotFound,
+                                    "figure import: cannot resolve base geometry '" + geomUri + "'");
         }
-        baseDoc = resolver.loadDocument(ru);
-        baseDir = directoryOf(ru.path);
-        baseFile = ru.path;
-        geomEntry = findGeometryEntry(baseDoc->root(), ru.fragment);
+        base.document = resolver.loadDocument(ru);
+        base.directory = directoryOf(ru.path);
+        base.file = ru.path;
+        base.entry = findGeometryEntry(base.document->root(), ru.fragment);
     }
-    if (!geomEntry) {
+    if (!base.entry) {
         throw std::runtime_error("figure import: base geometry library is empty");
     }
+    return base;
+}
 
-    GeometryData geo = parseGeometry(*geomEntry);
-
-    // Pre-morph copy of the base cage: follower addons are authored against THIS shape, so their
-    // shape-follow projection (followParentShape) needs base positions + the morph deltas.
-    std::vector<glm::vec3> baseCagePositions;
-    if (includeAddons) {
-        baseCagePositions = geo.positions;
-    }
-
-    // WHICH FIGURE of the scene this load is for. A user-saved character is a scene of several —
-    // the character, her eyelashes, her hair, a ring — whose dials and materials are listed side
-    // by side; everything read out of the scene below is read for this one (see FigureScope).
-    const FigureScope scope = figureScopeOf(root);
-
-    // The character's shape: bake the dialed morphs into the cage.
-    FigureData out;
-    const ResolvedShape shape = bakeDialedMorphs(root, resolver, presetDir, scope, geo, out.shape);
-    const std::vector<DialedMorph>& dialedMorphs = shape.morphs;
-    const float                     figureScale = shape.figureScale;
-    const JointCenterOffsets&       jointCenterOffsets = shape.jointCenterOffsets; // per-bone rest-origin shifts
-
-    // The UV set each material zone reads (the geometry's default, or the one its material names).
-    ZoneUvSets uvSets;
-    resolveZoneUvSets(geo, root, scope, resolver, baseDir, presetDir, uvSets);
-
-    out.figureScale = figureScale;
-    out.zonesOnOwnUvSet = uvSets.zonesOnOwnSet;
-    out.graftPopulated = geo.graftPopulated;
-    if (const nlohmann::json* figureNode = findFigureNode(root)) {
-        out.figureNodeId = stringOf(*figureNode, "id");
-        out.figureNodeName = stringOf(*figureNode, "name");
-    }
-
-    // Skeleton + skin weights (from the base file's node_library + its SkinBinding modifier), parsed
-    // *before* assembly so each de-indexed render vertex can carry its base vertex's joint weights.
-    const nlohmann::json& baseRoot = baseDoc ? baseDoc->root() : root;
+// Skeleton + skin weights (from the base file's node_library + its SkinBinding modifier), parsed
+// *before* assembly so each de-indexed render vertex can carry its base vertex's joint weights.
+// Fills @p out.bones (moved by the shape's joint-centre offsets, twist bones locked) and
+// @p out.shape.jointsMoved; returns the weights per BASE-cage vertex, which subdivision refines
+// onto the render mesh's vertices (empty for an unrigged figure).
+std::vector<VertexSkin> loadSkeletonAndSkin(const nlohmann::json& baseRoot, const ResolvedShape& shape,
+                                            const GeometryData& geo, FigureData& out) {
+    const JointCenterOffsets& jointCenterOffsets = shape.jointCenterOffsets; // per-bone rest-origin shifts
     if (const auto nodeLib = baseRoot.find("node_library"); nodeLib != baseRoot.end()) {
         out.bones = parseSkeleton(*nodeLib);
     }
@@ -293,8 +284,6 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
         }
     }
 
-    // Per BASE-cage vertex; subdivision refines them onto the render mesh's vertices (empty for an
-    // unrigged figure).
     std::vector<VertexSkin> vertexSkins;
     if (!out.bones.empty()) {
         // Twist bones sit mid-limb where there's no real joint; keep their axial twist but forbid the
@@ -308,28 +297,207 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
         }
         if (const auto modLib = baseRoot.find("modifier_library"); modLib != baseRoot.end()) {
             if (const nlohmann::json* skin = findSkinBinding(*modLib)) {
-                // The binding's own vertex_count wins over the cage size; if it is smaller, the
-                // tail cage vertices get no entry and subdivision pads them as zero-weight
-                // (unskinned) vertices rather than failing.
-                const int vc = intOf(*skin, "vertex_count", static_cast<int>(geo.positions.size()));
+                // The binding's own vertex_count wins over the cage size where it is SMALLER: the
+                // tail cage vertices then get no entry and subdivision pads them as zero-weight
+                // (unskinned) vertices rather than failing. It never exceeds the cage — the count
+                // sizes two arrays, a file that says two thousand million asked for a hundred
+                // gigabytes, and weights past the cage are never read anyway — and a count that is
+                // no count (zero, negative) is the cage's.
+                const int cage = static_cast<int>(geo.positions.size());
+                int       vc = intOf(*skin, "vertex_count", cage);
+                if (vc <= 0 || vc > cage) {
+                    vc = cage;
+                }
                 vertexSkins = parseSkinWeights(*skin, vc, boneNameToIndex);
             }
         }
+    }
+    return vertexSkins;
+}
 
-        // Pose correctives: auto-applied morphs driven by these joints' rotations. Discovered
-        // structurally (see correctivescan), so they work across figure generations that name
-        // their corrective files differently. Only meaningful once we have a skeleton to drive them,
-        // and only for the top-level figure — a follower's are dropped at the merge.
-        if (includeAddons) {
-            std::unordered_set<std::string> boneNames;
-            boneNames.reserve(out.bones.size());
-            for (const FigureBone& b : out.bones) {
-                boneNames.insert(b.name);
+// Fitted follower addons (anime eyeballs, lashes, …) the preset declares in its post-load block.
+// Characters built this way deliberately hide the standard surfaces the follower replaces (e.g.
+// every stock eye surface dialed to cutout 0), so WITHOUT this step such a figure imports with
+// empty eye sockets. Each addon is a self-describing wearable figure: load it through this same
+// pipeline, apply its materials preset, and merge it into the figure. Failures skip just that
+// addon — a missing follower must not sink the character import. @p geo is the figure's MORPHED
+// cage, @p baseCagePositions its positions before the morphs: the followers are authored against
+// the latter and projected onto the former.
+void mergePostLoadAddons(FigureData& out, const nlohmann::json& root, const GeometryData& geo,
+                         const std::vector<glm::vec3>& baseCagePositions, UriResolver& resolver,
+                         const std::string& presetDir) {
+    const AddonProjection projection =
+        buildAddonProjection(geo, baseCagePositions, out.meshes);
+
+    // Every follower is loaded and given the presets ITS slot lists first, in slot order; a
+    // failure skips that follower alone.
+    struct LoadedAddon {
+        FigureData               data;
+        std::vector<std::string> presetUris; // the slot's own, applied in full below
+    };
+    std::vector<LoadedAddon> loaded;
+    for (const AddonRef& addonRef : findPostLoadAddons(root)) {
+        try {
+            const ResolvedUri location = resolver.resolve(addonRef.assetUri, presetDir);
+            if (!location.resolved()) {
+                continue;
             }
-            out.correctives = discoverCorrectives(resolver, baseDir, boneNames, dialedMorphs,
-                                                  shape.channelValues, baseFile, geo.positions.size(),
-                                                  &out.skipped);
+            LoadedAddon entry{loadFigureFile(location.path, resolver, false), addonRef.presetUris};
+            for (const std::string& presetUri : addonRef.presetUris) {
+                try {
+                    const ResolvedUri presetLoc = resolver.resolve(presetUri, presetDir);
+                    const std::shared_ptr<const FigureDocument> addonPresetDoc =
+                        resolver.loadDocument(presetLoc);
+                    // Relative (non-root-relative) references inside the preset resolve against
+                    // the preset document's OWN directory — not the character preset's — or a
+                    // relative image_file path would silently miss and drop the map.
+                    const std::string addonPresetDir = directoryOf(presetLoc.path);
+                    // A materials preset comes in either form; each applier no-ops when its
+                    // section is absent (the anime-eye presets use the animation-track form),
+                    // so a non-material preset document just passes through harmlessly.
+                    applySceneMaterials(entry.data, addonPresetDoc->root(), resolver,
+                                        addonPresetDir, nullptr, /*followerPreset=*/true);
+                    applyAnimationMaterials(entry.data, addonPresetDoc->root(), resolver,
+                                            addonPresetDir);
+                } catch (const std::exception&) {
+                    // Unresolvable preset: the follower keeps its own materials.
+                }
+            }
+            loaded.push_back(std::move(entry));
+        } catch (const std::exception&) {
+            continue;
         }
+    }
+
+    // A hierarchical-materials preset addresses each figure BY NODE NAME, and the format's own
+    // loader applies it to the whole hierarchy whichever slot lists it. One generation's
+    // "add-on maps" preset carries its eyelash AND its tear follower's materials side by side,
+    // and the base figure and several characters list it under the TEAR slot alone — while the
+    // eyelash follower's own file holds only a grey placeholder material. Applied to the tear
+    // alone, the lashes rendered as opaque grey strips (the known gap until 2026-10-26). So
+    // every slot's presets reach every OTHER follower too, restricted to the tracks addressed
+    // to that follower's node; the scene-materials form stays with its own slot (it has no
+    // node to filter by, and no content needs it across slots). POSESTUDIO_ADDON_PRESETS_OWN_SLOT
+    // is the A/B: each follower gets its own slot's presets alone, as before.
+    const bool ownSlotOnly = std::getenv("POSESTUDIO_ADDON_PRESETS_OWN_SLOT") != nullptr;
+    for (std::size_t i = 0; i < loaded.size() && !ownSlotOnly; ++i) {
+        std::unordered_set<std::string> applied(loaded[i].presetUris.begin(),
+                                                loaded[i].presetUris.end());
+        for (std::size_t j = 0; j < loaded.size(); ++j) {
+            if (j == i) {
+                continue;
+            }
+            for (const std::string& presetUri : loaded[j].presetUris) {
+                if (!applied.insert(presetUri).second) {
+                    continue; // its own slot applied it in full, or another slot already did
+                }
+                try {
+                    const ResolvedUri presetLoc = resolver.resolve(presetUri, presetDir);
+                    const std::shared_ptr<const FigureDocument> otherSlotPresetDoc =
+                        resolver.loadDocument(presetLoc);
+                    applyAnimationMaterials(loaded[i].data, otherSlotPresetDoc->root(), resolver,
+                                            directoryOf(presetLoc.path),
+                                            /*onlyFigureNode=*/true);
+                } catch (const std::exception&) {
+                    // Unresolvable preset: this follower keeps what it has.
+                }
+            }
+        }
+    }
+
+    for (LoadedAddon& entry : loaded) {
+        // Shape-follow only the followers authored against the BASE figure. A populated
+        // graft marks a vendor-fitted in-place replacement (e.g. an anime character's
+        // custom eyeballs) — projecting the morph onto those double-shifts them off the
+        // face, verified both ways on real content.
+        if (projection.anyDelta && !entry.data.graftPopulated) {
+            followParentShape(entry.data, baseCagePositions, projection.cageDeltas,
+                              projection.eligibleCageVerts);
+        }
+        mergeAddonFigure(out, std::move(entry.data));
+    }
+}
+
+// The full loader. `includeAddons` is true for the user-facing entry point and false for the
+// follower-addon recursion (an addon must not pull in further addons — one level is what the
+// format's addon loader does, and it also bounds the recursion). The same flag also means "this is
+// the top-level figure": pose correctives are only discovered and carried for it, since a merged
+// follower's correctives are dropped anyway (their delta indices mean nothing in the merged
+// base-vertex space). @p resolver is shared with the recursion — same roots, one document cache.
+FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool includeAddons) {
+    const std::string presetDir = directoryOf(path);
+
+    FigureDocument presetDoc = FigureDocument::loadFromFile(path);
+    const nlohmann::json& root = presetDoc.root();
+
+    BaseGeometry base = locateBaseGeometry(root, path, presetDir, resolver);
+    GeometryData geo = parseGeometry(*base.entry);
+
+    // Pre-morph copy of the base cage: follower addons are authored against THIS shape, so their
+    // shape-follow projection (followParentShape) needs base positions + the morph deltas.
+    std::vector<glm::vec3> baseCagePositions;
+    if (includeAddons) {
+        baseCagePositions = geo.positions;
+    }
+
+    // WHICH FIGURE of the scene this load is for. A user-saved character is a scene of several —
+    // the character, her eyelashes, her hair, a ring — whose dials and materials are listed side
+    // by side; everything read out of the scene below is read for this one (see FigureScope).
+    const FigureScope scope = figureScopeOf(root);
+
+    // The character's shape: bake the dialed morphs into the cage.
+    FigureData out;
+    // (The figure's morph files by name, for the references that name a channel by id alone:
+    // one list for the walk and for the corrective scan's gates, made when the first asks.)
+    MorphNameIndex      morphNames(resolver, scope.assetFile);
+    const ResolvedShape shape = bakeDialedMorphs(root, resolver, presetDir, scope, morphNames, geo, out.shape);
+
+    // The UV set each material zone reads (the geometry's default, or the one its material names).
+    ZoneUvSets uvSets;
+    resolveZoneUvSets(geo, root, scope, resolver, base.directory, presetDir, uvSets, out.skipped);
+
+    out.figureScale = shape.figureScale;
+    out.zonesOnOwnUvSet = uvSets.zonesOnOwnSet;
+    out.graftPopulated = geo.graftPopulated;
+    if (const nlohmann::json* figureNode = findFigureNode(root)) {
+        out.figureNodeId = stringOf(*figureNode, "id");
+        out.figureNodeName = stringOf(*figureNode, "name");
+    }
+
+    // The skeleton (following the shape's joint centres) and the skin weights per cage vertex.
+    const std::vector<VertexSkin> vertexSkins =
+        loadSkeletonAndSkin(base.document ? base.document->root() : root, shape, geo, out);
+
+    // Pose correctives: auto-applied morphs driven by these joints' rotations. Discovered
+    // structurally (see correctivescan), so they work across figure generations that name
+    // their corrective files differently. Only meaningful once we have a skeleton to drive them,
+    // and only for the top-level figure — a follower's are dropped at the merge.
+    if (includeAddons && !out.bones.empty()) {
+        std::unordered_set<std::string> boneNames;
+        boneNames.reserve(out.bones.size());
+        for (const FigureBone& b : out.bones) {
+            boneNames.insert(b.name);
+        }
+        out.correctives = discoverCorrectives(resolver, base.directory, boneNames, shape.morphs,
+                                              shape.channelValues, base.file, geo.positions.size(),
+                                              &out.skipped, &morphNames);
+    }
+
+    // THE DOCUMENTS GO HERE. Everything read out of the base file and the morph files — the cage,
+    // the shape, the skeleton, the skin, the correctives (whose scan was the last reader that
+    // profits from the cache: it reuses the walked morph files) — is in our own structures by
+    // now, and what follows reads none of them: subdivision works on the cage, the materials on
+    // the preset (and on shader files it loads itself), the followers on files of their own. Kept
+    // until load() returned, as they were, the parsed JSON of the base figure and of every dialed
+    // morph (megabytes each) stood beside the render mesh being assembled: the importer's peak
+    // memory was a fifth to a third higher (measured on six characters, 2026-12-01: 99 -> 72 MB
+    // with 95 morphs, 121 -> 77 MB with 45). The resolver stays usable — a document asked for
+    // again is read again. Top-level figure only: a follower's load must not drop what the
+    // followers after it share. POSESTUDIO_FIGURE_KEEP_DOCUMENTS is the A/B (kept to the end).
+    if (includeAddons && std::getenv("POSESTUDIO_FIGURE_KEEP_DOCUMENTS") == nullptr) {
+        base.entry = nullptr;
+        base.document.reset();
+        resolver.releaseDocuments();
     }
 
     // Catmull-Clark subdivision: smooth the low-resolution base cage into the render mesh. Positions
@@ -352,103 +520,9 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     // to on-disk paths inside.
     applySceneMaterials(out, root, resolver, presetDir, &scope, /*followerPreset=*/!includeAddons);
 
-    // Fitted follower addons (anime eyeballs, lashes, …) the preset declares in its post-load block.
-    // Characters built this way deliberately hide the standard surfaces the follower replaces (e.g.
-    // every stock eye surface dialed to cutout 0), so WITHOUT this step such a figure imports with
-    // empty eye sockets. Each addon is a self-describing wearable figure: load it through this same
-    // pipeline, apply its materials preset, and merge it into the figure. Failures skip just that
-    // addon — a missing follower must not sink the character import.
+    // The followers the preset declares in its post-load block, fitted to her shape and merged in.
     if (includeAddons) {
-        const AddonProjection projection =
-            buildAddonProjection(geo, baseCagePositions, out.meshes);
-
-        // Every follower is loaded and given the presets ITS slot lists first, in slot order; a
-        // failure skips that follower alone.
-        struct LoadedAddon {
-            FigureData               data;
-            std::vector<std::string> presetUris; // the slot's own, applied in full below
-        };
-        std::vector<LoadedAddon> loaded;
-        for (const AddonRef& addonRef : findPostLoadAddons(root)) {
-            try {
-                const ResolvedUri location = resolver.resolve(addonRef.assetUri, presetDir);
-                if (!location.resolved()) {
-                    continue;
-                }
-                LoadedAddon entry{loadFigureFile(location.path, resolver, false), addonRef.presetUris};
-                for (const std::string& presetUri : addonRef.presetUris) {
-                    try {
-                        const ResolvedUri presetLoc = resolver.resolve(presetUri, presetDir);
-                        const std::shared_ptr<const FigureDocument> addonPresetDoc =
-                            resolver.loadDocument(presetLoc);
-                        // Relative (non-root-relative) references inside the preset resolve against
-                        // the preset document's OWN directory — not the character preset's — or a
-                        // relative image_file path would silently miss and drop the map.
-                        const std::string addonPresetDir = directoryOf(presetLoc.path);
-                        // A materials preset comes in either form; each applier no-ops when its
-                        // section is absent (the anime-eye presets use the animation-track form),
-                        // so a non-material preset document just passes through harmlessly.
-                        applySceneMaterials(entry.data, addonPresetDoc->root(), resolver,
-                                            addonPresetDir, nullptr, /*followerPreset=*/true);
-                        applyAnimationMaterials(entry.data, addonPresetDoc->root(), resolver,
-                                                addonPresetDir);
-                    } catch (const std::exception&) {
-                        // Unresolvable preset: the follower keeps its own materials.
-                    }
-                }
-                loaded.push_back(std::move(entry));
-            } catch (const std::exception&) {
-                continue;
-            }
-        }
-
-        // A hierarchical-materials preset addresses each figure BY NODE NAME, and the format's own
-        // loader applies it to the whole hierarchy whichever slot lists it. One generation's
-        // "add-on maps" preset carries its eyelash AND its tear follower's materials side by side,
-        // and the base figure and several characters list it under the TEAR slot alone — while the
-        // eyelash follower's own file holds only a grey placeholder material. Applied to the tear
-        // alone, the lashes rendered as opaque grey strips (the known gap until 2026-10-26). So
-        // every slot's presets reach every OTHER follower too, restricted to the tracks addressed
-        // to that follower's node; the scene-materials form stays with its own slot (it has no
-        // node to filter by, and no content needs it across slots). POSESTUDIO_ADDON_PRESETS_OWN_SLOT
-        // is the A/B: each follower gets its own slot's presets alone, as before.
-        const bool ownSlotOnly = std::getenv("POSESTUDIO_ADDON_PRESETS_OWN_SLOT") != nullptr;
-        for (std::size_t i = 0; i < loaded.size() && !ownSlotOnly; ++i) {
-            std::unordered_set<std::string> applied(loaded[i].presetUris.begin(),
-                                                    loaded[i].presetUris.end());
-            for (std::size_t j = 0; j < loaded.size(); ++j) {
-                if (j == i) {
-                    continue;
-                }
-                for (const std::string& presetUri : loaded[j].presetUris) {
-                    if (!applied.insert(presetUri).second) {
-                        continue; // its own slot applied it in full, or another slot already did
-                    }
-                    try {
-                        const ResolvedUri presetLoc = resolver.resolve(presetUri, presetDir);
-                        const std::shared_ptr<const FigureDocument> presetDoc =
-                            resolver.loadDocument(presetLoc);
-                        applyAnimationMaterials(loaded[i].data, presetDoc->root(), resolver,
-                                                directoryOf(presetLoc.path),
-                                                /*onlyFigureNode=*/true);
-                    } catch (const std::exception&) {
-                        // Unresolvable preset: this follower keeps what it has.
-                    }
-                }
-            }
-        }
-
-        for (LoadedAddon& entry : loaded) {
-            // Shape-follow only the followers authored against the BASE figure. A populated
-            // graft marks a vendor-fitted in-place replacement (e.g. an anime character's
-            // custom eyeballs) — projecting the morph onto those double-shifts them off the
-            // face, verified both ways on real content.
-            if (projection.anyDelta && !entry.data.graftPopulated) {
-                followParentShape(entry.data, baseCagePositions, projection.cageDeltas,
-                                  projection.eligibleCageVerts);
-            }
-            mergeAddonFigure(out, std::move(entry.data));
-        }
+        mergePostLoadAddons(out, root, geo, baseCagePositions, resolver, presetDir);
     }
 
     return out;

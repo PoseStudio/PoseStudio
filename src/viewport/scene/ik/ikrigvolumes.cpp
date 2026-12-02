@@ -140,13 +140,11 @@ struct IkRig::VolumeFitter {
         float b = 0.0f;
         bool  ok = false;
     };
-    /// The points of a member set along an axis, binned into bands by their parameter t: the
-    /// radial distance, and — with a frame — the lateral (|u|) and forward (w) components of the
-    /// radial vector.
+    /// The points of a member set along an axis, binned into bands by their parameter t: each
+    /// point's radial distance from the axis (or, for a limb's inner surface, its extent toward
+    /// the other limb).
     struct Bands {
-        std::vector<std::vector<float>> r, u, w;
-        std::vector<float>              axial; // t * L of every member point (the head's crown)
-        int                             total = 0;
+        std::vector<std::vector<float>> r;
     };
     /// A capsule to add: its ends, its radii and extensions, its offsets and lateral references,
     /// which limbs it keeps out and how (see addVolume()).
@@ -251,11 +249,9 @@ struct IkRig::VolumeFitter {
     /// The points of @p member along the axis A0->B0 (already extended), banded (see Bands). With
     /// @p half, only the extent TOWARD it counts (a limb's inner surface).
     Bands collect(const std::vector<char>& member, const glm::vec3& A0, const glm::vec3& B0,
-                  const glm::vec3* lat, const glm::vec3* fwd, const glm::vec3* half) const {
+                  const glm::vec3* half) const {
         Bands out;
         out.r.assign(kBands, {});
-        out.u.assign(kBands, {});
-        out.w.assign(kBands, {});
         const glm::vec3 ab = B0 - A0;
         const float     L = glm::length(ab);
         if (L < 1e-6f) {
@@ -269,7 +265,6 @@ struct IkRig::VolumeFitter {
             const glm::vec3 rel = pt.pos - A0;
             const float     axial = glm::dot(rel, up);
             const float     t = axial / L;
-            out.axial.push_back(axial);
             if (t < kFitLo || t > kFitHi) {
                 continue;
             }
@@ -284,15 +279,9 @@ struct IkRig::VolumeFitter {
                     continue;
                 }
                 out.r[static_cast<std::size_t>(k)].push_back(toward);
-                ++out.total;
                 continue;
             }
             out.r[static_cast<std::size_t>(k)].push_back(glm::length(radial));
-            if (lat != nullptr && fwd != nullptr) {
-                out.u[static_cast<std::size_t>(k)].push_back(std::abs(glm::dot(radial, *lat)));
-                out.w[static_cast<std::size_t>(k)].push_back(glm::dot(radial, *fwd));
-            }
-            ++out.total;
         }
         return out;
     }
@@ -425,7 +414,7 @@ struct IkRig::VolumeFitter {
         }
         // The inner surface takes a higher percentile than the all-round median: the median of
         // an extent is half-way to the surface (the points spread from the axis outward).
-        Bands         bands = collect(member, A0, B0, nullptr, nullptr, halfPtr);
+        Bands         bands = collect(member, A0, B0, halfPtr);
         const EndPair r = regress(bands.r, halfPtr != nullptr ? kInnerPct : kLimbPct);
         if (!r.ok) {
             return;
@@ -926,8 +915,9 @@ glm::vec3 IkRig::clampOutOfVolumes(int node, glm::vec3 target,
     const auto pos = [&](int i) { return positions[static_cast<std::size_t>(i)]; };
     // The SEGMENT into the effector too (its parent where it stands now — the forearm laid
     // across the chest to a cursor just past the far shoulder cut the chest by 3cm while the
-    // cursor itself sat outside the capsule, and the finisher held the hand there): the
-    // target is moved out along the segment's closest point, over that point's parameter.
+    // cursor itself sat outside the capsule; history: under the position-space solver, replaced
+    // 2026-09-18, whose finisher then held the hand there): the target is moved out along the
+    // segment's closest point, over that point's parameter.
     const int par = m_parents[static_cast<std::size_t>(node)];
     const float segR = volumeSegmentRadius(node);
     for (int round = 0; round < 4 && par >= 0 && segR > 0.0f; ++round) {

@@ -48,8 +48,10 @@
  *             away from the light of the "footage" it stands in: a light counts as the footage's
  *             — is in the catcher's reference pass — only if its object is flagged a shadow
  *             catcher too. Left unflagged, a light can only ADD light to the floor and its
- *             shadows never show (a sun-lit scene had none at all). The sun and the environment
- *             light are the scene's own lights: both are flagged.
+ *             shadows never show (a sun-lit scene had none at all). Every light of the
+ *             description — the key light's sun and each light object (buildLight) — and the
+ *             environment's background light (buildWorld) are the scene's own lights: all
+ *             are flagged.
  *   LIGHT     A light's strength is an IRRADIANCE (renderapi::Light): a sun's is Cycles's own
  *             number; a point or spot light's — the irradiance a metre away, a radiant intensity
  *             — is 1/4π of the flux Cycles asks for, and an area light's on-axis intensity 1/π
@@ -935,7 +937,6 @@ void buildCamera(ccl::Scene* scene, const Camera& in, const Settings& settings) 
     // device. Updated here, it is no longer "modified" — and a camera that is all that changed,
     // an interactive render's orbit, was then no reason for the scene to update at all: the
     // picture stayed where it was.)
-    (void)scene;
 }
 
 } // namespace

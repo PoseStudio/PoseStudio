@@ -55,13 +55,9 @@ bool readJsonVec3(const json& j, glm::vec3& out) {
     }
     float v[3];
     for (int i = 0; i < 3; ++i) {
-        if (!j[static_cast<std::size_t>(i)].is_number()) {
+        if (!numberAsFloat(j[static_cast<std::size_t>(i)], v[i])) {
             return false;
         }
-        v[i] = j[static_cast<std::size_t>(i)].get<float>();
-    }
-    if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) {
-        return false;
     }
     out = glm::vec3(v[0], v[1], v[2]);
     return true;
@@ -83,15 +79,29 @@ bool readJsonBool(const json& j, const char* field, bool& out) {
 
 namespace {
 
-/// materialFromJson's reading, without the hold to the values' ranges that ends it.
-bool readMaterialValues(const json& entry, MaterialParams& params, std::vector<ProjectTexture>& textures) {
+/// materialFromJson's reading, without the hold to the values' ranges that ends it. @p bad is
+/// the key a false return stopped at (left empty where @p entry is no object).
+bool readMaterialValues(const json& entry, MaterialParams& params, std::vector<ProjectTexture>& textures, std::string& bad) {
     if (!entry.is_object()) {
         return false;
     }
-    const auto number = [&entry](const char* key, float& out) -> bool { return readJsonFloat(entry, key, out); };
+    // (Each reader below names its key on its way out: the tests are chained with ||, so the one
+    // that failed is the last one that ran.)
+    const auto stoppedAt = [&bad](const char* key) -> bool {
+        bad = key;
+        return false;
+    };
+    // A value written as `null` is read as one the file does not have. That is what a value that
+    // was NO NUMBER was saved as (the JSON writer's way with a NaN, which a row of the Materials tab
+    // once let in: MaterialField's setter keeps it out now) — and refused like any other value of
+    // the wrong type, it made the whole project one that could not be opened again.
+    const auto number = [&entry, &stoppedAt](const char* key, float& out) -> bool {
+        const auto it = entry.find(key);
+        return (it != entry.end() && it->is_null()) || readJsonFloat(entry, key, out) || stoppedAt(key);
+    };
     const auto colorIt = entry.find("baseColor");
     if (colorIt != entry.end() && !readJsonVec3(*colorIt, params.baseColor)) {
-        return false;
+        return stoppedAt("baseColor");
     }
     if (!number("opacity", params.opacity) || !number("roughness", params.roughness) ||
         !number("metalness", params.metalness) || !number("specular", params.specular) ||
@@ -109,32 +119,22 @@ bool readMaterialValues(const json& entry, MaterialParams& params, std::vector<P
         return false;
     }
     // The canonical material's further channels (absent = the default, as above).
-    const auto flag = [&entry](const char* key, bool& out) -> bool {
+    const auto flag = [&entry, &stoppedAt](const char* key, bool& out) -> bool { return readJsonBool(entry, key, out) || stoppedAt(key); };
+    const auto color = [&entry, &stoppedAt](const char* key, glm::vec3& out) -> bool {
         const auto it = entry.find(key);
-        if (it == entry.end()) {
-            return true;
-        }
-        if (!it->is_boolean()) {
-            return false;
-        }
-        out = it->get<bool>();
-        return true;
+        return it == entry.end() || readJsonVec3(*it, out) || stoppedAt(key);
     };
-    const auto color = [&entry](const char* key, glm::vec3& out) -> bool {
-        const auto it = entry.find(key);
-        return it == entry.end() || readJsonVec3(*it, out);
-    };
-    const auto pair2 = [&entry](const char* key, glm::vec2& out) -> bool {
+    const auto pair2 = [&entry, &stoppedAt](const char* key, glm::vec2& out) -> bool {
         const auto it = entry.find(key);
         if (it == entry.end()) {
             return true;
         }
         if (!it->is_array() || it->size() != 2) {
-            return false;
+            return stoppedAt(key);
         }
         glm::vec2 read(0.0f);
         if (!numberAsFloat((*it)[0], read.x) || !numberAsFloat((*it)[1], read.y)) {
-            return false;
+            return stoppedAt(key);
         }
         out = read;
         return true;
@@ -183,16 +183,16 @@ bool readMaterialValues(const json& entry, MaterialParams& params, std::vector<P
     const auto texturesIt = entry.find("textures");
     if (texturesIt != entry.end()) {
         if (!texturesIt->is_array()) {
-            return false;
+            return stoppedAt("textures");
         }
         for (const json& t : *texturesIt) {
             if (!t.is_object()) {
-                return false;
+                return stoppedAt("textures");
             }
             const auto slotIt = t.find("slot");
             const auto sourceIt = t.find("source");
             if (slotIt == t.end() || !slotIt->is_string() || sourceIt == t.end() || !sourceIt->is_string()) {
-                return false;
+                return stoppedAt("textures");
             }
             MaterialMap map = MaterialMap::BaseColor;
             if (!materialMapByName(slotIt->get<std::string>(), map)) {
@@ -207,21 +207,32 @@ bool readMaterialValues(const json& entry, MaterialParams& params, std::vector<P
     const auto overlaysIt = entry.find("overlays");
     if (overlaysIt != entry.end()) {
         if (!overlaysIt->is_array()) {
-            return false;
+            return stoppedAt("overlays");
         }
+        std::size_t index = 0;
         for (const json& oj : *overlaysIt) {
             if (!oj.is_object()) {
-                return false;
+                return stoppedAt("overlays");
             }
+            // (An overlay's key is named with its place in the stack, counted from 0 as the file
+            // lists them: "overlays[1].opacity".)
+            const auto inOverlay = [&bad, index](const char* key) -> bool {
+                bad = "overlays[" + std::to_string(index) + "]." + key;
+                return false;
+            };
+            ++index;
             MaterialOverlay o;
-            const auto      value = [&oj](const char* key, float& out) -> bool { return readJsonFloat(oj, key, out); };
-            const auto text = [&oj](const char* key, std::string& out) -> bool {
+            const auto      value = [&oj, &inOverlay](const char* key, float& out) -> bool { // (a `null`: as for the material's own values)
+                const auto it = oj.find(key);
+                return (it != oj.end() && it->is_null()) || readJsonFloat(oj, key, out) || inOverlay(key);
+            };
+            const auto text = [&oj, &inOverlay](const char* key, std::string& out) -> bool {
                 const auto it = oj.find(key);
                 if (it == oj.end()) {
                     return true;
                 }
                 if (!it->is_string()) {
-                    return false;
+                    return inOverlay(key);
                 }
                 out = it->get<std::string>();
                 return true;
@@ -230,9 +241,9 @@ bool readMaterialValues(const json& entry, MaterialParams& params, std::vector<P
             const auto  tintIt = oj.find("tint");
             if (!value("offsetX", o.offset.x) || !value("offsetY", o.offset.y) || !value("rotation", o.rotation) ||
                 !value("scale", o.scale) ||
-                !text("name", o.name) || !readJsonBool(oj, "enabled", o.enabled) || !text("color", o.color) || !text("opacityMap", o.opacityMap) ||
+                !text("name", o.name) || !(readJsonBool(oj, "enabled", o.enabled) || inOverlay("enabled")) || !text("color", o.color) || !text("opacityMap", o.opacityMap) ||
                 !text("blend", blend) ||
-                !value("opacity", o.opacity) || (tintIt != oj.end() && !readJsonVec3(*tintIt, o.tint)) ||
+                !value("opacity", o.opacity) || (tintIt != oj.end() && !(readJsonVec3(*tintIt, o.tint) || inOverlay("tint"))) ||
                 !value("brightness", o.brightness) || !value("contrast", o.contrast) || !value("gamma", o.gamma) ||
                 !value("hue", o.hue) || !value("saturation", o.saturation) || !value("gloss", o.gloss) ||
                 !value("metallic", o.metallic) || !text("metallicMap", o.metallicMap) ||
@@ -251,8 +262,12 @@ bool readMaterialValues(const json& entry, MaterialParams& params, std::vector<P
 
 } // namespace
 
-bool materialFromJson(const json& entry, MaterialParams& params, std::vector<ProjectTexture>& textures) {
-    if (!readMaterialValues(entry, params, textures)) {
+bool materialFromJson(const json& entry, MaterialParams& params, std::vector<ProjectTexture>& textures, std::string* badKey) {
+    std::string bad;
+    if (!readMaterialValues(entry, params, textures, bad)) {
+        if (badKey != nullptr) {
+            *badKey = bad;
+        }
         return false;
     }
     clampMaterialParams(params);
@@ -273,7 +288,8 @@ MaterialParams materialWithNamedValues(const MaterialParams& base, const Materia
     }
     MaterialParams              out = base;
     std::vector<ProjectTexture> none;
-    readMaterialValues(some, out, none);
+    std::string                 unused;
+    readMaterialValues(some, out, none, unused);
     return out;
 }
 

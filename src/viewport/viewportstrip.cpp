@@ -35,44 +35,33 @@ namespace pose {
 
 namespace {
 
-// The pickers' field style (the closed selector): the menu-bar surface + hover; the QMenu each
-// opens is themed globally. text-align:left so the label sits left of the drop arrow, like a
-// combo field. No cursor override on the strip's controls: Windows apps keep the standard arrow
-// over buttons (the hand cursor reads as a hyperlink there).
-QString pickerStyle(const QString& objectName, int minWidthPx) {
-    return QStringLiteral("#%1 {"
-                          "  background-color: #252627;"
-                          "  color: #e8e8ea;"
-                          "  border: 1px solid #555555;"
-                          "  border-radius: 4px;"
-                          "  padding: 5px 10px;"
-                          "  min-width: %2px;"
-                          "  font-size: 12px;"
-                          "  text-align: left;"
-                          "}"
-                          "#%1:hover { background-color: #314D7A; color: #ffffff; }"
-                          "#%1::menu-indicator { subcontrol-position: right center;"
-                          "  subcontrol-origin: padding; right: 8px; }")
-        .arg(objectName)
-        .arg(minWidthPx);
-}
+// The strip's colors, each said once here: the menu bar's surface, the fields' border, and the
+// app's selection FILL blue (hover; a checked button). The menus spell the same values in
+// _menumanager.qss — a stylesheet file cannot read a C++ constant — so change them together.
+constexpr const char* kStripSurface = "#252627";
+constexpr const char* kStripBorder = "#555555";
+constexpr const char* kStripFill = "#314D7A";
+
+// (The pickers' field style — the closed selector: the menu-bar surface, the hover, the greyed
+// state — is MenuPickerButton::fieldStyle, shared with the Render window's toolbar; the QMenu
+// each opens is themed globally.)
 
 // The icon buttons' style: the same surface/hover as the picker fields so the strip reads as
 // one control. A checkable button (Skeleton) shows its state in the accent and takes a quieter
 // hover so the two states stay distinguishable.
 QString iconButtonStyle(const QString& objectName, bool checkable) {
     QString style = QStringLiteral("#%1 {"
-                                   "  background-color: #252627;"
-                                   "  border: 1px solid #555555;"
+                                   "  background-color: %2;"
+                                   "  border: 1px solid %3;"
                                    "  border-radius: 4px;"
                                    "}")
-                        .arg(objectName);
+                        .arg(objectName, QLatin1String(kStripSurface), QLatin1String(kStripBorder));
     if (checkable) {
         style += QStringLiteral("#%1:hover { background-color: #3a3d40; }"
-                                "#%1:checked { background-color: #314D7A; }")
-                     .arg(objectName);
+                                "#%1:checked { background-color: %2; }")
+                     .arg(objectName, QLatin1String(kStripFill));
     } else {
-        style += QStringLiteral("#%1:hover { background-color: #314D7A; }").arg(objectName);
+        style += QStringLiteral("#%1:hover { background-color: %2; }").arg(objectName, QLatin1String(kStripFill));
     }
     return style;
 }
@@ -180,7 +169,7 @@ ViewportStrip::ViewportStrip(QWidget* owner)
     m_shaderPicker = new MenuPickerButton(this);
     m_shaderPicker->setObjectName(QStringLiteral("ShaderModeButton"));
     m_shaderPicker->setToolTip(tr("Viewport shading mode"));
-    m_shaderPicker->setStyleSheet(pickerStyle(QStringLiteral("ShaderModeButton"), 168));
+    m_shaderPicker->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("ShaderModeButton"), 168));
     // The table's names are the single source of truth (Qt-free const char*); they are looked up
     // at run time, and kPickerNoops above is what marks them for the extraction tools.
     QList<MenuPickerButton::Item> shadeItems;
@@ -201,7 +190,7 @@ ViewportStrip::ViewportStrip(QWidget* owner)
     m_viewPicker = new MenuPickerButton(this);
     m_viewPicker->setObjectName(QStringLiteral("ViewPresetButton"));
     m_viewPicker->setToolTip(tr("Camera view"));
-    m_viewPicker->setStyleSheet(pickerStyle(QStringLiteral("ViewPresetButton"), 132));
+    m_viewPicker->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("ViewPresetButton"), 132));
     QList<MenuPickerButton::Item> viewItems;
     // Same single-source rule as the shader picker: the table owns the labels, kPickerNoops
     // marks them for extraction.
@@ -274,7 +263,7 @@ ViewportStrip::ViewportStrip(QWidget* owner)
 
     m_groundButton = makeIconButton(this, QStringLiteral("ViewportGroundButton"),
                                     QStringLiteral(":/resources/icons/ground.png"),
-                                    tr("Move the selected figure to the ground"), fieldHeight, false);
+                                    tr("Move the selected figure or object to the ground"), fieldHeight, false);
     connect(m_groundButton, &QPushButton::clicked, this, &ViewportStrip::groundClicked);
     row->addWidget(m_groundButton);
 
@@ -299,13 +288,16 @@ ViewportStrip::ViewportStrip(QWidget* owner)
     // only while the joint mouse mode is on (B / S / T with a joint selected: setJointModeBadge).
     m_modeBadge = new JointModeBadge(this, fieldHeight);
     m_modeBadge->hide();
-    // The Rendered mode's status line, under the strip's left end (below the Render button and
-    // the shading picker that turns the mode on): visible only while the mode is.
+    // The status line, under the strip's left end (below the Render button and the shading
+    // picker that turns the modes on): what the Rendered mode is doing, or how far the Cartoon
+    // Shaded mode's cartoon maps have come — visible only while either has something to say
+    // (showStatusLine).
     m_renderStatus = new QLabel(this);
     m_renderStatus->setObjectName(QStringLiteral("ViewportRenderStatus"));
-    m_renderStatus->setStyleSheet(QStringLiteral("QLabel#ViewportRenderStatus { background-color: #252627; color: #c7c8cb; "
+    m_renderStatus->setStyleSheet(QStringLiteral("QLabel#ViewportRenderStatus { background-color: %1; color: #c7c8cb; "
                                                  "border: 1px solid #3a3b3d; border-radius: 4px; padding: 3px 8px; "
-                                                 "font-size: 12px; }"));
+                                                 "font-size: 12px; }")
+                                      .arg(QLatin1String(kStripSurface)));
     m_renderStatus->setProperty("testId", QStringLiteral("viewport.renderstatus"));
     m_renderStatus->hide();
     auto* badgeRow = new QHBoxLayout();
@@ -322,6 +314,14 @@ void ViewportStrip::anchorTo(const QWidget* container) {
     m_anchor = container;
     if (!container || !container->isVisible()) {
         return;
+    }
+    // (The layout brought up to date FIRST: a widget of the second row that has just been hidden
+    // has only POSTED its layout request, and that row's own layout still remembers the height
+    // it had — sized by that, the strip kept an empty band under its buttons once the status
+    // line or the badge had shown and gone: invisible, the strip being see-through, but a piece
+    // of the strip's window lying over the viewport all the same.)
+    if (QLayout* own = layout()) {
+        own->activate();
     }
     adjustSize();
     constexpr int margin = 12;
@@ -362,7 +362,24 @@ void ViewportStrip::setJointModeBadge(int kind) {
 }
 
 void ViewportStrip::setRenderStatus(const QString& text) {
-    const bool was = m_renderStatus->isVisibleTo(this);
+    if (m_renderStatusText != text) {
+        m_renderStatusText = text;
+        showStatusLine();
+    }
+}
+
+void ViewportStrip::setCartoonStatus(const QString& text) {
+    if (m_cartoonStatusText != text) {
+        m_cartoonStatusText = text;
+        showStatusLine();
+    }
+}
+
+void ViewportStrip::showStatusLine() {
+    // (The Rendered mode's word first: see setRenderStatus for why the two cannot simply share
+    // one slot.)
+    const QString& text = m_renderStatusText.isEmpty() ? m_cartoonStatusText : m_renderStatusText;
+    const bool     was = m_renderStatus->isVisibleTo(this);
     m_renderStatus->setText(text);
     m_renderStatus->setVisible(!text.isEmpty());
     if (was != !text.isEmpty()) {

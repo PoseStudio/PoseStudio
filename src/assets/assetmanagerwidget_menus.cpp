@@ -22,9 +22,8 @@
 #include "assetfolderproxymodel.h"
 #include "assetgriddragcontroller.h"
 #include "assetnodeids.h"
-#include "assetstore.h"
 #include "assettreeview.h"
-#include "constants.h"
+#include "builtinlibrary.h"
 
 #include <QAction>
 #include <QDesktopServices>
@@ -35,6 +34,7 @@
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QUrl>
+#include <algorithm>
 #include <tuple>
 
 // =============================================================================
@@ -158,20 +158,9 @@ void AssetManagerWidget::onContextMenuRequested(const QPoint &pos) {
     QModelIndex proxyIndex = dirTreeView->indexAt(pos);
     const QPoint globalPos = dirTreeView->viewport()->mapToGlobal(pos);
 
-    // =========================================================================
-    // DEDICATED MENU: EMPTY SPACE (BACKGROUND CLICK IN TREE)
-    // =========================================================================
+    // Empty space below the rows.
     if (!proxyIndex.isValid()) {
-        QMenu* emptyMenu = newContextMenu(this);
-        const auto [manageFoldersAction, refreshAction] = addManageRefreshActions(emptyMenu);
-        QAction *selectedAction = emptyMenu->exec(globalPos);
-        emptyMenu->deleteLater();
-
-        if (manageFoldersAction && selectedAction == manageFoldersAction) {
-            emit manageAssetFoldersRequested();
-        } else if (selectedAction == refreshAction) {
-            refreshAssetManager();
-        }
+        showTreeEmptyMenu(globalPos);
         return;
     }
 
@@ -182,109 +171,149 @@ void AssetManagerWidget::onContextMenuRequested(const QPoint &pos) {
         return;
     }
 
-    // =========================================================================
-    // DEDICATED MENU: "FAVORITES" ROOT NODE (just Refresh: it's a flat container)
-    // =========================================================================
-    if (folderPath == AssetNode::FAVORITES_ROOT) {
-        QMenu* favMenu = newContextMenu(this);
-        QAction *refreshAction = favMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
-        const bool refresh = (favMenu->exec(globalPos) == refreshAction);
-        favMenu->deleteLater();
-        if (refresh) refreshAssetManager();
-        return;
+    // One menu per kind of row.
+    if (folderPath == AssetNode::FAVORITES_ROOT) showFavoritesMenu(globalPos);
+    else if (folderPath == AssetNode::COLLECTIONS_ROOT) showCollectionsRootMenu(proxyIndex, globalPos);
+    else if (AssetNode::isCollection(folderPath)) showCollectionMenu(proxyIndex, globalPos);
+    else showTreeFolderMenu(proxyIndex, globalPos);
+}
+
+// EMPTY SPACE (a background click in the tree).
+void AssetManagerWidget::showTreeEmptyMenu(const QPoint& globalPos) {
+    QMenu* emptyMenu = newContextMenu(this);
+    const auto [manageFoldersAction, refreshAction] = addManageRefreshActions(emptyMenu);
+    QAction *selectedAction = emptyMenu->exec(globalPos);
+    emptyMenu->deleteLater();
+
+    if (manageFoldersAction && selectedAction == manageFoldersAction) {
+        emit manageAssetFoldersRequested();
+    } else if (selectedAction == refreshAction) {
+        refreshAssetManager();
     }
+}
 
-    // =========================================================================
-    // DEDICATED MENU: "COLLECTIONS" ROOT NODE
-    // =========================================================================
-    if (folderPath == AssetNode::COLLECTIONS_ROOT) {
-        QMenu* rootMenu = newContextMenu(this);
+// THE "FAVORITES" ROOT (just Refresh: it's a flat container).
+void AssetManagerWidget::showFavoritesMenu(const QPoint& globalPos) {
+    QMenu* favMenu = newContextMenu(this);
+    QAction *refreshAction = favMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
+    const bool refresh = (favMenu->exec(globalPos) == refreshAction);
+    favMenu->deleteLater();
+    if (refresh) refreshAssetManager();
+}
 
-        const ExpandActions expandActions = addExpandCollapseActions(rootMenu, proxyIndex, false);
+// THE "COLLECTIONS" ROOT.
+void AssetManagerWidget::showCollectionsRootMenu(const QModelIndex& proxyIndex, const QPoint& globalPos) {
+    QMenu* rootMenu = newContextMenu(this);
 
-        rootMenu->addSeparator();
-        QAction *newCollAction = rootMenu->addAction(icon(QStringLiteral("add-col")), tr("New Collection"));
+    const ExpandActions expandActions = addExpandCollapseActions(rootMenu, proxyIndex, false);
 
-        rootMenu->addSeparator();
-        const auto [manageFoldersAction, refreshAction] = addManageRefreshActions(rootMenu);
+    rootMenu->addSeparator();
+    QAction *newCollAction = rootMenu->addAction(icon(QStringLiteral("add-col")), tr("New Collection"));
 
-        QAction *selectedAction = rootMenu->exec(globalPos);
-        rootMenu->deleteLater();
+    rootMenu->addSeparator();
+    const auto [manageFoldersAction, refreshAction] = addManageRefreshActions(rootMenu);
 
-        if (handleExpandCollapse(selectedAction, expandActions, proxyIndex)) return;
-        if (selectedAction == newCollAction) {
-            int cid = createCollection(newCollectionName(tr("New Collection"), 0), 0);
-            if (cid > 0) navigateToCollectionNode(cid, true);
-        }
-        else if (manageFoldersAction && selectedAction == manageFoldersAction) emit manageAssetFoldersRequested();
-        else if (selectedAction == refreshAction) refreshAssetManager();
+    QAction *selectedAction = rootMenu->exec(globalPos);
+    rootMenu->deleteLater();
 
-        return;
+    if (handleExpandCollapse(selectedAction, expandActions, proxyIndex)) return;
+    if (selectedAction == newCollAction) {
+        int cid = createNewCollection(0);
+        if (cid > 0) navigateToCollectionNode(cid, true);
     }
+    else if (manageFoldersAction && selectedAction == manageFoldersAction) emit manageAssetFoldersRequested();
+    else if (selectedAction == refreshAction) refreshAssetManager();
+}
 
-    // =========================================================================
-    // DEDICATED MENU: INDIVIDUAL DB COLLECTION ITEMS
-    // =========================================================================
-    if (AssetNode::isCollection(folderPath)) {
-        const int collId = AssetNode::collectionId(folderPath);
+// Deletable when it SHOWS nothing: no sub-collection, and no item whose file is still there.
+// (By the ROWS it could not be: when every filed file has gone — content moved or renamed in a
+// file manager, a library on another drive letter — the grid is empty, so there is nothing to
+// "Remove From Collection", and the collection stayed for ever. Its dead rows go with it:
+// AssetDb::deleteCollection.) A count that cannot be read keeps the entry off.
+bool AssetManagerWidget::collectionShowsNothing(int collectionId) const {
+    if (AssetDb::subCollectionCount(collectionId) != 0) return false;
+    const int rows = AssetDb::collectionItemCount(collectionId);
+    if (rows <= 0) return rows == 0;
+    const QStringList items = AssetDb::collectionItemPaths(collectionId);
+    return items.size() == rows && std::none_of(items.cbegin(), items.cend(), [](const QString& path) {
+        return QFileInfo::exists(path);
+    });
+}
 
-        QMenu* collMenu = newContextMenu(this);
-
-        QAction *renameAction = collMenu->addAction(icon(QStringLiteral("rename")), tr("Rename Collection"));
-        QAction *deleteAction = collMenu->addAction(tr("Delete Collection"));
-        // Deletable only when both asset items and sub-collections are absent
-        deleteAction->setEnabled(AssetDb::collectionIsEmpty(collId));
-        collMenu->addSeparator();
-
-        const ExpandActions expandActions = addExpandCollapseActions(collMenu, proxyIndex, false);
-
-        collMenu->addSeparator();
-        QAction *newSubCollAction = collMenu->addAction(icon(QStringLiteral("add-col")), tr("New Sub-Collection"));
-
-        collMenu->addSeparator();
-        const auto [manageFoldersAction, refreshAction] = addManageRefreshActions(collMenu);
-
-        QAction *selectedAction = collMenu->exec(globalPos);
-        collMenu->deleteLater();
-
-        if (renameAction && selectedAction == renameAction) {
-            dirTreeView->edit(proxyIndex);
-        } else if (deleteAction && selectedAction == deleteAction) {
-            // The DB delete is one transaction; the tree row only goes once it succeeded, and
-            // the grid is only reset when it was showing THIS collection: deleting an empty
-            // collection while browsing a library folder must leave that folder on screen.
-            if (!AssetDb::deleteCollection(collId)) return; // logged
-            QStandardItem *collItem = dirModel->itemFromIndex(proxyModel->mapToSource(proxyIndex));
-            if (collItem && collItem->parent()) collItem->parent()->removeRow(collItem->row());
-            if (m_currentFolderPath == folderPath) resetGridView();
-        } else if (handleExpandCollapse(selectedAction, expandActions, proxyIndex)) {
-            return;
-        } else if (selectedAction == newSubCollAction) {
-            int cid = createCollection(newCollectionName(tr("New Collection"), collId), collId);
-            if (cid > 0) navigateToCollectionNode(cid, true);
-        } else if (manageFoldersAction && selectedAction == manageFoldersAction) {
-            emit manageAssetFoldersRequested();
-        } else if (selectedAction == refreshAction) {
-            refreshAssetManager();
-        }
-
-        return;
+void AssetManagerWidget::deleteCollectionAndRow(int collectionId) {
+    // The DB delete is one transaction; the tree row only goes once it succeeded, and the grid
+    // is only reset when it was showing THIS collection: deleting an empty collection while
+    // browsing a library folder must leave that folder on screen.
+    if (!AssetDb::deleteCollection(collectionId)) return; // logged
+    QStandardItem *collItem = findCollectionTreeItem(collectionId);
+    const bool wasShown = (m_currentFolderPath == AssetNode::collectionPath(collectionId));
+    // The row is the tree's current one (the right-click that opened its menu made it so), and
+    // a view whose current row is removed makes a NEIGHBOUR current: unguarded, that read as the
+    // user going there, and the grid switched to a sibling collection.
+    m_selectingProgrammatically = true;
+    if (collItem && collItem->parent()) collItem->parent()->removeRow(collItem->row());
+    m_selectingProgrammatically = false;
+    if (wasShown) {
+        deselectTree();
+        resetGridView();
+    } else {
+        reselectShownRow(); // (the highlight back on what the grid still shows)
     }
+}
 
-    // =========================================================================
-    // STANDARD MENU: PHYSICAL HARD DRIVE DIRECTORIES
-    // =========================================================================
+// ONE COLLECTION (at any depth).
+void AssetManagerWidget::showCollectionMenu(const QModelIndex& proxyIndex, const QPoint& globalPos) {
+    const QString folderPath = proxyIndex.data(Qt::UserRole).toString();
+    const int collId = AssetNode::collectionId(folderPath);
+
+    QMenu* collMenu = newContextMenu(this);
+
+    QAction *renameAction = collMenu->addAction(icon(QStringLiteral("rename")), tr("Rename Collection"));
+    QAction *deleteAction = collMenu->addAction(tr("Delete Collection"));
+    deleteAction->setEnabled(collectionShowsNothing(collId));
+    collMenu->addSeparator();
+
+    const ExpandActions expandActions = addExpandCollapseActions(collMenu, proxyIndex, false);
+
+    collMenu->addSeparator();
+    QAction *newSubCollAction = collMenu->addAction(icon(QStringLiteral("add-col")), tr("New Sub-Collection"));
+
+    collMenu->addSeparator();
+    const auto [manageFoldersAction, refreshAction] = addManageRefreshActions(collMenu);
+
+    QAction *selectedAction = collMenu->exec(globalPos);
+    collMenu->deleteLater();
+
+    if (renameAction && selectedAction == renameAction) {
+        dirTreeView->edit(proxyIndex);
+    } else if (deleteAction && selectedAction == deleteAction) {
+        deleteCollectionAndRow(collId);
+    } else if (handleExpandCollapse(selectedAction, expandActions, proxyIndex)) {
+        return;
+    } else if (selectedAction == newSubCollAction) {
+        int cid = createNewCollection(collId);
+        if (cid > 0) navigateToCollectionNode(cid, true);
+    } else if (manageFoldersAction && selectedAction == manageFoldersAction) {
+        emit manageAssetFoldersRequested();
+    } else if (selectedAction == refreshAction) {
+        refreshAssetManager();
+    }
+}
+
+// A PHYSICAL FOLDER: a library root, a folder below one, or a search result.
+void AssetManagerWidget::showTreeFolderMenu(const QModelIndex& proxyIndex, const QPoint& globalPos) {
+    const QString folderPath = proxyIndex.data(Qt::UserRole).toString();
     // A folder row lives either under a library root or under Search Results (Collections
     // hold no folder rows), so "outside the library tree" here means a search result.
     QStandardItem *clickedItem = dirModel->itemFromIndex(proxyModel->mapToSource(proxyIndex));
-    const bool inCollectionOrSearch = (contextForTreeItem(clickedItem) != BrowseContext::Library);
+    const bool outsideLibraryTree = (contextForTreeItem(clickedItem) != BrowseContext::Library);
 
     QMenu* contextMenu = newContextMenu(this);
 
     QAction *findInLibraryAction = nullptr;
     QAction *browseAction = nullptr;
 
-    if (inCollectionOrSearch) {
+    if (outsideLibraryTree) {
         std::tie(findInLibraryAction, browseAction) = addFindAndBrowseActions(contextMenu);
         contextMenu->addSeparator();
     }
@@ -293,14 +322,19 @@ void AssetManagerWidget::onContextMenuRequested(const QPoint &pos) {
     contextMenu->addAction(addToCollMenu->menuAction());
     contextMenu->addSeparator();
 
-    if (!inCollectionOrSearch) {
+    if (!outsideLibraryTree) {
         browseAction = contextMenu->addAction(icon(QStringLiteral("browse-folder")), tr("Browse Folder"));
         contextMenu->addSeparator();
     }
 
-    // Packages (assetpackage.h): this folder zipped with everything in it, or a package unpacked into it.
+    // Packages (assetpackage.h): this folder zipped with everything in it, or a package unpacked
+    // into it — the second not in the built-in library of an installed copy, where nothing is to
+    // be put (the entries that write are left out there, as addFileActions leaves its own out:
+    // offered, it could only answer with a refusal).
     QAction *exportPackageAction = contextMenu->addAction(icon(QStringLiteral("export")), tr("Export Package..."));
-    QAction *installPackageAction = contextMenu->addAction(icon(QStringLiteral("import")), tr("Install Package..."));
+    QAction *installPackageAction = BuiltInLibrary::readOnly(folderPath)
+        ? nullptr
+        : contextMenu->addAction(icon(QStringLiteral("import")), tr("Install Package..."));
     contextMenu->addSeparator();
 
     const ExpandActions expandActions = addExpandCollapseActions(contextMenu, proxyIndex, true);
@@ -315,7 +349,7 @@ void AssetManagerWidget::onContextMenuRequested(const QPoint &pos) {
     else if (handleExpandCollapse(selectedAction, expandActions, proxyIndex)) return;
     else if (selectedAction == browseAction) QDesktopServices::openUrl(QUrl::fromLocalFile(folderPath));
     else if (selectedAction == exportPackageAction) exportPackageOf(folderPath);
-    else if (selectedAction == installPackageAction) installPackageInto(folderPath);
+    else if (installPackageAction && selectedAction == installPackageAction) installPackageInto(folderPath);
     else if (manageFoldersAction && selectedAction == manageFoldersAction) emit manageAssetFoldersRequested();
     else if (selectedAction == refreshAction) refreshAssetManager();
 }
@@ -323,6 +357,10 @@ void AssetManagerWidget::onContextMenuRequested(const QPoint &pos) {
 // =============================================================================
 // [ GRID CONTEXT MENUS ]
 // =============================================================================
+// "Refresh" means ONE thing in every menu, the tree's and the grid's: the disk is read again —
+// tree rows, folder icons and the grid (refreshAssetManager, which keeps the user's place). The
+// grid's entries used to read the grid alone: a material dropped into an empty category showed in
+// the grid while its tree row stayed greyed "empty", and new subfolders were missing from the tree.
 
 /**
  * @brief Constructs and routes right-click context menus for the asset grid.
@@ -335,97 +373,104 @@ void AssetManagerWidget::onGridContextMenuRequested(const QPoint &pos) {
     QListWidgetItem *item = assetListWidget->itemAt(pos);
     const QPoint globalPos = assetListWidget->viewport()->mapToGlobal(pos);
 
-    // =========================================================================
-    // DEDICATED MENU: FOLDER ITEM
-    // =========================================================================
-    if (item && item->data(AssetGridRole::ItemKind).toString() == kFolderItemKind) {
-        const QString folderPath = item->data(AssetGridRole::FilePath).toString();
-        const bool inCollectionOrSearch = (contextForTreeItem(currentTreeItem()) != BrowseContext::Library);
+    // One menu per kind of thing under the cursor.
+    if (!item) showGridEmptyMenu(globalPos);
+    else if (item->data(AssetGridRole::ItemKind).toString() == kFolderItemKind) showGridFolderMenu(item, globalPos);
+    else showGridAssetMenu(item, globalPos);
+}
 
-        QMenu* folderMenu = newContextMenu(this);
+// A FOLDER ITEM of the grid.
+void AssetManagerWidget::showGridFolderMenu(QListWidgetItem* item, const QPoint& globalPos) {
+    const QString folderPath = item->data(AssetGridRole::FilePath).toString();
+    // (A folder item is shown by a folder: in the library tree, or as a search result — where
+    // "Find In Library" takes it to its place in the tree.)
+    const bool outsideLibraryTree = (shownContext() != BrowseContext::Library);
 
-        QAction *openAction = folderMenu->addAction(icon(QStringLiteral("open-item")), tr("Open"));
+    QMenu* folderMenu = newContextMenu(this);
 
-        QAction *findInLibraryAction = nullptr;
-        QAction *browseAction = nullptr;
-        if (inCollectionOrSearch)
-            std::tie(findInLibraryAction, browseAction) = addFindAndBrowseActions(folderMenu);
-        folderMenu->addSeparator();
+    QAction *openAction = folderMenu->addAction(icon(QStringLiteral("open-item")), tr("Open"));
 
-        QMenu *addMenu = buildAddToCollectionMenu(folderMenu, folderPath);
-        folderMenu->addMenu(addMenu);
+    QAction *findInLibraryAction = nullptr;
+    QAction *browseAction = nullptr;
+    if (outsideLibraryTree)
+        std::tie(findInLibraryAction, browseAction) = addFindAndBrowseActions(folderMenu);
+    folderMenu->addSeparator();
 
-        if (!inCollectionOrSearch)
-            browseAction = folderMenu->addAction(icon(QStringLiteral("browse-folder")), tr("Browse Folder"));
-        folderMenu->addSeparator();
-        QAction *exportPackageAction = folderMenu->addAction(icon(QStringLiteral("export")), tr("Export Package..."));
-        folderMenu->addSeparator();
-        QAction *refreshAction = folderMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
+    QMenu *addMenu = buildAddToCollectionMenu(folderMenu, folderPath);
+    folderMenu->addMenu(addMenu);
 
-        QAction *selected = folderMenu->exec(globalPos);
-        folderMenu->deleteLater();
-        if (selected != nullptr && selected == exportPackageAction) {
-            exportPackageOf(folderPath);
-            return;
-        }
+    if (!outsideLibraryTree)
+        browseAction = folderMenu->addAction(icon(QStringLiteral("browse-folder")), tr("Browse Folder"));
+    folderMenu->addSeparator();
+    QAction *exportPackageAction = folderMenu->addAction(icon(QStringLiteral("export")), tr("Export Package..."));
+    folderMenu->addSeparator();
+    QAction *refreshAction = folderMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
 
-        if (selected == openAction) {
-            deselectTree();
-            displayFolder(folderPath);
-        } else if (findInLibraryAction && selected == findInLibraryAction) {
-            navigateToFolderInTree(folderPath);
-        } else if (selected == browseAction) {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(folderPath));
-        } else if (selected == refreshAction) {
-            refreshCurrentView();
-        }
+    QAction *selected = folderMenu->exec(globalPos);
+    folderMenu->deleteLater();
+    if (selected != nullptr && selected == exportPackageAction) {
+        exportPackageOf(folderPath);
         return;
     }
 
-    // =========================================================================
-    // DEDICATED MENU: EMPTY SPACE (BACKGROUND CLICK IN GRID)
-    // =========================================================================
-    if (!item) {
-        QMenu* emptyMenu = newContextMenu(this);
-
-        // Browse the physical folder currently shown in the grid. Disabled when nothing is
-        // displayed, or when the grid is showing a virtual source (Favorites / a Collection,
-        // which has no single on-disk folder to open).
-        QAction *browseAction = emptyMenu->addAction(icon(QStringLiteral("browse-folder")), tr("Browse Folder"));
-        const bool hasPhysicalFolder = !m_currentFolderPath.isEmpty()
-            && !AssetNode::isVirtual(m_currentFolderPath)
-            && QDir(m_currentFolderPath).exists();
-        browseAction->setEnabled(hasPhysicalFolder);
-
-        // Packages: the folder shown, zipped; or a package unpacked into it.
-        emptyMenu->addSeparator();
-        QAction *exportPackageAction = emptyMenu->addAction(icon(QStringLiteral("export")), tr("Export Package..."));
-        QAction *installPackageAction = emptyMenu->addAction(icon(QStringLiteral("import")), tr("Install Package..."));
-        exportPackageAction->setEnabled(hasPhysicalFolder);
-        installPackageAction->setEnabled(hasPhysicalFolder);
-
-        emptyMenu->addSeparator();
-        QAction *refreshAction = emptyMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
-        QAction *selectedAction = emptyMenu->exec(globalPos);
-        emptyMenu->deleteLater();
-
-        if (selectedAction == browseAction) {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(m_currentFolderPath));
-        } else if (selectedAction == exportPackageAction) {
-            exportPackageOf(m_currentFolderPath);
-        } else if (selectedAction == installPackageAction) {
-            installPackageInto(m_currentFolderPath);
-        } else if (selectedAction == refreshAction) {
-            refreshCurrentView();
-        }
-        return;
+    if (selected == openAction) {
+        deselectTree();
+        displayFolder(folderPath);
+    } else if (findInLibraryAction && selected == findInLibraryAction) {
+        navigateToFolderInTree(folderPath);
+    } else if (selected == browseAction) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(folderPath));
+    } else if (selected == refreshAction) {
+        refreshAssetManager();
     }
+}
 
-    // =========================================================================
-    // DEDICATED MENU: SPECIFIC ASSET ITEM
-    // =========================================================================
+// EMPTY SPACE (a background click in the grid).
+void AssetManagerWidget::showGridEmptyMenu(const QPoint& globalPos) {
+    QMenu* emptyMenu = newContextMenu(this);
+
+    // Browse the physical folder currently shown in the grid. Disabled when nothing is
+    // displayed, or when the grid is showing a virtual source (Favorites / a Collection,
+    // which has no single on-disk folder to open).
+    QAction *browseAction = emptyMenu->addAction(icon(QStringLiteral("browse-folder")), tr("Browse Folder"));
+    const bool hasPhysicalFolder = !m_currentFolderPath.isEmpty()
+        && !AssetNode::isVirtual(m_currentFolderPath)
+        && QDir(m_currentFolderPath).exists();
+    browseAction->setEnabled(hasPhysicalFolder);
+
+    // Packages: the folder shown, zipped; or a package unpacked into it.
+    emptyMenu->addSeparator();
+    QAction *exportPackageAction = emptyMenu->addAction(icon(QStringLiteral("export")), tr("Export Package..."));
+    // (No "Install Package..." in the built-in library of an installed copy: see the tree's folder menu.)
+    QAction *installPackageAction = (hasPhysicalFolder && BuiltInLibrary::readOnly(m_currentFolderPath))
+        ? nullptr
+        : emptyMenu->addAction(icon(QStringLiteral("import")), tr("Install Package..."));
+    exportPackageAction->setEnabled(hasPhysicalFolder);
+    if (installPackageAction) installPackageAction->setEnabled(hasPhysicalFolder);
+
+    emptyMenu->addSeparator();
+    QAction *refreshAction = emptyMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
+    QAction *selectedAction = emptyMenu->exec(globalPos);
+    emptyMenu->deleteLater();
+
+    if (selectedAction == browseAction) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(m_currentFolderPath));
+    } else if (selectedAction == exportPackageAction) {
+        exportPackageOf(m_currentFolderPath);
+    } else if (installPackageAction && selectedAction == installPackageAction) {
+        installPackageInto(m_currentFolderPath);
+    } else if (selectedAction == refreshAction) {
+        refreshAssetManager();
+    }
+}
+
+// AN ASSET ITEM.
+void AssetManagerWidget::showGridAssetMenu(QListWidgetItem* item, const QPoint& globalPos) {
     const QString fullPath = item->data(AssetGridRole::FilePath).toString();
     const QString folderPath = QFileInfo(fullPath).absolutePath();
+    // What the Favorites and Collections entries name the asset by: the path it is filed under
+    // (see filedPath). The file itself — Open, Browse Folder, the file operations — is fullPath.
+    const QString filedAs = filedPath(item);
 
     QMenu* itemMenu = newContextMenu(this);
 
@@ -436,16 +481,22 @@ void AssetManagerWidget::onGridContextMenuRequested(const QPoint &pos) {
     QAction *removeFromColAction = nullptr;
     QAction *findInLibraryAction = nullptr;
     QAction *browseAction = nullptr;
+    QAction *openElsewhereAction = nullptr; // the operating system's application for the file: after Browse Folder
     const int currentCollectionId = AssetNode::collectionId(m_currentFolderPath); // -1 outside a collection
 
-    const BrowseContext browseContext = contextForTreeItem(currentTreeItem());
+    // What the GRID shows decides the menu (shownContext) — not the tree's current row, which a
+    // right-click on another row moves without the grid following: asked of the tree, an asset
+    // of a plain folder was offered "Remove From Favorites" after a right-click on Favorites.
+    const BrowseContext browseContext = shownContext();
     const bool inFavoritesView = (browseContext == BrowseContext::Favorites);
 
     // Find In Library / Browse Folder apply to any asset shown outside the plain Library tree
     // (Collections, Search Results, Favorites), not just ones added directly to a collection.
-    const bool inCollectionOrSearch = (browseContext != BrowseContext::Library);
-    if (inCollectionOrSearch)
+    const bool outsideLibraryTree = (browseContext != BrowseContext::Library);
+    if (outsideLibraryTree) {
         std::tie(findInLibraryAction, browseAction) = addFindAndBrowseActions(itemMenu);
+        openElsewhereAction = itemMenu->addAction(tr("Open in Default Application"));
+    }
 
     itemMenu->addSeparator();
 
@@ -456,9 +507,75 @@ void AssetManagerWidget::onGridContextMenuRequested(const QPoint &pos) {
     if (!inFavoritesView)
         addToFavAction = itemMenu->addAction(tr("Add To Favorites"));
 
-    // =========================================================================
-    // Action 2: Contextual Collection Management (Add vs Move/Copy)
-    // =========================================================================
+    // Action 2: the collection sub-menus (Add, or Move and Copy from inside a collection).
+    addCollectionFilingMenus(itemMenu, filedAs, currentCollectionId);
+
+    // Action 3: Browse Folder (already added at the top when inside Collections/Search Results)
+    if (!outsideLibraryTree) {
+        browseAction = itemMenu->addAction(icon(QStringLiteral("browse-folder")), tr("Browse Folder"));
+        openElsewhereAction = itemMenu->addAction(tr("Open in Default Application"));
+    }
+
+    if (currentCollectionId != -1)
+        removeFromColAction = itemMenu->addAction(icon(QStringLiteral("unfavorite")), tr("Remove From Collection"));
+
+    // The Favorites view's counterpart of "Add To Favorites" above: removal, placed after the
+    // collection entries like "Remove From Collection".
+    QAction *removeFromFavAction = nullptr;
+    if (inFavoritesView)
+        removeFromFavAction = itemMenu->addAction(icon(QStringLiteral("unfavorite")), tr("Remove From Favorites"));
+
+    // An asset of PoseStudio's own (a saved material): its file operations (assetfileops.h).
+    const FileActions fileActions = addFileActions(itemMenu, fullPath);
+
+    itemMenu->addSeparator();
+
+    // Action 4: Refresh
+    QAction *refreshAction = itemMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
+
+    // --- Execute Menu & Handle Clicks ---
+    QAction *selectedAction = itemMenu->exec(globalPos);
+    itemMenu->deleteLater();
+
+    if (handleFileAction(selectedAction, fileActions, fullPath)) {
+        return;
+    }
+    if (selectedAction == openAction) {
+        // What a double-click does: a model, a figure or a scene is imported, a material applied,
+        // a script followed as the link it is — and only a file PoseStudio does not open itself
+        // goes to the application that owns it. (Until 2026-12-01 everything but a saved material
+        // went there: "Open" on a figure or a script started another application, the very thing
+        // the double-click was taught not to do.)
+        openAsset(fullPath);
+    }
+    else if (openElsewhereAction && selectedAction == openElsewhereAction) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(fullPath)); // the user's own choice, by name
+    }
+    else if (removeFromColAction && selectedAction == removeFromColAction) {
+        if (removeAssetFromCollection(filedAs, currentCollectionId)) refreshCurrentView();
+    }
+    else if (addToFavAction && selectedAction == addToFavAction) {
+        AssetDb::addFavorite(filedAs);
+    }
+    else if (removeFromFavAction && selectedAction == removeFromFavAction) {
+        if (AssetDb::removeFavorite(filedAs)) refreshCurrentView(); // instantly drop it from the Favorites grid
+    }
+    else if (findInLibraryAction && selectedAction == findInLibraryAction) {
+        navigateToFolderInTree(folderPath);
+    }
+    else if (selectedAction == browseAction) {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(folderPath));
+    }
+    else if (selectedAction == refreshAction) {
+        refreshAssetManager();
+    }
+}
+
+// The asset menu's collection sub-menus: "Add To Collection" for an asset shown outside a
+// collection (currentCollectionId -1), "Move To Collection" and "Copy To Collection" for one
+// shown inside it. `fullPath` is the path the asset is FILED under (filedPath): the row a move
+// takes it out of.
+void AssetManagerWidget::addCollectionFilingMenus(QMenu* itemMenu, const QString& fullPath, int currentCollectionId) {
     QMenu *addMenu = nullptr;
     QMenu *moveMenu = nullptr;
     QMenu *copyMenu = nullptr;
@@ -487,7 +604,7 @@ void AssetManagerWidget::onGridContextMenuRequested(const QPoint &pos) {
     if (currentCollectionId == -1) {
         QAction *newCollAction = addMenu->addAction(tr("New Collection"));
         connect(newCollAction, &QAction::triggered, this, [this, fullPath]() {
-            int cid = createCollection(newCollectionName(tr("New Collection"), 0), 0);
+            int cid = createNewCollection(0);
             if (cid > 0 && addAssetToCollection(fullPath, cid)) navigateToCollectionNode(cid, true);
         });
     }
@@ -537,58 +654,5 @@ void AssetManagerWidget::onGridContextMenuRequested(const QPoint &pos) {
         }
         itemMenu->addMenu(moveMenu);
         itemMenu->addMenu(copyMenu);
-    }
-
-    // Action 3: Browse Folder (already added at the top when inside Collections/Search Results)
-    if (!inCollectionOrSearch)
-        browseAction = itemMenu->addAction(icon(QStringLiteral("browse-folder")), tr("Browse Folder"));
-
-    if (currentCollectionId != -1)
-        removeFromColAction = itemMenu->addAction(icon(QStringLiteral("unfavorite")), tr("Remove From Collection"));
-
-    // The Favorites view's counterpart of "Add To Favorites" above: removal, placed after the
-    // collection entries like "Remove From Collection".
-    QAction *removeFromFavAction = nullptr;
-    if (inFavoritesView)
-        removeFromFavAction = itemMenu->addAction(icon(QStringLiteral("unfavorite")), tr("Remove From Favorites"));
-
-    // An asset of PoseStudio's own (a saved material): its file operations (assetfileops.h).
-    const FileActions fileActions = addFileActions(itemMenu, fullPath);
-
-    itemMenu->addSeparator();
-
-    // Action 4: Refresh
-    QAction *refreshAction = itemMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
-
-    // --- Execute Menu & Handle Clicks ---
-    QAction *selectedAction = itemMenu->exec(globalPos);
-    itemMenu->deleteLater();
-
-    if (handleFileAction(selectedAction, fileActions, fullPath)) {
-        return;
-    }
-    if (selectedAction == openAction) {
-        // What a double-click does for an asset PoseStudio opens itself (a saved material is
-        // applied); anything else goes to the application that owns it.
-        if (AssetStore::isOwnAsset(fullPath)) openAsset(fullPath);
-        else QDesktopServices::openUrl(QUrl::fromLocalFile(fullPath));
-    }
-    else if (removeFromColAction && selectedAction == removeFromColAction) {
-        if (removeAssetFromCollection(fullPath, currentCollectionId)) refreshCurrentView();
-    }
-    else if (addToFavAction && selectedAction == addToFavAction) {
-        AssetDb::addFavorite(fullPath);
-    }
-    else if (removeFromFavAction && selectedAction == removeFromFavAction) {
-        if (AssetDb::removeFavorite(fullPath)) refreshCurrentView(); // instantly drop it from the Favorites grid
-    }
-    else if (findInLibraryAction && selectedAction == findInLibraryAction) {
-        navigateToFolderInTree(folderPath);
-    }
-    else if (selectedAction == browseAction) {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(folderPath));
-    }
-    else if (selectedAction == refreshAction) {
-        refreshCurrentView();
     }
 }

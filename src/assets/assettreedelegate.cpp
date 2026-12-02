@@ -114,7 +114,7 @@ void AssetTreeDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opt
             QRect lastRect = textRect;
             lastRect.setLeft(textRect.left() + prefixW);
 
-            painter->setPen(QColor(110, 110, 110));
+            painter->setPen(QColor(kMutedTextColorName));
             painter->drawText(prefixRect, Qt::AlignLeft | Qt::AlignVCenter, prefix);
 
             const QVariant fg = index.data(Qt::ForegroundRole);

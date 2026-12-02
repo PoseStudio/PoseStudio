@@ -21,6 +21,16 @@ MenuPickerButton::MenuPickerButton(QWidget* parent) : QPushButton(parent) {
     setMenu(m_menu); // QPushButton drops the menu straight down from the button
 }
 
+QString MenuPickerButton::fieldStyle(const QString& objectName, int minWidthPx) {
+    return QStringLiteral("#%1 { background-color: #252627; color: #e8e8ea; border: 1px solid #555555;"
+                          "  border-radius: 4px; padding: 5px 10px; min-width: %2px; font-size: 12px; text-align: left; }"
+                          "#%1:hover { background-color: #314D7A; color: #ffffff; }"
+                          "#%1:disabled { color: #777777; border-color: #3a3b3c; }"
+                          "#%1::menu-indicator { subcontrol-position: right center; subcontrol-origin: padding; right: 8px; }")
+        .arg(objectName)
+        .arg(minWidthPx);
+}
+
 void MenuPickerButton::setItems(const QList<Item>& items) {
     // Rebuild from scratch: the actions are owned by the menu, the group only references them.
     const QList<QAction*> old = m_menu->actions();

@@ -64,6 +64,43 @@ bool removeFile(const QString& path, bool permanently) {
     return permanently ? QFile::remove(path) : QFile::moveToTrash(path);
 }
 
+/// Where the icon @p icon of an asset goes when the asset is called @p name in @p folder: the
+/// same picture format under the asset's name.
+QString iconNamed(const QDir& folder, const QString& name, const QString& icon) {
+    return folder.filePath(name + QLatin1Char('.') + QFileInfo(icon).suffix());
+}
+
+/// True when the library browsers list a file called @p fileName in @p folder: a picture there
+/// shares its name up to the first dot (the rule of assetscan.h, said once more here so that the
+/// store needs nothing of the scans' implementation).
+bool listedIn(const QDir& folder, const QString& fileName) {
+    const QString       base = QFileInfo(fileName).baseName();
+    const QFileInfoList files = folder.entryInfoList(AssetScan::kFileFilter);
+    for (const QFileInfo& f : files) {
+        if (AssetScan::isImageSuffix(f.suffix().toLower()) && f.baseName().compare(base, Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// AN ASSET WITH NO ICON OF ITS OWN is listed for a picture that will not follow it: a texture it
+/// samples that carries its name (iconsOf leaves that one where it is), or a neighbour's icon
+/// ("Material.002" wearing "Material.001.png", the first-dot rule). Called @p newFileName in
+/// @p newFolder it would be in no browser — with nothing in the application to bring it back —
+/// so the operation is refused. True when that is the case; an asset that is not listed now
+/// (a file with no picture at all) loses nothing and is let through.
+bool wouldLeaveTheBrowser(const QFileInfo& asset, const QStringList& icons, const QDir& newFolder, const QString& newFileName) {
+    return icons.isEmpty() && listedIn(asset.absoluteDir(), asset.fileName()) && !listedIn(newFolder, newFileName);
+}
+
+/// The first sentence of that refusal, the same for a rename, a copy and a move.
+QString noIconOfItsOwn(const QString& name) {
+    return QObject::tr("\"%1\" has no icon of its own: the picture the library shows it with is a texture it uses, or another "
+                       "asset's icon, and would not go with it.")
+        .arg(name);
+}
+
 /// Removes the folders the removal of @p file emptied, up to and including the store itself.
 void pruneEmptyFolders(const QString& file, const QString& store) {
     QString dir = QFileInfo(file).absolutePath();
@@ -92,7 +129,7 @@ bool validAssetName(const QString& name, QString* why) {
     if (name.trimmed().isEmpty()) {
         return no(QObject::tr("The name is empty."));
     }
-    static const QString kForbidden = QStringLiteral("\\/:*?\"<>|");
+    static const QString kForbidden = forbiddenNameCharacters();
     for (const QChar c : name) {
         if (kForbidden.contains(c) || c.unicode() < 32) {
             return no(QObject::tr("A name cannot contain any of these characters: \\ / : * ? \" < > |"));
@@ -136,11 +173,16 @@ Result renameAsset(const QString& assetPath, const QString& newName) {
     const QStringList icons = iconsOf(assetPath);
     QStringList       iconTargets;
     for (const QString& icon : icons) {
-        const QString iconTarget = folder.filePath(name + QLatin1Char('.') + QFileInfo(icon).suffix());
+        const QString iconTarget = iconNamed(folder, name, icon);
         if (!caseOnly && QFileInfo::exists(iconTarget)) {
             return failed(QObject::tr("A picture named \"%1\" is already in this folder.").arg(QFileInfo(iconTarget).fileName()));
         }
         iconTargets.append(iconTarget);
+    }
+    if (wouldLeaveTheBrowser(info, icons, folder, name + suffix)) {
+        return failed(noIconOfItsOwn(oldName) + QLatin1Char(' ') +
+                      QObject::tr("Under a new name the library would no longer list it. Save it again from the Materials tab to give it "
+                                  "an icon, then rename it."));
     }
 
     // ALL OR NOTHING, the icons first. An asset is a file WITH a picture of its name beside it:
@@ -167,11 +209,7 @@ Result renameAsset(const QString& assetPath, const QString& newName) {
                                 .arg(QDir::toNativeSeparators(icons[renamed])));
     }
     // The name it carries inside (for people; a file this build cannot read keeps its content).
-    json root;
-    if (readJson(target, root) && isMaterial(root)) {
-        root["name"] = name.toStdString();
-        writeJson(target, root);
-    }
+    setMaterialName(target, name);
     r.ok = true;
     r.path = clean(target);
     return r;
@@ -193,26 +231,27 @@ Result duplicateAsset(const QString& assetPath) {
         name = n == 1 ? QObject::tr("%1 copy").arg(oldName) : QObject::tr("%1 copy %2").arg(oldName).arg(n);
         bool taken = QFileInfo::exists(folder.filePath(name + suffix));
         for (const QString& icon : icons) {
-            taken = taken || QFileInfo::exists(folder.filePath(name + QLatin1Char('.') + QFileInfo(icon).suffix()));
+            taken = taken || QFileInfo::exists(iconNamed(folder, name, icon));
         }
         if (!taken) {
             break;
         }
+    }
+    if (wouldLeaveTheBrowser(info, icons, folder, name + suffix)) {
+        return failed(noIconOfItsOwn(oldName) + QLatin1Char(' ') +
+                      QObject::tr("The library would not list a copy of it. Save it again from the Materials tab to give it an icon, then "
+                                  "duplicate it."));
     }
     const QString target = folder.filePath(name + suffix);
     if (!QFile::copy(info.absoluteFilePath(), target)) {
         return failed(QObject::tr("The copy could not be written:\n%1").arg(QDir::toNativeSeparators(target)));
     }
     makeWritable(target);
-    json root;
-    if (readJson(target, root) && isMaterial(root)) {
-        root["name"] = name.toStdString();
-        writeJson(target, root);
-    }
+    setMaterialName(target, name);
     // (A copy without its icon would be no asset to the browser: all of it, or none.)
     QStringList made{target};
     for (const QString& icon : icons) {
-        const QString iconTarget = folder.filePath(name + QLatin1Char('.') + QFileInfo(icon).suffix());
+        const QString iconTarget = iconNamed(folder, name, icon);
         if (!QFile::copy(icon, iconTarget)) {
             for (const QString& file : std::as_const(made)) {
                 removeFile(file, /*permanently=*/true);
@@ -256,6 +295,11 @@ Result moveAsset(const QString& assetPath, const QString& destinationFolder) {
         if (QFileInfo::exists(destination.filePath(QFileInfo(icon).fileName()))) {
             return failed(QObject::tr("A picture named \"%1\" is already in that folder.").arg(QFileInfo(icon).fileName()));
         }
+    }
+    if (wouldLeaveTheBrowser(info, icons, destination, info.fileName())) {
+        return failed(noIconOfItsOwn(info.completeBaseName()) + QLatin1Char(' ') +
+                      QObject::tr("In the new folder the library would not list it. Save it again from the Materials tab to give it an "
+                                  "icon, then move it."));
     }
 
     // ALL OR NOTHING. Everything is first MADE in the destination — the textures, the asset, a

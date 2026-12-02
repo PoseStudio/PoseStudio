@@ -118,6 +118,12 @@ ViewportWidget::ViewportWidget(QWidget* parent) : QWidget(parent) {
         qCritical() << "[Vulkan] QVulkanInstance::create() failed, error code"
                     << m_instance->errorCode();
         m_instance.reset();
+        if (m_xr) {
+            // (The headset was found, but there is no viewport to show in it: the status must not
+            // go on reading "waiting for the viewport" on the Preferences page for the session.)
+            m_xr.reset();
+            VrSettings::setStatus(tr("The 3D viewport is unavailable on this machine (no Vulkan), so VR Mode cannot start."));
+        }
         return;
     }
 
@@ -209,8 +215,11 @@ bool ViewportWidget::loadPose(const QString& path) {
     return m_window && m_window->loadPose(path);
 }
 
-bool ViewportWidget::saveProjectFile(const QString& path) {
-    return m_window && m_window->saveProjectFile(path);
+bool ViewportWidget::saveProjectFile(const QString& path, QString* reason) {
+    if (reason != nullptr) {
+        reason->clear();
+    }
+    return m_window && m_window->saveProjectFile(path, reason);
 }
 
 int ViewportWidget::loadProjectFile(const QString& path,
@@ -515,11 +524,7 @@ bool ViewportWidget::renderCartoon(int width, int height, bool transparent, Cart
 }
 
 QSize ViewportWidget::viewportPixelSize() const {
-    if (!m_window) {
-        return QSize();
-    }
-    const qreal dpr = m_window->devicePixelRatio();
-    return QSize(qRound(m_window->width() * dpr), qRound(m_window->height() * dpr));
+    return m_window ? m_window->pixelExtent() : QSize();
 }
 
 bool ViewportWidget::showsCartoon() const {
@@ -572,6 +577,9 @@ void ViewportWidget::createStrip() {
     connect(m_window, &VulkanWindow::jointModalChanged, m_strip, &ViewportStrip::setJointModeBadge);
     // The Rendered mode: what it is doing under the strip's Render button; why it could not start.
     connect(m_window, &VulkanWindow::tracedStatusChanged, m_strip, &ViewportStrip::setRenderStatus);
+    // The Cartoon Shaded mode: its cartoon maps in the making, on the same line (the strip gives
+    // each mode a slot of its own: neither wipes the other's word).
+    connect(m_window, &VulkanWindow::toonStatusChanged, m_strip, &ViewportStrip::setCartoonStatus);
     connect(m_window, &VulkanWindow::tracedModeFailed, this, [this](const QString& message) {
         if (m_window && m_window->scriptRunning()) {
             qInfo().noquote() << "[traced] the Rendered mode is not available:" << message;
@@ -649,8 +657,8 @@ bool ViewportWidget::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     // ESCAPE with nothing else claiming it — no joint mouse mode, no VR Mode, no text field being
-    // edited (its own Esc cancels the edit) — DESELECTS whatever the scene has selected: the
-    // model and its joint. Read at the main window and the viewport's own window only, so the
+    // edited (its own Esc cancels the edit) — DESELECTS whatever the scene has selected: a
+    // light, or the model and its joint. Read at the main window and the viewport's own window only, so the
     // manual's Esc (its own top-level window) still closes it; a modal dialog never lets a key
     // reach either (the scripted import's progress dialog lingers as the "active modal widget"
     // without the keyboard, which is why that test is not made here).

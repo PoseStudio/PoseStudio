@@ -10,9 +10,10 @@
  * builders (propertyrows.h, colorswatch.h). With an object selected in the viewport — a figure,
  * an OBJ, any imported model with meshes — it shows, top to bottom:
  *
- *   the heading   the object's name, and across from it Import (a `.mtlx` or `.psm` material put
- *                 on the shown zone) and Save (the shown zone's material as a `.psm` file with
- *                 its ball icon, into the Materials library)
+ *   the heading   the object's name, and across from it Import (a material from a file put on
+ *                 the shown zone: a MaterialX `.mtlx`, a saved `.psm`, or a content library's
+ *                 shader preset `.duf`) and Save (the shown zone's material as a `.psm` file
+ *                 with its ball icon, into the Materials library)
  *   Zone          a picker of the object's material ZONES (one per material group: a figure's
  *                 Torso, Face, Irises …; an OBJ's MTL materials) and "Edit matching zones together"
  *
@@ -82,6 +83,7 @@
 
 #include "colorswatch.h"
 #include "materialparams.h"
+#include "propertyrows.h"
 
 #include <QColor>
 #include <QPixmap>
@@ -93,6 +95,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -130,10 +133,11 @@ public slots:
     /// background, which is what lists the file in the Materials Library. A file that already has
     /// an icon asks first whether to render it again. See scene/materialfile.h.
     void saveMaterial();
-    /// The heading's Import button: a file dialog for a MaterialX document (`.mtlx`) — or a
-    /// saved material (`.psm`) from anywhere on disk — whose material is put on the zone this
-    /// tab shows, through applyMaterialFile. (It was File > Import > .MTLX until 2026-11-14: a
-    /// material is not a model, and the tab that shows the zone is where it is put on one.)
+    /// The heading's Import button: a file dialog for a MaterialX document (`.mtlx`), a saved
+    /// material (`.psm`) from anywhere on disk, or a content library's shader preset (`.duf`) —
+    /// whose material is put on the zone this tab shows, through applyMaterialFile. (It was
+    /// File > Import > .MTLX until 2026-11-14: a material is not a model, and the tab that shows
+    /// the zone is where it is put on one.)
     void importMaterial();
     /// A saved material (`.psm`) put on the zone this tab shows — one undoable edit — with a
     /// message where it cannot be (nothing selected, not a material file) or where some of its
@@ -149,7 +153,7 @@ signals:
     void materialSaved(const QString& path);
 
 protected:
-    /// The first show: the label column aligned across every section (see alignLabelColumn).
+    /// The first show: the label column aligned across every section (m_labelColumn).
     void showEvent(QShowEvent* event) override;
     /// The Overlays header's Resize: its folded summary re-placed (placeOverlaySummary).
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -158,20 +162,17 @@ private:
     /// What the icon question was answered with.
     enum class IconChoice { Recreate, Keep, Cancel };
 
-    /// One scrub-field row: its label (dimmed with the row), the field, the restore button.
-    struct Row {
-        QLabel*        label = nullptr;
-        DragNumberBox* box = nullptr;
-        QToolButton*   restore = nullptr;
-        QWidget*       field = nullptr; ///< the box + restore (a slot's small thumbnail is inserted before them)
-        QFormLayout*   form = nullptr;  ///< the section's form (a row shown for some materials only is hidden through it)
-    };
+    /// One scrub-field row (propertyrows.h): its label (dimmed with the row), the box, the
+    /// restore button, the `field` holding the two (a slot's small thumbnail is inserted before
+    /// them) and the section's `form` (a row shown for some materials only is hidden through it).
+    using Row = propertyrows::ScrubRow;
     /// One color row: a swatch whose background is the color, its hex as the caption.
     struct ColorRow {
         QLabel*      label = nullptr;
         QPushButton* swatch = nullptr;
         QToolButton* restore = nullptr;
         QWidget*     field = nullptr;
+        QString      title; ///< the color dialog's title: the label, or — a row labelled just "Color" — the section's with it
     };
     /// One checkbox row (Thin Walled, Flip Normal, Double Sided, Smooth by Angle): the flag of the
     /// material it shows and sets, and its restore-to-imported button.
@@ -250,7 +251,10 @@ private:
     void addRow(QFormLayout* form, MaterialField field, const QString& label, const QString& tip, double min, double max,
                 double step, int decimals, double origin = 0.0);
     /// Adds one color row (a swatch opening the color dialog) wired to pickColor / restoreColor.
-    void addColorRow(QFormLayout* form, MaterialColor which, const QString& label, const QString& tip);
+    /// @p dialogTitle titles the dialog where the row's label alone would not say which color it
+    /// is (a row says what, its section says of what: the Top Coat's row is just "Color").
+    void addColorRow(QFormLayout* form, MaterialColor which, const QString& label, const QString& tip,
+                     const QString& dialogTitle = QString());
     /// Adds one checkbox row for the flag @p member, wired to setFlag and — its restore button —
     /// to the imported value. @p testId names the box for the scripted test (null: none).
     void addFlagRow(QFormLayout* form, bool MaterialParams::* member, const QString& label, const QString& tip,
@@ -262,29 +266,34 @@ private:
     /// Puts a small thumbnail of slot @p map in front of a line item's field (the row's box or
     /// swatch), so the map and the value it scales sit side by side.
     void attachSlot(QWidget* field, MaterialMap map, const QString& tip);
-    /// Gives every row label the widest label's width, so the fields line up down the whole tab.
-    void alignLabelColumn();
 
     // --- The core (materialpanel.cpp) ---------------------------------------------------------
     /// ViewportWidget::materialViewChanged: refresh(), unless the rows already show this state
     /// of the viewport (the frame's echo of an edit made here).
     void onViewChanged();
     /// Mirrors the viewport's selected object into the heading, the picker and every row (signals
-    /// blocked: nothing here edits a material); opens the sections a newly shown zone uses.
+    /// blocked: nothing here edits a material); opens the sections a newly shown zone uses. It
+    /// re-reads the view into m_view and runs the parts below, each of which mirrors m_view.
     void refresh();
+    void refreshHeading();  ///< the object's name, Import / Save, the zone picker, the linked note
+    void refreshColors();   ///< the color swatches
+    void refreshRows();     ///< the scrub fields: values, ranges, what is greyed or hidden
+    void refreshFlags();    ///< the checkbox rows
+    void refreshSections(); ///< the layer switches, the dimming, and the sections a zone brings into use
     bool linked() const;
     /// The header switch: layer @p layer on or off, every value kept (one undo entry; linked zones follow).
     void setLayerEnabled(MaterialLayer layer, bool on);
     /// Live: the field set to @p value on the selected zone (and its linked zones).
     void setField(MaterialField field, double value);
-    /// One bracket: the field back to the imported value.
+    /// One bracket: the field back to the imported value (copyMaterialField: the member itself,
+    /// the Roughness row's dual lobe with it).
     void restoreField(MaterialField field);
-    /// Copies one field's value (the Roughness row's dual lobe with it) from @p src into @p dst.
-    static void copyField(MaterialParams& dst, const MaterialParams& src, MaterialField field);
     /// A color swatch: opens the color dialog (one bracket for the whole pick).
     void pickColor(MaterialColor which);
     /// Sets a color from a display (sRGB) color, live.
     void setColor(MaterialColor which, const QColor& srgb);
+    /// … and from the LINEAR color itself (a pick's Cancel puts the exact color back).
+    void setColorLinear(MaterialColor which, const glm::vec3& linear);
     /// One bracket: a color back to the imported one.
     void restoreColor(MaterialColor which);
     /// A checkbox row: the flag @p member set (one bracket).
@@ -322,6 +331,11 @@ private:
     // --- Material files (materialpanel_files.cpp) ----------------------------------------------
     /// "<name> already has an icon": make it again, keep it, or save nothing.
     IconChoice askIconOverwrite(const QString& name);
+    /// WHY THE MATERIAL CANNOT BE SAVED AS @p path, as a message for the user — "" where it can:
+    /// the folder is in the built-in library of an installed copy (read-only to the application:
+    /// BuiltInLibrary::readOnly), or the picture that would be the material's icon (@p iconPath:
+    /// named like the file, beside it) is one of the texture files the material itself names.
+    QString saveRefusal(const QString& path, const QString& iconPath) const;
 
     ViewportWidget*   m_viewport = nullptr;
     QScrollArea*      m_scroll = nullptr;     // the tab's scroll area
@@ -334,7 +348,9 @@ private:
     QLabel*           m_linkedNote = nullptr; // how many other zones share the imported material
     QPushButton*      m_resetZone = nullptr;
     QPushButton*      m_resetAll = nullptr;
-    bool              m_columnAligned = false; // alignLabelColumn has run (the first show)
+    /// Every row label of the tab — the scrub rows', the color rows', the slot rows' — given one
+    /// width at the first show, so the fields line up down every section.
+    propertyrows::LabelColumn m_labelColumn;
 
     std::array<Row, static_cast<std::size_t>(MaterialField::Count)>      m_rows{};
     std::array<ColorRow, static_cast<std::size_t>(MaterialColor::Count)> m_colors{};
@@ -348,7 +364,6 @@ private:
     std::array<SlotInfo, kMaterialMapCount>  m_slots{};       // the slots' labels and tips
     std::array<SlotShown, kMaterialMapCount> m_slotShown{};   // what each slot's thumbnails show now
     std::array<QLabel*, kMaterialMapCount>   m_slotNames{};   // a slot row's file-name label (addSlotRow)
-    std::vector<QLabel*>                     m_slotRowLabels; // the slot rows' labels (the shared label column)
     /// The thumbnails, by slot: a slot may show on more than one line (the Roughness slot is the
     /// roughness map AND a skin's lobe 1 map).
     std::array<std::vector<MaterialThumbButton*>, kMaterialMapCount> m_rowThumbs{};
@@ -367,6 +382,11 @@ private:
     QStringList  m_zoneNames; // the picker's items as last built
     MaterialView m_view;      // what the rows show now
     std::string  m_shownZone; // which object + zone the sections were last opened for
+    /// The shown zone's material as a scrub field's GESTURE found it (set where the box opens
+    /// its edit bracket, cleared where it closes it; empty outside one — a value set without a
+    /// bracket, as the scripted `ui set` sets it, is a whole gesture from the values as they
+    /// stand). The Roughness row scales the dual lobe from THIS (setField says why).
+    std::optional<MaterialParams> m_scrubStart;
 
     colorswatch::ColorPick m_colorPick;                          // a color row's dialog, while one is open
     MaterialColor          m_colorPicking = MaterialColor::Base; // … and the color it edits

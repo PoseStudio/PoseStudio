@@ -8,11 +8,15 @@
  *        draw the scene.
  *
  * One set of values drives both — the viewport mode IS the preview of the render — and it is the
- * scene's (saved in a project, undoable), like the lighting dials. Everything here is shader-side:
- * a change is a uniform write, nothing is rebuilt.
+ * scene's (saved in a project, undoable), like the lighting dials. Most of it is shader-side: a
+ * change is a uniform write, and nothing is rebuilt. FOUR VALUES ARE BAKED INTO THE CARTOON MAPS
+ * (toonmap.h: a base color map repainted on the CPU) and re-make them when they change — a third
+ * of a second a map, one at a time off the GUI thread, the largest first: colorMerge (every
+ * map), boldFeatures (every map but an eye's), irisCustom and irisColor (the eyes' maps alone).
  *
- * WHAT THE PICTURE IS MADE OF (mesh.frag's mode 5 and the two line passes, toonedge.frag /
- * toonline.frag):
+ * WHAT THE PICTURE IS MADE OF (mesh.frag's mode 5 and the four line passes: toonedge.frag and
+ * toonline.frag for the outlines, creases and texture lines; toonfeature.frag and toonthin.frag
+ * for the feature lines, which have a width of their own):
  *
  *   THE SHADING. The key light's half-Lambert, cut by its cast shadows, is QUANTIZED into `steps`
  *   tones: the lit tone is the surface's own color, the shadow tone that color through
@@ -104,6 +108,18 @@ struct ToonSettings {
     bool operator!=(const ToonSettings& o) const { return !(*this == o); }
 };
 
+/// The switch a setting DOES NOTHING WITHOUT: the tab greys such a setting's row while the
+/// switch is off (its value kept, no edit taken), so which rows go with which switch is said in
+/// the tables below and not in the tab's code.
+enum class ToonGate {
+    None,       ///< always live
+    Lines,      ///< live while ToonSettings::lines is on: the lines' widths and sensitivities, the line color
+    Pattern,    ///< live while the shadow has a pattern (ToonSettings::pattern is not Solid): its size and angle
+    IrisCustom, ///< live while ToonSettings::irisCustom is on: the iris color
+};
+/// Whether a setting gated by @p gate does anything under @p settings.
+bool toonGateOpen(const ToonSettings& settings, ToonGate gate);
+
 /// One scalar setting, for everything that goes over them by name: the tab's rows, a project
 /// file's keys, the scripts' `toon <key> <value>`.
 struct ToonField {
@@ -114,6 +130,8 @@ struct ToonField {
     float display;                   ///< the tab shows member × this (100 = a percentage)
     float step;                      ///< the tab's scrub step, in display units
     int   decimals;
+    bool  wholeCount = false;        ///< a count of whole things (the tones): the tab's scrub has no fine step
+    ToonGate gate = ToonGate::None;  ///< the switch the tab greys the row with
 };
 inline constexpr int kToonFieldCount = 22;
 extern const ToonField kToonFields[kToonFieldCount];
@@ -124,6 +142,7 @@ const ToonField* toonField(const std::string& key);
 struct ToonColor {
     const char* key;
     glm::vec3 ToonSettings::*member;
+    ToonGate gate = ToonGate::None; ///< the switch the tab greys the row with
 };
 inline constexpr int kToonColorCount = 4;
 extern const ToonColor kToonColors[kToonColorCount];

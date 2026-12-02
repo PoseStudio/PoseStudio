@@ -30,7 +30,17 @@
  *      helpers and the unplaced keep the file's — so a pose saved on one conformed character
  *      loads on any other.
  * The mesh is untouched: the bind stays translation-only, so the figure renders exactly as read;
- * only what the pose channels MEAN changes. Qt-free (std + GLM).
+ * only what the pose channels MEAN changes.
+ *
+ * WHERE IT BELONGS IN THE BUILD: this is the one file of scene/ik that is NOT in the `posestudio_ik`
+ * library (std + GLM only, shared with the IK harness). It is Qt-free, but it reads and writes the
+ * importers' IR — `ModelData`, through `import/modeldata.h` (plain data: std + GLM, no Vulkan
+ * header since the Vertex's Vulkan layout moved to scene/vertexlayout.h) — and it builds a
+ * provisional `Armature` (`scene/armature.h`). The importers' folder is not on the library's
+ * include path, so it is compiled with the APPLICATION (the root CMakeLists.txt lists it there). It
+ * lives here because what it applies is the rig standard (rigroles.h); its one caller is the
+ * rigged import (viewport/riggedimportservice.cpp), and a conformer change is checked by
+ * re-importing a file, not by the harness on an existing skeleton dump (a dump carries its result).
  */
 
 #ifndef RIGCONFORMER_H

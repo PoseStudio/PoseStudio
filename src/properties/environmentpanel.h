@@ -30,7 +30,9 @@
 #ifndef ENVIRONMENTPANEL_H
 #define ENVIRONMENTPANEL_H
 
+#include "editbracket.h"
 #include "lightingsettings.h"
+#include "propertyrows.h"
 
 #include <QWidget>
 
@@ -53,10 +55,15 @@ public:
     /// @param viewport The viewport this panel controls (its lighting/environment). Not owned.
     explicit EnvironmentPanel(ViewportWidget* viewport, QWidget* parent = nullptr);
 
-    /// Resets the WHOLE panel to the startup defaults — every dial/toggle/backdrop mode through
-    /// the restore-all gesture, and the HDRI caption back to the stock panorama (its
-    /// environmentChosen re-bakes it). File → New calls this so the panel matches the reset scene.
-    void resetToStartupDefaults();
+    /// Makes the panorama at @p path the scene's environment, as a pick in the HDRI menu does
+    /// (one bake in the viewport, the key light re-aimed), and shows it in the HDRI row. What a
+    /// library tab asks for a panorama opened in it (AssetManagerWidget::environmentRequested),
+    /// and a panorama named on the command line.
+    void setEnvironmentFile(const QString& path);
+
+protected:
+    /// The first show: one label column over the tab's groups (propertyrows::LabelColumn).
+    void showEvent(QShowEvent* event) override;
 
 private:
     void buildUi();
@@ -70,12 +77,18 @@ private:
     void buildBackdropModeRow(QFormLayout* form);
     void setBackdropMode(int mode);
     void syncBackdropModeUi();
+    /// GREYS THE ROWS THAT DO NOTHING in the state shown, their values kept and shown: the
+    /// backdrop's Blur and Brightness with the backdrop Off, the Dome radius in any mode but Dome,
+    /// the shadow's Intensity, Softness and Reach with the shadows off. Called wherever a mode or
+    /// a switch may have changed.
+    void syncRowStates();
 
     // Undo bracketing: every committed edit gesture (a dial scrub or type-in, a restore button,
     // a toggle, restore-all) is wrapped begin → mutate/push → commit. begin snapshots
     // m_settings once per outermost gesture; commit registers that snapshot on the viewport's
     // undo stack if anything actually changed. Depth-counted so composite edits (restore-all
-    // fires the checkbox's own wrapped handler) register as ONE entry.
+    // fires the checkbox's own wrapped handler) register as ONE entry. The counting and the
+    // snapshot are EditBracket's (editbracket.h), shared with the Cartoon tab.
     void beginSettingsEdit();
     void commitSettingsEdit();
     // Undo/redo landed a lighting state (already applied renderer-side): mirror it into
@@ -87,25 +100,26 @@ private:
     // and a small restore button on its right snaps just that dial back to the member's
     // LightingSettings default. The row is recorded in m_dials for restore-all / restored-state
     // sync. Rows are built while m_settings is still default-constructed, so the initial value
-    // IS the default.
-    DragNumberBox* addValueRow(QFormLayout* form, const QString& label, double min, double max,
+    // IS the default. @p tip is the row's tooltip: what the manual's Lighting and Environment
+    // page says the setting does (docs/manual/environment.md — change the two together).
+    DragNumberBox* addValueRow(QFormLayout* form, const QString& label, const QString& tip, double min, double max,
                                double step, float LightingSettings::*member);
     // The checkbox analogue for a bool member (no restore button; a toggle is its own gesture).
-    QCheckBox* addToggleRow(QFormLayout* form, const QString& label,
+    QCheckBox* addToggleRow(QFormLayout* form, const QString& label, const QString& tip,
                             bool LightingSettings::*member);
 
     ViewportWidget*  m_viewport = nullptr;
     LightingSettings m_settings;   // current values; the source of truth pushed to the viewport
 
-    LightingSettings m_preEditSettings; // dial state when the outermost gesture began
-    int              m_editDepth = 0;   // nested-gesture guard (see beginSettingsEdit)
+    EditBracket<LightingSettings> m_edit; // the open gesture: its depth and the dial state it began from
 
     HdriSelector*     m_hdri = nullptr;         // the HDRI row's picker (see hdriselector.h)
     MenuPickerButton* m_backdropMode = nullptr; // Off / Environment / Dome
 
-    /// A dial bound to one float member of LightingSettings.
+    /// A dial bound to one float member of LightingSettings: its row's widgets (propertyrows.h)
+    /// and the member.
     struct DialRow {
-        DragNumberBox*           box;
+        propertyrows::ScrubRow   ui;
         float LightingSettings::*member;
     };
     /// A checkbox bound to one bool member.
@@ -115,6 +129,7 @@ private:
     };
     std::vector<DialRow>   m_dials;   // in build (= panel) order
     std::vector<ToggleRow> m_toggles;
+    propertyrows::LabelColumn m_labelColumn; // every row label: one column over the tab's seven groups
 };
 
 } // namespace pose

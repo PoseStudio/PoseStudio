@@ -8,6 +8,7 @@
 
 #include "splatcomposite.h"
 
+#include "colorcurves.h"
 #include "parallelfor.h"
 
 #include <algorithm>
@@ -16,48 +17,27 @@
 
 namespace pose {
 
-namespace {
-
-// The ACES fit of the viewport's composite (color.glsl's tonemapACES). displayEncode below is the
-// one definition of the display transform in this folder: RenderSession's picture is made with it.
-constexpr float kA = 2.51f;
-constexpr float kB = 0.03f;
-constexpr float kC = 2.43f;
-constexpr float kD = 0.59f;
-constexpr float kE = 0.14f;
-
-float srgbEncode(float x) {
-    return x <= 0.0031308f ? 12.92f * x : 1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f;
-}
-float srgbDecode(float x) {
-    return x <= 0.04045f ? x / 12.92f : std::pow((x + 0.055f) / 1.055f, 2.4f);
-}
-
-} // namespace
+// The display curves are util/colorcurves.h's — the sRGB transfer both ways and the ACES fit of
+// the viewport's composite (color.glsl's tonemapACES) with its inverse. displayEncode below is
+// the one definition of the display TRANSFORM in this folder: RenderSession's picture is made
+// with it.
 
 unsigned char displayToByte(float display) {
     return static_cast<unsigned char>(std::lround(std::clamp(display, 0.0f, 1.0f) * 255.0f));
 }
 
 float displayEncode(float linear, bool tonemap) {
-    float x = std::isfinite(linear) ? std::max(linear, 0.0f) : 0.0f;
-    if (tonemap) {
-        x = (x * (kA * x + kB)) / (x * (kC * x + kD) + kE);
-    }
-    return srgbEncode(std::clamp(x, 0.0f, 1.0f));
+    // (A value that is not finite — a path tracer's rare firefly gone wrong — shows as black.)
+    const float x = std::isfinite(linear) ? std::max(linear, 0.0f) : 0.0f;
+    return colorcurves::linearToSrgb(tonemap ? colorcurves::tonemapAces(x) : x);
 }
 
 float displayDecode(float display, bool tonemap) {
-    const float y = srgbDecode(std::clamp(std::isfinite(display) ? display : 0.0f, 0.0f, 1.0f));
+    const float y = colorcurves::srgbToLinear(std::clamp(std::isfinite(display) ? display : 0.0f, 0.0f, 1.0f));
     if (!tonemap) {
         return y;
     }
-    // y = x (a x + b) / (x (c x + d) + e)  ->  (a - c y) x² + (b - d y) x - e y = 0, the root that
-    // is not negative. (a - c y is at least 0.08 on 0..1: the fit tops out a little over one.)
-    const float qa = kA - kC * y;
-    const float qb = kB - kD * y;
-    const float qc = -kE * y;
-    return (-qb + std::sqrt(std::max(qb * qb - 4.0f * qa * qc, 0.0f))) / (2.0f * qa);
+    return colorcurves::tonemapAcesInverse(y);
 }
 
 SplatComposite::SplatComposite(RenderSplatLayers&& layers, const View& view)

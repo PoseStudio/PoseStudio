@@ -6,8 +6,8 @@ Since PoseStudio is currently in active development, the supported versions tabl
 
 | Version | Supported          |
 | ------- | ------------------ |
-| Main branch (Pre-release)  | :white_check_mark: |
-| < 1.0.0 (Legacy Alpha)  | :x:                |
+| The latest release (0.x) and the `main` branch | :white_check_mark: |
+| Older 0.x releases | :x: — update to the latest |
 
 ## Reporting a Vulnerability
 
@@ -36,7 +36,7 @@ When reporting a vulnerability, please include as much information as possible t
 
 The scope of this security policy covers all core software developed by the PoseStudio project, particularly:
 * The core application, its Vulkan rendering engine, and the bridge to the optional Cycles render-engine plugin (`engines/cycles/`).
-* File I/O parsers handling potentially malicious content — the Wavefront `.obj` importer, the native figure importer (`.duf`/`.dsf`: gzip + JSON + geometry/morph/skin data), the rigged-character importers (FBX, glTF / GLB / VRM, USD / USDA / USDC / USDZ), the Gaussian splat readers (`.ply` / `.splat` / `.spz`), the MaterialX (`.mtlx`) reader, PoseStudio's own project, material and pose files (`.pss`, `.psm`, `.pose`), image/texture decoding, and the `.hdr`/`.exr` environment loaders.
+* File I/O parsers handling potentially malicious content — the Wavefront `.obj` importer, the native figure importer (`.duf`/`.dsf`: gzip + JSON + geometry/morph/skin data), the rigged-character importers (FBX, glTF / GLB / VRM, USD / USDA / USDC / USDZ), the Gaussian splat readers (`.ply` / `.splat` / `.spz`), the MaterialX (`.mtlx`) and shader-preset (`.duf`) readers, PoseStudio's own project, material and pose files (`.pss`, `.psm`, `.pose`), image/texture decoding, and the `.hdr`/`.exr` environment loaders.
 * The library browsers' file handling: the content-library scripts (`.dsa`) they read to follow a link (never to run one), and the `.zip` packages they export and install.
 * The local SQLite database and preferences handling.
 

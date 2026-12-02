@@ -8,13 +8,13 @@
 
 #include "rendersession.h"
 
-#include "splatcomposite.h"
-
 #include "parallelfor.h"
-#include "renderenginelibrary.h"
 
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageWriter>
 #include <QSignalBlocker>
 
 #include <tinyexr.h>
@@ -29,7 +29,8 @@ namespace {
 
 constexpr int kPollMs = 100;
 
-/// The process's engine library: loaded on first use, kept until the process ends.
+/// The process's engine library: loaded on first use, kept until the application is about to
+/// quit (shutDownEngine below).
 struct EngineSlot {
     std::unique_ptr<RenderEngineLibrary> library;
     QString                              error;
@@ -38,6 +39,54 @@ struct EngineSlot {
 EngineSlot& engineSlot() {
     static EngineSlot slot;
     return slot;
+}
+
+/// Every session alive (the GUI thread's own list): the renders shutDownEngine ends.
+QVector<RenderSession*>& liveSessions() {
+    static QVector<RenderSession*> sessions;
+    return sessions;
+}
+
+/// THE ENGINE GOES WHILE THE APPLICATION IS ALIVE (QCoreApplication::aboutToQuit, connected when
+/// the library is first loaded): every session's render is ended — each session says so to its
+/// listeners, which are still there — and the library's shared engine destroyed. Left to the
+/// slot's own destructor it would be destroyed at process exit, among the static destructors:
+/// on Windows the engine library's own statics outlive that, but where exit handlers run in
+/// reverse order of registration (Linux, macOS) the library — loaded AFTER this slot was made —
+/// has its statics torn down first, and Engine::destroy() would run code of a library whose
+/// tables are gone. From here on engine() answers "no engine", with the reason.
+void shutDownEngine() {
+    const QVector<RenderSession*> sessions = liveSessions(); // (a copy: a listener may end a session)
+    for (RenderSession* session : sessions) {
+        if (liveSessions().contains(session)) {
+            session->stop();
+        }
+    }
+    EngineSlot& slot = engineSlot();
+    if (slot.library) {
+        slot.library.reset();
+        slot.error = QCoreApplication::translate("pose::RenderSession", "The application is closing.");
+    }
+}
+
+/// THE LARGEST PICTURE a session renders: no side over 16384 pixels, and no more than 8192 × 8192
+/// pixels' worth whatever the shape. The Render window's sizes end at 8.3 megapixels; only a
+/// scripted `render <name> <w> <h>` asks for more — and past this bound the float picture alone
+/// is gigabytes, the 8-bit picture more than a QImage is sure to allocate, and an OpenEXR file's
+/// byte count more than its encoder's `int` holds. A size over the area is brought down in
+/// proportion (to even numbers), so the picture keeps its shape.
+constexpr int    kMaxRenderSide = 16384;
+constexpr double kMaxRenderPixels = 8192.0 * 8192.0;
+
+void clampRenderSize(int& width, int& height) {
+    width = std::clamp(width, 16, kMaxRenderSide);
+    height = std::clamp(height, 16, kMaxRenderSide);
+    const double pixels = static_cast<double>(width) * static_cast<double>(height);
+    if (pixels > kMaxRenderPixels) {
+        const double scale = std::sqrt(kMaxRenderPixels / pixels);
+        width = std::max(16, static_cast<int>(width * scale) & ~1);
+        height = std::max(16, static_cast<int>(height * scale) & ~1);
+    }
 }
 
 /// The count of running final renders, announced (RenderSession::activity).
@@ -64,9 +113,11 @@ QString RenderDevice::label() const {
 RenderSession::RenderSession(QObject* parent) : QObject(parent) {
     m_timer.setInterval(kPollMs);
     connect(&m_timer, &QTimer::timeout, this, &RenderSession::poll);
+    liveSessions().push_back(this);
 }
 
 RenderSession::~RenderSession() {
+    liveSessions().removeOne(this);
     // A render still running is ended WITHOUT a word to the session's listeners: they are its
     // owner's slots, and an owner that holds the session by value is half destroyed by now (its
     // later members are gone, its QObject base and so the connections are not). Nobody is left
@@ -87,6 +138,10 @@ renderapi::Engine* RenderSession::engine(QString* error) {
     if (!slot.tried) {
         slot.tried = true;
         slot.library = RenderEngineLibrary::load(RenderEngineLibrary::cyclesDirectory(), &slot.error);
+        if (slot.library && QCoreApplication::instance() != nullptr) {
+            QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, QCoreApplication::instance(),
+                             [] { shutDownEngine(); });
+        }
     }
     if (!slot.library && error != nullptr) {
         *error = slot.error;
@@ -181,8 +236,7 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     m_scene = std::move(scene);
     m_options = options;
     m_cartoon = false; // (an engine's render from here on)
-    m_options.width = std::clamp(options.width, 16, 16384);
-    m_options.height = std::clamp(options.height, 16, 16384);
+    clampRenderSize(m_options.width, m_options.height); // (options() says the size rendered)
     m_options.samples = std::clamp(options.samples, 1, 1 << 20);
     m_tonemap = view.tonemap;
     m_deviceId = options.deviceId.toUtf8();
@@ -200,6 +254,7 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     // floor's shadows kept as coverage — and composited into the capture's own layers, which the
     // viewport draws now at this render's size (splatcomposite.h).
     m_composite.reset();
+    m_composited = false;
     if (std::shared_ptr<RenderSplatLayers> layers = m_scene->splatLayers(m_options.width, m_options.height)) {
         if (layers->width == m_options.width && layers->height == m_options.height) {
             SplatComposite::View compositeView;
@@ -211,6 +266,7 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
                 compositeView.backdropColor[c] = environment.backdropColor[c];
             }
             m_composite = std::make_unique<SplatComposite>(std::move(*layers), compositeView);
+            m_composited = true;
             settings.transparentBackground = 1;
             settings.shadowAlpha = 1;
         }
@@ -219,6 +275,10 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     m_linear.assign(static_cast<std::size_t>(m_options.width) * static_cast<std::size_t>(m_options.height) * 4u, 0.0f);
     m_image = QImage();
     m_shownVersion = 0;
+    // (Said: the stop() above showed the render it ended one last time, and a listener that shows
+    // image() — the Render window — would keep that picture up, under the new render's status,
+    // until this one's first pixels arrive. It shows "no picture yet" instead.)
+    emit imageChanged();
     if (!e->start(m_scene->scene(), settings)) {
         e->status(m_status);
         if (error != nullptr) {
@@ -240,39 +300,27 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     return true;
 }
 
-void RenderSession::showPicture(CartoonPicture picture) {
+bool RenderSession::showPicture(CartoonPicture picture) {
     stop();
     if (picture.width <= 0 || picture.height <= 0 ||
         picture.linear.size() < static_cast<std::size_t>(picture.width) * static_cast<std::size_t>(picture.height) * 4u) {
-        return;
+        return false;
+    }
+    QImage image(picture.width, picture.height, QImage::Format_RGBA8888);
+    if (image.isNull()) {
+        return false; // (no memory for the 8-bit picture — before anything the session held is touched)
     }
     m_composite.reset();
+    m_composited = false;
     m_cartoon = true;
-    m_cartoonSupersample = picture.supersample;
     m_options.width = picture.width;
     m_options.height = picture.height;
     m_options.transparent = picture.transparent;
     m_linear = std::move(picture.linear);
-    m_image = QImage(picture.width, picture.height, QImage::Format_RGBA8888);
-    const int       w = picture.width;
-    const bool      keepAlpha = picture.transparent;
-    uchar*          bits = m_image.bits();
-    const qsizetype stride = m_image.bytesPerLine();
-    const float*    linear = m_linear.data();
-    parallelFor(picture.height, [&](int y) {
-        const float* in = linear + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u;
-        uchar*       out = bits + static_cast<qsizetype>(y) * stride;
-        for (int x = 0; x < w; ++x, in += 4, out += 4) {
-            // (Premultiplied by its coverage, as an engine's transparent render: straight alpha
-            // for the 8-bit picture. No tonemap: the cartoon renderer's colors are the colors shown.)
-            const float alpha = keepAlpha ? std::clamp(in[3], 0.0f, 1.0f) : 1.0f;
-            const float inv = (keepAlpha && alpha > 1.0e-4f) ? 1.0f / alpha : 1.0f;
-            out[0] = displayToByte(displayEncode(in[0] * inv, /*tonemap=*/false));
-            out[1] = displayToByte(displayEncode(in[1] * inv, /*tonemap=*/false));
-            out[2] = displayToByte(displayEncode(in[2] * inv, /*tonemap=*/false));
-            out[3] = displayToByte(alpha);
-        }
-    });
+    m_image = std::move(image);
+    // (Premultiplied by its coverage, as an engine's transparent render. No tonemap: the cartoon
+    // renderer's colors are the colors shown.)
+    makeDisplayPicture(/*tonemap=*/false, /*keepAlpha=*/picture.transparent);
     m_status = renderapi::Status{};
     m_status.state = renderapi::State::Finished;
     m_status.progress = 1.0f;
@@ -280,6 +328,7 @@ void RenderSession::showPicture(CartoonPicture picture) {
     emit imageChanged();
     emit statusChanged();
     emit ended();
+    return true;
 }
 
 void RenderSession::stop() {
@@ -292,6 +341,22 @@ void RenderSession::stop() {
     finishRun();
 }
 
+bool RenderSession::waitUntilEnded(int timeoutMs) {
+    if (m_running) {
+        QEventLoop loop;
+        QTimer     giveUp;
+        giveUp.setSingleShot(true);
+        connect(this, &RenderSession::ended, &loop, &QEventLoop::quit);
+        connect(&giveUp, &QTimer::timeout, this, &RenderSession::stop);
+        connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
+        if (timeoutMs > 0) {
+            giveUp.start(timeoutMs);
+        }
+        loop.exec();
+    }
+    return m_status.state == renderapi::State::Finished && hasImage();
+}
+
 void RenderSession::finishRun() {
     m_timer.stop();
     m_running = false;
@@ -302,6 +367,10 @@ void RenderSession::finishRun() {
     g_activeRenders = std::max(g_activeRenders - 1, 0);
     emit activity()->changed(g_activeRenders);
     m_scene.reset(); // the engine is done with it
+    // (… and so is the composite: the last image has been made — stop() and poll() refresh it
+    // before they come here — and its plate and front layers are two float pictures of the
+    // render's size, 266 MB at 4K, that nothing reads again. compositesSplats() remembers.)
+    m_composite.reset();
     emit statusChanged();
     emit ended();
 }
@@ -333,8 +402,16 @@ void RenderSession::refreshImage() {
         return;
     }
     m_shownVersion = m_status.imageVersion;
-    if (m_image.width() != w || m_image.height() != h) {
+    // A picture of the right size is written over in place — unless a listener still holds it
+    // (the Render window's view shows a shallow copy of image()): writing through bits() would
+    // then first COPY the whole picture, 33 MB at 4K, only to overwrite the copy, at every update
+    // of the render. A fresh one costs an allocation; the listener lets the old one go as it
+    // takes this one. (Every pixel is written below, by the composite or by makeDisplayPicture.)
+    if (m_image.width() != w || m_image.height() != h || !m_image.isDetached()) {
         m_image = QImage(w, h, QImage::Format_RGBA8888);
+    }
+    if (m_image.isNull()) {
+        return; // (no memory for the 8-bit picture: the render goes on unshown; save() says there is none)
     }
     if (m_composite) {
         // The scene laid into its Gaussian splats: the display picture, and the same picture in
@@ -343,18 +420,23 @@ void RenderSession::refreshImage() {
         emit imageChanged();
         return;
     }
+    makeDisplayPicture(m_tonemap, m_options.transparent);
+    emit imageChanged();
+}
+
+void RenderSession::makeDisplayPicture(bool tonemap, bool keepAlpha) {
     // The viewport's last step, per channel, as 8 bits: splatcomposite.h's displayEncode — ONE
     // definition of it, so a render with a capture composited in and one without agree to the level.
-    const bool         tonemap = m_tonemap;
-    const bool         keepAlpha = m_options.transparent;
-    uchar*             bits = m_image.bits();
-    const qsizetype    stride = m_image.bytesPerLine();
-    const float*       linear = m_linear.data();
+    const int       w = m_options.width;
+    const int       h = m_options.height;
+    uchar*          bits = m_image.bits();
+    const qsizetype stride = m_image.bytesPerLine();
+    const float*    linear = m_linear.data();
     parallelFor(h, [&](int y) {
         const float* in = linear + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u;
         uchar*       out = bits + static_cast<qsizetype>(y) * stride;
         for (int x = 0; x < w; ++x, in += 4, out += 4) {
-            // (A transparent render's color is premultiplied by its coverage: unpremultiply for
+            // (A transparent picture's color is premultiplied by its coverage: unpremultiply for
             // the 8-bit picture, whose formats store straight alpha.)
             const float alpha = keepAlpha ? std::clamp(in[3], 0.0f, 1.0f) : 1.0f;
             const float inv = (keepAlpha && alpha > 1.0e-4f) ? 1.0f / alpha : 1.0f;
@@ -364,7 +446,6 @@ void RenderSession::refreshImage() {
             out[3] = displayToByte(alpha);
         }
     });
-    emit imageChanged();
 }
 
 bool RenderSession::save(const QString& path, QString* error) const {
@@ -399,6 +480,13 @@ bool RenderSession::save(const QString& path, QString* error) const {
     // (JPEG) is written by Qt with the alpha dropped — the straight colors as they are, which
     // for a transparent render is the scene's color where it covers and black only where
     // nothing does (an edge pixel is NOT darkened by its coverage).
+    const QByteArray format = QFileInfo(path).suffix().toLower().toLatin1();
+    if (!QImageWriter::supportedImageFormats().contains(format)) {
+        return fail(format.isEmpty() ? tr("The file name has no extension to say what kind of image to write: "
+                                          "end it in .png, .jpg or .exr.")
+                                     : tr("\"%1\" is not a kind of image that can be written: end the file name in .png, .jpg or .exr.")
+                                           .arg(QString::fromLatin1(format)));
+    }
     if (!m_image.save(path)) {
         return fail(tr("The image could not be written to %1.").arg(path));
     }

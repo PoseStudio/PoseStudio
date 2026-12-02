@@ -34,6 +34,14 @@ public:
     /// Sets the tooltip's rich-text content.
     void setText(const QString& text);
 
+    /// Shows the card beside the cursor at `globalPos` — a little right of and below it, so the
+    /// cursor does not cover it — and ON THE SCREEN the cursor is on: where it would cross that
+    /// screen's right edge it goes to the LEFT of the cursor, at the bottom ABOVE it. (The side
+    /// panel is the right part of the window and the card's last line is a whole folder path,
+    /// so on a maximized window most cards ran off the edge.) Call after setText: it sizes the
+    /// card for its text.
+    void showNear(const QPoint& globalPos);
+
     void startHideTimer(int ms);
     void stopHideTimer();
 

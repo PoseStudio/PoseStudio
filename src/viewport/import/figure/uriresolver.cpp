@@ -24,9 +24,9 @@ UriResolver::UriResolver(std::vector<std::string> contentRoots) : m_roots(std::m
 
 const std::unordered_map<std::string, std::string>&
 UriResolver::directoryListing(const std::string& dir) const {
-    const auto it = m_listings.find(dir);
-    if (it != m_listings.end()) {
-        return it->second;
+    const auto known = m_listings.find(dir);
+    if (known != m_listings.end()) {
+        return known->second;
     }
     // First visit: list the directory once. emplace keeps the FIRST entry per lowercased name, in
     // iteration order — the same match the original per-miss scan returned. A directory that
@@ -71,6 +71,36 @@ std::string UriResolver::resolveCaseTolerant(const std::string& base, const std:
     return current.lexically_normal().string();
 }
 
+namespace {
+
+// The part of a root-relative path ("/data/…", percent-decoded) that is joined to a content root:
+// EVERY leading separator stripped. Empty — the reference then resolves to nothing — where what is
+// left is no place under a root:
+//
+//  - Stripped of one slash only, as it was, "///host/share/a.dsf" left "//host/share/a.dsf": a
+//    path with a root-name of its own, which replaces the content root when the two are joined,
+//    and the existence probe then opened a connection to a machine of the FILE's choosing — a
+//    name lookup, a handshake with the user's credentials, seconds of stall per probe. A figure
+//    file must not make PoseStudio probe a network share (the rule script links already had). A
+//    tail that begins with no separator has no such root-name.
+//  - ".." that climbs out ("/../../Users/x/Pictures/a.png") names a file outside every root.
+//
+// A DRIVE path ("/C:/Users/…/skin.png") is kept: a scene saved on the user's own machine names
+// its textures so, and joined to a root it is that local file.
+std::string rootRelativeTail(const std::string& decodedPath) {
+    std::string tail = decodedPath;
+    while (!tail.empty() && (tail.front() == '/' || tail.front() == '\\')) {
+        tail.erase(tail.begin());
+    }
+    const fs::path normal = fs::path(tail).lexically_normal();
+    if (normal.empty() || *normal.begin() == "..") {
+        return std::string();
+    }
+    return tail;
+}
+
+} // namespace
+
 ResolvedUri UriResolver::resolve(const std::string& uri, const std::string& referringFileDir) const {
     // Split off the "#fragment" (asset id) first, then URL-decode each half independently.
     const std::size_t hash = uri.find('#');
@@ -88,12 +118,16 @@ ResolvedUri UriResolver::resolve(const std::string& uri, const std::string& refe
     std::error_code ec;
     if (!relPath.empty() && (relPath.front() == '/' || relPath.front() == '\\')) {
         // Root-relative: try each content root. The leading slash makes it absolute within a root,
-        // so we strip it before joining. First existing file wins. Two passes, ALL roots each: the
+        // so it is stripped before joining (rootRelativeTail: every leading separator, and nothing
+        // that leaves the roots). First existing file wins. Two passes, ALL roots each: the
         // exact-case path first (free on NTFS — and with several roots a file under root[1] must
         // not pay a directory walk of root[0] first), then resolveCaseTolerant() re-derives it
         // case-insensitively for the case-sensitive filesystems (Linux/macOS) where the URIs'
         // mixed case would otherwise miss.
-        const std::string tail = relPath.substr(1);
+        const std::string tail = rootRelativeTail(relPath);
+        if (tail.empty()) {
+            return result; // unresolved: not a place under a content root
+        }
         for (const std::string& root : m_roots) {
             fs::path candidate = fs::path(root) / fs::path(tail);
             if (fs::exists(candidate, ec)) {
@@ -151,10 +185,7 @@ std::shared_ptr<const FigureDocument> UriResolver::loadDocument(const ResolvedUr
 std::vector<std::string> UriResolver::listFiles(const std::string& directoryUri,
                                                 const std::string& extension) const {
     std::vector<std::string> out;
-    std::string              relDir = urlDecode(directoryUri);
-    while (!relDir.empty() && (relDir.front() == '/' || relDir.front() == '\\')) {
-        relDir.erase(relDir.begin());
-    }
+    const std::string        relDir = rootRelativeTail(urlDecode(directoryUri));
     if (relDir.empty()) {
         return out;
     }

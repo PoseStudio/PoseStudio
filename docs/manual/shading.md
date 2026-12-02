@@ -1,6 +1,6 @@
 # Shading and Display
 
-The **shading picker** in the viewport strip (its tooltip reads *Viewport shading mode*) chooses how the scene is drawn. Switching is instant and never affects the pose or the lighting settings — it only changes what you see. The picker's nineteen modes fall into four groups.
+The **shading picker** in the viewport strip (its tooltip reads *Viewport shading mode*) chooses how the scene is drawn. Switching is instant and never affects the pose or the lighting settings — it only changes what you see. The mode you are in is saved with a [project](project-files.md) and comes back when it is opened. The picker's nineteen modes fall into four groups.
 
 ## Lit shading of the real materials
 
@@ -10,7 +10,7 @@ The **shading picker** in the viewport strip (its tooltip reads *Viewport shadin
 | **Rendered** | The scene **path traced in the viewport**, by the render engine that makes final renders: real shadows from every light, bounced light, skin, glass. It follows the camera, the lighting and the scene as you work. See [The Rendered mode](#the-rendered-mode) below. |
 | **Texture Shaded** | The textured materials under a simple three-point studio rig. Fast, even and forgiving. |
 | **Flat Texture Shaded** | The same, with per-face shading — the surface's facets show. |
-| **Cartoon Shaded** | The **cartoon renderer**, live: flat colors, light cut into hard tones and ink lines — or a line drawing — in the style set on the **Cartoon** tab. What it shows is what a Cartoon render draws. See [Cartoon Rendering](cartoon.md). |
+| **Cartoon Shaded** | The **cartoon renderer**, live: flat colors, light cut into hard tones and ink lines — or a line drawing — in the style set on the **Cartoon** tab. What it shows is what a Cartoon render draws. While the textures are being redrawn for it, a line under the strip says so. See [Cartoon Rendering](cartoon.md). |
 
 ## The Rendered mode
 
@@ -21,7 +21,7 @@ Choose **Rendered** in the shading picker. The PBR picture stays for a moment wh
 It follows what you do:
 
 - **The camera.** Orbit, pan or zoom and the picture starts again from the new view — coarse for an instant, then sharpening.
-- **The lighting.** Turn a dial on the Environment tab, choose another panorama, add a light or drag one around: the scene is relit where it stands. This is the quick way to place lights — move a lamp and watch its shadow move.
+- **The lighting.** Turn a dial on the Environment tab, choose another panorama, add a light or drag one around: the scene is relit where it stands. This is the quick way to place lights — move a lamp and watch its shadow move. A dial that a render does not read (the Specular dial, the rim light, the shadow's Intensity and Reach, the backdrop's Blur) leaves the picture as it is, and does not start it again.
 - **The scene.** While you pose — during a drag, while a dial is being turned, while a material value is being scrubbed — the viewport shows the **PBR Shaded** picture, so posing is as quick as ever and the joint you hold is tinted as usual. A moment after you let go, the traced picture of the new pose comes back. Importing or deleting a model does the same.
 
 The selection outline, the light markers, the skeleton overlay and the pins are drawn over the traced picture as over any other. The floor grid and the blue tint of the selected joint are not: the floor shows what a render shows — the shadows that fall on it.

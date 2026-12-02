@@ -18,7 +18,7 @@
  *
  * This file owns the codec only — it never touches a figure — and is Qt-free (the standard
  * streams alone), so the Scene's save/load are two one-line forwarders and the format has
- * exactly one reader and one writer.
+ * exactly one reader and one writer. Its guard is tools/projectfile (CTest `project-file-check`).
  */
 
 #ifndef POSEFILE_H
@@ -35,11 +35,14 @@ namespace pose {
 /// The pose snapshot's rows: (bone name or `@trans:`/`@pin:` key, value).
 using PoseRows = std::vector<std::pair<std::string, glm::vec3>>;
 
-/// Writes @p rows to @p path. Returns false if the file can't be opened or written. A row whose
-/// name the format cannot hold (empty, or with a line break in it) is left out.
+/// Writes @p rows to @p path (UTF-8). Returns false if the file can't be written — and then the
+/// file that was there is LEFT AS IT WAS: the pose is saved in one step, whole or not at all
+/// (textfile.h). A row whose name the format cannot hold (empty, or with a line break in it) is
+/// left out; a pose with a value that is no finite number is not written at all (false): the
+/// reader would refuse the file.
 bool writePoseFile(const std::string& path, const PoseRows& rows);
 
-/// Reads @p path into @p rows. Returns false — leaving @p rows empty — if the file can't be
+/// Reads @p path (UTF-8) into @p rows. Returns false — leaving @p rows empty — if the file can't be
 /// opened or is malformed: EVERY line that is not blank must be a name and three numbers (a
 /// truncated or garbled row — the last one of a file cut short included — rejects the whole
 /// file rather than applying the part before it), and no value may be non-finite. Rotation

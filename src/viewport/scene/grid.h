@@ -40,7 +40,8 @@ struct GridPushConstants {
     float lightRow0[4];    // lightViewProj math-row 0: clip.x = row0 · (world, 1)
     float lightRow1[4];    // math-row 1
     float lightRow2[4];    // math-row 2 (depth)
-    float shadowParams[4]; // x = intensity (0..1), y = softness (0..1), z = reach (world), w unused
+    float shadowParams[4]; // x = intensity (0..1), y = softness (0..1), z = reach (world),
+                           // w = 1: no grid lines, the shadow alone (a picture, not the viewport)
 };
 static_assert(sizeof(GridPushConstants) == 128, "GridPushConstants must match grid.vert / grid.frag");
 
@@ -51,8 +52,10 @@ static_assert(sizeof(GridPushConstants) == 128, "GridPushConstants must match gr
  */
 class Grid {
 public:
-    /// @param sceneSet3Layout The scene-wide set-3 layout (IBL maps + shadow map at binding 2);
-    ///                        the grid's ground shadow samples the shadow map through it.
+    /// @param sceneSet3Layout The scene-wide set-3 layout (IBL maps + the shadow map at bindings
+    ///                        2 and 3); the grid's ground shadow samples the shadow map through
+    ///                        both — the comparison sampler for the lit test, the raw depths for
+    ///                        the blocker search.
     Grid(VulkanContext& context, VkRenderPass renderPass,
          const std::vector<char>& vertSpirv, const std::vector<char>& fragSpirv,
          VkDescriptorSetLayout sceneSet3Layout);
@@ -65,7 +68,8 @@ public:
     /// and set the dynamic viewport/scissor (the grid draws within them, after opaque geometry).
     /// @p sceneSet3 is the scene's live set 3 (shadow map at bindings 2/3) and @p lightViewProj
     /// the matching light matrix; @p shadowParams carries the Environment panel's shadow dials
-    /// (x = intensity, y = softness, z = reach) — together they draw the PCSS ground shadow.
+    /// (x = intensity, y = softness, z = reach; w = 1 leaves the grid's lines out and draws the
+    /// shadow alone: a Cartoon render's floor) — together they draw the PCSS ground shadow.
     void record(VkCommandBuffer cmd, const Camera& camera, VkDescriptorSet sceneSet3,
                 const glm::mat4& lightViewProj, const glm::vec4& shadowParams);
 

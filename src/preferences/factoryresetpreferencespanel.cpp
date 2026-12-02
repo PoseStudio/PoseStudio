@@ -15,9 +15,14 @@
 FactoryResetPreferencesPanel::FactoryResetPreferencesPanel(QWidget* parent)
     : PreferencesPanel(tr("Factory Reset"), parent) {
 
+    // What is reset is what PoseStudio REMEMBERS (its database): the list of asset folders, the
+    // collections and favorites, the preferences. Nothing on disk is touched — the page used to
+    // say it "permanently deletes all your asset libraries", which a user reads as their files.
     addDescription(
-        tr("Permanently deletes all your asset libraries, collections, and preferences. "
-           "This cannot be undone. PoseStudio will restart automatically once the reset is complete."));
+        tr("Resets PoseStudio to its first-launch state: the list of asset folders, your collections "
+           "and favorites, and every preference are forgotten. Nothing on disk is deleted — your "
+           "library folders and files stay where they are. This cannot be undone. PoseStudio restarts "
+           "when the reset is complete."));
 
     addDescription(tr("To confirm, type RESET into the box below, then click \"Factory Reset\"."));
 

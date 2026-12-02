@@ -6,7 +6,7 @@
  * @brief The Materials tab's MAP THUMBNAIL: a small square button showing an image in a rounded
  *        frame, with a larger preview after the pointer rests on it.
  *
- * Shared by the tab's texture slots (materialpanel.cpp) and its overlay cards (overlaystack.cpp):
+ * Shared by the tab's texture slots (materialpanel_slots.cpp) and its overlay cards (overlaystack.cpp):
  * a click is the owner's "choose an image", a right-click its context menu (the owner connects
  * both), the hover preview asks the owner for the picture only when it is about to be shown.
  * Header-only: a QAbstractButton with no signals of its own.
@@ -115,7 +115,6 @@ private:
     public:
         Popup() : QWidget(nullptr, Qt::ToolTip | Qt::FramelessWindowHint) {
             setAttribute(Qt::WA_ShowWithoutActivating);
-            setObjectName(QStringLiteral("MaterialTexturePreview"));
         }
         void setContent(const QPixmap& pixmap, const QString& caption) {
             m_pixmap = pixmap;

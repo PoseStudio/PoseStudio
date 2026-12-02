@@ -9,7 +9,7 @@ Nothing has to be prepared. The renderer works on what is in the scene — figur
 
 ## Seeing it in the viewport
 
-Choose **Cartoon Shaded** in the shading picker of the viewport's control strip, or click **Show in Viewport** on the **Cartoon** tab of the side panel. Everything works as in any other mode: posing, the camera, selection, undo.
+Choose **Cartoon Shaded** in the shading picker of the viewport's control strip, or click **Show in Viewport** on the **Cartoon** tab of the side panel. Everything works as in any other mode: posing, the camera, selection, undo. A [project](project-files.md) saved in this mode opens in it.
 
 The light is the scene's own. The **key light** of the [Environment tab](environment.md) decides where the shadows fall — turn its Azimuth and Elevation to move them — and any [lights](lights.md) you added shine as stepped lights of their own color.
 
@@ -24,7 +24,7 @@ A Cartoon render
 - frames what the viewport frames, at the **Size** you choose there (the picture keeps the viewport's height: a wider size shows more to the sides);
 - is drawn at twice its size and averaged down, so lines and edges are smooth (a very large picture, where the graphics card cannot hold twice its size, at its own size);
 - leaves out what is only there to work with: the floor grid, the selection outline, the joint highlight, light markers, the skeleton and the pins. The shadow on the floor stays;
-- with **Transparent** on, has no background: the picture is transparent wherever the scene is not, and the floor's shadow is kept as a soft dark veil. PNG and OpenEXR keep the transparency.
+- with **Transparent** on, has no background: the picture is transparent wherever the scene is not, and the floor's shadow is kept as a soft dark veil. PNG and OpenEXR keep the transparency. A **Glow** is in such a picture's colors, not in its transparency: the part of a halo that spills past the scene's edge, over nothing, is not in a transparent PNG; an OpenEXR file holds it.
 
 The lines are as wide in a render as in the viewport, in proportion: their width is measured on a picture 1080 pixels high and scales with the size.
 
@@ -137,7 +137,12 @@ A photographed skin under flat cartoon light is still a photograph: pores, veins
 
 **Color Merge** is the line between "a little" and "clearly". The **Cartoon Level** then says how much of the redrawn texture shows.
 
-The redrawn textures are made in the background when the Cartoon Shaded mode is first chosen, and again when Color Merge changes or a texture does — a fraction of a second for each texture, the largest first. Until one is ready its surface shows the texture as painted, so a character changes piece by piece over a few seconds. A Cartoon render waits until all are ready.
+The redrawn textures are made in the background, when the Cartoon Shaded mode is first chosen and again whenever a setting they are made with changes — **Color Merge**, **Bold Features**, the **Eyes** group — or a texture does. They come in two passes, and a line under the viewport's control strip says which is running:
+
+- **A preview of every texture first** — *Cartoon maps: preview*. A preview is the same redrawing made small (512 pixels a side), so it is quick and a little soft. While you drag a dial the previews follow it, texture after texture, and the whole figure shows the setting you are at.
+- **The finished textures** once the setting has stood still for a moment — *Cartoon maps: 3 of 12*, the largest texture first, a fraction of a second each. Each takes its preview's place as it lands, and the line goes away when the last one has.
+
+A Cartoon render never shows a preview: it makes the finished textures first, also when it is started from another shading mode, and takes that much longer the first time.
 
 ## Getting a look
 
@@ -156,12 +161,13 @@ The redrawn textures are made in the background when the Cartoon Shaded mode is 
 
 - **Hair, lashes and brows made of textured cards** are drawn solid, cut along their texture, even where the material makes them half transparent for a photoreal render — a drawing's hair is solid, and it takes lines.
 - **Glass** stays clear, and keeps its highlight. So do the clear shells of an eye, but an eye's highlight is the painted catchlight: the one the light would give falls under the upper lid from most sides.
-- A photoreal eye often wears more see-through shells — the shadow the lids cast on the eyeball, a wet line along the lower lid, and on older figures a painted window reflection or a cornea card laid over the iris. A drawn eye has none of them, and they are left out of a cartoon.
+- A photoreal eye often wears more see-through shells — the shadow the lids cast on the eyeball, a wet line along the lower lid, and on older figures a painted window reflection or a cornea card laid over the iris. A drawn eye has none of them, and they are left out of a cartoon. They are known by the words in their zone's name (occlusion, tear, tearline, reflection), and only on a model that has an eye, on its head: a prop's see-through zone named for a window's reflection, or a garment's tear, stays in the picture.
 - **Where the iris is.** On a model with a material zone for its iris, the iris is exactly what that zone draws, the white what the sclera's zone draws and the pupil what the pupil's draws — whatever the texture looks like there. On a model whose eyeball is one zone, the iris is found in the texture, as the round colored patch in the white; an unusual eye texture may be read wrongly there.
 - **Custom iris color** colors every iris in the scene alike. Two characters with different eye colors of your choosing need two renders.
-- The eyes, lips, lashes and brows are recognised by the rig's eye bones and by the usual words in a material zone's name (eye, sclera, iris, pupil, cornea; lips; eyelash; eyebrow). A model that names its zones otherwise is drawn without these touches — its eyes as any other surface.
+- The eyes, lips, lashes and brows are recognised by the rig's eye bones and by the usual words in a material zone's name (eye, sclera, iris, pupil, cornea; lips; eyelash; eyebrow). An avatar's "eye white" is read as the white of the eye. A zone that only has the word beside something else — an eyelid, an eye socket, eye shadow, glasses, an eye mask, a hook and eye — is not an eye. A model that names its zones otherwise is drawn without these touches — its eyes as any other surface.
 - The catchlight sits on the same side of both pupils where the eyes share one texture layout; a model whose two eyes are mirrored in their texture has them mirrored.
 - The lines are found in the picture — where depth, direction or painted color changes from one pixel to the next — not built into the models. They need no preparation and work on any model; very fine geometry far from the camera gives fewer lines than it would close up.
 - **Gaussian splat scenes** are photographs and are shown as they are — also at a low Saturation.
+- A Cartoon render is not made while **VR Mode** is on: the Render window says to leave VR Mode first.
 - **Hair and other masked cards** keep their own texture, read a little coarser; only solid surfaces are redrawn.
 - A texture is redrawn at up to 2048 pixels a side. Very close to a surface its redrawn borders are a little softer than the texture's own detail would be.

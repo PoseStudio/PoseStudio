@@ -9,11 +9,12 @@
 #include "outlinepass.h"
 
 #include "camera.h"
+#include "fullscreenpass.h" // setFullViewport
 #include "mesh.h" // ShadowPushConstants
 #include "model.h"
 #include "outlinemask.h"
 #include "splatcloud.h"
-#include "vertex.h"
+#include "vertexlayout.h" // how a pipeline reads a Vertex: its vertex-input binding and attributes
 #include "vulkanpipeline.h"
 
 #include <array>
@@ -35,8 +36,8 @@ OutlinePass::OutlinePass(VulkanContext& context, VkRenderPass maskPass,
     outlineConfig.depthTestEnable = false;
     outlineConfig.depthWriteEnable = false;
     outlineConfig.blendEnable = false;
-    const VkVertexInputBindingDescription binding = Vertex::bindingDescription();
-    const auto attrs = Vertex::attributeDescriptions();
+    const VkVertexInputBindingDescription binding = vertexBindingDescription();
+    const auto attrs = vertexAttributeDescriptions();
     outlineConfig.vertexBindings.assign(1, binding);
     outlineConfig.vertexAttributes.assign(attrs.begin(), attrs.end());
     outlineConfig.descriptorSetLayouts = {poseSetLayout};
@@ -79,15 +80,7 @@ bool OutlinePass::record(VkCommandBuffer cmd, const Camera& camera, uint32_t fra
     rp.pClearValues = clears.data();
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
-    VkViewport viewport{};
-    viewport.width = static_cast<float>(extent.width);
-    viewport.height = static_cast<float>(extent.height);
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
-    VkRect2D scissor{};
-    scissor.extent = extent;
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    setFullViewport(cmd, extent);
 
     if (SplatCloud* cloud = selected.splats()) {
         // The cloud's quads through the camera UBO (set 0; this frame's values — the scene pass

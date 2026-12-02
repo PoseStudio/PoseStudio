@@ -43,11 +43,13 @@ Writes into the folder given as argv[1]:
   materials.mtlx     MATERIALX documents (tools/ikscripts/materials/materialx.txt): three
   moved.mtlx         materials in one file — Painted (a tiled color image, roughness and
   broken.mtlx        metalness from the green and blue of packed_mr.png, a normal map through a
-  mtlx_pack/         normalmap node, a coat), Glass (values only) and Speckled (its roughness a
-                     procedural noise: nothing to carry, and said); a document whose image is
+  inverted.mtlx      normalmap node, a coat), Glass (values only) and Speckled (its roughness a
+  mtlx_pack/         procedural noise: nothing to carry, and said); a document whose image is
                      named at a path that does not exist while a file of that name lies beside
-                     it; one that is not XML; and a folder with a document that names its image
-                     through a fileprefix, the way published material packs do
+                     it; one that is not XML; one whose roughness is an image through an
+                     `invert` node (a glossiness map: to be read inverted); and a folder with a
+                     document that names its image through a fileprefix, the way published
+                     material packs do
   preset_library/    SHADER PRESETS (tools/ikscripts/materials/shaderpreset.txt): a small content
                      library in the native figure format's layout — "Shader Presets/Test" with
                      a compressed whole surface (Painted Metal), a specular / glossiness one
@@ -178,8 +180,7 @@ sg_textured = gltf([
 json.dump(sg_textured, open(os.path.join(out, "sg_textured.gltf"), "w"), indent=1)
 
 # pbr_cube.obj + .mtl: three materials over the six faces.
-metal_png = png(8, 8, [[255 if x < 4 else 0, 255 if x < 4 else 0, 255 if x < 4 else 0, 255][k] for k in range(0)] or
-                [[v for x in range(8) for v in ([255, 255, 255, 255] if x < 4 else [0, 0, 0, 255])] for _ in range(8)])
+metal_png = png(8, 8, [[v for x in range(8) for v in ([255, 255, 255, 255] if x < 4 else [0, 0, 0, 255])] for _ in range(8)])
 open(os.path.join(out, "metal_mask.png"), "wb").write(metal_png)
 mtl = """# PBR extension + classic channels
 newmtl PbrGold
@@ -484,6 +485,18 @@ open(os.path.join(out, "moved.mtlx"), "w").write("""<?xml version="1.0"?>
 </materialx>
 """)
 open(os.path.join(out, "broken.mtlx"), "w").write("<materialx version=\"1.38\"><standard_surface name=\"A\">")
+# A glossiness map as the roughness: an image the document INVERTS (the slot's source is to say "read inverted").
+open(os.path.join(out, "inverted.mtlx"), "w").write("""<?xml version="1.0"?>
+<materialx version="1.38" colorspace="lin_rec709">
+  <image name="gloss" type="float"><input name="file" type="filename" value="tex_rough.png" /></image>
+  <invert name="rough" type="float"><input name="in" type="float" nodename="gloss" /></invert>
+  <standard_surface name="Inverted" type="surfaceshader">
+    <input name="base" type="float" value="1" />
+    <input name="base_color" type="color3" value="0.5, 0.5, 0.5" />
+    <input name="specular_roughness" type="float" nodename="rough" />
+  </standard_surface>
+</materialx>
+""")
 pack = os.path.join(out, "mtlx_pack")
 os.makedirs(os.path.join(pack, "textures"), exist_ok=True)
 open(os.path.join(pack, "textures", "pack_color.png"), "wb").write(open(os.path.join(out, "tex_mask.png"), "rb").read())
@@ -573,7 +586,9 @@ def shader_preset(values=None, images=None, whole=True, kind="preset_shader", st
 
 MAPS = "/Runtime/Textures/Test%20Maps/"
 # A whole surface, stored COMPRESSED (as most presets are): a rough red metal with a normal map, tiled twice.
-with gzip.open(os.path.join(presets, "Painted Metal.duf"), "wb") as f:
+# (mtime=0: a gzip header carries the time it was written, and the assets of two runs should be
+# the same bytes — a folder of them can then be compared with an earlier one.)
+with gzip.GzipFile(os.path.join(presets, "Painted Metal.duf"), "wb", mtime=0) as f:
     f.write(shader_preset({"Metallic Weight": 1.0, "Glossy Roughness": 0.3, "Normal Map": 1.5, "Horizontal Tiles": 2.0, "Vertical Tiles": 2.0},
                           {"diffuse": MAPS + "color.png", "Normal Map": MAPS + "weave%20normal.png"}).encode("utf-8"))
 # Specular / glossiness with a GLOSSINESS map (read inverted, as a roughness map) under a clear coat with an index.

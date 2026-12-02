@@ -14,6 +14,7 @@
  */
 
 #include "assetmanagerwidget.h"
+#include "assetbreadcrumblabel.h"
 #include "assetdb.h"
 #include "assetfolderproxymodel.h"
 #include "assetlibraries.h"
@@ -31,10 +32,12 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QShowEvent>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <algorithm>
+#include <cstdio>
 #include <functional>
 #include <utility>
 
@@ -64,9 +67,12 @@ QStandardItem* searchNoteRow(const QString& text) {
 // [ TREE BUILD / REFRESH ]
 // =============================================================================
 
+QModelIndex AssetManagerWidget::proxyIndexOf(const QStandardItem* item) const {
+    return item ? proxyModel->mapFromSource(dirModel->indexFromItem(item)) : QModelIndex();
+}
+
 QModelIndex AssetManagerWidget::searchRootIndex() const {
-    return searchResultsRootItem ? proxyModel->mapFromSource(dirModel->indexFromItem(searchResultsRootItem))
-                                 : QModelIndex();
+    return proxyIndexOf(searchResultsRootItem);
 }
 
 /**
@@ -174,6 +180,40 @@ QModelIndex AssetManagerWidget::libraryRootIndex(const QString& libraryPath) con
  * so it must never cost the user their place.
  */
 void AssetManagerWidget::refreshAssetManager() {
+    m_refreshPending = false; // (whatever was waiting for the tab to be shown: this is it)
+
+    // What the user has on screen, read off the tree before it is cleared (an active search's
+    // result rows are taken out of the model here, and put back below).
+    const TreeState state = captureTreeState();
+
+    dirModel->clear();
+    resetGridView();
+
+    buildTreeSections();                           // Search Results, Favorites, Collections
+    const bool rootsChanged = addLibraryRoots();   // the library roots, read once for every consumer
+    restoreSearchResults(state);                   // an active search comes back with its results
+    restoreTreeState(state);                       // expanded rows, the selection, the grid's source
+
+    // A browser with roots of its own opens them: its roots are its whole library (the stock
+    // materials and the user's), so their folders are what there is to choose from. When the
+    // tree is first built, and again if the roots themselves have changed (the user's library
+    // registered somewhere else) — never on an ordinary refresh, which keeps the tree as the
+    // user left it. The grid shows the FIRST root, and only once the tab has been seen
+    // (showEvent).
+    if (m_scope.hasOwnRoots() && rootsChanged && !m_libraryPaths.isEmpty()) {
+        for (const QString& path : std::as_const(m_libraryPaths)) {
+            const QModelIndex root = libraryRootIndex(path);
+            if (root.isValid()) dirTreeView->expand(root);
+        }
+        const QModelIndex first = libraryRootIndex(m_libraryPaths.first());
+        if (first.isValid() && m_shownOnce) selectTreeIndex(first);
+    }
+}
+
+// The steps of refreshAssetManager(), in its order. (State that crosses the rebuild travels in a
+// TreeState: assetmanagerwidget.h.)
+
+AssetManagerWidget::TreeState AssetManagerWidget::captureTreeState() {
     // =========================================================================
     // 1. CAPTURE STATE BEFORE WIPE
     // =========================================================================
@@ -210,9 +250,11 @@ void AssetManagerWidget::refreshAssetManager() {
             keptResults.append(searchResultsRootItem->takeRow(0).value(0));
     }
 
-    dirModel->clear();
-    resetGridView();
+    return TreeState{expandedPaths, expandedResults, resultsExpanded, selectedPath,
+                     selectedInResults, shownSource, searchWasActive, keptResults};
+}
 
+void AssetManagerWidget::buildTreeSections() {
     // ---------------------------------------------------------
     // 2. Build Search Results Root (always first in tree)
     // ---------------------------------------------------------
@@ -255,7 +297,9 @@ void AssetManagerWidget::refreshAssetManager() {
     separatorItem->setData(AssetNode::SEPARATOR, Qt::UserRole);
     separatorItem->setFlags(Qt::NoItemFlags);
     dirModel->appendRow(separatorItem);
+}
 
+bool AssetManagerWidget::addLibraryRoots() {
     // ---------------------------------------------------------
     // 6. Load Physical Asset Libraries
     // ---------------------------------------------------------
@@ -286,6 +330,13 @@ void AssetManagerWidget::refreshAssetManager() {
     // has none to register.
     addLibraryHintLabel->setVisible(!anyLibraryAdded && !m_scope.hasOwnRoots());
 
+    return rootsChanged;
+}
+
+void AssetManagerWidget::restoreSearchResults(const TreeState& state) {
+    const bool searchWasActive = state.searchWasActive;
+    const QList<QStandardItem*>& keptResults = state.keptResults;
+
     // Search Results (and its separator) stay hidden until a search is actually run; a search
     // that was on show comes back with the results it had, less the folders that have gone or
     // are no longer in a library.
@@ -297,13 +348,32 @@ void AssetManagerWidget::refreshAssetManager() {
             const bool inLibrary = std::any_of(m_libraryPaths.cbegin(), m_libraryPaths.cend(), [&folder](const QString& root) {
                 return AssetScan::folderWithinLibrary(folder, root);
             });
-            if (!folder.isEmpty() && inLibrary && QDir(folder).exists()) results.append(row);
-            else delete row; // (a note row, or a result that is no longer there)
+            if (!folder.isEmpty() && inLibrary && QDir(folder).exists()) {
+                // Its subfolder rows are the ones it had when it was last expanded: they go, and
+                // the "..." placeholder comes back where the folder has subfolders now, so that
+                // expanding it reads them again (restoreTreeState does, for a result that was
+                // expanded) — as the rebuild reads every library row again. Kept as they were,
+                // an expanded result went on showing folders that had gone, and no new one.
+                row->removeRows(0, row->rowCount());
+                if (AssetScan::hasSubdirectories(folder)) row->appendRow(new QStandardItem("..."));
+                results.append(row);
+            } else {
+                delete row; // (a note row, or a result that is no longer there)
+            }
         }
         if (results.isEmpty()) results.append(searchNoteRow(tr("(No results)")));
         searchResultsRootItem->appendRows(results);
     }
     updateSearchVisibility(searchWasActive);
+}
+
+void AssetManagerWidget::restoreTreeState(const TreeState& state) {
+    const QSet<QString>& expandedPaths = state.expandedPaths;
+    const QSet<QString>& expandedResults = state.expandedResults;
+    const bool resultsExpanded = state.resultsExpanded;
+    const QString& selectedPath = state.selectedPath;
+    const bool selectedInResults = state.selectedInResults;
+    const QString& shownSource = state.shownSource;
 
     // =========================================================================
     // 7. RESTORE STATE AFTER WIPE
@@ -324,7 +394,18 @@ void AssetManagerWidget::refreshAssetManager() {
         if (selectedPath == AssetNode::SEARCH_ROOT) newSelectedIndex = searchRoot; // the section's own row
         else if (selectedInResults) newSelectedIndex = findProxyIndexByPath(searchRoot, selectedPath);
         else newSelectedIndex = findProxyIndexByPath(QModelIndex(), selectedPath, searchRoot);
-        if (newSelectedIndex.isValid()) selectTreeIndex(newSelectedIndex);
+        // The row is the current one again. It brings the GRID back only when it is what the
+        // grid showed. The current row is not always that: a right-click makes a row current
+        // without showing it, and so does a collection dropped onto another — shown here, every
+        // refresh (this tab's own, and the ones that arrive from a file operation or a material
+        // saved elsewhere) took the grid to the row last right-clicked.
+        const bool rowWasShown = (AssetNode::isVirtual(selectedPath) || AssetNode::isVirtual(shownSource))
+                                     ? selectedPath == shownSource
+                                     : AssetScan::samePath(selectedPath, shownSource);
+        if (newSelectedIndex.isValid()) {
+            if (rowWasShown) selectTreeIndex(newSelectedIndex);
+            else makeTreeIndexCurrent(newSelectedIndex);
+        }
     }
 
     // The grid shows what it showed. The selection has brought it back where a row was selected
@@ -336,29 +417,24 @@ void AssetManagerWidget::refreshAssetManager() {
             : (shownSource == AssetNode::FAVORITES_ROOT || QDir(shownSource).exists());
         if (stillThere) displayFolder(shownSource);
     }
+}
 
-    // A browser with roots of its own opens them: its roots are its whole library (the stock
-    // materials and the user's), so their folders are what there is to choose from. When the
-    // tree is first built, and again if the roots themselves have changed (the user's library
-    // registered somewhere else) — never on an ordinary refresh, which keeps the tree as the
-    // user left it. The grid shows the FIRST root, and only once the tab has been seen
-    // (showEvent).
-    if (m_scope.hasOwnRoots() && rootsChanged && !m_libraryPaths.isEmpty()) {
-        for (const QString& path : std::as_const(m_libraryPaths)) {
-            const QModelIndex root = libraryRootIndex(path);
-            if (root.isValid()) dirTreeView->expand(root);
-        }
-        const QModelIndex first = libraryRootIndex(m_libraryPaths.first());
-        if (first.isValid() && m_shownOnce) selectTreeIndex(first);
-    }
+void AssetManagerWidget::refreshWhenShown() {
+    if (isVisible()) refreshAssetManager();
+    else m_refreshPending = true;
+}
+
+void AssetManagerWidget::flushPendingRefresh() {
+    if (m_refreshPending) refreshAssetManager();
 }
 
 void AssetManagerWidget::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
 
-    // Roots of its own are resolved, not registered: they may have moved while the tab was
-    // hidden (a library added or removed elsewhere). Rebuild only when they really did.
-    if (m_scope.hasOwnRoots() && currentLibraryRoots() != m_libraryPaths) refreshAssetManager();
+    // A refresh that was asked for while the tab was hidden is made now. And roots of its own
+    // are resolved, not registered: they may have moved meanwhile (a library added or removed
+    // elsewhere) — rebuilt for that only when they really did.
+    if (m_refreshPending || (m_scope.hasOwnRoots() && currentLibraryRoots() != m_libraryPaths)) refreshAssetManager();
 
     if (!m_shownOnce) {
         m_shownOnce = true;
@@ -402,7 +478,7 @@ QStandardItem* AssetManagerWidget::findCollectionTreeItem(int collectionId) cons
     // Collection rows live only under the Collections root, so the walk starts there rather
     // than at the tree's root (which would also descend every loaded library folder).
     auto* self = const_cast<AssetManagerWidget*>(this);
-    const QModelIndex collRootProxy = proxyModel->mapFromSource(dirModel->indexFromItem(collectionsRootItem));
+    const QModelIndex collRootProxy = proxyIndexOf(collectionsRootItem);
     const QModelIndex found = self->findProxyIndexByPath(collRootProxy, AssetNode::collectionPath(collectionId));
     return found.isValid() ? dirModel->itemFromIndex(proxyModel->mapToSource(found)) : nullptr;
 }
@@ -449,6 +525,16 @@ AssetManagerWidget::BrowseContext AssetManagerWidget::contextForTreeItem(QStanda
     return BrowseContext::Library;
 }
 
+AssetManagerWidget::BrowseContext AssetManagerWidget::shownContext() const {
+    if (m_currentFolderPath == AssetNode::FAVORITES_ROOT) return BrowseContext::Favorites;
+    if (AssetNode::isCollection(m_currentFolderPath)) return BrowseContext::Collection;
+    // A folder. It is shown as a search result when the row that shows it is one.
+    QStandardItem* current = currentTreeItem();
+    if (current && AssetScan::samePath(current->data(Qt::UserRole).toString(), m_currentFolderPath))
+        return contextForTreeItem(current);
+    return BrowseContext::Library;
+}
+
 QStandardItem* AssetManagerWidget::currentTreeItem() const {
     const QModelIndex cur = dirTreeView->currentIndex();
     return cur.isValid() ? dirModel->itemFromIndex(proxyModel->mapToSource(cur)) : nullptr;
@@ -456,7 +542,7 @@ QStandardItem* AssetManagerWidget::currentTreeItem() const {
 
 void AssetManagerWidget::refreshCollectionNode(int collectionId) {
     if (QStandardItem* item = findCollectionTreeItem(collectionId))
-        proxyModel->refreshNode(proxyModel->mapFromSource(dirModel->indexFromItem(item)));
+        proxyModel->refreshNode(proxyIndexOf(item));
 }
 
 /**
@@ -534,7 +620,7 @@ void AssetManagerWidget::updateSearchVisibility(bool active) {
     m_searchActive = active;
     const auto setHidden = [this](QStandardItem* item, bool hidden) {
         if (!item) return;
-        const QModelIndex proxyIdx = proxyModel->mapFromSource(dirModel->indexFromItem(item));
+        const QModelIndex proxyIdx = proxyIndexOf(item);
         dirTreeView->setRowHidden(proxyIdx.row(), proxyIdx.parent(), hidden);
     };
     setHidden(searchResultsRootItem, !active);
@@ -553,8 +639,7 @@ void AssetManagerWidget::runSearch(const QString& query) {
     searchResultsRootItem->removeRows(0, searchResultsRootItem->rowCount());
     updateSearchVisibility(!query.isEmpty());
 
-    const QModelIndex searchProxyIdx = proxyModel->mapFromSource(
-        dirModel->indexFromItem(searchResultsRootItem));
+    const QModelIndex searchProxyIdx = searchRootIndex();
 
     if (query.isEmpty()) {
         if (searchProxyIdx.isValid()) dirTreeView->collapse(searchProxyIdx);
@@ -700,13 +785,41 @@ void AssetManagerWidget::deselectTree() {
     m_selectingProgrammatically = false;
 }
 
-void AssetManagerWidget::selectTreeIndex(const QModelIndex& proxyIndex) {
+void AssetManagerWidget::makeTreeIndexCurrent(const QModelIndex& proxyIndex) {
     if (!proxyIndex.isValid()) return;
     m_selectingProgrammatically = true;
     dirTreeView->setCurrentIndex(proxyIndex); // highlights it in the tree
     dirTreeView->scrollTo(proxyIndex, QAbstractItemView::PositionAtCenter);
     m_selectingProgrammatically = false;
+}
+
+void AssetManagerWidget::selectTreeIndex(const QModelIndex& proxyIndex) {
+    if (!proxyIndex.isValid()) return;
+    makeTreeIndexCurrent(proxyIndex);
     displayTreeIndex(proxyIndex);             // populates the grid below
+}
+
+void AssetManagerWidget::reselectShownRow() {
+    QModelIndex row;
+    if (m_currentFolderPath == AssetNode::FAVORITES_ROOT) {
+        row = proxyIndexOf(favoritesRootItem);
+    } else if (AssetNode::isCollection(m_currentFolderPath)) {
+        row = proxyIndexOf(findCollectionTreeItem(AssetNode::collectionId(m_currentFolderPath)));
+    } else if (!m_currentFolderPath.isEmpty()) {
+        row = findProxyIndexByPath(QModelIndex(), m_currentFolderPath, searchRootIndex());
+    }
+    if (!row.isValid()) {
+        deselectTree(); // (shown without a row: opened from the grid, the breadcrumb, a link)
+        return;
+    }
+    // (Marked where it is: the view scrolls to a row that becomes current unless told not to,
+    // and the user is working somewhere else in the tree.)
+    const bool autoScroll = dirTreeView->hasAutoScroll();
+    dirTreeView->setAutoScroll(false);
+    m_selectingProgrammatically = true;
+    dirTreeView->setCurrentIndex(row);
+    m_selectingProgrammatically = false;
+    dirTreeView->setAutoScroll(autoScroll);
 }
 
 /**
@@ -715,6 +828,10 @@ void AssetManagerWidget::selectTreeIndex(const QModelIndex& proxyIndex) {
  *          starting from the physical library root that contains the target path.
  */
 void AssetManagerWidget::navigateToFolderInTree(const QString& folderPath) {
+    selectTreeIndex(folderTreeIndex(folderPath)); // (nothing happens for a folder that has no row)
+}
+
+QModelIndex AssetManagerWidget::folderTreeIndex(const QString& folderPath) {
     const QString normTarget = AssetScan::normalizePath(folderPath);
 
     // Shared helper: expand startIdx then walk each segment, returning the final index.
@@ -756,26 +873,28 @@ void AssetManagerWidget::navigateToFolderInTree(const QString& folderPath) {
         if (!libRootProxy.isValid()) continue;
 
         const QStringList segments = normTarget.mid(libPrefix.length()).split('/', Qt::SkipEmptyParts);
-        if (segments.isEmpty()) { selectTreeIndex(libRootProxy); return; }
+        if (segments.isEmpty()) return libRootProxy;
 
         if (!dirTreeView->isExpanded(libRootProxy))
             dirTreeView->expand(libRootProxy);
 
         const QModelIndex result = walkSegments(libRootProxy, segments);
-        if (result.isValid()) { selectTreeIndex(result); return; }
+        if (result.isValid()) return result;
     }
+    return QModelIndex();
 }
 
 // Selects a library's own top-level row (Preferences -> Assets -> the library's "show" action):
 // a no-op when the path isn't a registered, existing library.
 void AssetManagerWidget::navigateToLibraryRoot(const QString& libraryPath) {
+    flushPendingRefresh(); // (the root may be one a waiting refresh brings)
     selectTreeIndex(libraryRootIndex(libraryPath));
 }
 
 void AssetManagerWidget::navigateToCollectionNode(int collectionId, bool enterEditMode) {
     // Expand the Collections root first: a collapsed root's descendants have no visual rows to
     // scroll to or edit.
-    const QModelIndex collRootProxy = proxyModel->mapFromSource(dirModel->indexFromItem(collectionsRootItem));
+    const QModelIndex collRootProxy = proxyIndexOf(collectionsRootItem);
     if (collRootProxy.isValid() && !dirTreeView->isExpanded(collRootProxy))
         dirTreeView->expand(collRootProxy);
 
@@ -797,10 +916,88 @@ void AssetManagerWidget::navigateToCollectionAssetItem(int collectionId, const Q
 
     for (int i = 0; i < assetListWidget->count(); ++i) {
         QListWidgetItem *item = assetListWidget->item(i);
-        if (item->data(AssetGridRole::FilePath).toString() == assetFullPath) {
+        if (filedPath(item) == assetFullPath) { // (the path it was just filed under)
             assetListWidget->setCurrentItem(item);
             assetListWidget->scrollToItem(item, QAbstractItemView::PositionAtCenter);
             break;
         }
     }
+}
+
+// =============================================================================
+// [ THE SCRIPTED TEST'S DOOR TO THE BROWSER'S STATE ]
+// =============================================================================
+// tools/ikscripts' `asset <step> <path> [<path>]` reaches the Materials Library's browser through
+// runFileOperation, which hands over here what is no file operation. The steps put the browser
+// into the states a mouse puts it into — a row shown, a row made current WITHOUT being shown (a
+// right-click's doing, which no script can make), a row expanded, a refresh — and each logs what
+// the browser then shows, for the script's log and its `uishot`s:
+//
+//   show <folder> | open <folder>      the folder shown: by its tree row | with no row (as from the grid)
+//   mark <folder>                      its row made current, the grid left as it is
+//   showfavorites <x> | markfavorites <x>
+//   expand <folder>                    its row expanded and made current, the grid left as it is
+//                                      (a search result's row first, else the library's)
+//   refresh <x> | state <x>            a full refresh | nothing: just the log line
+//
+// The runner makes every argument a path in the run's folder (it knows only file operations);
+// <x> is anything.
+//
+// NO STEP WRITES THE DATABASE YET. That was on purpose while a scripted run read and wrote
+// the USER'S OWN database (a step that made a collection or a favorite would have left it in the
+// user's browsers). Since 2026-12-01 an isolated run works on a private copy of it, held in
+// memory (RunMode::isolated, core/database.h): steps for the collections — made, filed into,
+// renamed, deleted — can be added here without reaching the user's file.
+bool AssetManagerWidget::runBrowserStep(const QStringList& words) {
+    const QString op = words.value(0).toLower();
+    const QString path = words.value(1);
+
+    if (op == QLatin1String("show")) {
+        navigateToFolderInTree(path);
+        if (!AssetScan::samePath(m_currentFolderPath, path)) { deselectTree(); displayFolder(path); }
+    } else if (op == QLatin1String("open")) {
+        deselectTree();
+        displayFolder(path);
+    } else if (op == QLatin1String("mark")) {
+        makeTreeIndexCurrent(folderTreeIndex(path));
+    } else if (op == QLatin1String("showfavorites")) {
+        selectTreeIndex(proxyIndexOf(favoritesRootItem));
+    } else if (op == QLatin1String("markfavorites")) {
+        makeTreeIndexCurrent(proxyIndexOf(favoritesRootItem));
+    } else if (op == QLatin1String("expand")) {
+        QModelIndex row = findProxyIndexByPath(searchRootIndex(), path);
+        if (!row.isValid()) row = folderTreeIndex(path);
+        if (row.isValid()) {
+            dirTreeView->expand(row);
+            makeTreeIndexCurrent(row);
+        }
+    } else if (op == QLatin1String("refresh")) {
+        refreshAssetManager();
+    } else if (op != QLatin1String("state")) {
+        return false;
+    }
+
+    // What the browser shows now. (Folders relative to the library root they lie in.)
+    const auto shortened = [this](const QString& id) {
+        for (const QString& root : std::as_const(m_libraryPaths)) {
+            if (AssetScan::folderWithinLibrary(id, root)) {
+                const QString inside = QDir(root).relativeFilePath(id);
+                return libraryRootName(root) + (inside == QLatin1String(".") ? QString() : QLatin1Char('/') + inside);
+            }
+        }
+        return id.isEmpty() ? QStringLiteral("(nothing)") : id;
+    };
+    static const char* const kContexts[] = {"Library", "Collection", "SearchResults", "Favorites"};
+    QStandardItem* current = currentTreeItem();
+    QStringList children; // the current row's own rows, as the tree lists them
+    for (int i = 0; current && i < current->rowCount(); ++i) children << current->child(i)->text();
+    QString title = titleLabel->text();
+    title.remove(QRegularExpression(QStringLiteral("<[^>]*>"))).replace(QStringLiteral("&nbsp;"), QString());
+    std::fprintf(stderr, "[ikscript]   browser %s: shown=%s current=%s context=%s items=%d title=\"%s\" rows=[%s]\n", qPrintable(op),
+                 qPrintable(shortened(m_currentFolderPath)),
+                 qPrintable(current ? shortened(current->data(Qt::UserRole).toString()) : QStringLiteral("(none)")),
+                 kContexts[static_cast<int>(shownContext())], static_cast<int>(assetListWidget->count()), qPrintable(title.trimmed()),
+                 qPrintable(children.join(QLatin1Char(','))));
+    std::fflush(stderr);
+    return true;
 }

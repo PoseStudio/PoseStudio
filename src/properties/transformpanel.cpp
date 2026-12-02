@@ -16,6 +16,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -73,13 +74,12 @@ void TransformPanel::buildUi() {
         // Centimetres to a tenth, whole degrees, whole percent of the imported size.
         const QString&              label = figureLabels[static_cast<std::size_t>(i)];
         const QString&              tip = figureTips[static_cast<std::size_t>(i)];
-        const propertyrows::ScrubRow built = i < 3   ? propertyrows::makeScrubRow(label, tip, -kFigurePositionRangeCm, kFigurePositionRangeCm, 1.0, 1)
-                                             : i < 6 ? propertyrows::makeScrubRow(label, tip, -180.0, 180.0, 1.0, 0)
-                                                     : propertyrows::makeScrubRow(label, tip, 1.0, 2000.0, 5.0, 0);
         Row& row = m_figureRows[static_cast<std::size_t>(i)];
-        row.label = built.label;
-        row.box = built.box;
-        row.restore = built.restore;
+        row = i < 3   ? propertyrows::makeScrubRow(label, tip, -kFigurePositionRangeCm, kFigurePositionRangeCm, 1.0, 1)
+              : i < 6 ? propertyrows::makeScrubRow(label, tip, -180.0, 180.0, 1.0, 0)
+                      : propertyrows::makeScrubRow(label, tip, 1.0, 2000.0, 5.0, 0);
+        row.form = figure;
+        m_labelColumn.add(row.label);
         row.box->setOrigin(i < 6 ? 0.0 : 100.0); // (as imported)
         if (i < 3) {
             row.box->setScrubSpan(kFigurePositionScrubCm);
@@ -123,7 +123,7 @@ void TransformPanel::buildUi() {
                 refresh();
             }
         });
-        figure->addRow(row.label, built.field);
+        figure->addRow(row.label, row.field);
     }
 
     // --- Rotation: the three dials, in JointDialKind order ---
@@ -144,12 +144,10 @@ void TransformPanel::buildUi() {
            "With several joints selected (Shift+click), all of them turn by the same amount."),
     };
     for (int i = 0; i < 3; ++i) {
-        const propertyrows::ScrubRow built =
-            propertyrows::makeScrubRow(labels[static_cast<std::size_t>(i)], tips[static_cast<std::size_t>(i)], -100.0, 100.0, 1.0, 0);
         Row& row = m_rows[static_cast<std::size_t>(i)];
-        row.label = built.label;
-        row.box = built.box;
-        row.restore = built.restore;
+        row = propertyrows::makeScrubRow(labels[static_cast<std::size_t>(i)], tips[static_cast<std::size_t>(i)], -100.0, 100.0, 1.0, 0);
+        row.form = rotation;
+        m_labelColumn.add(row.label);
         row.box->setOrigin(0.0); // the rest pose: the bar fills from it, either way
         row.box->setProperty("testId", QStringLiteral("transform.dial")); // (the scripted test's `ui`: 0 Bend, 1 Side-Side, 2 Twist)
         // One undo entry per completed gesture (a scrub or a type-in), not one per value it
@@ -183,12 +181,12 @@ void TransformPanel::buildUi() {
             }
         });
 
-        rotation->addRow(row.label, built.field);
+        rotation->addRow(row.label, row.field);
     }
 
     m_hint = new QLabel(tr("Click a joint on a figure to select it. Its rotation can then be "
                            "set here."));
-    m_hint->setObjectName(QStringLiteral("TransformHint"));
+    propertyrows::styleHint(m_hint);
     m_hint->setWordWrap(true);
     col->addWidget(m_hint);
 
@@ -203,6 +201,13 @@ void TransformPanel::buildUi() {
     tab.finish();
 }
 
+void TransformPanel::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    // The Figure and the Rotation groups are two forms: one label column for both, so the fields
+    // start at one x (propertyrows::alignLabelColumn says why this waits for the first show).
+    m_labelColumn.alignOnce();
+}
+
 void TransformPanel::refresh() {
     const JointTransform state = m_viewport ? m_viewport->jointTransform() : JointTransform{};
     {
@@ -215,9 +220,7 @@ void TransformPanel::refresh() {
                 const QSignalBlocker blocker(row.box);
                 row.box->setValue(fig.valid ? values[i] : (i == 6 ? 100.0 : 0.0));
             }
-            row.box->setEnabled(on);
-            row.label->setEnabled(on);
-            row.restore->setEnabled(on);
+            propertyrows::setRowEnabled(row, on);
         }
     }
     // With a Shift+click selection the dials turn every joint of it: the name says so.
@@ -244,9 +247,7 @@ void TransformPanel::refresh() {
             }
         }
         // (After the value: disabling a box mid-gesture ends the gesture, which closes its edit.)
-        row.box->setEnabled(on);
-        row.label->setEnabled(on);
-        row.restore->setEnabled(on);
+        propertyrows::setRowEnabled(row, on);
     }
 }
 

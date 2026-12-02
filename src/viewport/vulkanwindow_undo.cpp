@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+/**
+ * @file vulkanwindow_undo.cpp
+ * @brief VulkanWindow's UNDO STACK: Edit → Undo / Redo over every kind of edit the scene has.
+ *
+ * One of the translation units of VulkanWindow — see vulkanwindow.h for the map. The stack is
+ * ONE chronological list (m_undoStack, with m_redoStack its mirror) of five kinds of entry
+ * (UndoEntry::Kind): a figure's POSE, the Environment tab's LIGHTING dials, an object's
+ * MATERIALS, the LIGHT objects, and the cartoon renderer's settings (TOON) — so Ctrl+Z steps
+ * back through all of them in the order the user made them.
+ *
+ * Every entry is an ABSOLUTE snapshot of what it replaces (a whole pose, the whole light list,
+ * all of an object's zone materials, the whole dial set), never a delta: applying one cannot
+ * depend on another. Each kind is PUSHED where its edit is made — commitPoseUndo
+ * (vulkanwindow_pose.cpp), registerLightingUndo (vulkanwindow_environment.cpp),
+ * commitMaterialUndo (vulkanwindow_materials.cpp), pushLightUndo (vulkanwindow_lights.cpp),
+ * registerToonUndo (vulkanwindow_toon.cpp) — and APPLIED here, by the one body undo and redo
+ * share (swapUndoEntry). To add a kind: the enum value and its snapshot member in UndoEntry
+ * (vulkanwindow.h), a push in the feature's file, and a branch below.
+ */
+
+#include "vulkanwindow.h"
+
+#include "rendering/vulkancommon.h" // VulkanError
+#include "rendering/vulkanrenderer.h"
+#include "scene/scene.h"
+
+#include <utility>
+#include <vector>
+
+namespace pose {
+
+void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoEntry>& to) {
+    if (dragInFlight()) {
+        return; // mid-gesture (Ctrl+Z with the button held): the drag owns the pose right now
+    }
+    if (m_lightDrag.active) {
+        // A light marker's drag holds an INDEX into the list of lights, which an undone add or
+        // removal would leave pointing at another light: with the button held the drag owns the
+        // list, as a posing drag owns the pose; a stale one (its release never reached this
+        // window) ends here.
+        if (m_pointer.activeDragButtons.testFlag(Qt::LeftButton)) {
+            return;
+        }
+        endLightGesture();
+    }
+    closeOpenPoseEdits(); // a pending release settle / open dial edit must commit its own entry first
+    if (!m_renderer || from.empty()) {
+        return;
+    }
+    UndoEntry entry = std::move(from.back());
+    from.pop_back();
+    UndoEntry counter; // the state this entry replaces — what the opposite direction restores
+    counter.kind = entry.kind;
+    if (entry.kind == UndoEntry::Kind::Pose) {
+        scene().setActiveFigure(entry.figure); // the snapshot belongs to that figure
+        counter.figure = entry.figure;
+        counter.pose = scene().capturePose();
+        scene().applyPose(entry.pose);
+        scene().finalizePose(); // re-runs correctives, like any pose change
+    } else if (entry.kind == UndoEntry::Kind::Material) {
+        // The zones' materials of that object back to the snapshot — the object selected, so the
+        // Materials tab shows what changed (the frame's notify tells it).
+        counter.figure = entry.figure;
+        counter.materials = scene().captureMaterials(entry.figure);
+        try {
+            applyMaterialTextures(entry.figure, entry.materials); // the slots first: the values keep the mesh's maps
+            scene().applyMaterials(entry.figure, entry.materials);
+            syncChosenMapFills(entry.figure); // (the values just applied: a chosen map's gutter fill follows the zone's Tiling)
+            syncOverlayBakes(entry.figure);   // (… and an overlay's metal is baked for the zone's Metallic)
+        } catch (const VulkanError& e) {
+            // These re-create textures (and, for a smoothing change, vertex buffers) from a
+            // shortcut's slot, where an escaping exception ends the application: the one
+            // device-loss path instead. It releases the renderer and clears both stacks — the
+            // vectors `from` and `to` name — so nothing more is touched here.
+            failDevice("Undo", e);
+            return;
+        }
+        scene().setSelectedModel(entry.figure);
+    } else if (entry.kind == UndoEntry::Kind::Lights) {
+        // The light objects back to the snapshot (the frame's notify tells the Lights tab).
+        counter.lights = m_deferred.lights;
+        applyLights(entry.lights);
+    } else if (entry.kind == UndoEntry::Kind::Toon) {
+        counter.toon = m_deferred.toon; // the current cartoon settings
+        setToonSettings(entry.toon);
+        emit toonRestored(m_deferred.toon); // the Cartoon tab syncs its widgets
+    } else {
+        counter.lighting = m_deferred.lighting; // the current dials
+        setLightingSettings(entry.lighting);
+        emit lightingRestored(entry.lighting); // the Environment panel syncs its widgets
+    }
+    to.push_back(std::move(counter));
+    requestUpdate();
+    markProjectDirty(); // undo/redo changes the scene
+}
+
+void VulkanWindow::undo() {
+    swapUndoEntry(m_undoStack, m_redoStack);
+}
+
+void VulkanWindow::redo() {
+    swapUndoEntry(m_redoStack, m_undoStack);
+}
+
+} // namespace pose

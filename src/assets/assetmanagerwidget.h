@@ -72,7 +72,6 @@ class QPushButton;
 class QShowEvent;
 class QStandardItem;
 class QStandardItemModel;
-namespace AssetScan { struct AssetHit; }
 
 /**
  * @class AssetManagerWidget
@@ -93,23 +92,42 @@ public:
     /// source the grid shows and an active search's results. Also re-reads the library list.
     void refreshAssetManager();
 
+    /// refreshAssetManager() for a change made ELSEWHERE — a file operation in the other library
+    /// tab, a material saved from the Materials tab: at once while this browser is on show, else
+    /// when it next is (showEvent; or before it is next asked to go somewhere). Rebuilding a
+    /// hidden tab's tree and reading its grid's thumbnails again INSIDE another tab's operation
+    /// was that operation's latency, for a picture nobody was looking at.
+    void refreshWhenShown();
+
     /// Selects and displays a top-level library's own root node (e.g. from Preferences'
     /// Assets list). Unlike navigateToFolderInTree, the target is the library root itself,
     /// not a descendant of it.
     void navigateToLibraryRoot(const QString& libraryPath);
 
-    /// Opens a file the way double-clicking it in the grid does: a model, a figure or a splat
-    /// scene goes to the viewport through the import*Requested signals, a saved material is
-    /// applied (applyMaterialRequested), a content-library script is followed as the link it is
-    /// (openScriptLink), anything else opens in the operating system's application for it.
-    /// Public so a script on the command line takes the same path.
+    /// Opens a file the way double-clicking it in the grid does: whatever PoseStudio opens itself
+    /// (openWithinApp), and anything else in the operating system's application for it.
     void openAsset(const QString& path);
+
+    /// THE ROUTER: opens `path` if it is a file PoseStudio opens itself, and says whether it was —
+    /// false, with nothing done, for any other file. A model, a figure or a splat scene goes to
+    /// the viewport through the import*Requested signals; a material — a saved one (`.psm`), a
+    /// MaterialX document, a content library's shader preset (a `.duf` that is one: the file is
+    /// asked) — is applied (applyMaterialRequested); a pose is applied (applyPoseRequested), a
+    /// project opened (openProjectRequested), a panorama made the environment
+    /// (environmentRequested) — each of those three only while something is connected to its
+    /// signal; a content-library script is followed as the link it is (openScriptLink).
+    /// Public for the command line ("open with"), whose files take this same path and must
+    /// never be handed to the operating system; what a script link leads to goes through here
+    /// for the same reason.
+    bool openWithinApp(const QString& path);
 
     /// The scripted in-app test's door to an asset's file operations (the script's `asset`
     /// command; assetmanagerwidget_files.cpp): `words` = rename <file> <name> | duplicate <file>
     /// | move <file> <folder> | delete <file> | export <file or folder> <zip> | install <zip>
     /// <folder> [replace], with absolute paths. What the context menu's entries do, without
-    /// their dialogs; the outcome is logged.
+    /// their dialogs; the outcome is logged. The same door takes the steps that drive the
+    /// BROWSER ITSELF (runBrowserStep: show / mark / expand / refresh / state — none of which
+    /// writes the database).
     void runFileOperation(const QStringList& words);
 
 signals:
@@ -126,12 +144,28 @@ signals:
     /// the owner can import it into the 3D viewport. Carries the asset's absolute file path.
     void importFigureRequested(const QString& path);
 
-    /// Emitted when the user double-clicks a Gaussian splat scene (`.ply` / `.splat`) in the grid.
+    /// Emitted when the user double-clicks a Gaussian splat scene (`.ply` / `.splat` / `.spz`)
+    /// in the grid.
     void importSplatRequested(const QString& path);
 
-    /// Emitted when the user double-clicks a saved material (`.psm`) in the grid: the owner puts
-    /// it on the selected object's zone (the Materials tab's).
+    /// Emitted when the user double-clicks a material in the grid — a saved one (`.psm`), a
+    /// MaterialX document (`.mtlx`) or a content library's shader preset (a `.duf` that is one):
+    /// the owner puts it on the selected object's zone (the Materials tab's).
     void applyMaterialRequested(const QString& path);
+
+    /// Emitted when the user opens a pose file (`.pose`): the owner applies it to the figure
+    /// that is being posed, as File -> Load Pose does.
+    void applyPoseRequested(const QString& path);
+
+    /// Emitted when the user opens a project (`.pss`): the owner opens it as File -> Open does,
+    /// behind its unsaved-changes question.
+    void openProjectRequested(const QString& path);
+
+    /// Emitted when the user opens a panorama (`.hdr` / `.exr`): the owner makes it the scene's
+    /// environment, as a pick in the Environment tab does.
+    void environmentRequested(const QString& path);
+    // (The three above are emitted only while a receiver is connected — isSignalConnected: a
+    // browser nobody listens to hands such a file to the operating system, as it always did.)
 
     /// Emitted after this browser renamed, duplicated, moved or deleted an asset's files, or
     /// installed a package: another browser that may be showing the same folder reads it again.
@@ -213,6 +247,10 @@ private:
 
     /// True while a search's results are on show (the Search Results section is visible).
     bool m_searchActive = false;
+    /// A refresh asked for while the tab was hidden (refreshWhenShown), still to be made.
+    bool m_refreshPending = false;
+    /// Makes that refresh now, if one is waiting: before anything that reads the tree.
+    void flushPendingRefresh();
 
     QString m_currentFolderPath;  ///< Node id of what the grid shows: a folder path, FAVORITES_ROOT or COLLECTION_<id>
     int m_currentAssetCount = 0;
@@ -231,6 +269,25 @@ private:
     void promptAddAssetLibrary();
 
     // --- Tree build/refresh (assetmanagerwidget_tree.cpp, with Search and Navigation below) ---
+    /// What refreshAssetManager() carries across its rebuild of the tree: what was expanded,
+    /// selected and shown, and an active search's result rows (taken out of the model before it
+    /// is cleared; whoever holds the state owns them until restoreSearchResults).
+    struct TreeState {
+        QSet<QString> expandedPaths;      ///< expanded rows outside the Search Results (node ids)
+        QSet<QString> expandedResults;    ///< expanded rows under the Search Results
+        bool resultsExpanded = false;     ///< the Search Results section itself was expanded
+        QString selectedPath;             ///< the tree's current row (node id), or empty
+        bool selectedInResults = false;   ///< ... and it was a row of the Search Results
+        QString shownSource;              ///< what the grid showed (m_currentFolderPath)
+        bool searchWasActive = false;
+        QList<QStandardItem*> keptResults; ///< the search's rows, out of the model
+    };
+    // refreshAssetManager()'s steps, in order:
+    TreeState captureTreeState();                        ///< reads the state; takes the result rows out
+    void buildTreeSections();                            ///< Search Results, Favorites, Collections, the separators
+    bool addLibraryRoots();                              ///< the library roots; true if the list of roots changed
+    void restoreSearchResults(const TreeState& state);   ///< the results that are still there, back in
+    void restoreTreeState(const TreeState& state);       ///< expanded rows, the selection, the grid's source
     /// The roots as they stand now: the scope's own, or the enabled asset libraries.
     QStringList currentLibraryRoots() const;
     /// What the tree, the breadcrumb and a search result call a library root: the scope's
@@ -246,6 +303,8 @@ private:
                               const QModelIndex &except = QModelIndex());
     QModelIndex findProxyIndexByPath(const QModelIndex &parentProxyIndex, const QString &targetPath,
                                      const QModelIndex &except = QModelIndex());
+    /// The tree view's (proxy) index of a row of the tree's model; invalid for a null item.
+    QModelIndex proxyIndexOf(const QStandardItem* item) const;
     /// The Search Results section's row, or an invalid index before the tree is first built.
     QModelIndex searchRootIndex() const;
     /// The top-level tree row of the library registered at `libraryPath`, or an invalid index.
@@ -260,6 +319,12 @@ private:
     QList<QPair<int, QString>> collectionPathList() const;
     /// Which branch of the tree `item` lives under (see BrowseContext).
     BrowseContext contextForTreeItem(QStandardItem* item) const;
+    /// Which kind of source the GRID shows — what its context menus go by. Read off
+    /// m_currentFolderPath, never off the tree's current row alone: that row is not always what
+    /// is shown (a right-click makes a row current without showing it, and so does a collection
+    /// dropped onto another). A folder is a search result's when the current row IS that folder
+    /// and lies under the Search Results; else it is a library's.
+    BrowseContext shownContext() const;
     /// The tree's current item, or nullptr.
     QStandardItem* currentTreeItem() const;
     /// Repaints a Collection row's hit icon after its items changed.
@@ -289,6 +354,12 @@ private:
     void refreshInfoBar();
     /// The tooltip card for an asset item, built on demand from the item's roles.
     static QString assetTooltipHtml(const QListWidgetItem* item);
+    /// The path a grid item is FILED under: for an item of the Favorites or of a collection the
+    /// path its database row stores (AssetGridRole::FiledPath), else the file's own. Every
+    /// statement that names the row — remove, move, reorder — takes this one: the row is found
+    /// without case (AssetScan::resolveAssetHits) but SQL compares exactly, so after a file was
+    /// renamed in case outside PoseStudio the disk's spelling names no row.
+    static QString filedPath(const QListWidgetItem* item);
     /// True for any view with a manual drag order (Favorites or a Collection). Gates the
     /// drag-reorder handling and the "Sortable" info-bar label.
     bool isSortableView() const;
@@ -299,18 +370,24 @@ private:
 
     // --- Navigation ---
     void deselectTree();
+    /// Makes `proxyIndex` the tree's current row and scrolls it into view — WITHOUT showing it
+    /// in the grid (the row is marked, the grid keeps its source).
+    void makeTreeIndexCurrent(const QModelIndex& proxyIndex);
     /// Makes `proxyIndex` current, scrolls it into view and shows it in the grid.
     void selectTreeIndex(const QModelIndex& proxyIndex);
+    /// Puts the tree's highlight back on the row of what the grid shows (the Favorites, a
+    /// collection, a folder's row in the library tree where it is loaded), or takes it away
+    /// when there is no such row. The tree is not scrolled and the grid not touched: for after
+    /// a row the user did not go to has become the current one by itself.
+    void reselectShownRow();
+    /// The tree row of a folder that lies in a library, its ancestors expanded (and so loaded)
+    /// on the way; invalid for a folder outside every library, or one that is not there.
+    QModelIndex folderTreeIndex(const QString& folderPath);
     void navigateToFolderInTree(const QString& folderPath);
     /// Selects a collection's tree row (expanding the Collections root), shows it in the grid,
     /// and optionally opens the inline rename editor on it (a freshly created collection).
     void navigateToCollectionNode(int collectionId, bool enterEditMode = false);
     void navigateToCollectionAssetItem(int collectionId, const QString& assetFullPath);
-
-    /// openAsset without its last resort: true when `path` is a file PoseStudio opens itself
-    /// (and it was opened), false — with nothing done — for any other file. What a script
-    /// link leads to goes through here: it must never reach the operating system.
-    bool openWithinApp(const QString& path);
 
     // --- Script links (assetscriptlink.h) ---
     /// Follows a content-library script to what it links to: a folder is shown (in the tree when
@@ -332,6 +409,9 @@ private:
     QString newCollectionName(const QString& baseName, int parentCollectionId) const;
     /// Creates a collection in the database and its tree row. Returns the new id, or -1.
     int  createCollection(const QString& name, int parentCollectionId = 0);
+    /// createCollection under the name every new one starts with ("New Collection", "... (2)"):
+    /// what each "New Collection" entry and a drop on the Collections header run.
+    int  createNewCollection(int parentCollectionId);
     /// Adds the tree row for a collection the database already holds.
     void insertCollectionTreeItem(int collectionId, const QString& name, int parentCollectionId);
     /// Creates a new sub-collection named after `folderPath` under `parentCollectionId` (0 = top
@@ -340,6 +420,13 @@ private:
     /// Files an asset into a collection and repaints the collection's row. False on failure.
     bool addAssetToCollection(const QString& filePath, int collectionId);
     bool removeAssetFromCollection(const QString& filePath, int collectionId);
+    /// True when a collection SHOWS nothing — no sub-collection, and no item whose file is still
+    /// there: what "Delete Collection" is offered for. False when the database cannot say.
+    bool collectionShowsNothing(int collectionId) const;
+    /// Deletes a collection (the database first, in one transaction; then its tree row). The
+    /// grid is reset only if it was showing that collection, and never follows the tree's
+    /// current row to a neighbour of the removed one.
+    void deleteCollectionAndRow(int collectionId);
     /// Handles a grid asset dropped onto a Collection/Favorites tree node: ADDs it when the asset
     /// comes from a library/search view, or MOVEs it (remove-from-source + add-to-target, one
     /// transaction) when the current view is itself a Favorites/Collection. No-op when the
@@ -347,6 +434,19 @@ private:
     void dropAssetOnTreeNode(QListWidgetItem* item, const QString& targetNodeId);
 
     // --- Context menus (assetmanagerwidget_menus.cpp) ---
+    // The tree's menus, one per kind of row (onContextMenuRequested picks):
+    void showTreeEmptyMenu(const QPoint& globalPos);
+    void showFavoritesMenu(const QPoint& globalPos);
+    void showCollectionsRootMenu(const QModelIndex& proxyIndex, const QPoint& globalPos);
+    void showCollectionMenu(const QModelIndex& proxyIndex, const QPoint& globalPos);
+    void showTreeFolderMenu(const QModelIndex& proxyIndex, const QPoint& globalPos);
+    // The grid's, one per kind of thing under the cursor (onGridContextMenuRequested picks):
+    void showGridFolderMenu(QListWidgetItem* item, const QPoint& globalPos);
+    void showGridEmptyMenu(const QPoint& globalPos);
+    void showGridAssetMenu(QListWidgetItem* item, const QPoint& globalPos);
+    /// The asset menu's collection sub-menus: Add To Collection, or — for an asset shown inside
+    /// the collection `currentCollectionId` — Move To Collection and Copy To Collection.
+    void addCollectionFilingMenus(QMenu* itemMenu, const QString& fullPath, int currentCollectionId);
     QMenu* buildAddToCollectionMenu(QWidget* parentMenu, const QString& folderPath);
     /// A QMenu carrying the Asset Manager's context-menu object name (for its QSS).
     QMenu* newContextMenu(QWidget* parent);
@@ -402,14 +502,19 @@ private:
     AssetStore::Result moveAssetTo(const QString& assetPath, const QString& folder);
     AssetStore::Result deleteAssetAt(const QString& assetPath, bool permanently);
     AssetStore::Result installPackageFrom(const QString& package, const QString& folderPath, bool replaceExisting);
+    /// The scripted test's door to the browser's own state (assetmanagerwidget_tree.cpp has the
+    /// steps, and why none of them writes the database): true if `words` was one of them. Each
+    /// logs what the browser then shows.
+    bool runBrowserStep(const QStringList& words);
     /// After files of `folder` changed: reads the grid again — with the whole tree when folders
     /// came or went, else with the hit state of that folder's row and of the rows above it —
     /// and tells the other browser.
     void afterFileOperation(const QString& folder, bool foldersChanged);
 
 protected:
-    /// Catches up with what changed while the tab was hidden: roots of its own that moved, a
-    /// Favorites grid another browser edited — and, the first time, opens a lone root.
+    /// Catches up with what changed while the tab was hidden: a refresh that was asked for
+    /// (refreshWhenShown), roots of its own that moved, a Favorites grid another browser edited
+    /// — and, the first time, opens a lone root.
     void showEvent(QShowEvent *event) override;
     /// Watches the grid viewport: forwards mouse events to the drag controller first, then
     /// manages the custom tooltip's show/hide grace period.

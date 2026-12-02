@@ -9,12 +9,12 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 ## The application will not start
 
 - *Missing VCRUNTIME140.dll* or *vulkan-1.dll*: the release packages bundle both next to the executable. If you copied `PoseStudio.exe` somewhere on its own, copy the whole folder.
-- A console message *"PoseStudio cannot launch without a valid database connection"* means the settings database could not be opened — usually a permissions problem with `%APPDATA%\PoseStudio`. Check that the folder is writable, or delete it to start fresh (you lose your libraries, collections and preferences; your files are untouched).
+- A message *"PoseStudio cannot start: its settings database could not be opened"* names the database file and the reason. It is usually a permissions problem with `%APPDATA%\PoseStudio`, a full drive, or another program holding the file. Check that the folder is writable, or delete it to start fresh (you lose your libraries, collections and preferences; your files are untouched).
 
 ## A figure will not import
 
-- **"Content Folder Needed" / "Locate Content Folder…"** — the preset's `data` folder was not found. Point PoseStudio at the folder that directly contains `data`; see [Importing Content](importing.md#when-the-figures-data-cannot-be-found). It is remembered for next time.
-- **"This file may be a pose, material, or other preset rather than a figure."** — only character presets import. Pose and material presets in that format are not supported yet.
+- **"Content Folder Needed" / "Locate Content Folder…"** — the preset's `data` folder was not found. Point PoseStudio at the folder that directly contains `data`; see [Importing Content](importing.md#when-the-figures-data-cannot-be-found). A folder that makes the import work is remembered for next time.
+- **"This file may be a pose, material, or other preset rather than a figure."** — only character presets import from File → Import. A **shader preset** (one surface) goes on an object through the Materials tab's **Import** button instead ([Shader presets](importing.md#shader-presets-duf)); pose presets and whole-figure material presets in that format are not read yet.
 - **The import takes long** — a fully textured character takes some seconds while its textures decode and its correctives are prepared; the progress dialog names each stage. A debug build (the window title says so) is much slower.
 - **"Could not import …"** for an `.obj`, an `.fbx`, a glTF, a USD or a Gaussian splat file — the line under it is the reason. For an `.obj`, *the file holds no faces* means it has only vertices, lines or points, which are not a model, and *the file is gzip-compressed* means it is a compressed download that was saved under an `.obj` name: unpack it with an archive tool and import the file that comes out. The other reasons are listed under [Import problems](importing.md#import-problems).
 - **A file given on the command line does not appear, and nothing is said** — a file handed over at start-up may be imported before the window is ready, without dialogs. The log has the reason (see [Seeing what PoseStudio is doing](#seeing-what-posestudio-is-doing)); or import the file from **File → Import** to be told.
@@ -36,7 +36,8 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 
 ## A render will not start, or looks wrong
 
-- **"This copy of PoseStudio has no render engine"**: the engine is a separate part of the application, the `engines` folder beside it. See [Rendering](rendering.md#if-this-copy-has-no-render-engine).
+- **"This copy of PoseStudio has no Cycles render engine"** (when you choose the **Rendered** shading mode: *"…so the Rendered mode is not available"*): the Cycles engine is a separate part of the application, the `engines` folder beside it. The **Cartoon** engine is part of PoseStudio itself and still renders: choose it in the Render window's **Engine** picker. See [Rendering](rendering.md#if-this-copy-has-no-render-engine).
+- **"The Cycles render engine could not be loaded: …"** (the Render window's status line), or **"…is installed but could not be used"**: the `engines` folder is there but its library will not load — a file is missing beside it, or it was built for another version of PoseStudio. The text after the colon is the loader's own reason. Install PoseStudio again, or rebuild the engine together with the application.
 - **The render fails to start on the graphics card**: update the card's driver — the engine's graphics-card programs need a current one — or choose the processor under **Device** in the Render window. The processor always works.
 - **The first render on a graphics card takes a while to begin**: the card's programs are prepared the first time and kept; later renders start at once.
 - **The picture is grainy**: turn **Denoise** on, or raise **Samples**.
@@ -44,6 +45,8 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 - **My lights cast no shadows in the viewport**: the PBR Shaded mode draws shadows for the Environment tab's key light only. Switch the shading picker to **Rendered**, or render, to see every light's shadow — see [Lights](lights.md#what-the-viewport-shows-and-what-a-render-adds).
 - **The Rendered mode keeps showing the PBR picture**: it does while you are posing, while a final render is running in the Render window, and in VR Mode; the line under the viewport's control strip says which. If it never changes, look at that line: *Rendered: starting…* on a graphics card's first use takes a few seconds.
 - **The Rendered mode is slow to clear up**: it is running on the processor, or on a small graphics card. Choose a faster **Device** in the Render window, then pick Rendered again.
+- **In the Cartoon Shaded mode the textures look soft for a moment**, and a line under the control strip reads *Cartoon maps: preview* or *Cartoon maps: 3 of 12*: the textures are being redrawn as a cartoon's — a quick preview of each first, then the finished ones once the setting you are dragging has stood still. See [How textures are cartooned](cartoon.md#how-textures-are-cartooned).
+- **The first Cartoon render takes several seconds**: started from another shading mode, it redraws the textures before it draws the picture. Later ones are quick.
 - **A Gaussian splat scene is missing from the render**: the status line then says it could not be drawn at that size — the graphics card had no room for it. Render at a smaller size, or close other programs that use the card. See [Gaussian splat scenes in a render](rendering.md#gaussian-splat-scenes-in-a-render).
 - **My figure's shadow does not show on a capture's floor**: the capture's floor has to lie on the grid's plane, within a few centimetres. Select the capture and move it up or down with the Transform tab's **Up-Down** until its ground meets the grid; and check that **Shadows** is on in the Environment tab.
 - **Hair in front of a capture looks thinner in the viewport than in a render**: the viewport keeps the solid part of each strand in front of the capture and lets its soft fringe go; a render blends every strand against the capture.
@@ -59,8 +62,15 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 - **A calf passes through a thigh, or a forearm through an upper arm**: check **Flesh presses together where a limb folds** in the **Soft Body Physics** tab (and the tab's master switch, and that the group's **Amount** is not at 0). A heel against a buttock, a thigh against the belly or an arm against the chest still pass through each other: only the fold of one joint is worked out. See [Folded knees and elbows](posing.md#folded-knees-and-elbows).
 - **A folded knee or elbow looks too squashed, or not squashed enough**: the **Knees and Elbows** group's **Amount (%)** in the **Soft Body Physics** tab sets how far the flesh presses and swells there. 100 is the amount worked out for the figure's own shape. If one part still looks as if it passes into the other rather than pressing against it, turn the Amount up — the lips beside the crease get rounder and the crease deeper; if the flesh beside the crease looks too full, turn it down.
 - **Delete or P does nothing**: the viewport needs keyboard focus — click in it first.
-- **Undo is empty after deleting a model**: deleting a model clears the whole undo history (deleting a light does not: it is an undo step). File → New clears it too.
+- **Undo does not bring back a deleted model**: deleting a model cannot be undone, and the steps that were that model's — its poses, its material edits — leave the undo history with it. Every other step is still there. (Deleting a light is an undo step.) File → New and File → Open clear the whole history.
+
+## Saving and opening a project
+
+- **"Could not write the project file"** (or the pose file): the message names the file. The folder has gone, is read-only, or the drive is full or was removed. The file that was there before is unchanged — a save replaces it in one step or not at all — so save again somewhere else.
+- **"The project was not saved … The scene holds something a project file cannot store"**: a value in the scene is not a number any more (the message says which one), and a file with it could never be opened again. The project on disk is unchanged. Undo the last edits, or reset the pose or the material the message names, and save again.
+- **"Could not read the project file"**: the file is damaged, or not a project. The message says what was wrong and where — which figure or light entry, which value — so a file edited by hand can be put right. The scene you had is untouched.
 - **Opening a project says a file is missing**: the project names each figure, model and capture by the path it was imported from; if the file moved, choose it again in the dialog, or skip it to open the rest. See [Project Files](project-files.md#if-a-figure-file-has-moved).
+- **A project opens in PBR Shaded, not in the mode I saved it in**: a project saved by a version up to 0.4.4 names no shading mode and opens in PBR Shaded, the default, whatever mode the viewport was showing; so does one that names a mode this version does not have (a project from a newer version), and one saved in the **Rendered** mode needs the render engine. Switch to the mode you want and save again. Changing the mode alone does not count as an unsaved change, so nothing asks you to.
 
 ## Assets do not appear
 
@@ -73,14 +83,41 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 
 ## Seeing what PoseStudio is doing
 
-PoseStudio logs what it does to its console output — imports, the ping, the update check, warnings about content it skipped. To see the log on Windows, start it from a terminal with the environment variable `QT_FORCE_STDERR_LOGGING=1` set:
+PoseStudio logs what it does — imports, the ping, the update check, warnings about content it skipped — as text. Started the usual way, from the Start Menu, a shortcut or Explorer, it is a window and nothing else: no console window opens beside it, and the log is not shown. There are three ways to see it on Windows.
+
+**Start it from a terminal.** In a Command Prompt or PowerShell window, go to PoseStudio's folder and type its name. The prompt comes back at once — PoseStudio is a windowed program, and the terminal does not wait for it — and the log is printed in that terminal, below the prompt, for as long as PoseStudio runs:
 
 ```
-set QT_FORCE_STDERR_LOGGING=1
 PoseStudio.exe
 ```
 
-For an imported character the log has a line `[figure] shape: … morphs applied (…)` naming the shapes that made her, and a warning `[figure] shape: NOT applied —` for each shape that could not be applied, with its reason: its file is not under any content folder (the path it was looked for at is given), or it was made for another figure. A warning `[figure] left out: …` names a part of her that could not be read and was left out while the rest came in — a material, or a pose corrective made for another figure or written in a way PoseStudio does not read.
+**Keep it in a file.** In a Command Prompt:
+
+```
+PoseStudio.exe > log.txt 2>&1
+```
+
+In PowerShell a plain `>` leaves an empty file for a windowed program; pipe the output instead:
+
+```
+PoseStudio.exe 2>&1 | Out-File log.txt
+```
+
+**Give a double-clicked copy a log window.** Set the environment variable `POSESTUDIO_CONSOLE=1` (in Windows' *Edit environment variables for your account*, or for one shortcut) and PoseStudio opens a console window of its own for the log. Closing that window ends PoseStudio at once, without the unsaved-changes question — take the variable away again when you are done.
+
+If the lines of the framework PoseStudio is built on are missing from what you see, set `QT_FORCE_STDERR_LOGGING=1` as well before starting it.
+
+What the log tells you, by the tag each line begins with:
+
+| Line | Meaning |
+| --- | --- |
+| `[figure] shape: … morphs applied (…)` | The shapes that made an imported character. |
+| `[figure] shape: NOT applied — …` | A shape that could not be applied, with its reason: its file is not under any content folder (the path it was looked for at is given), or it was made for another figure. |
+| `[figure] left out: …` | A part of her that could not be read and was left out while the rest came in — a material, or a pose corrective made for another figure or written in a way PoseStudio does not read. |
+| `[gltf]`, `[fbx]`, `[usd]`, `[splat]`, `[viewport]` lines | What an import read and converted — its bones and meshes, how many textures it found and how many it did not, the notes of its reader — and, for an import that failed, why. |
+| `[viewport] Environment panorama not found` / `Environment bake failed` / `Failed to decode environment panorama` | The panorama you chose could not be used; the lighting stays as it was, and the HDRI button names what still lights the scene. |
+| `[environment] N texels of the panorama held no light …` | The panorama has broken pixels (not numbers, infinite or negative — some rendered `.exr` files do). They were read as black, and the panorama is used. |
+| `[update]`, `[ping]`, `[whats-new]` | The update check, the install ping and the What's New window: what was asked, and the outcome. |
 
 ## Starting over
 

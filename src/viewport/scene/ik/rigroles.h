@@ -25,8 +25,21 @@
  * node), which joints are foot-class (low at bind), which bones are twist helpers
  * (Armature::isTwistBone: two locked channels, the free one along the bone), each subtree's
  * mass, and the body mesh sample (a leaf no skin follows is a helper, not a joint). It reads a
- * bone's NAME for two things only: the digit a finger or a toe is, where the hand's or the
- * foot's geometry is not asked, and the two face bones the tests name (the eyes, the jaw).
+ * bone's NAME for five things, each a tie-breaker where the structure does not say (namerules.h is
+ * the one reading of a name):
+ *   - the DIGIT a finger or a toe is (thumb / index / mid / ring / pinky; big ... little), where
+ *     every digit of the hand or the foot carries a token — else their places decide;
+ *   - the EYES and the JAW of the face rig (`eye` without `lid` / `brow` / `socket`; `jaw` with
+ *     `lower`, or without `upper`), the two face parts the tests and the cartoon renderer ask for;
+ *   - the HEAD: a bone of the neck chain that says `head` (and not `top` / `end`) is the head,
+ *     whatever its children;
+ *   - the HEEL: a leaf AT the ankle that says `heel` (a leaf behind the ankle is one by its place);
+ *   - a hand's `anchor`: the skinless-leaf test of a rig that has NO body mesh sample (with a
+ *     sample the skin decides, and no name is read).
+ *
+ * RigRoles is three translation units: rigroles.cpp (the table's lookups and the conformance
+ * report), rigrolesinfer.cpp (the inference: build, its Builder, applyGiven — the rules are its
+ * file comment) and rigrolenames.cpp (the two name grammars: standardName and canonicalTag).
  * Qt-free (std + GLM).
  */
 
@@ -53,7 +66,7 @@ enum class RigRole : unsigned char {
     Jaw,           ///< The lower jaw (of the face rig).
     Eye,           ///< An eye (of the face rig), by side.
     Face,          ///< Any other bone of the face rig: everything under the head.
-    Pectoral,      ///< A chest rider by side (a breast bone): token mass, no limb hangs from it.
+    Pectoral,      ///< A chest rider by side (a breast bone): token mass, no limb hangs from it. Also, with side Centre, a skinned centre LEAF off a spine link (a biped export's last spine link beside the neck): such a bone has no standard name (a side role without a side) and keeps its file's.
     Collar,        ///< The clavicle, by side: the bone the arm's socket hangs from.
     UpperArm,      ///< The shoulder joint's bone, by side.
     UpperArmTwist, ///< A twist helper of the upper arm, by side, index 1.. — on the chain or a leaf beside it.
@@ -108,7 +121,9 @@ public:
         /// Per bone: the standard's name for what the FILE says the bone is (a VRM avatar's
         /// humanoid map; "" where it says nothing), taken as GIVEN over the structural reading
         /// after the inference has run: the bone gets that tag, a bone the inference gave the same
-        /// tag is unplaced, and the required roles are re-checked. Null = nothing given.
+        /// tag is unplaced — and so are the carpals and fingers (the heel, mid-foot, ball and toes)
+        /// the inference gave a side whose hand (foot) the file names, where they do not hang
+        /// below it — and the required roles are re-checked. Null = nothing given.
         const std::vector<std::string>*      givenNames = nullptr;
         float                                sizeScale = 1.0f;      ///< The figure's size against the reference (IkRig::sizeScale).
     };
@@ -176,7 +191,7 @@ public:
     RigRoleTag canonicalTag(const std::string& canonical) const;
 
 private:
-    struct Builder; ///< The inference's working state and steps (rigroles.cpp).
+    struct Builder; ///< The inference's working state and steps (rigrolesinfer.cpp).
 
     std::vector<RigRoleTag>  m_tags;
     std::vector<std::string> m_names;

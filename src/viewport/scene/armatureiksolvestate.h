@@ -6,7 +6,8 @@
  * @brief The scratch state one tick of Armature::solveIk builds up and hands from stage to stage
  *        (armatureiksolve.cpp): what the drag IS, the unknowns and their prices, the rows, the
  *        solve's result. One instance lives for one call of solveIk; every stage is a member
- *        function over it, and the members are listed in the order the stages set them.
+ *        function over it, and the members are listed under the stage that FIRST sets them (a later
+ *        stage that also writes one is named in its comment).
  *
  * A member is here because more than one stage reads it; a stage's own working values stay its
  * locals. A stage begins by naming the members it uses (`float& plant = s.plant;`), so its body
@@ -51,13 +52,13 @@ struct IkSolveScratch {
     float                           rising{};  ///< The body IS getting up (m_jsRootRise, 0-1): it frees the pelvis's prices, its rotation, balance.
     float                           risen{};  ///< How FAR ALONG the rise is (m_jsRiseProgress, 0-1): it turns the references home.
     bool                            rootTurns{};  ///< The root's ROTATION is among the unknowns (a pelvis drag, or a body rising).
-    std::size_t                     rootDofMark{};  ///< The root's index: where its rotation DoFs are marked in dofBone.
-    // --- Set by ikTrunkPolicy ---
+    // --- Set by ikTrunkPolicy (swayValid / swayEuler / swayChest again by ikPosturePolicy, for
+    //     CONTRAPPOSTO's roll and the stride's yaw, which use the sway's reference and level chest) ---
     bool                            swayValid{};  ///< THE HIP SWAY: a pelvis dragged sideways over its standing feet rolls (swayEuler is its reference).
     glm::vec3                       swayEuler{};  ///< ... the root's Euler reference under the sway (the roll taken up).
     float                           pelvisBalance{};  ///< THE HIP HINGE: how far balance is on under a pelvis drag (0-1), served by the trunk.
     float                           hingeSlack{};  ///< what the hinge has LET GO of (a walk, hips leaving the stance): the row's slack
-    int                             swayChest{};  ///< The chest bone whose roll the sway keeps LEVEL (-1: none).
+    int                             swayChest{-1};  ///< The chest bone whose roll the sway keeps LEVEL (-1: none).
     std::vector<char>               neckLift;       ///< Per bone: a neck-chain bone freed for THE FACE LIFT (the prone: a kneel-start pelvis drag lying down). Read by ikPostureDofs.
     float                           neckLiftShare{}; ///< ... and the prone's share that freed it (0..1; its price is the trunk's over this)
     std::vector<char>               hangArmDof; ///< a RELEASED hang arm's bones, unknowns under the prone at the limb's price (the floor's rows bend the arm, not the body). Read by ikPostureDofs.
@@ -98,20 +99,21 @@ struct IkSolveScratch {
     float                           slide{};  ///< THE SLIDE: how much a dragged foot is on the floor (1 at standing height, 0 from 12cm up).
     // --- Set by ikKneeDrag ---
     bool                            kneeDrag{};  ///< The grabbed joint is a FOLD joint with a foot below it: a knee drag.
-    int                             kneeAnkle{};  ///< the first foot-class joint below the dragged knee
+    int                             kneeAnkle{-1};  ///< the first foot-class joint below the dragged knee (-1: none)
     bool                            effectorFolds{};  ///< a hinge: a knee, an elbow
-    int                             effectorFoldAxis{};  ///< The effector's fold channel (a hinge), -1 if it is not one.
-    int                             kneeFootPin{};  ///< The pin index of the planted foot below a dragged knee (-1: none).
+    int                             effectorFoldAxis{-1};  ///< The effector's fold channel (a hinge), -1 if it is not one.
+    int                             kneeFootPin{-1};  ///< The pin index of the planted foot below a dragged knee (-1: none).
     std::vector<char>               kneeLegBone;  ///< the dragged knee's leg: its twist price comes back as the foot lets go (below)
     float                           plant{};  ///< 1 = the foot below the dragged knee holds; 0 = the leg hangs from it
     float                           kneeLift{};  ///< how far the knee's target is pulled UP off its planted foot (m)
     glm::vec3                       kneeGoal{};  ///< A dragged knee's goal after its projections (onto the thigh's reach, the lateral clamp, the raise).
     // --- Set by ikElbowDrag ---
     bool                            elbowDrag{};  ///< The grabbed joint is a fold joint that is not a knee: an elbow drag.
-    int                             elbowWrist{};  ///< the limb's end below the elbow: past the forearm's twist bones
-    int                             elbowHeldPin{};  ///< a pin below the elbow (a user pin, a hand on the floor)
+    int                             elbowWrist{-1};  ///< the limb's end below the elbow: past the forearm's twist bones (-1: none)
+    int                             elbowHeldPin{-1};  ///< a pin below the elbow (a user pin, a hand on the floor; -1: none)
     glm::vec3                       elbowGoal{};  ///< A dragged elbow's goal on the upper arm's reach about its socket.
-    // --- Set by ikPostureModel ---
+    // --- Set by ikPosturePolicy (weightLift .. strideYawDeg, trunkDrag, inSpine, seatRollDeg) and, for
+    //     the problem itself, by every stage from ikPostureDofs on ---
     float                           weightLift{};  ///< THE WEIGHT LIFT this tick: a foot drag's 1 - slide, a knee drag's 1 - plant (the raw share, before the drag-start reference).
     float                           contrapposto{};  ///< CONTRAPPOSTO's share (0-1): the pelvis rolls the free side down under the weight shift, the chest kept level.
     float                           strideYaw{};  ///< THE STRIDE TURNS THE HIPS: the pelvis's heading channel's share (the slide, floored; 0 = no stride: the channel is no unknown), its reference the yaw toward the lead leg (swayEuler).
@@ -132,7 +134,7 @@ struct IkSolveScratch {
     float                           lyingFootPitchExcessDeg{};  ///< ... and how far that foot still points DOWN past level (deg): the hang's clearance fades with it
     bool                            flatEasing{};  ///< a foot's flat share or references moved this tick (a roll onto its top, or back): the settle waits for it, as for an easing pin
     std::vector<char>               footLying;  ///< (A KNEELING FOOT LIES FLAT: the ankle's and mid-foot's floor rows read standing heights, and are off; the ball's and toes' stay)
-    std::vector<std::tuple<int, float, float>> handCeilings;  ///< (a slack-armed hand, a loaded knee may not rise off the floor: node, height, weight share — a one-sided row, see the plane source)
+    std::vector<std::tuple<int, float, float>> handCeilings;  ///< (a slack-armed hand, a loaded knee may not rise off the floor: node, height, weight share — a one-sided row, see the plane source; never cleared: empty because the scratch is new each tick)
     std::vector<glm::vec3>          risePositions;  ///< (the pose as it stands: what a live contact has risen by)
     // --- Set by ikCursorRows ---
     bool                            trunkRise{};  ///< RISING by the TRUNK: the hips are drawn under a rising trunk joint this tick.

@@ -23,6 +23,9 @@
  * and ONLY in these functions:
  *   setupUI                  the search field's placeholder
  *   currentLibraryRoots      where the roots come from                                  (tree)
+ *   libraryRootName          what a root is called (the scope's own label for it)        (tree)
+ *   collectDirectHits        a search result says which root it lies in, where the scope
+ *                            names several                                              (tree)
  *   refreshAssetManager      no "Add Asset Folder" hint over roots of its own; a browser of
  *                            one such root opens it                                     (tree)
  *   showEvent                roots of its own resolved again; the one root shown in the grid
@@ -51,9 +54,11 @@
 #include "assettreedelegate.h"
 #include "assettreeview.h"
 #include "constants.h"
+#include "figurecontentroots.h"
 #include "customtooltip.h"
 #include "preferencesmanager.h"
 
+#include <QApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
@@ -68,6 +73,7 @@
 #include <QListWidget>
 #include <QLocale>
 #include <QMessageBox>
+#include <QMetaMethod>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -459,6 +465,7 @@ void AssetManagerWidget::displayFolder(const QString& folderPath, const QString&
         QListWidgetItem *item = new QListWidgetItem();
         item->setText(cleanName);
         item->setData(AssetGridRole::FilePath, fullPath);
+        if (!hit.sourcePath.isEmpty()) item->setData(AssetGridRole::FiledPath, hit.sourcePath);
         // The tooltip is built on demand from these (assetTooltipHtml), not stored per item.
         item->setData(AssetGridRole::FileSize, hit.sizeBytes);
         item->setData(AssetGridRole::LastModified, hit.lastModified);
@@ -466,13 +473,19 @@ void AssetManagerWidget::displayFolder(const QString& folderPath, const QString&
         assetListWidget->addItem(item);
 
         if (!hit.bestImage.isEmpty())
-            m_thumbnails->enqueue(item, QDir(hit.folderPath).filePath(hit.bestImage));
+            m_thumbnails->enqueue(item, QDir(hit.folderPath).filePath(hit.bestImage), hit.imageBytes, hit.imageModifiedMs);
     }
 
     assetListWidget->setUpdatesEnabled(true);
     // Lay the new items out now: navigateToCollectionAssetItem scrolls to one of them right
     // after this returns, which needs their geometry.
     assetListWidget->doItemsLayout();
+}
+
+QString AssetManagerWidget::filedPath(const QListWidgetItem* item) {
+    if (!item) return {};
+    const QString filed = item->data(AssetGridRole::FiledPath).toString();
+    return filed.isEmpty() ? item->data(AssetGridRole::FilePath).toString() : filed;
 }
 
 QString AssetManagerWidget::assetTooltipHtml(const QListWidgetItem* item) {
@@ -541,7 +554,18 @@ bool AssetManagerWidget::openWithinApp(const QString& path) {
         emit applyMaterialRequested(path); // a saved material, or a MaterialX document: put on the selected zone
     } else if (AssetScriptLink::isScriptFile(path)) {
         openScriptLink(path); // read for its link, never run
+        // (Below: the three kinds of file PoseStudio opens that are no import — a pose, a project,
+        // a lighting panorama. The File menu and the Environment tab open them from their dialogs;
+        // a library that keeps them with a picture beside each opens them from the grid.)
+    } else if (pose::ImportFormats::isPoseFile(path) && isSignalConnected(QMetaMethod::fromSignal(&AssetManagerWidget::applyPoseRequested))) {
+        emit applyPoseRequested(path); // onto the figure being posed
+    } else if (pose::ImportFormats::isProjectFile(path) && isSignalConnected(QMetaMethod::fromSignal(&AssetManagerWidget::openProjectRequested))) {
+        emit openProjectRequested(path); // as File -> Open, behind its unsaved-changes question
+    } else if (pose::ImportFormats::isPanoramaFile(path) && isSignalConnected(QMetaMethod::fromSignal(&AssetManagerWidget::environmentRequested))) {
+        emit environmentRequested(path); // the scene's environment
     } else {
+        // (Also a pose, a project or a panorama nobody is connected to take: no regression where
+        // the application has not wired the three signals — the file goes where it always went.)
         return false;
     }
     return true;
@@ -552,17 +576,16 @@ bool AssetManagerWidget::openWithinApp(const QString& path) {
 // =============================================================================
 
 QStringList AssetManagerWidget::scriptLinkRoots() const {
+    // (The figure content folders through their one reader — core/figurecontentroots.h: the
+    // ones that exist, cleaned, each once.)
     QStringList roots = m_libraryPaths;
-    const QString configured =
-        PreferencesManager::instance().getValue(Constants::PREF_FIGURE_CONTENT_ROOTS).toString();
-    for (const QString& root : configured.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
-        if (!root.trimmed().isEmpty()) roots << root.trimmed();
-    }
+    roots << FigureContentRoots::configured();
     return roots;
 }
 
 void AssetManagerWidget::openScriptLink(const QString& scriptPath) {
     using AssetScriptLink::Link;
+    flushPendingRefresh(); // (a link is followed through the tree, on a tab that may not be shown yet)
     Link link = AssetScriptLink::follow(scriptPath, scriptLinkRoots());
     qInfo().noquote() << "[script-link]" << QDir::toNativeSeparators(scriptPath) << "->"
                       << (link.kind == Link::Kind::None ? QStringLiteral("nothing") : link.target);
@@ -572,13 +595,17 @@ void AssetManagerWidget::openScriptLink(const QString& scriptPath) {
         // The folder in the tree when it lies in a library (the content library's own
         // behaviour), else in the grid alone.
         navigateToFolderInTree(link.target);
-        if (AssetScan::normalizePath(m_currentFolderPath)
-                .compare(AssetScan::normalizePath(link.target), AssetScan::kPathCase) != 0) {
+        if (!AssetScan::samePath(m_currentFolderPath, link.target)) {
             deselectTree();
             displayFolder(link.target);
         }
         // A folder of one character IS that character: open it, as its double-click would.
-        if (const QString figure = AssetScriptLink::loneFigureIn(link.target); !figure.isEmpty()) {
+        // (Every figure file of the folder is read to tell a character from clothing and props:
+        // a moment for a folder of many presets, so the cursor says the click was taken.)
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const QString figure = AssetScriptLink::loneFigureIn(link.target);
+        QApplication::restoreOverrideCursor();
+        if (!figure.isEmpty()) {
             qInfo().noquote() << "[script-link] the folder's one figure:" << QDir::toNativeSeparators(figure);
             emit importFigureRequested(figure);
         }
@@ -653,10 +680,8 @@ bool AssetManagerWidget::eventFilter(QObject *watched, QEvent *event) {
                 if (!html.isEmpty()) {
                     customToolTip->stopHideTimer();
                     customToolTip->setText(html);
-
-                    // Offset the box slightly right/down so the cursor doesn't instantly block it
-                    customToolTip->move(helpEvent->globalPos() + QPoint(15, 15));
-                    customToolTip->show();
+                    // Beside the cursor, and kept on its screen (CustomToolTip::showNear).
+                    customToolTip->showNear(helpEvent->globalPos());
 
                     // Only update the "owner" when a new tooltip successfully spawns
                     activeToolTipItem = item;
@@ -701,7 +726,7 @@ void AssetManagerWidget::persistGridOrder() {
     QStringList pathsInOrder;
     pathsInOrder.reserve(assetListWidget->count());
     for (int i = 0; i < assetListWidget->count(); ++i)
-        pathsInOrder.append(assetListWidget->item(i)->data(AssetGridRole::FilePath).toString());
+        pathsInOrder.append(filedPath(assetListWidget->item(i))); // (the rows' own spelling)
 
     if (m_currentFolderPath == AssetNode::FAVORITES_ROOT) {
         AssetDb::setFavoriteOrder(pathsInOrder);
@@ -744,6 +769,9 @@ void AssetManagerWidget::onItemChanged(QStandardItem *item) {
     }
     QStandardItem* parent = item->parent() ? item->parent() : collectionsRootItem;
     parent->sortChildren(0, Qt::AscendingOrder);
+    // The grid's title is the collection's name while it is the one shown — a new collection is
+    // shown first and named after ("New Collection", then the inline editor).
+    if (m_currentFolderPath == AssetNode::collectionPath(collId)) titleLabel->setPlainTitle(newName);
 }
 
 QStringList AssetManagerWidget::favoritePathsInScope() const {
@@ -759,6 +787,10 @@ int AssetManagerWidget::createCollection(const QString& name, int parentCollecti
     const int newId = AssetDb::createCollection(name, parentCollectionId, m_scope.collections);
     if (newId > 0) insertCollectionTreeItem(newId, name, parentCollectionId);
     return newId;
+}
+
+int AssetManagerWidget::createNewCollection(int parentCollectionId) {
+    return createCollection(newCollectionName(tr("New Collection"), parentCollectionId), parentCollectionId);
 }
 
 void AssetManagerWidget::insertCollectionTreeItem(int collectionId, const QString& name, int parentCollectionId) {
@@ -813,17 +845,21 @@ void AssetManagerWidget::reparentCollection(int collectionId, int newParentId) {
 
     if (!AssetDb::reparentCollection(collectionId, newParentId)) return; // logged
 
+    // (The dragged row is the tree's current one, and a view whose current row is taken out
+    // makes a neighbour current: unguarded, that read as the user going there, and the grid
+    // switched to a sibling of the OLD parent.)
+    m_selectingProgrammatically = true;
     const QList<QStandardItem*> takenRow = oldParentItem->takeRow(collItem->row());
     newParentItem->appendRow(takenRow);
     newParentItem->sortChildren(0, Qt::AscendingOrder);
 
-    const QModelIndex newProxyIdx = proxyModel->mapFromSource(dirModel->indexFromItem(collItem));
+    // The moved row is marked where it landed; the grid keeps what it shows.
+    const QModelIndex newProxyIdx = proxyIndexOf(collItem);
     if (newProxyIdx.isValid()) {
-        m_selectingProgrammatically = true;
         dirTreeView->setCurrentIndex(newProxyIdx);
         dirTreeView->scrollTo(newProxyIdx);
-        m_selectingProgrammatically = false;
     }
+    m_selectingProgrammatically = false;
 }
 
 bool AssetManagerWidget::addAssetToCollection(const QString& filePath, int collectionId) {
@@ -840,7 +876,8 @@ bool AssetManagerWidget::removeAssetFromCollection(const QString& filePath, int 
 
 void AssetManagerWidget::dropAssetOnTreeNode(QListWidgetItem* item, const QString& targetNodeId) {
     if (!item || targetNodeId.isEmpty()) return;
-    const QString fullPath = item->data(AssetGridRole::FilePath).toString();
+    // (The path the asset is filed under: a move must name the row it takes the asset out of.)
+    const QString fullPath = filedPath(item);
     if (fullPath.isEmpty()) return;
 
     // Dropping onto the very node the asset already lives in is a no-op.
@@ -861,7 +898,7 @@ void AssetManagerWidget::dropAssetOnTreeNode(QListWidgetItem* item, const QStrin
     if (targetNodeId == AssetNode::FAVORITES_ROOT) {
         to.favorites = true;
     } else if (targetNodeId == AssetNode::COLLECTIONS_ROOT) {
-        newCollectionId = createCollection(newCollectionName(tr("New Collection"), 0), 0);
+        newCollectionId = createNewCollection(0);
         if (newCollectionId <= 0) return; // logged; nothing was moved
         to.collectionId = newCollectionId;
     } else {

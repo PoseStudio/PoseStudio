@@ -131,6 +131,17 @@ inline bool isMaterial(json& root) {
     return materialTextures(root) != nullptr;
 }
 
+/// Writes @p name into the saved material at @p path as the name it carries inside (for people:
+/// nothing reads it back as an identity). A file this build cannot read as a material keeps its
+/// content, and a failed write leaves the file as it was (writeAll is whole or not at all).
+inline void setMaterialName(const QString& path, const QString& name) {
+    json root;
+    if (readJson(path, root) && isMaterial(root)) {
+        root["name"] = name.toStdString();
+        writeJson(path, root);
+    }
+}
+
 inline QString sourceOf(const json& entry) {
     if (!entry.is_object() || !entry.contains("source") || !entry["source"].is_string()) {
         return {};

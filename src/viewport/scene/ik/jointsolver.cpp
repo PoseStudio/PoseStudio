@@ -27,7 +27,6 @@
 #include "ikmath.h"
 
 #include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -155,6 +154,22 @@ void setDofValue(JointSolver::Pose& pose, const JointSolverDof& dof, double valu
     }
 }
 
+/// A one-sided row's plane IN THE WORLD at @p frames: the point @p x the row keeps on the
+/// normal's side, a point @p P on the plane and its normal @p nrm — the task's own for a plane
+/// fixed in the world, carried by its reference bone for a plane that rides one. The one reading
+/// of it for the residual, the Jacobian's terms and the trace.
+void planeInWorld(const JointPlaneTask& task, const JointSolver::Frames& frames, glm::dvec3& x, glm::dvec3& P, glm::dvec3& nrm) {
+    const std::size_t tb = static_cast<std::size_t>(task.bone);
+    x = frames.pos[tb] + frames.rot[tb] * task.offset;
+    P = task.planePoint;
+    nrm = task.normal;
+    if (task.refBone >= 0) {
+        const std::size_t rb = static_cast<std::size_t>(task.refBone);
+        P = frames.pos[rb] + frames.rot[rb] * task.planePoint;
+        nrm = frames.rot[rb] * task.normal;
+    }
+}
+
 } // namespace
 
 void JointSolver::setSkeleton(std::vector<JointSolverBone> bones) {
@@ -271,6 +286,9 @@ glm::dvec3 JointSolver::dofAxis(const Pose& pose, const Frames& frames,
 double JointSolver::postureCost(const Pose& pose, const Problem& problem) const {
     double cost = 0.0;
     for (const JointSolverDof& dof : problem.dofs) {
+        if (!std::isfinite(dof.stiffness)) {
+            continue; // (frozen for the descent: see descend)
+        }
         const double ref = dof.axis < 3 ? dof.reference * kDegToRad : dof.reference;
         const double d = dofValue(pose, dof) - ref;
         cost += dof.stiffness * d * d;
@@ -413,15 +431,8 @@ double JointSolver::residuals(const Pose& pose, const Frames& frames, const Prob
         r[row++] = weighted.z;
     }
     for (const JointPlaneTask& task : planes) {
-        const std::size_t tb = static_cast<std::size_t>(task.bone);
-        const glm::dvec3 x = frames.pos[tb] + frames.rot[tb] * task.offset;
-        glm::dvec3 P = task.planePoint;
-        glm::dvec3 nrm = task.normal;
-        if (task.refBone >= 0) {
-            const std::size_t rb = static_cast<std::size_t>(task.refBone);
-            P = frames.pos[rb] + frames.rot[rb] * task.planePoint;
-            nrm = frames.rot[rb] * task.normal;
-        }
+        glm::dvec3 x, P, nrm;
+        planeInWorld(task, frames, x, P, nrm);
         const double depth = glm::dot(nrm, P - x);
         if (depth > 0.0) {
             cost += task.weight * depth * depth;
@@ -464,26 +475,6 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
     const std::size_t nDof = problem.dofs.size();
     const std::size_t rows = r.size();
     J.assign(rows * nDof, 0.0);
-    if (planeClear != nullptr) {
-        planeClear->assign(rows, 0.0);
-        std::size_t row = 3 * problem.positions.size() + 3 * problem.orientations.size();
-        for (const JointPlaneTask& task : planes) {
-            if (r[row] == 0.0) {
-                const std::size_t tb = static_cast<std::size_t>(task.bone);
-                const glm::dvec3 x = frames.pos[tb] + frames.rot[tb] * task.offset;
-                glm::dvec3 P = task.planePoint;
-                glm::dvec3 nrm = task.normal;
-                if (task.refBone >= 0) {
-                    const std::size_t rb = static_cast<std::size_t>(task.refBone);
-                    P = frames.pos[rb] + frames.rot[rb] * task.planePoint;
-                    nrm = frames.rot[rb] * task.normal;
-                }
-                (*planeClear)[row] = std::min(0.0, glm::dot(nrm, P - x)) * std::sqrt(task.weight);
-            }
-            ++row;
-        }
-    }
-
     // The balance row: d(CoM) = sum_k c_k d(p_k) / M over a DoF's subtree, so the subtree sums
     // of c_k and c_k p_k give every DoF's column in O(1).
     const std::size_t        balanceRow = rows - 1 - problem.couplings.size();
@@ -555,19 +546,20 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
     ws.plN.resize(planes.size());
     ws.plSw.resize(planes.size());
     for (std::size_t a = 0; a < planes.size(); ++a) {
-        const JointPlaneTask& task = planes[a];
-        const std::size_t tb = static_cast<std::size_t>(task.bone);
-        ws.plX[a] = frames.pos[tb] + frames.rot[tb] * task.offset;
-        glm::dvec3 P = task.planePoint;
-        glm::dvec3 nrm = task.normal;
-        if (task.refBone >= 0) {
-            const std::size_t rb = static_cast<std::size_t>(task.refBone);
-            P = frames.pos[rb] + frames.rot[rb] * task.planePoint;
-            nrm = frames.rot[rb] * task.normal;
+        planeInWorld(planes[a], frames, ws.plX[a], ws.plP[a], ws.plN[a]);
+        ws.plSw[a] = std::sqrt(planes[a].weight);
+    }
+    // A plane row that is CLEAR of its surface (residual 0): its signed residual — negative, the
+    // room it has, in the row's own scale — for the caller that asked (see the header), off the
+    // terms just computed for every plane.
+    if (planeClear != nullptr) {
+        planeClear->assign(rows, 0.0);
+        std::size_t row = 3 * problem.positions.size() + 3 * problem.orientations.size();
+        for (std::size_t a = 0; a < planes.size(); ++a, ++row) {
+            if (r[row] == 0.0) {
+                (*planeClear)[row] = std::min(0.0, glm::dot(ws.plN[a], ws.plP[a] - ws.plX[a])) * ws.plSw[a];
+            }
         }
-        ws.plP[a] = P;
-        ws.plN[a] = nrm;
-        ws.plSw[a] = std::sqrt(task.weight);
     }
 
     for (std::size_t j = 0; j < nDof; ++j) {
@@ -783,7 +775,7 @@ JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
                 if (!task.perAxis && task.weight >= kStallRowWeight) {
                     const glm::dvec3 e = rotationVector(task.target * glm::transpose(frames.rot[static_cast<std::size_t>(task.bone)]));
                     if (task.weight * glm::dot(e, e) > 1.0e-3) {
-                        std::fprintf(stderr, " orient[bone %d w %.0e err %.3fdeg]", task.bone, task.weight, glm::length(e) * 57.2958);
+                        std::fprintf(stderr, " orient[bone %d w %.0e err %.3fdeg]", task.bone, task.weight, glm::length(e) * kRadToDeg);
                     }
                 }
             }
@@ -810,7 +802,7 @@ JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
                 }
                 setDofValue(kicked, dof, glm::clamp(bound + dof.foldSign * kFoldKick, lo[j], hi[j]));
                 if (kRetryTrace) {
-                    std::fprintf(stderr, "[js-retry]   kicks bone %d axis %d (flexed %.2f deg)\n", dof.bone, dof.axis, flexed * 57.2958);
+                    std::fprintf(stderr, "[js-retry]   kicks bone %d axis %d (flexed %.2f deg)\n", dof.bone, dof.axis, flexed * kRadToDeg);
                 }
                 any = true;
             }
@@ -899,6 +891,25 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
     d0.assign(nDof, 0.0);
     std::vector<char>& blocked = ws.blocked;
     blocked.assign(nDof, 0);
+    // A DoF WHOSE STIFFNESS IS NOT FINITE IS FROZEN for the descent (blocked in every pass, and
+    // left out of the posture cost). One such DoF used to inert the WHOLE solve, silently: its
+    // step is inf / inf = NaN, a NaN step makes a NaN trial cost, no trial is ever accepted, and
+    // the descent "converges" where it stands — a posture stiffness divided by a share of zero
+    // once did exactly that to every lifted-foot drag. A caller's bug either way: it is said once
+    // on stderr (and at every descent under IK_JS_LM_TRACE), and the other channels still solve.
+    std::vector<char>& frozen = ws.frozen;
+    frozen.assign(nDof, 0);
+    for (std::size_t j = 0; j < nDof; ++j) {
+        if (!std::isfinite(problem.dofs[j].stiffness)) {
+            frozen[j] = 1;
+            static bool said = false;
+            if (!said || kLmTrace) {
+                said = true;
+                std::fprintf(stderr, "[js] bone %d axis %d: a posture stiffness that is not finite - the channel is frozen for this solve\n",
+                             problem.dofs[j].bone, problem.dofs[j].axis);
+            }
+        }
+    }
     Pose& trial = ws.trial;
     trial = pose;
     Frames& trialFrames = ws.trialFrames;
@@ -941,7 +952,7 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
         bool accepted = false;
         double appliedMax = 0.0;
         for (int attempt = 0; attempt < 10 && !accepted; ++attempt) {
-            std::fill(blocked.begin(), blocked.end(), 0);
+            blocked = frozen; // (nothing blocked but what is frozen for the whole descent: all zeros on finite input)
             r = rLinear;
             rowOff.assign(rows, 0);
             rowEntered.assign(rows, 0);
@@ -1173,69 +1184,11 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                                  it, attempt, halving, mu, factor, nBlocked, maxApplied, cost0, costTrial,
                                  costTrial < cost0 ? " ok" : " REJECT");
                 }
-                // IK_JS_TRIAL_PLANE_TRACE: for a REJECTED trial, its cost under the linearization's
-                // rows beside its own, and every row of either set that costs at the trial — which
-                // surface the step ran into that the model had no row for.
                 if (kTrialPlaneTrace && costTrial >= cost0 && judgedBy == &trialPlanes && (attempt == 0 || attempt == 9) && halving == 0) {
-                    std::vector<double> rStale;
-                    const double costStale = residuals(trial, trialFrames, problem, planes, com, rStale) + postureCost(trial, problem);
-                    std::fprintf(stderr, "[trial-planes] attempt %d: cost %.6g at the pose, %.6g at the trial under its own rows, %.6g under the pose's (%zu rows, %zu at the pose)\n",
-                                 attempt, cost0, costTrial, costStale, trialPlanes.size(), planes.size());
-                    const auto dump = [&](const char* label, const std::vector<JointPlaneTask>& set, const Frames& at) {
-                        for (const JointPlaneTask& plane : set) {
-                            const std::size_t b = static_cast<std::size_t>(plane.bone);
-                            const glm::dvec3  point = at.pos[b] + at.rot[b] * plane.offset;
-                            glm::dvec3        onPlane = plane.planePoint;
-                            glm::dvec3        normal = plane.normal;
-                            if (plane.refBone >= 0) {
-                                const std::size_t ref = static_cast<std::size_t>(plane.refBone);
-                                onPlane = at.pos[ref] + at.rot[ref] * plane.planePoint;
-                                normal = at.rot[ref] * plane.normal;
-                            }
-                            const double depth = -glm::dot(point - onPlane, normal);
-                            if (depth > 1.0e-4 || (kAllNear && depth > -5.0e-3)) {
-                                std::fprintf(stderr, "[trial-planes]   %s: bone %d (offset %.3f %.3f %.3f) against %d, %.2fmm through, weight %.3g\n", label, plane.bone,
-                                             plane.offset.x, plane.offset.y, plane.offset.z, plane.refBone, depth * 1000.0, plane.weight);
-                            }
-                        }
-                    };
-                    dump("the pose's rows, at the pose", planes, frames);
-                    dump("the pose's rows, at the trial", planes, trialFrames);
-                    dump("the trial's rows, at the trial", trialPlanes, trialFrames);
+                    traceTrialPlanes(attempt, cost0, costTrial, trial, problem, com, planes, trialPlanes, frames, trialFrames);
                 }
                 if (kRowTrace && costTrial >= cost0 && ((attempt == 9 && halving == 1) || (kRowTraceFirst && attempt == 0 && halving == 0))) {
-                    // Which row did the model get wrong? Per row: its residual, what the model
-                    // predicted for it after this (tiny) step, and what it came to.
-                    const double p0 = postureCost(pose, problem), p1 = postureCost(trial, problem);
-                    std::fprintf(stderr, "[rows] posture %.9g -> %.9g; rows %zu (pos %zu, ori %zu, planes %zu)\n", p0, p1, rows,
-                                 problem.positions.size(), problem.orientations.size(), planes.size());
-                    for (std::size_t j = 0; j < nDof; ++j) {
-                        const double asked = q[j] + step[j] * factor;
-                        const double got = glm::clamp(asked, lo[j], hi[j]);
-                        if (std::abs(asked - got) > 1e-6) {
-                            std::fprintf(stderr, "[rows]   clamped: bone %d axis %d at %.4f asked %+.4f got %+.4f%s\n", problem.dofs[j].bone, problem.dofs[j].axis, q[j], step[j] * factor, got - q[j], blocked[j] ? " BLOCKED" : "");
-                        }
-                    }
-                    std::vector<double> rNow;
-                    residuals(pose, frames, problem, planes, com, rNow);
-                    residuals(trial, trialFrames, problem, planes, com, rTrial); // (row for row with the model's: the linearization's planes)
-                    for (std::size_t a = 0; a < rows && a < rTrial.size() && a < rNow.size(); ++a) {
-                        double moved = 0.0;
-                        for (std::size_t j = 0; j < nDof; ++j) {
-                            moved -= J[a * nDof + j] * step[j] * factor;
-                        }
-                        const double trueMoved = rTrial[a] - rNow[a];
-                        const double dTrue = rTrial[a] * rTrial[a] - rNow[a] * rNow[a];
-                        if (std::abs(trueMoved - moved) > 0.2 * std::abs(moved) + 1e-7 || std::abs(dTrue) > 1e-5) {
-                            const std::size_t posRows = problem.positions.size() * 3;
-                            const std::size_t oriRows = problem.orientations.size() * 3;
-                            const int rowBone = a < posRows ? problem.positions[a / 3].bone
-                                                : a < posRows + oriRows ? problem.orientations[(a - posRows) / 3].bone
-                                                : a < posRows + oriRows + planes.size() ? planes[a - posRows - oriRows].bone : -1;
-                            std::fprintf(stderr, "[rows]   row %zu (task %zu bone %d): r %.6g -> %.6g (model moved %+.3g, true %+.3g) cost %+.3g\n", a, a < posRows ? a / 3 : a, rowBone, rNow[a],
-                                         rTrial[a], moved, trueMoved, dTrue);
-                        }
-                    }
+                    traceRows(pose, trial, problem, com, planes, frames, trialFrames, J, q, step, factor, lo, hi, blocked, rows);
                 }
                 if (costTrial < cost0) {
                     // (The accepted trial SWAPPED in, not copied: `trial` is reassigned from the pose
@@ -1275,35 +1228,113 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
             break;
         }
     }
-    // IK_JS_GRAD_TRACE=<bone index>: at the end of a descent, what each row and the posture term
-    // ask of that bone's channels (the true gradient's terms, J^T r with r unbounded).
     if (kGradTrace != nullptr) {
-        const int bone = std::atoi(kGradTrace);
-        std::vector<double> rTrue, Jt;
-        if (problem.planeSource) {
-            planes.clear();
-            problem.planeSource(frames, planes);
-        }
-        linearize(pose, frames, problem, planes, com, rTrue, Jt, nullptr, nullptr);
-        for (std::size_t j = 0; j < nDof; ++j) {
-            if (problem.dofs[j].bone != bone) {
-                continue;
-            }
-            const double q0 = dofValue(pose, problem.dofs[j]);
-            std::fprintf(stderr, "[grad] bone %d axis %d: value %.4f ref %.4f stiffness %.4g -> posture pull %+.4g (rows: pos %zu, ori %zu, planes %zu)\n",
-                         bone, problem.dofs[j].axis, q0, ref[j], problem.dofs[j].stiffness,
-                         problem.dofs[j].stiffness * (ref[j] - q0), problem.positions.size(), problem.orientations.size(),
-                         planes.size());
-            for (std::size_t a = 0; a < rTrue.size(); ++a) {
-                const double g = Jt[a * nDof + j] * rTrue[a];
-                if (std::abs(g) > 1e-3) {
-                    std::fprintf(stderr, "[grad]   row %zu: r %+.5g, J %+.5g -> asks %+.4g\n", a, rTrue[a], Jt[a * nDof + j], g);
-                }
-            }
-        }
+        traceGradient(std::atoi(kGradTrace), pose, problem, com, frames, planes, ref);
     }
     result.cost = cost0;
     return result;
+}
+
+// ---- descend's TRACES (each behind its env probe; they read the descent's state and change none
+// of it but, for the gradient trace, the plane set a finished descent no longer needs).
+
+// IK_JS_TRIAL_PLANE_TRACE: for a REJECTED trial, its cost under the linearization's rows beside its
+// own, and every row of either set that costs at the trial — which surface the step ran into that
+// the model had no row for.
+void JointSolver::traceTrialPlanes(int attempt, double cost0, double costTrial, const Pose& trial, const Problem& problem,
+                                   const ComModel& com, const std::vector<JointPlaneTask>& planes,
+                                   const std::vector<JointPlaneTask>& trialPlanes, const Frames& frames,
+                                   const Frames& trialFrames) const {
+    std::vector<double> rStale;
+    const double costStale = residuals(trial, trialFrames, problem, planes, com, rStale) + postureCost(trial, problem);
+    std::fprintf(stderr, "[trial-planes] attempt %d: cost %.6g at the pose, %.6g at the trial under its own rows, %.6g under the pose's (%zu rows, %zu at the pose)\n",
+                 attempt, cost0, costTrial, costStale, trialPlanes.size(), planes.size());
+    const auto dump = [&](const char* label, const std::vector<JointPlaneTask>& set, const Frames& at) {
+        for (const JointPlaneTask& plane : set) {
+            glm::dvec3 point, onPlane, normal;
+            planeInWorld(plane, at, point, onPlane, normal);
+            const double depth = -glm::dot(point - onPlane, normal);
+            if (depth > 1.0e-4 || (kAllNear && depth > -5.0e-3)) {
+                std::fprintf(stderr, "[trial-planes]   %s: bone %d (offset %.3f %.3f %.3f) against %d, %.2fmm through, weight %.3g\n", label, plane.bone,
+                             plane.offset.x, plane.offset.y, plane.offset.z, plane.refBone, depth * 1000.0, plane.weight);
+            }
+        }
+    };
+    dump("the pose's rows, at the pose", planes, frames);
+    dump("the pose's rows, at the trial", planes, trialFrames);
+    dump("the trial's rows, at the trial", trialPlanes, trialFrames);
+}
+
+// IK_JS_ROW_TRACE: which row did the model get wrong? For a rejected step, each row's true move
+// against the model's, and the channels the trial clamped.
+void JointSolver::traceRows(const Pose& pose, const Pose& trial, const Problem& problem, const ComModel& com,
+                            const std::vector<JointPlaneTask>& planes, const Frames& frames, const Frames& trialFrames,
+                            const std::vector<double>& J, const std::vector<double>& q, const std::vector<double>& step,
+                            double factor, const std::vector<double>& lo, const std::vector<double>& hi,
+                            const std::vector<char>& blocked, std::size_t rows) const {
+    const std::size_t nDof = problem.dofs.size();
+    // Which row did the model get wrong? Per row: its residual, what the model
+    // predicted for it after this (tiny) step, and what it came to.
+    const double p0 = postureCost(pose, problem), p1 = postureCost(trial, problem);
+    std::fprintf(stderr, "[rows] posture %.9g -> %.9g; rows %zu (pos %zu, ori %zu, planes %zu)\n", p0, p1, rows,
+                 problem.positions.size(), problem.orientations.size(), planes.size());
+    for (std::size_t j = 0; j < nDof; ++j) {
+        const double asked = q[j] + step[j] * factor;
+        const double got = glm::clamp(asked, lo[j], hi[j]);
+        if (std::abs(asked - got) > 1e-6) {
+            std::fprintf(stderr, "[rows]   clamped: bone %d axis %d at %.4f asked %+.4f got %+.4f%s\n", problem.dofs[j].bone, problem.dofs[j].axis, q[j], step[j] * factor, got - q[j], blocked[j] ? " BLOCKED" : "");
+        }
+    }
+    std::vector<double> rNow, rTrial; // (the trace's own: the descent's buffers are left as they are)
+    residuals(pose, frames, problem, planes, com, rNow);
+    residuals(trial, trialFrames, problem, planes, com, rTrial); // (row for row with the model's: the linearization's planes)
+    for (std::size_t a = 0; a < rows && a < rTrial.size() && a < rNow.size(); ++a) {
+        double moved = 0.0;
+        for (std::size_t j = 0; j < nDof; ++j) {
+            moved -= J[a * nDof + j] * step[j] * factor;
+        }
+        const double trueMoved = rTrial[a] - rNow[a];
+        const double dTrue = rTrial[a] * rTrial[a] - rNow[a] * rNow[a];
+        if (std::abs(trueMoved - moved) > 0.2 * std::abs(moved) + 1e-7 || std::abs(dTrue) > 1e-5) {
+            const std::size_t posRows = problem.positions.size() * 3;
+            const std::size_t oriRows = problem.orientations.size() * 3;
+            const int rowBone = a < posRows ? problem.positions[a / 3].bone
+                                : a < posRows + oriRows ? problem.orientations[(a - posRows) / 3].bone
+                                : a < posRows + oriRows + planes.size() ? planes[a - posRows - oriRows].bone : -1;
+            std::fprintf(stderr, "[rows]   row %zu (task %zu bone %d): r %.6g -> %.6g (model moved %+.3g, true %+.3g) cost %+.3g\n", a, a < posRows ? a / 3 : a, rowBone, rNow[a],
+                         rTrial[a], moved, trueMoved, dTrue);
+        }
+    }
+}
+
+// IK_JS_GRAD_TRACE=<bone index>: at the end of a descent, what each row and the posture term ask
+// of that bone's channels (the true gradient's terms, J^T r with r unbounded). @p planes is
+// regenerated at the pose where the problem has a plane source.
+void JointSolver::traceGradient(int bone, const Pose& pose, const Problem& problem, const ComModel& com, const Frames& frames,
+                                std::vector<JointPlaneTask>& planes, const std::vector<double>& ref) const {
+    const std::size_t nDof = problem.dofs.size();
+    std::vector<double> rTrue, Jt;
+    if (problem.planeSource) {
+        planes.clear();
+        problem.planeSource(frames, planes);
+    }
+    linearize(pose, frames, problem, planes, com, rTrue, Jt, nullptr, nullptr);
+    for (std::size_t j = 0; j < nDof; ++j) {
+        if (problem.dofs[j].bone != bone) {
+            continue;
+        }
+        const double q0 = dofValue(pose, problem.dofs[j]);
+        std::fprintf(stderr, "[grad] bone %d axis %d: value %.4f ref %.4f stiffness %.4g -> posture pull %+.4g (rows: pos %zu, ori %zu, planes %zu)\n",
+                     bone, problem.dofs[j].axis, q0, ref[j], problem.dofs[j].stiffness,
+                     problem.dofs[j].stiffness * (ref[j] - q0), problem.positions.size(), problem.orientations.size(),
+                     planes.size());
+        for (std::size_t a = 0; a < rTrue.size(); ++a) {
+            const double g = Jt[a * nDof + j] * rTrue[a];
+            if (std::abs(g) > 1e-3) {
+                std::fprintf(stderr, "[grad]   row %zu: r %+.5g, J %+.5g -> asks %+.4g\n", a, rTrue[a], Jt[a * nDof + j], g);
+            }
+        }
+    }
 }
 
 double JointSolver::jacobianError(const Pose& pose, const Problem& problem, int* worstRow, int* worstDof) const {

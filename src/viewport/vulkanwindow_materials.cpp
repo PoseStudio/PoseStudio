@@ -49,7 +49,7 @@
 #include "vulkanwindow.h"
 
 #include "model.h" // Mesh::material / normalFlipBaked (the overlays under a flipped normal map)
-#include "modeldata.h"
+#include "decodedimage.h"
 #include "texturedecode.h"
 #include "texturegutters.h"
 #include "overlaycompositor.h"
@@ -79,11 +79,18 @@ std::string pointerKey(const void* p) {
     return buffer;
 }
 
-/// A file as it is on disk now, in one number: its time and size (-1 = no such file). An overlay
-/// image is read again when this moves.
+/// A file as it is on disk now, in one number: its time and size (-1 = no such file, never
+/// otherwise negative). An overlay image is read again when this moves. The time is spread by a
+/// multiplier before the size is added: summed as they are, a save that made the file a few
+/// bytes smaller a few milliseconds later could leave the number where it was — the one change
+/// the stamp exists to notice.
 qint64 fileStamp(const QString& path) {
     const QFileInfo info(path);
-    return info.exists() ? info.lastModified().toMSecsSinceEpoch() + info.size() : -1;
+    if (!info.exists()) {
+        return -1;
+    }
+    const quint64 mixed = static_cast<quint64>(info.lastModified().toMSecsSinceEpoch()) * 1000003ull + static_cast<quint64>(info.size());
+    return static_cast<qint64>(mixed & 0x7fffffffffffffffull);
 }
 
 /// One channel of a decoded image as a cutout mask (its value in every channel, opaque): a
@@ -103,19 +110,12 @@ std::shared_ptr<DecodedImage> channelAsMask(const DecodedImage& image, int chann
     return out;
 }
 
-/// The slots whose CHOSEN image is gutter-filled at its decode (decodeSlotSource): the ones the
-/// viewport samples through the zone's UVs. Not the detail normal, which repeats by a count of
-/// its own and has no background (the import leaves it too), and not a slot nothing draws.
-bool gutterFilledSlot(MaterialMap map) {
-    return materialMapIsRendered(map) && map != MaterialMap::PoreDetail;
-}
-
-/// Whether a material MOVES its maps across the zone's UVs — the Tiling section: a repeat, an
-/// offset, a turn. Such a zone samples its maps where its UV islands are NOT, so nothing of
-/// them is background and a gutter fill would overwrite texels the zone draws (the import's
-/// rule too: texturedecode.cpp, fillGutters).
+/// Whether a material MOVES its maps across the zone's UVs — the Tiling section, while it is
+/// switched on: a repeat, an offset, a turn (uvMovesMaps, texturedecode.h: the import's rule
+/// too). Such a zone's chosen maps are not gutter-filled (decodeSlotSource has why). Which
+/// slots are filled at all is materialMapIsGutterFilled, beside it.
 bool movesMapsAcrossUvs(const MaterialParams& p) {
-    return p.tilingEnabled && (p.uvTiling != glm::vec2(1.0f) || p.uvOffset != glm::vec2(0.0f) || p.uvRotation != 0.0f);
+    return p.tilingEnabled && uvMovesMaps(p.uvTiling, p.uvOffset, p.uvRotation);
 }
 
 /// A normal image with its GREEN turned over: from OpenGL's convention (green = up the image)
@@ -218,10 +218,46 @@ void VulkanWindow::resetSelectedMaterial(bool linked, bool allZones) {
     if (!beginMaterialEdit()) {
         return;
     }
+    // THE ZONE BACK AS IMPORTED — ITS MAPS TOO. The values alone used to go back (until
+    // 2026-12-01): a zone whose maps had been replaced — a library material put on a skin
+    // empties every slot it has no map for — got its sliders back and stayed untextured, with
+    // thirty-five slots to restore one by one. Every zone that is reset — the one shown; with
+    // @p linked the zones imported with the same material (Scene::resetZoneMaterials' own rule);
+    // with @p allZones every zone — has each slot whose source is not the import's put back, as
+    // one batch a zone, BEFORE the values (the order of an undo swap: applyMaterialTextures).
+    // In the same bracket, so Undo brings maps and values back together. THE OVERLAYS STAY: they
+    // are the object's, not the material's, and are painted over whatever map the zone carries.
+    const int model = m_materialEditModel;
+    if (const Model* owner = scene().modelAt(static_cast<std::size_t>(model)); owner != nullptr && owner->meshCount() > 0) {
+        const int         shown = scene().selectedZoneIndex();
+        const std::size_t count = owner->meshCount();
+        // (Copies: the slots applied below replace what the meshes hold.)
+        const MaterialParams shownImported =
+            shown >= 0 && static_cast<std::size_t>(shown) < count ? owner->mesh(static_cast<std::size_t>(shown)).importedMaterial() : MaterialParams();
+        OverlayBake bake;
+        for (std::size_t zone = 0; zone < count; ++zone) {
+            const MaterialParams imported = owner->mesh(zone).importedMaterial();
+            if (!allZones && static_cast<int>(zone) != shown && !(linked && shown >= 0 && imported.nearlyEqual(shownImported))) {
+                continue;
+            }
+            std::vector<std::pair<MaterialMap, std::string>> changes;
+            const MaterialParams&                            standing = owner->mesh(zone).material();
+            for (int m = 0; m < kMaterialMapCount; ++m) {
+                const std::string& wanted = imported.maps[static_cast<std::size_t>(m)].source; // "" or kImportedTexture
+                if (standing.maps[static_cast<std::size_t>(m)].source != wanted) {
+                    changes.emplace_back(static_cast<MaterialMap>(m), wanted);
+                }
+            }
+            if (!changes.empty()) {
+                applySlotSources(model, static_cast<int>(zone), changes, bake, &imported);
+            }
+        }
+    }
     scene().resetZoneMaterials(allZones, linked);
     syncChosenMapFills(m_materialEditModel);
     syncOverlayBakes(m_materialEditModel);
-    endMaterialEdit(); // registers no entry if nothing differed from the imported values
+    endMaterialEdit(); // registers no entry if nothing differed from the imported material
+    requestUpdate();
 }
 
 void VulkanWindow::notifyMaterialView() {
@@ -324,7 +360,8 @@ std::shared_ptr<const DecodedImage> VulkanWindow::OverlayBake::put(const std::st
 }
 
 bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const std::string& source,
-                                    std::shared_ptr<const DecodedImage>& plain, int& channel, const MaterialParams* standing) {
+                                    std::shared_ptr<const DecodedImage>& plain, int& channel, const MaterialParams* standing,
+                                    DecodedSources* decodedInBatch) {
     // The slot's new PLAIN image: the imported one back, a file decoded, or none.
     plain.reset();
     channel = 0;
@@ -339,6 +376,32 @@ bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const 
         int                           wanted = 0;
         bool                          inverted = false;
         const std::string             path = textureSourcePath(source, &wanted, &inverted);
+        // Whether the image is GUTTER-FILLED once decoded (below, where it happens and why) —
+        // settled first, because it is part of what makes two slots' images one image.
+        const Model* owner = model >= 0 ? scene().modelAt(static_cast<std::size_t>(model)) : nullptr;
+        const Mesh*  zone = owner != nullptr && mesh >= 0 && static_cast<std::size_t>(mesh) < owner->meshCount()
+                                ? &owner->mesh(static_cast<std::size_t>(mesh))
+                                : nullptr;
+        const bool   fill = materialMapIsGutterFilled(map) && zone != nullptr &&
+                            !movesMapsAcrossUvs(standing != nullptr ? *standing : zone->material());
+        // ONE FILE, SEVERAL SLOTS: a packed image — occlusion, roughness and metalness in the
+        // channels of one file, as a MaterialX or glTF material has them — is the source of three
+        // slots, and decoded (and filled) per slot it cost three 4K decodes and three images kept
+        // where the import keeps one. Within one batch (applySlotSources: one zone, one edit) the
+        // slots that read the same file the same way take the SAME image: the channel is the
+        // slot's own, not the image's. The key is everything that decides the pixels — the file,
+        // the inversion, the mask decode (and which channel a mask was cut from) against the
+        // plain one, and the fill.
+        std::string cacheKey;
+        if (decodedInBatch != nullptr) {
+            cacheKey = path + (inverted ? "?inv" : "") +
+                       (map == MaterialMap::Opacity ? "#mask" + std::to_string(wanted) : std::string("#rgba")) + (fill ? "#f" : "");
+            if (const auto known = decodedInBatch->find(cacheKey); known != decodedInBatch->end()) {
+                plain = known->second;
+                channel = map == MaterialMap::Opacity ? 0 : wanted;
+                return true;
+            }
+        }
         std::shared_ptr<DecodedImage> decoded;
         if (map == MaterialMap::Opacity) {
             if (wanted != 0) {
@@ -373,30 +436,29 @@ bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const 
         // showed its seams at a distance. Against THIS zone's islands (a slot is the zone's own),
         // before anything is derived from the image, so the packed and baked bindings and the
         // overlays' composites start from a filled picture and no edit step fills anything.
-        const Model* owner = model >= 0 ? scene().modelAt(static_cast<std::size_t>(model)) : nullptr;
-        if (gutterFilledSlot(map) && owner != nullptr && mesh >= 0 && static_cast<std::size_t>(mesh) < owner->meshCount()) {
-            const Mesh& zone = owner->mesh(static_cast<std::size_t>(mesh));
-            if (!movesMapsAcrossUvs(standing != nullptr ? *standing : zone.material())) {
-                fillImageGutters(decoded->pixels, decoded->width, decoded->height, {{&zone.cpuVertices(), &zone.cpuIndices()}});
-                for (auto it = m_gutterFilled.begin(); it != m_gutterFilled.end();) {
-                    it = it->second.expired() ? m_gutterFilled.erase(it) : std::next(it);
-                }
-                m_gutterFilled[decoded.get()] = decoded;
+        if (fill) {
+            fillImageGutters(decoded->pixels, decoded->width, decoded->height, {{&zone->cpuVertices(), &zone->cpuIndices()}});
+            for (auto it = m_gutterFilled.begin(); it != m_gutterFilled.end();) {
+                it = it->second.expired() ? m_gutterFilled.erase(it) : std::next(it);
             }
+            m_gutterFilled[decoded.get()] = decoded;
         }
         plain = std::move(decoded);
+        if (decodedInBatch != nullptr) {
+            (*decodedInBatch)[cacheKey] = plain;
+        }
     }
     return true;
 }
 
-bool VulkanWindow::applySlotSource(int model, int mesh, MaterialMap map, const std::string& source, OverlayBake* bake) {
+bool VulkanWindow::applySlotSource(int model, int mesh, MaterialMap map, const std::string& source) {
     std::shared_ptr<const DecodedImage> plain;
     int                                 channel = 0;
     if (!decodeSlotSource(model, mesh, map, source, plain, channel)) {
         return false;
     }
-    OverlayBake local;
-    return bindSlot(model, mesh, map, plain, channel, source, bake != nullptr ? *bake : local);
+    OverlayBake bake; // (one slot, one edit: several slots of a zone go through applySlotSources)
+    return bindSlot(model, mesh, map, plain, channel, source, bake);
 }
 
 std::vector<MaterialMap> VulkanWindow::applySlotSources(int model, int mesh, const std::vector<std::pair<MaterialMap, std::string>>& changes,
@@ -407,9 +469,10 @@ std::vector<MaterialMap> VulkanWindow::applySlotSources(int model, int mesh, con
     // bake) and uploaded once (SlotUploads).
     std::vector<MaterialMap> unread;
     PendingSlots             pending;
+    DecodedSources           decoded; // (a file several of the slots read is decoded once: decodeSlotSource)
     for (const auto& [map, source] : changes) {
         PendingSlots::Slot& slot = pending.bySlot[static_cast<std::size_t>(map)];
-        if (decodeSlotSource(model, mesh, map, source, slot.plain, slot.channel, standing)) {
+        if (decodeSlotSource(model, mesh, map, source, slot.plain, slot.channel, standing, &decoded)) {
             slot.set = true;
         } else {
             unread.push_back(map);
@@ -634,7 +697,7 @@ void VulkanWindow::syncChosenMapFills(int model) {
         for (int m = 0; m < kMaterialMapCount; ++m) {
             const MaterialMap  map = static_cast<MaterialMap>(m);
             const std::string& source = material.maps[static_cast<std::size_t>(m)].source;
-            if (!gutterFilledSlot(map) || source.empty() || source == kImportedTexture) {
+            if (!materialMapIsGutterFilled(map) || source.empty() || source == kImportedTexture) {
                 continue; // (an imported image is the import's: filled or not there, for good)
             }
             const auto plain = scene().meshSlotImage(model, static_cast<int>(mesh), map, /*imported=*/false);

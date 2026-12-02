@@ -113,6 +113,7 @@ void VulkanWindow::mousePressEvent(QMouseEvent* event) {
         if (!began) {
             m_pointer.leftClickCandidate = true; // the orbit gesture, until it moves
         }
+        m_ik.byMouse = began && m_ik.dragging; // (this drag is the mouse's: see mouseMoveEvent's close-out)
         requestUpdate(); // reflect the new selection (outline / skeleton highlight)
     }
 }
@@ -179,24 +180,7 @@ void VulkanWindow::mouseReleaseEvent(QMouseEvent* event) {
     }
     if (event->button() == Qt::LeftButton) {
         if (dragInFlight() && m_renderer) {
-            if (m_ik.dragging && !m_ik.poseChanged) {
-                // A CLICK on a joint: it was selected but no solve ever moved the pose — end the
-                // drag with no settle and no undo (the settle would still walk a hovering
-                // figure onto its ground-healed pins, turning a mere selection into an edit).
-                abortIkDrag();
-                if (m_ik.groupClickBone >= 0) {
-                    // A Shift+CLICK on a member of THE GROUP removes it (the press had made it the
-                    // primary, for the drag that never came).
-                    scene().removeGroupBone(m_ik.groupClickBone);
-                    m_ik.groupClickBone = -1;
-                }
-            } else if (m_ik.dragging) {
-                // IK release: hand off to the ANIMATED settle — the timer keeps ticking, each
-                // tick relaxing the body onto its pins so hovering feet visibly land instead of
-                // popping in one frame. The settled-pose hook + the undo commit run when it
-                // finishes (finishIkSettle).
-                beginIkRelease();
-            }
+            releaseIkDrag(); // a click on a joint ends with nothing; a drag goes to its animated settle
             requestUpdate();
         } else if (m_pointer.leftClickCandidate && m_renderer) {
             // The orbit gesture that never began: a CLICK. The pointer never left the platform's
@@ -211,7 +195,6 @@ void VulkanWindow::mouseReleaseEvent(QMouseEvent* event) {
             }
         }
         m_pointer.leftClickCandidate = false;
-        m_ik.dragging = false;
     }
     // Right-click (on release, the desktop convention) opens the object context menu. The right
     // button drives no camera motion, so there's nothing to disambiguate from a drag here — but
@@ -312,6 +295,26 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
         jointModalMove(event->position());
         return;
     }
+    // A DRAG WHOSE RELEASE NEVER ARRIVED. Qt drops the mouse events of a window that a modal
+    // dialog blocks, so a dialog opening under the held button (the update prompt three seconds
+    // after launch, Save As from Ctrl+S, an error box) — or an Alt+Tab, which takes the capture
+    // — loses the mouse-up, and the drag stayed "in flight" with no button held: the 60 Hz timer
+    // went on solving, and the Transform and Lights tabs' edits, undo and redo, Load Pose, the
+    // Ground button and File → Open were all refused, silently, until the next left press in the
+    // viewport. The first move that shows the left button UP ends such a drag as its release
+    // would have: a joint's — the MOUSE's own (a VR controller's drag is its trigger's, a
+    // script's its `release`) — and a light marker's (which then also gave back the right
+    // click, Esc and Delete it had been swallowing).
+    if (!m_script && !(event->buttons() & Qt::LeftButton)) {
+        if (m_ik.dragging && m_ik.byMouse) {
+            releaseIkDrag();
+            requestUpdate();
+        }
+        if (m_lightDrag.active) {
+            endLightGesture();
+            requestUpdate();
+        }
+    }
 
     // Only act on buttons that are BOTH held now AND were pressed inside this window. Using
     // event->buttons() alone would let a leaked move (e.g. as the modal Import dialog closes
@@ -409,8 +412,12 @@ void VulkanWindow::focusOutEvent(QFocusEvent* event) {
     // The clicks and releases will never reach us: don't leave the joint mouse mode on (what it
     // made is kept, as a click would keep it — nothing springs back behind the user's back), and
     // don't leave the button mask set (it would keep blocking the view hotkeys). A live IK drag is
-    // left to the stale close-out at the next press: its timer keeps re-issuing the last target,
-    // which is harmless, and the mouse-up may still arrive.
+    // left alone: the mouse-up may still arrive (a held button keeps the capture through most
+    // focus changes), and one whose release IS lost is ended by the next mouse move that shows
+    // the button up (mouseMoveEvent) or, failing that, the stale close-out at the next press. A
+    // LIGHT marker's drag ends here, kept as the joint mouse mode's result is: it has no timer
+    // that could finish it, and while it is flagged the right click, Esc and Delete are its.
+    endLightGesture();
     confirmJointModal();
     m_modal.swallow = Qt::NoButton;
     m_pointer.activeDragButtons = Qt::NoButton;

@@ -8,6 +8,8 @@
 #              framework, the libraries the application shares with its test tools, and
 #              the application target itself. The rest is in modules, included below in
 #              the order they depend on each other:
+#                cmake/CompilerSettings.cmake  how the project's own code is compiled (the
+#                                           warning level, conformance, UTF-8 sources)
 #                cmake/Dependencies.cmake   the Vulkan SDK and every fetched library
 #                cmake/Shaders.cmake        GLSL -> SPIR-V, mirrored next to the executable
 #                cmake/Tools.cmake          the test tools under tools/ and their CTest tests
@@ -35,16 +37,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # [ QT6 FRAMEWORK INTEGRATION ]
 # ==============================================================================
 
-# CONTRIBUTOR NOTICE: 
+# CONTRIBUTOR NOTICE:
 # Do not hardcode your local Qt path here before submitting a Pull Request!
 # If CMake cannot find Qt, pass your path via the command line when building:
 # e.g., cmake -DCMAKE_PREFIX_PATH="C:/Qt/6.11.1/msvc2022_64" ..
-if(NOT DEFINED CMAKE_PREFIX_PATH)
+# (The fallback below is a Windows path and is tried on Windows alone: on Linux and macOS a Qt
+# from the system's packages is found without any hint, and a path that does not exist there
+# has no business in the cache.)
+if(WIN32 AND NOT DEFINED CMAKE_PREFIX_PATH)
     set(CMAKE_PREFIX_PATH "C:/Qt/6.11.1/msvc2022_64" CACHE PATH "Fallback Qt Path")
 endif()
 
 # Locate required Qt modules. The build will fatally abort if these are missing.
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Sql Concurrent Network)
+
+# How the project's own code is compiled: posestudio_own_code(<target>), applied to every target
+# below that holds our sources (and by cmake/Tools.cmake to every test tool). Third-party code
+# keeps its own warning level; the module's header says how each kind of it is told apart.
+include(cmake/CompilerSettings.cmake)
 
 # Automatically invoke Qt's pre-processors during the build:
 set(CMAKE_AUTOMOC ON) # Meta-Object Compiler (Handles Signals & Slots)
@@ -77,7 +87,9 @@ include(cmake/Dependencies.cmake)
 # whatever includes GLM links this target and gets them with the include path. Mismatched GLM
 # flags across files are a classic silent-corruption bug.
 add_library(posestudio_glm INTERFACE)
-target_include_directories(posestudio_glm INTERFACE
+# (SYSTEM: a third-party library's headers. The compiler reports no warning from them, in
+# whatever translation unit of ours they are compiled — cmake/CompilerSettings.cmake.)
+target_include_directories(posestudio_glm SYSTEM INTERFACE
     ${glm_SOURCE_DIR}                        # so <glm/glm.hpp> resolves
 )
 target_compile_definitions(posestudio_glm INTERFACE
@@ -92,20 +104,25 @@ target_compile_definitions(posestudio_glm INTERFACE
 # Qt's platform target (Qt6::Platform) dictates — on MSVC in conforming mode (-permissive-), with
 # the real __cplusplus and UTF-8 sources, and with its platform definitions (UNICODE among them) —
 # and conforming mode alone changes the object code the compiler emits for these files. A library
-# therefore takes the same settings, read off Qt's target rather than typed here (so they follow
-# whichever Qt version is in use), and keeps them PRIVATE: a tool that links the library runs the
-# application's object code, yet compiles its own sources with its own settings.
+# therefore takes the same settings (posestudio_platform_settings, cmake/CompilerSettings.cmake:
+# read off Qt's target rather than typed, so they follow whichever Qt version is in use), and
+# keeps them PRIVATE: a tool that links the library runs the application's object code. (The
+# tool's OWN sources are compiled the same way: posestudio_check_tool gives every tool
+# posestudio_own_code.)
 #
 # It is also compiled position independent: Qt asks that of the code that links it where the
 # platform has the notion (not with MSVC, where the property adds nothing), and what is linked
 # into such an executable must be position independent too.
+#
+# A library of OUR sources (posestudio_ik, posestudio_figureimport) is then given
+# posestudio_own_code() — the project's warning level; miniz's is a third party's sources and
+# keeps the compiler's default.
 function(posestudio_engine_library name kind)
     add_library(${name} ${kind} ${ARGN})
     set_target_properties(${name} PROPERTIES
         AUTOMOC OFF AUTOUIC OFF AUTORCC OFF   # (no Qt: nothing to generate)
         POSITION_INDEPENDENT_CODE ON)
-    target_compile_definitions(${name} PRIVATE $<TARGET_PROPERTY:Qt6::Platform,INTERFACE_COMPILE_DEFINITIONS>)
-    target_compile_options(${name} PRIVATE $<TARGET_PROPERTY:Qt6::Platform,INTERFACE_COMPILE_OPTIONS>)
+    posestudio_platform_settings(${name})
 endfunction()
 
 # miniz's C implementation (its split source layout: core + inflate + deflate + zip). The figure
@@ -126,8 +143,10 @@ posestudio_engine_library(posestudio_miniz OBJECT
     ${miniz_SOURCE_DIR}/miniz_tdef.c
     ${miniz_SOURCE_DIR}/miniz_zip.c
 )
+target_include_directories(posestudio_miniz SYSTEM PUBLIC
+    ${miniz_SOURCE_DIR}                      # so <miniz.h> resolves (SYSTEM: a third party's header)
+)
 target_include_directories(posestudio_miniz PUBLIC
-    ${miniz_SOURCE_DIR}                      # so <miniz.h> resolves
     ${CMAKE_SOURCE_DIR}/cmake/miniz-shim     # supplies miniz_export.h (miniz's CMake is skipped)
 )
 
@@ -144,16 +163,27 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/armaturetypes.h    # ... its nested state types (a runtime bone, a hanging arm, the landing bounce, a hanging foot)
     src/viewport/scene/armaturesoftbody.h # ... and the soft body's (a breast's mass, a boneless breast's field, a cheek, the acceleration reader)
     src/viewport/scene/armatureik.cpp # the Armature's FBIK drag lifecycle (rig build, begin/drag/settle/end, pins)
+    src/viewport/scene/armaturestructure.cpp # ... what the skeleton IS: the structure queries, the FK collision stop's measure, the spine chain, the hand maps
+    src/viewport/scene/armatureselection.cpp # ... the posing UI's state: the grab point, the group, the user pins
     src/viewport/scene/armatureiksolve.cpp # the per-tick whole-body solve: the tick, the stage map, solve + apply
+    src/viewport/scene/armatureiksolvetrace.cpp   # ... its probes (the env-variable traces of a solve)
     src/viewport/scene/armatureiksolvedrag.cpp    # ... its stages: what the drag IS (unknowns, trunk policy, foot/knee/elbow drags)
     src/viewport/scene/armatureiksolveposture.cpp # ... the posture model (stiffness + references, the spine's coupling)
     src/viewport/scene/armatureiksolvepins.cpp    # ... the pins' rows (user pins, the foot contact model, live contacts, the knee-drag foot)
+    src/viewport/scene/armatureiksolvepinsflatfoot.cpp # ...   its parts: a kneeling foot lies flat
+    src/viewport/scene/armatureiksolvepinscontact.cpp  # ...   live contacts, the hand's unload, the ceilings
+    src/viewport/scene/armatureiksolvepinsfoot.cpp     # ...   the standing foot's contact model (ball, heel, sole, toes)
+    src/viewport/scene/armatureiksolvepinsknee.cpp     # ...   the rows that need every pin known; a dragged knee's hanging foot
     src/viewport/scene/armatureiksolvecursor.cpp  # ... the dragged joint's rows (the cursor, the hand slide and lay, the slid foot's sole)
     src/viewport/scene/armatureiksolverows.cpp    # ... the world's rows (balance, the floor's and the body volumes' planes)
     src/viewport/scene/armatureiksolvestate.h     # ... the per-tick scratch the stages share
     src/viewport/scene/armatureiksolvetuning.h    # ... every tuning constant, with its reasoning
     src/viewport/scene/armatureiksolvegeometry.h  # ... the rotation geometry the row stages share
-    src/viewport/scene/armatureikpost.cpp   # the drag tick's post-steps: the idle arms' hang, the head's righting
+    src/viewport/scene/armatureikpost.cpp   # the drag tick's post-steps: the map of them, and balance's view of the pose (blind to them)
+    src/viewport/scene/armatureikhang.cpp      # ... IDLE ARMS HANG, the shoulder: which arms hang, the stride swing, the turn and its stop
+    src/viewport/scene/armatureikhangrelax.cpp # ... and below it: the elbow softens, a lifted wrist relaxes, idle fingers curl
+    src/viewport/scene/armatureikhang_detail.h # ... the hang's tuning constants (those two files')
+    src/viewport/scene/armatureikhead.cpp      # ... THE HEAD STAYS UP: the neck gives a tilted trunk's tilt back
     src/viewport/scene/armatureboneclass.cpp # the bone classes (body / face rig / digit / carpal): what a selection selects and lights
     src/viewport/scene/armatureikdigit.cpp  # the digit drag: a finger or a toe moves its own digit alone
     src/viewport/scene/armaturelanding.cpp  # the landing bounce: a figure dropped onto her feet absorbs the landing
@@ -168,6 +198,7 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/softbodysettings.h      # ... and their process-wide switches (off unless the Soft Body Physics tab sets them)
     src/viewport/scene/armatureikfigure.cpp # the figure move: Ctrl + the body itself moves the figure as she is posed
     src/viewport/scene/armaturedials.cpp    # the transform dials: a joint's rotation as Bend Forward / Bend Sideways / Twist, 0-100
+    src/viewport/scene/armaturefigureplace.cpp # the figure's place and heading: the Transform tab's Figure group
     src/viewport/scene/jointtransform.h     # ... and what the Transform tab shows of them (plain data)
     # scene/ik/: the rig's policy, the solver, the balance model, the body volumes, the rig standard's roles.
     src/viewport/scene/ik/ikmath.cpp          # the Euler composition and its inverse, rotation vectors, segment distances
@@ -175,7 +206,9 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/ik/skeletongraph.cpp   # the body graph rooted at the pelvis: marks a drag's active paths
     src/viewport/scene/ik/bonealiases.cpp     # the bone-alias table the two posing test tools share
     src/viewport/scene/ik/bonealiases.h
-    src/viewport/scene/ik/rigroles.cpp        # the rig standard's roles: what each bone is, by structure
+    src/viewport/scene/ik/rigroles.cpp        # the rig standard's roles: the table (a bone's tag, a role's bone) and the report
+    src/viewport/scene/ik/rigrolesinfer.cpp   # ... the inference: what each bone is, by structure
+    src/viewport/scene/ik/rigrolenames.cpp    # ... the two name grammars: the standard's names and the reference generation's
     src/viewport/scene/ik/rigroles.h
     src/viewport/scene/ik/namerules.cpp       # the one reading of a bone name: its side token, a digit's token, the twist and segment words
     src/viewport/scene/ik/namerules.h
@@ -202,8 +235,10 @@ posestudio_engine_library(posestudio_ik STATIC
 target_include_directories(posestudio_ik PUBLIC
     src/viewport/scene
     src/viewport/scene/ik
+    src/viewport/util                        # the layer-free helpers the Armature's files use (pure std)
 )
 target_link_libraries(posestudio_ik PUBLIC posestudio_glm)
+posestudio_own_code(posestudio_ik)
 
 # THE NATIVE FIGURE IMPORTER (import/figure/: rigged, morphed characters read from their JSON
 # scene format, via nlohmann + miniz) — the whole Qt-free reader; its Qt-facing service,
@@ -218,6 +253,8 @@ posestudio_engine_library(posestudio_figureimport STATIC
     src/viewport/import/figure/figuredata.h
     src/viewport/import/figure/figureutils.cpp     # shared JSON/URI/path helpers of the figure parsers
     src/viewport/import/figure/figureutils.h
+    src/viewport/import/figure/figurescope.cpp     # which node of a scene is the figure, what belongs to it, the figure-file sniff
+    src/viewport/import/figure/figurescope.h
     src/viewport/import/figure/geometryparser.cpp
     src/viewport/import/figure/geometryparser.h
     src/viewport/import/figure/uvparser.cpp
@@ -228,6 +265,8 @@ posestudio_engine_library(posestudio_figureimport STATIC
     src/viewport/import/figure/nodeparser.h
     src/viewport/import/figure/skinparser.cpp
     src/viewport/import/figure/skinparser.h
+    src/viewport/import/figure/morphnameindex.cpp  # a figure's morph files by name: where a channel named by id alone is found
+    src/viewport/import/figure/morphnameindex.h
     src/viewport/import/figure/morphparser.cpp
     src/viewport/import/figure/morphparser.h
     src/viewport/import/figure/morphresolver.cpp
@@ -248,6 +287,8 @@ posestudio_engine_library(posestudio_figureimport STATIC
     src/viewport/import/figure/followeraddons.h
     src/viewport/import/figure/figureimporter.cpp
     src/viewport/import/figure/figureimporter.h
+    src/viewport/import/figure/figuremodel.cpp     # FigureData -> ModelData: the unit scale, the materials, the figure on the floor
+    src/viewport/import/figure/figuremodel.h
 )
 target_include_directories(posestudio_figureimport
     PUBLIC
@@ -259,10 +300,25 @@ target_include_directories(posestudio_figureimport
         # miniz.h for figuredocument.cpp. Only the include path: miniz's object files are linked by
         # each program itself (see posestudio_miniz).
         $<TARGET_PROPERTY:posestudio_miniz,INTERFACE_INCLUDE_DIRECTORIES>
+        # scene/materialparams.h for materialparser.cpp: the canonical material's own constants
+        # (kNitsPerEmissionUnit) — a header of plain data, std + GLM. Nothing else of scene/ is the
+        # importer's to include.
+        src/viewport/scene
 )
-# (Its headers name the import's shared types — modeldata.h, vertex.h: the Vulkan vertex-input
-# structs — hence the Vulkan HEADERS for whoever includes them. No device, no loader.)
-target_link_libraries(posestudio_figureimport PUBLIC posestudio_glm Vulkan::Headers)
+# (The third parties' headers among those are SYSTEM include directories — cmake/CompilerSettings.cmake:
+# their warnings are theirs. Said in a call of its own, so that the list above stays the one list
+# of what the library includes: a directory named in both is a SYSTEM one.)
+target_include_directories(posestudio_figureimport SYSTEM
+    PUBLIC
+        ${nlohmann_json_SOURCE_DIR}/single_include
+    PRIVATE
+        $<TARGET_PROPERTY:posestudio_miniz,INTERFACE_SYSTEM_INCLUDE_DIRECTORIES>
+)
+# (Its headers name the import's shared types — modeldata.h, vertex.h. Those are plain data, std +
+# GLM: the vertex's Vulkan layout is scene/vertexlayout.h's, the renderer's side. So the library,
+# and whoever includes its headers, needs no Vulkan header at all.)
+target_link_libraries(posestudio_figureimport PUBLIC posestudio_glm)
+posestudio_own_code(posestudio_figureimport)
 
 # ==============================================================================
 # [ TARGET DEFINITION & SOURCE FILES ]
@@ -287,6 +343,10 @@ add_executable(
     src/shell/apptheme.cpp                # AppTheme::install: icon, Fusion proxy style, QSS modules, menu shadows
     src/shell/apptheme.h
     src/shell/appproxystyle.h
+    src/shell/devlevers.cpp               # the developer levers that take a picture of a window and exit (manual, license, What's New)
+    src/shell/devlevers.h
+    src/shell/consoleattach.cpp           # Windows: a windowed program's stdout / stderr on the terminal that started it
+    src/shell/consoleattach.h
     src/help/helpwindow.cpp               # Help -> User Manual (F1): contents tree + page browser + search
     src/help/helpwindow.h
     src/help/helpmanual.cpp               # the manual's manifest, embedded Markdown pages and page styling
@@ -363,7 +423,8 @@ add_executable(
     src/properties/propertyrows.h
     src/properties/colorswatch.cpp       # ... and their color row: the swatch button and the live color dialog
     src/properties/colorswatch.h
-    src/properties/softbodypanel.cpp     # the Soft Body Physics tab: the breasts' and the buttocks' switches and dials
+    src/properties/editbracket.h         # ... and the undo bracket of the tabs that own a settings struct (Environment, Cartoon)
+    src/properties/softbodypanel.cpp     # the Soft Body Physics tab: the switches and dials of the breasts, the buttocks, the thighs and the knee / elbow folds
     src/properties/softbodypanel.h
     src/properties/lightspanel.cpp       # the Lights tab: the scene's light objects (point / spot / area / sun)
     src/properties/lightspanel.h
@@ -401,7 +462,8 @@ add_executable(
     src/viewport/vulkanwindow_input.cpp   # mouse/wheel/key routing + the object context menu
     src/viewport/vulkanwindow_camera.cpp  # named views, Blender-convention view hotkeys
     src/viewport/vulkanwindow_ik.cpp      # the FBIK drag loop, the ground fall
-    src/viewport/vulkanwindow_pose.cpp    # pose utilities, pins, pose files, delete, the dials + mouse mode, undo/redo
+    src/viewport/vulkanwindow_pose.cpp    # pose utilities, pins, pose files, delete, the dials + mouse mode
+    src/viewport/vulkanwindow_undo.cpp    # the undo / redo stack: every kind of edit applied (swapUndoEntry)
     src/viewport/vulkanwindow_project.cpp # the document: File -> New, the .pss project saved and opened
     src/viewport/vulkanwindow_materials.cpp # the Materials tab's side: the view, the edit bracket, the texture slots (decode + bake + upload)
     src/viewport/vulkanwindow_render.cpp  # the scene captured for a render engine (captureRenderScene)
@@ -450,9 +512,13 @@ add_executable(
     src/viewport/stb_impl.cpp             # single TU that compiles stb_image's implementation
     src/viewport/tinyexr_impl.cpp         # single TU that compiles tinyexr's implementation
     # Layer-free utilities (pure std) shared by rendering/, scene/, import/ and the services:
-    src/viewport/util/parallelfor.h       # index-parallel loop for CPU bakes (IBL prefilter, corrective subdivision)
+    src/viewport/util/parallelfor.h       # index-parallel loop for CPU bakes (IBL prefilter, corrective subdivision), over the process's one pool of worker threads
     src/viewport/util/colorcurves.h       # the sRGB curve both ways and the ACES tonemap fit, once
     src/viewport/util/asciilower.h        # ASCII lower-casing (file extensions and names)
+    src/viewport/util/smoothstep.h        # smooth01: the CPU side's smoothstep, with its step for a ramp of no width
+    src/viewport/util/envlever.h          # envOr / envNonEmptyOr / envIntOr / envSet: how an IK_* / POSESTUDIO_* lever is read
+    src/viewport/util/gzipheader.h        # readGzipHeader: the gzip container's header, walked once for the three readers that inflate
+    src/viewport/util/knotspline.h        # evalKnotSpline: a driver formula's spline, for the pose correctives (float) and the import's morph walk (double)
     # Rendering core (pure Vulkan + std + GLM, no Qt):
     src/viewport/rendering/vulkancommon.h
     src/viewport/rendering/vulkanhandles.h  # move-only RAII owners for raw device handles
@@ -461,6 +527,7 @@ add_executable(
     src/viewport/rendering/attachmentimage.h
     src/viewport/rendering/renderpassbuilder.cpp # single-subpass render-pass builder + the sync contracts
     src/viewport/rendering/renderpassbuilder.h
+    src/viewport/rendering/fullscreenpass.h # what every fullscreen pass is: the viewport, "one pass = one triangle", a color target
     src/viewport/rendering/samplercache.cpp # shared device-lifetime samplers keyed by parameters
     src/viewport/rendering/samplercache.h
     src/viewport/rendering/shaderlibrary.cpp # SPIR-V loading by name + the one in-code shader list
@@ -485,8 +552,12 @@ add_executable(
     src/viewport/rendering/hdrtarget.h
     src/viewport/rendering/outlinemask.cpp # selection-outline coverage mask (the selected model's silhouette)
     src/viewport/rendering/outlinemask.h
-    src/viewport/rendering/postprocess.cpp # bloom chain + the tonemapping composite (+ the selection outline)
+    src/viewport/rendering/postprocess.cpp # SSS blur + bloom chain + the tonemapping composite (+ the selection outline)
     src/viewport/rendering/postprocess.h
+    src/viewport/rendering/toonlines.cpp   # the cartoon renderer's line passes (found in the scene pass's record, laid over its color)
+    src/viewport/rendering/toonlines.h
+    src/viewport/rendering/depthresolve.cpp # VR Mode's depth resolve: an eye's MSAA depth into the headset's depth image
+    src/viewport/rendering/depthresolve.h
     src/viewport/rendering/tracedview.cpp   # the Rendered mode's path-traced picture as a texture + its draw
     src/viewport/rendering/tracedview.h
     src/viewport/rendering/gpuframetimer.cpp # GPU time of a frame and of its splat draws (timestamp queries)
@@ -495,32 +566,61 @@ add_executable(
     src/viewport/rendering/viewportcolors.h # the viewport's background color, shared with the render export
     src/viewport/rendering/vulkancommands.cpp
     src/viewport/rendering/vulkancommands.h
-    src/viewport/rendering/vulkanrenderer.cpp
+    src/viewport/rendering/vulkanrenderer.cpp           # the renderer: construction, the frame loop, the frame graph
+    src/viewport/rendering/vulkanrenderer_vr.cpp        # ... VR Mode: the eye chain and the stereo frame
+    src/viewport/rendering/vulkanrenderer_offscreen.cpp # ... the offscreen renders: splat layers, a Cartoon render
+    src/viewport/rendering/vulkanrenderer_detail.h      # ... what the three share (private)
     src/viewport/rendering/vulkanrenderer.h
     src/viewport/rendering/vma_impl.cpp
     # Model import (format-neutral IR + one importer per format; pure std + Vulkan + GLM, no Qt).
     # Add a format by dropping import/<fmt>/ and registering it in importerregistry.cpp.
     src/viewport/import/vertex.h
     src/viewport/import/modeldata.h
+    src/viewport/import/decodedimage.h     # a decoded RGBA8 image (what handles images alone includes this, not the model IR)
     src/viewport/import/meshimporter.h
     src/viewport/import/meshrepair.cpp     # what any reader does to an incomplete mesh (missing normals)
     src/viewport/import/meshrepair.h
+    src/viewport/import/texturefinder.cpp  # the search for the file a model's texture reference means (every reader's)
+    src/viewport/import/texturefinder.h
+    src/viewport/import/materialfill.h     # the material steps several readers take alike (emission, the spec/gloss scalars)
     # The rigged-character readers (FBX, glTF / GLB, USD): each a file -> the skinned ModelData +
-    # its raw skeleton; what they share (the facing / centre / floor step, the texture finder, the
-    # import summary) lives in import/rigged/; the conformer gives the skeleton its anatomy.
+    # its raw skeleton; what they share lives in import/rigged/ — while reading (which nodes are
+    # bones and in what order, a vertex's four influences) and after (units, the facing / centre /
+    # floor step, the skinning mode, the import summary); the conformer gives the skeleton its anatomy.
+    src/viewport/import/rigged/riggedskeleton.cpp
+    src/viewport/import/rigged/riggedskeleton.h
     src/viewport/import/rigged/riggedimport.cpp
     src/viewport/import/rigged/riggedimport.h
-    src/viewport/import/fbx/fbxfigureimporter.cpp   # the FBX figure reader (ufbx)
+    src/viewport/import/fbx/fbxfigureimporter.cpp   # the FBX figure reader (ufbx): the file's steps
     src/viewport/import/fbx/fbxfigureimporter.h
-    src/viewport/import/gltf/gltffigureimporter.cpp # the glTF / GLB figure reader (cgltf; the single CGLTF_IMPLEMENTATION TU)
+    src/viewport/import/fbx/fbxmaterial.cpp         # ... an FBX material into the canonical one
+    src/viewport/import/fbx/fbxmaterial.h
+    src/viewport/import/fbx/fbxdetail.h             # ... what the two share of ufbx's types
+    src/viewport/import/gltf/gltffigureimporter.cpp # the glTF / GLB / VRM figure reader (cgltf): the file's steps
     src/viewport/import/gltf/gltffigureimporter.h
-    src/viewport/import/usd/usdfigureimporter.cpp   # the USD / USDZ figure reader (LightUSD + its render-scene layer)
+    src/viewport/import/gltf/gltfaccess.cpp         # ... its bounds checks and safe reads of the file's data
+    src/viewport/import/gltf/gltfaccess.h
+    src/viewport/import/gltf/gltfimages.cpp         # ... where a texture's image comes from (embedded, data URI, file)
+    src/viewport/import/gltf/gltfimages.h
+    src/viewport/import/gltf/gltfmaterial.cpp       # ... a glTF material into the canonical one
+    src/viewport/import/gltf/gltfmaterial.h
+    src/viewport/import/gltf/vrmhumanoid.cpp        # ... a VRM avatar's humanoid map
+    src/viewport/import/gltf/vrmhumanoid.h
+    src/viewport/import/gltf/cgltf_impl.cpp         # the single CGLTF_IMPLEMENTATION TU
+    src/viewport/import/usd/usdfigureimporter.cpp   # the USD / USDZ figure reader (LightUSD + its render-scene layer): the file's steps
     src/viewport/import/usd/usdfigureimporter.h
+    src/viewport/import/usd/usdmaterial.cpp         # ... a USD file's textures, and a material into the canonical one
+    src/viewport/import/usd/usdmaterial.h
     src/viewport/import/splat/splatimporter.cpp     # GAUSSIAN SPLATS: the .ply / .splat / .spz reader
     src/viewport/import/splat/splatimporter.h
+    src/viewport/import/splat/gzipinflate.cpp       # ... an .spz's gzip stream, inflated as far as its header says and no further
+    src/viewport/import/splat/gzipinflate.h
     src/viewport/splatimportservice.cpp             # the Qt-facing splat import (reader, progress, upload)
     src/viewport/splatimportservice.h
-    src/viewport/scene/splatcloud.cpp               # the splats on the GPU: buffers, the far-first sort, the draw
+    src/viewport/scene/splatcloud.cpp               # the splats on the GPU: the upload and the draw
+    src/viewport/scene/splatcloud_sort.cpp          #   … the far-first draw order and its worker thread
+    src/viewport/scene/splatcloud_pick.cpp          #   … the CPU pick (a click on a capture)
+    src/viewport/scene/splatcloud_detail.h          #   … what those share (private to the three)
     src/viewport/scene/splatcloud.h
     src/viewport/scene/ik/rigconformer.cpp          # the rig standard's conformer: frames, orders and limits per role
     src/viewport/scene/ik/rigconformer.h
@@ -547,6 +647,10 @@ add_executable(
     src/viewport/scene/toonsettings.h
     src/viewport/scene/toonmap.cpp       # THE CARTOON MAP: a base color map repainted in flat areas with sharp borders (what the Cartoon Level shows of a texture)
     src/viewport/scene/toonmap.h
+    src/viewport/scene/toonmap_detail.h  # ... what its four translation units share (private): the working image, the passes' declarations
+    src/viewport/scene/toonmapfilter.cpp # ... THE FILTER: the edge-avoiding smoothing, the border sharpening
+    src/viewport/scene/toonmaptone.cpp   # ... the local tone (a map's upper envelope) and Bold Features
+    src/viewport/scene/toonmapeye.cpp    # ... an eye's map: its paper made white, a few flat colors, the irises with pupil, rim and catchlight
     src/viewport/scene/grid.cpp
     src/viewport/scene/grid.h
     src/viewport/scene/textureuploadcache.cpp # per-model dedup of texture uploads (shared atlases)
@@ -559,15 +663,24 @@ add_executable(
     src/viewport/scene/groundsampler.h
     src/viewport/scene/model.cpp         # one imported model: meshes + armature + per-frame pose data
     src/viewport/scene/model.h
+    src/viewport/scene/modelmaterials.cpp # ... its Materials-tab side: the zones' materials, texture slots, overlays, smoothing, cartoon maps
+    src/viewport/scene/zoneclass.cpp     # ... what each zone is to the cartoon renderer, by its name (an eye's surface and part, lips, lashes, a brow)
+    src/viewport/scene/zoneclass.h
+    src/viewport/scene/softbodyfields.cpp # ... its vertices for the armature at import: the body mesh sample, the soft-body delta fields
+    src/viewport/scene/softbodyfields.h
     src/viewport/scene/modelbake.cpp     # Model::bakePosedMesh: the vertex stage on the CPU, for a render engine
     src/viewport/scene/cpuskinning.h     # ... the skinning of one vertex on the CPU (skinning.glsl's arithmetic), shared with the fold contact's bake
     src/viewport/scene/foldcontact.cpp   # FOLD CONTACT: two skins pressed flat against each other where a limb folds, their flesh spread at the sides (the geometry of one fold in one pose)
     src/viewport/scene/foldcontact.h
+    src/viewport/scene/foldcontact_detail.h   # ... what the solver's three translation units share (private): the lattice, the fields, one solve's state
+    src/viewport/scene/foldcontactlattice.cpp # ... the lattice toolkit: a segment's skin rasterized into height fields, the 2D field operations
+    src/viewport/scene/foldcontactshading.cpp # ... how the moved skin is lit: normals turned with the swell, the crease's contact shadow
     src/viewport/scene/foldcontactfields.cpp # ... the Model's side: each knee and elbow sampled through its angles at import, one delta field a rung
     src/viewport/scene/foldcontactfields.h
     src/viewport/scene/posedmesh.h       # … and what it fills
     src/viewport/scene/meshdisplace.cpp  # DISPLACEMENT: a posed mesh subdivided and moved by its displacement map, for a render
     src/viewport/scene/meshdisplace.h
+    src/viewport/scene/uvtransform.h     # a material's UV transform on the CPU (displacement, the built-in material ball)
     src/viewport/scene/scenelight.h      # a light object (point / spot / area / sun) and its shared rules
     src/viewport/scene/renderexport.cpp  # material / camera / lighting translated for a render engine
     src/viewport/scene/renderexport.h
@@ -577,12 +690,15 @@ add_executable(
     src/viewport/scene/posefile.h
     src/viewport/scene/projectfile.cpp   # the versioned-JSON .pss project file reader/writer (nlohmann)
     src/viewport/scene/projectfile.h
+    src/viewport/scene/textfile.h        # ... how the two codecs open and save a file: a UTF-8 path, a save in one step or not at all
     src/viewport/scene/materialjson.cpp  # a material as JSON: the one codec of the project's zones and the .psm file
     src/viewport/scene/materialjson.h
     src/viewport/scene/materialfile.cpp  # the .psm material file (a saved material: values + maps), as text
     src/viewport/scene/materialfile.h
     src/viewport/scene/materialxfile.cpp # a MaterialX document (.mtlx) read as materials: values + image files
     src/viewport/scene/materialxfile.h
+    src/viewport/scene/materialxml.cpp   # ... the small XML reader it reads a document into a tree with
+    src/viewport/scene/materialxml.h
     src/viewport/scene/shaderpresetfile.cpp # a content library's shader preset (.duf) read as a material: values + map URIs
     src/viewport/scene/shaderpresetfile.h
     src/viewport/scene/materialball.cpp  # the ball a saved material is pictured on: its mesh, and the built-in ball shader
@@ -590,14 +706,17 @@ add_executable(
     # (The Armature, scene/armature*.cpp, and scene/ik/ are the library posestudio_ik: see
     # [ SHARED LIBRARIES ] above. Only the rig conformer, listed with the importers, is here.)
     src/viewport/scene/materialparams.h     # the Materials tab's per-zone values and view (plain data)
-    src/viewport/scene/materialparams.cpp   # ... its name tables, field setters and comparisons (and the overlay's)
+    src/viewport/scene/materialparams.cpp   # ... its name tables, field setters, comparisons and the hold to its ranges
+    src/viewport/scene/materialrange.h      # ... hold(): one value held to its range (shared with the overlay's)
     src/viewport/scene/materialoverlay.h    # a zone's overlays: tattoos, bruises, makeup layered over its maps (plain data)
+    src/viewport/scene/materialoverlay.cpp  # ... their name tables and field setters, and what decides a slot's composite
     src/viewport/scene/overlaycompositor.cpp # ... composited into the images the zone's slots bind
     src/viewport/scene/overlaycompositor.h
     src/viewport/scene/shadowpass.cpp    # the key light's depth-only pass: map, pipeline, frustum fit
     src/viewport/scene/shadowpass.h
     src/viewport/scene/outlinepass.cpp   # the selection-outline mask pass
     src/viewport/scene/outlinepass.h
+    src/viewport/scene/vertexlayout.h    # how the pipelines read a Vertex: the vertex-input binding + attributes (import/vertex.h stays plain data)
     src/viewport/scene/lineoverlay.cpp   # skeleton / pin markers / ortho floor line (one line draw)
     src/viewport/scene/lineoverlay.h
     src/viewport/scene/scenepipelines.cpp # the shared layouts, camera/IBL sets, fallbacks, mesh pipelines
@@ -636,11 +755,16 @@ add_executable(
     src/core/builtinlibrary.h
     src/core/librarypaths.cpp             # resolves the per-user "My PoseStudio Library" (+ HDRIs/), and lists stock + user content together
     src/core/librarypaths.h
+    src/core/figurecontentroots.cpp       # the figure content folders the user has located: the one reader / writer of that preference
+    src/core/figurecontentroots.h
     src/core/hiddennames.h                  # THE rule for what a library browser does not show: a name that begins with a dot
+    src/core/pathrules.h                    # how two paths are compared: clean form, any case, is-or-under
     src/core/importformats.h                # which extensions take which import route (menu, Asset Manager, command line, viewport)
     src/core/runmode.h                      # what kind of run this is: a person's, a scripted one, a probing one
     src/core/preferencesmanager.cpp
     src/core/preferencesmanager.h
+    src/core/filedialogs.cpp              # the File menu's open / save dialogs: remembered folder, extension, no silent overwrite
+    src/core/filedialogs.h
     src/core/installping.cpp              # per-launch anonymous install ping (signed; official builds only)
     src/core/installping.h
     src/core/updatecheck.cpp              # startup "newer release on GitHub?" check + Help → Check for Updates
@@ -654,6 +778,17 @@ add_executable(
     resources/resources.qrc   # Injects images, UI styles, and SQL templates
 )
 
+# A WINDOWED PROGRAM on Windows (the GUI subsystem), not a console one. As a console program —
+# what add_executable makes unless told otherwise, and what PoseStudio.exe was until 2026-12-01 —
+# Windows opened a console window beside the application whenever it was started from Explorer,
+# the Start menu or the installer, for its whole run; and closing that window (or Ctrl+C in it)
+# ended the process at once, past the unsaved-changes prompt. Qt supplies the WinMain that calls
+# our main() (Qt6::Core links its entry point into such a target by itself). What a windowed
+# program prints still reaches a terminal it is started from, or a file it is redirected to:
+# src/shell/consoleattach.h. (The property means nothing on other platforms; the test tools
+# stay console programs.)
+set_target_properties(PoseStudio PROPERTIES WIN32_EXECUTABLE ON)
+
 # ---------------------------------------------------------------------------------------------
 # THE USER MANUAL (Help -> User Manual). The pages are plain Markdown in docs/manual/ (readable on
 # GitHub as they are) with a manifest, manual.json, for the table of contents; they are embedded
@@ -666,7 +801,7 @@ file(GLOB_RECURSE POSESTUDIO_MANUAL_FILES CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/docs/manual/*.md"
     "${CMAKE_SOURCE_DIR}/docs/manual/*.json"
     "${CMAKE_SOURCE_DIR}/docs/manual/images/*")
-list(FILTER POSESTUDIO_MANUAL_FILES EXCLUDE REGEX "/README\.md$") # (the folder's own how-to: not a page)
+list(FILTER POSESTUDIO_MANUAL_FILES EXCLUDE REGEX "/README\\.md$") # (the folder's own how-to: not a page)
 set_source_files_properties("${CMAKE_SOURCE_DIR}/CHANGELOG.md" PROPERTIES QT_RESOURCE_ALIAS "changelog.md")
 qt_add_resources(PoseStudio "manual"
     PREFIX "/manual"
@@ -742,10 +877,17 @@ target_include_directories(PoseStudio PRIVATE
 )
 
 # ufbx's single C source, compiled directly into the target (its own CMake is not run). Marked
-# as C by its extension, so MSVC uses the C compiler.
+# as C by its extension, so MSVC uses the C compiler. A third party's code in a target of ours:
+# it keeps the compiler's default warning level (here, and in the import check, which compiles
+# it too — a source file's properties hold for every target of this directory).
 target_sources(PoseStudio PRIVATE
     ${ufbx_SOURCE_DIR}/ufbx.c
 )
+posestudio_third_party_sources(${ufbx_SOURCE_DIR}/ufbx.c)
+
+# The project's own code: its warning level and the rest (cmake/CompilerSettings.cmake). The
+# third-party include directories listed above become SYSTEM ones by it.
+posestudio_own_code(PoseStudio)
 
 # (GLM's Vulkan conventions are not here: they come with posestudio_glm, for every target alike.)
 target_compile_definitions(PoseStudio PRIVATE
@@ -815,8 +957,8 @@ target_link_libraries(PoseStudio PRIVATE
 # resources.qrc: the library browsers read folders through QDir, not Qt's resource filesystem),
 # and it is COMMITTED, all of it, like any other source: a pull brings the stock content.
 #
-# A BUILD DOES NOT COPY IT. It writes one line beside the executable — "PoseStudio
-# Library.location", the path of resources/assets — and the application browses the source
+# A BUILD DOES NOT COPY IT. It writes one line beside the executable —
+# "Built-In.location", the path of resources/assets — and the application browses the source
 # folder itself (src/core/builtinlibrary.h says where it looks, in order). So what is put into
 # resources/assets is in the running application at once, the content is on disk once, and
 # nothing saved into the library from a development build can be lost to the next build (the
@@ -827,10 +969,21 @@ target_link_libraries(PoseStudio PRIVATE
 # resources/assets to "<app>/Built-In" (.github/workflows/release.yml) and never the
 # location file.
 #
-# The installed folder's name is Constants::BUILTIN_LIBRARY_DIRNAME in src/constants.h, and the
-# release workflow says it too: change the three together.
+# THE INSTALLED FOLDER'S NAME IS SAID ONCE: Constants::BUILTIN_LIBRARY_DIRNAME in src/constants.h.
+# It is read from that line here (for the location file's name), and the release workflow reads
+# the same line for the folder it stages — so the name is changed in the header and nowhere else.
 set(POSESTUDIO_STOCK_CONTENT_DIR "${CMAKE_SOURCE_DIR}/resources/assets")
-set(POSESTUDIO_BUILTIN_LIBRARY "Built-In")
+file(STRINGS "${CMAKE_SOURCE_DIR}/src/constants.h" _builtin_library_line
+     REGEX "BUILTIN_LIBRARY_DIRNAME[ \t]*=[ \t]*\"[^\"]+\"")
+string(REGEX MATCH "BUILTIN_LIBRARY_DIRNAME[ \t]*=[ \t]*\"([^\"]+)\"" _builtin_library_match "${_builtin_library_line}")
+set(POSESTUDIO_BUILTIN_LIBRARY "${CMAKE_MATCH_1}")
+if(NOT _builtin_library_match OR POSESTUDIO_BUILTIN_LIBRARY STREQUAL "")
+    message(FATAL_ERROR
+        "Could not read the built-in library's folder name from src/constants.h: no line of the form\n"
+        "    ... BUILTIN_LIBRARY_DIRNAME = \"<name>\";\n"
+        "If the constant has moved or changed its form, update the reading in the root "
+        "CMakeLists.txt ([ SHIPPED ASSET CONTENT ]) and in .github/workflows/release.yml.")
+endif()
 file(GENERATE
     OUTPUT "$<TARGET_FILE_DIR:PoseStudio>/${POSESTUDIO_BUILTIN_LIBRARY}.location"
     CONTENT "${POSESTUDIO_STOCK_CONTENT_DIR}

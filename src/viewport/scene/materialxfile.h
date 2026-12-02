@@ -56,6 +56,7 @@ struct MaterialXTexture {
     MaterialMap slot = MaterialMap::BaseColor;
     std::string file;  ///< As the document names it (fileprefix applied): relative to the document's folder, or absolute.
     int         channel = 0; ///< The channel of the image the value is read from: 0 red … 3 alpha.
+    bool        inverted = false; ///< The document inverts the image (an `invert` node: a glossiness map as the roughness): the slot's source is to say so (textureSourceWithChannel's third argument).
 };
 
 struct MaterialXMaterial {
@@ -71,8 +72,13 @@ struct MaterialXDocument {
     std::vector<MaterialXMaterial> materials;
 };
 
-/// Hands back the text of a document named by an `xi:include` (the `href` as written: relative
-/// to the including document). False when it cannot be had; the include is then passed over.
+/// Hands back the text of a document named by an `xi:include`. @p href is relative to the
+/// document being READ (the one whose text readMaterialXText was given), or absolute: an include
+/// of that document is handed over as written; a NESTED one — which its own document writes
+/// relative to itself — with the folders of the documents that led to it in front
+/// ("lib/shared.mtlx" for a "shared.mtlx" that "lib/b.mtlx" includes). So the caller resolves
+/// every href against one folder, the read document's. False when the document cannot be had;
+/// the include is then passed over.
 using MaterialXInclude = std::function<bool(const std::string& href, std::string& text)>;
 
 /// Reads the text of a MaterialX document. False with a human-readable @p error when the text

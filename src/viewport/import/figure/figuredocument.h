@@ -26,10 +26,22 @@ namespace pose {
 /// True if @p bytes begins with the gzip magic (1f 8b). Cheap header sniff, not a full validation.
 bool isGzip(const std::vector<uint8_t>& bytes);
 
+/// The most one gzip stream may inflate to through gunzip(data, size): a gigabyte. A base figure's
+/// file is tens of megabytes of JSON and a compressed splat scene a few hundred; a hostile stream
+/// of a few hundred kilobytes, on the other hand, inflates to whatever the machine will commit.
+constexpr std::size_t kGunzipMaxBytes = std::size_t(1) << 30;
+
 /// Inflates a gzip stream to its decompressed bytes. Parses the gzip container (header flags +
-/// trailer) and raw-inflates the DEFLATE payload via miniz. Throws std::runtime_error if @p data is
-/// not a well-formed gzip stream or inflation fails.
+/// trailer) and raw-inflates the DEFLATE payload via miniz, straight into the returned vector at
+/// the size the trailer states (a trailer that states it wrong costs a second pass, never the
+/// result). Throws std::runtime_error if @p data is not a well-formed gzip stream, inflation
+/// fails, or the stream inflates to more than kGunzipMaxBytes. The trailer's CRC-32 is not
+/// compared. Shared with the shader-preset and `.spz` readers.
 std::vector<uint8_t> gunzip(const uint8_t* data, std::size_t size);
+
+/// The same with the limit given: a stream that inflates to more than @p maxBytes is refused,
+/// whatever its trailer states.
+std::vector<uint8_t> gunzip(const uint8_t* data, std::size_t size, std::size_t maxBytes);
 
 /// The whole of the file at @p path as it lies on disk (still gzip-compressed if it is). Throws
 /// std::runtime_error naming @p path when the file cannot be opened, is empty, or cannot be read.

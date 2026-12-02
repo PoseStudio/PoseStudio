@@ -315,11 +315,7 @@ bool IkRig::servedByHandBelow(int c, const std::vector<glm::vec3>& positions) co
         if (d == c || !m_bodyNode[di] || isFootClass(static_cast<int>(di)) || !realMass(d) || !isLimbTip(d)) {
             continue; // (a HAND: a real-mass tip that is not foot-class)
         }
-        bool below = false;
-        for (int cur = m_parents[di]; cur >= 0 && !below; cur = m_parents[static_cast<std::size_t>(cur)]) {
-            below = cur == c;
-        }
-        if (below && contactHeight(d, positions) <= kLiveContactBand * m_sizeScale) {
+        if (isUnder(d, c) && contactHeight(d, positions) <= kLiveContactBand * m_sizeScale) {
             return true;
         }
     }
@@ -350,18 +346,58 @@ bool IkRig::servedByPinAbove(int c) const {
         if (!kSeatServesLegs && pin.node != c && isGirdleJoint(pin.node)) {
             continue;
         }
-        for (int cur = c; cur >= 0; cur = m_parents[static_cast<std::size_t>(cur)]) {
-            if (cur != pin.node) {
-                continue;
-            }
-            if (kElbowServesHand || cur == c || !isLimbTip(c) || isLimbTip(pin.node) ||
-                isFootClass(pin.node)) {
-                return true;
-            }
-            break; // (a tip under a pin that is neither a tip nor a foot: its own contact)
+        if (!isAtOrUnder(c, pin.node)) {
+            continue; // (the pin is not on the joint's path to the root)
         }
+        if (kElbowServesHand || pin.node == c || !isLimbTip(c) || isLimbTip(pin.node) ||
+            isFootClass(pin.node)) {
+            return true;
+        }
+        // (... else a tip under a pin that is neither a tip nor a foot: its own contact.)
     }
     return false;
+}
+
+// THE CONTACT CANDIDATE RULES, shared by the seed (seedPoseContacts: what the POSE has on the
+// floor at a press) and the detection (detectContacts: what comes down during the drag). Each
+// was spelled out at both sites; what differs between the two stays at its site — the seed
+// leaves the foot-class joints to plantContacts and reads liftedByDrag where the detection
+// reads the bare lift reach, and the detection has the re-arm, the kneel band and the landing.
+bool IkRig::contactCandidate(int c) const {
+    const std::size_t ci = static_cast<std::size_t>(c);
+    const bool rootSeat = c == m_pelvis && m_rootIsSeat; // (the root descends from nothing: it is the seat by itself)
+    // (helperNode: a twist helper is no contact — the segment's far joint is; see ikrig.h;
+    // m_rootIsSeat: a rig with no pelvis bone sits on its root.)
+    return m_bodyNode[ci] && (c != m_pelvis || rootSeat) && !isEffector(c) && realMass(c) &&
+           (descendsFromPelvis(c) || rootSeat) && !helperNode(c);
+}
+
+bool IkRig::restsUnderPelvisDrag(int c) const {
+    if (m_effector != m_pelvis) {
+        return false;
+    }
+    // THE PELVIS ITSELF is no contact of its own drag: the root and the joints of its girdle (the
+    // pelvis bone, the first spine bones, the thigh sockets — isGirdleJoint) go where the cursor
+    // takes them. With floor clearances fitted to the skin they do reach the floor in a sit — that
+    // is the point: the floor rows stop them there — and planted, a thigh socket's hold in the
+    // floor's plane fought the cursor that had the hips: on the oldest generation a sit tipped the
+    // pelvis 72 degrees back, 7cm off its cursor.
+    if (c == m_pelvis || isGirdleJoint(c)) {
+        return true;
+    }
+    // ... nor a SPINE joint (2026-10-29): a chest that comes down onto the floor under a prone
+    // descent rests and slides as the hips are taken on — pinned in place it stretched the trunk
+    // between itself and the moving hips, and the head whipped 90mm a tick over it. The floor's
+    // rows keep the trunk on the floor; a trunk is no support under its own pelvis's drag.
+    if (isSpineJoint(c)) {
+        return true;
+    }
+    // ... nor is her HEAD, or her neck: a body lowered forward off its knees by the hips puts its
+    // face on the floor before its belly, and planted there — a hard hold of the head's place
+    // with the hips still 30cm up — it stood on its head, a tripod of knees and face, the hips
+    // frozen 40cm from their cursor; seeded at a press under a hip drag up off her belly, it held
+    // her head down. A head on the floor rests; it props nothing. (IK_HEAD_PROPS is the A/B.)
+    return !kHeadProps && m_headNode >= 0 && m_neckBase >= 0 && inHeadChain(c);
 }
 
 void IkRig::seedPoseContacts(const std::vector<glm::vec3>& positions) {
@@ -418,10 +454,8 @@ void IkRig::seedPoseContacts(const std::vector<glm::vec3>& positions) {
     // foot-class, not the drag's own limb (except under a pelvis drag), not under a pin.
     for (int c = 0; c < n; ++c) {
         const std::size_t ci = static_cast<std::size_t>(c);
-        const bool rootSeat = c == m_pelvis && m_rootIsSeat; // (the root descends from nothing: it is the seat by itself)
-        if (!m_bodyNode[ci] || (c == m_pelvis && !rootSeat) || isEffector(c) || !realMass(c) ||
-            (!descendsFromPelvis(c) && !rootSeat) || isFootClass(static_cast<int>(ci)) || helperNode(c)) {
-            continue; // (helperNode: a twist helper is no contact — the segment's far joint is; see ikrig.h; m_rootIsSeat: a rig with no pelvis bone sits on its root)
+        if (!contactCandidate(c) || isFootClass(c)) {
+            continue; // (the feet's joints are plantContacts' own)
         }
         const float h = contactHeight(c, positions);
         if (kTrace && h < 0.08f * scale) {
@@ -441,20 +475,8 @@ void IkRig::seedPoseContacts(const std::vector<glm::vec3>& positions) {
         if (m_effector != m_pelvis && liftedByDrag(c) && !isGirdleJoint(c)) {
             continue;
         }
-        if (m_effector == m_pelvis && isGirdleJoint(c)) {
-            continue; // (the pelvis's own girdle is no contact of a pelvis drag: see updateContacts)
-        }
-        // (... nor a SPINE joint, 2026-10-29: a chest that comes down onto the floor under a prone
-        // descent rests and slides as the hips are taken on — pinned in place it stretched the trunk
-        // between itself and the moving hips, and the head whipped 90mm a tick over it. The floor's
-        // rows keep the trunk on the floor; a trunk is no support under its own pelvis's drag.)
-        if (m_effector == m_pelvis && isSpineJoint(c)) {
-            continue;
-        }
-        // (... nor is her head, or her neck — see updateContacts: a face on the floor rests, it props
-        // nothing, and seeded here under a hip drag up off her belly it held her head down.)
-        if (!kHeadProps && m_effector == m_pelvis && m_headNode >= 0 && m_neckBase >= 0 && inHeadChain(c)) {
-            continue;
+        if (restsUnderPelvisDrag(c)) {
+            continue; // (the pelvis's own girdle, a spine joint, the neck and the head: no contacts of a pelvis drag)
         }
         // ... and so is ANY joint of an arm, while her trunk is dragged: rolled back onto her back
         // or brought up again, a hand held to its spot on the floor is a prop under a shoulder on
@@ -501,16 +523,10 @@ bool IkRig::pinIsShadow(std::size_t pin) const {
 }
 
 float IkRig::kneelSeatHeight() const {
-    return kneelSeat().y;
-}
-
-glm::vec3 IkRig::kneelSeat() const {
-    // The point the hips sit at kneeling upright: the root's bind offset from the knee, applied at
-    // each planted knee's contact (the thighs vertical over the knees) — the mean across the knees
-    // for x/z, the highest for y (the one kneelSeatHeight always gave).
+    // The height the hips sit at kneeling upright: the root's bind offset from the knee, applied at
+    // each planted knee's contact (the thighs vertical over the knees) — the highest over the
+    // knees; -1 with no knee planted.
     float seat = -1.0f;
-    glm::vec3 across(0.0f);
-    int       knees = 0;
     for (std::size_t p = 0; p < m_pins.size(); ++p) {
         const int node = m_pins[p].node;
         if (p >= m_pinLive.size() || !m_pinLive[p]) {
@@ -519,15 +535,9 @@ glm::vec3 IkRig::kneelSeat() const {
         if (isLegJointAboveFoot(node)) { // (a planted KNEE, or a thigh: a leg joint over its foot)
             const glm::vec3 over = m_pins[p].target + (m_bindPos[static_cast<std::size_t>(m_pelvis)] - m_bindPos[static_cast<std::size_t>(node)]);
             seat = std::max(seat, over.y);
-            across += over;
-            ++knees;
         }
     }
-    if (knees == 0) {
-        return glm::vec3(0.0f, -1.0f, 0.0f);
-    }
-    across /= static_cast<float>(knees);
-    return glm::vec3(across.x, seat, across.z);
+    return seat;
 }
 
 bool IkRig::onKnees() const {
@@ -613,11 +623,10 @@ void IkRig::boundLivePins(const std::vector<glm::vec3>& positions) {
         }
         if (!m_lastDownIntent) {
             pin.leashRadius = 1e9f;
-            pin.leashOffset = glm::vec3(0.0f);
             pin.hard = false;
             continue;
         }
-        pin.leashRadius = socketLeash(pin.node, pin.target, positions, pin.leashOffset);
+        pin.leashRadius = socketLeash(pin.node, pin.target, positions);
         // HARD when another pin sits RIGHT below it on its own limb — a KNEE over its planted
         // foot: the joint the pinned one hangs from, not any joint further up. (It was any
         // ancestor: sitting down out of a deep squat, the MID-THIGH joint — whose flesh is what
@@ -662,13 +671,20 @@ void IkRig::landAt(const std::vector<glm::vec3>& applied) {
         for (std::size_t i = 0; i < m_startPose.size(); ++i) {
             m_startPose[i] = priorBefore[i] + shift;
         }
-        m_stanceShift += shift; // the solve's root-translation reference lands with the body
+        // The solve's root-translation reference lands with the body: ADDED to the walk so far
+        // (the landed steps', an earlier landing's — m_stanceShift is the drag's, and priorBefore
+        // already holds it), so that drag-start root + stanceShift() is where she stands now.
+        m_stanceShift += shift;
     }
     m_justLanded = true;
     const bool kTrace = kContactTrace;
     if (kTrace) {
-        std::fprintf(stderr, "[ikrig] LANDED: %zu contacts, %zu pins\n", contacts.size(),
-                     m_pins.size());
+        // (The last pair is the reference root less the walk: where the drag began, the same
+        // numbers at every landing and step of one drag — see referenceRoot().)
+        const glm::vec3 began = referenceRoot() - m_stanceShift;
+        std::fprintf(stderr, "[ikrig] LANDED: %zu contacts, %zu pins; the stance has walked (%.4f, %.4f) from the drag's start (%.4f, %.4f), %d steps\n",
+                     contacts.size(), m_pins.size(), static_cast<double>(m_stanceShift.x),
+                     static_cast<double>(m_stanceShift.z), static_cast<double>(began.x), static_cast<double>(began.z), m_stepsTaken);
     }
 }
 
@@ -927,10 +943,8 @@ bool IkRig::detectContacts(const std::vector<glm::vec3>& pose, bool& changed) {
     const std::vector<glm::vec3>& previous = m_lastAppliedPrev; // (last tick's pose: is a knee COMING DOWN?)
     for (int c = 0; c < n; ++c) {
         const std::size_t ci = static_cast<std::size_t>(c);
-        const bool rootSeat = c == m_pelvis && m_rootIsSeat; // (the root descends from nothing: it is the seat by itself)
-        if (!m_bodyNode[ci] || (c == m_pelvis && !rootSeat) || isEffector(c) || !realMass(c) ||
-            (!descendsFromPelvis(c) && !rootSeat) || helperNode(c)) {
-            continue; // (helperNode: a twist helper is no contact — the segment's far joint is; see ikrig.h; m_rootIsSeat: a rig with no pelvis bone sits on its root)
+        if (!contactCandidate(c)) {
+            continue;
         }
         const float h = contactHeight(c, pose);
         if (kTraceNear && h < 0.05f * scale) {
@@ -970,24 +984,11 @@ bool IkRig::detectContacts(const std::vector<glm::vec3>& pose, bool& changed) {
         if (m_effector != m_pelvis && pathLenToAnyEffector(c) <= kEffectorLiftReach * scale && !isGirdleJoint(c)) {
             continue; // (the SEAT is a contact whatever is dragged: see seedPoseContacts)
         }
-        // ... but the PELVIS ITSELF is no contact of its own drag: the root and the joints of its
-        // girdle (the pelvis bone, the first spine bones, the thigh sockets — isGirdleJoint) go
-        // where the cursor takes them. With floor clearances fitted to the skin they do reach the
-        // floor in a sit — that is the point: the floor rows stop them there — and planted, a
-        // thigh socket's hold in the floor's plane fought the cursor that had the hips: on the
-        // oldest generation a sit tipped the pelvis 72 degrees back, 7cm off its cursor.
-        if (m_effector == m_pelvis && (c == m_pelvis || isGirdleJoint(c))) {
+        // ... but the PELVIS ITSELF is no contact of its own drag, nor a spine joint, nor her head
+        // or her neck: they rest on the floor and prop nothing (restsUnderPelvisDrag has the three
+        // rules and what each was found by).
+        if (restsUnderPelvisDrag(c)) {
             continue;
-        }
-        // ... nor is her HEAD, or her neck: a body lowered forward off its knees by the hips puts its
-        // face on the floor before its belly, and planted there — a hard hold of the head's place
-        // with the hips still 30cm up — it stood on its head, a tripod of knees and face, the hips
-        // frozen 40cm from their cursor. A head on the floor rests; it props nothing.
-        if (!kHeadProps && m_effector == m_pelvis && m_headNode >= 0 && m_neckBase >= 0 && inHeadChain(c)) {
-            continue;
-        }
-        if (m_effector == m_pelvis && isSpineJoint(c)) {
-            continue; // (nor a SPINE joint under a pelvis drag: a chest lying down rests and slides — see seedPoseContacts)
         }
         // (A figure seated on the floor, her trunk dragged: her arms are no supports — see
         // seedPoseContacts.)

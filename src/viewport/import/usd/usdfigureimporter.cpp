@@ -5,32 +5,45 @@
  * @file usdfigureimporter.cpp
  * @brief The USD figure reader (see usdfigureimporter.h): LightUSD + its render-scene layer
  *        ("Tydra") -> ModelData.
+ *
+ * THE FOLDER: this file is the reader itself — a stage opened and converted, its skeleton
+ * chosen, its meshes read part by part, as the steps of one UsdReader; usdmaterial.{h,cpp} is
+ * where a file's textures come from and a material into the canonical one. What the three
+ * rigged readers share is import/rigged/ (riggedskeleton.h while reading, riggedimport.h after),
+ * import/texturefinder.h and import/materialfill.h.
  */
 
 #include "usdfigureimporter.h"
-#include "asciilower.h"
+
+#include "materialfill.h"
 #include "meshrepair.h"
-#include "specgloss.h"
+#include "riggedskeleton.h"
+#include "usdmaterial.h"
 
 #include <lightusd.hh>
 #include <tydra/render-data-converter.hh>
 #include <tydra/render-data.hh>
-#include <tydra/scene-access.hh>
 
 #include <glm/gtc/matrix_inverse.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <limits>
 #include <map>
+#include <memory>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace pose {
+
+using namespace usd; // this reader's own helpers: usdmaterial.h
 
 namespace {
 
@@ -85,101 +98,78 @@ bool readAttr(const ty::VertexAttribute& a, std::size_t e, float* out, std::size
     return false;
 }
 
-struct CornerKey {
-    uint32_t vertex;
-    uint32_t normal;
-    uint32_t uv;
-    bool operator==(const CornerKey& o) const { return vertex == o.vertex && normal == o.normal && uv == o.uv; }
-};
-struct CornerKeyHash {
-    std::size_t operator()(const CornerKey& k) const {
-        std::size_t h = k.vertex;
-        h = h * 1000003u ^ k.normal;
-        h = h * 1000003u ^ k.uv;
-        return h;
-    }
-};
-
-/// The textures of a USD file: a USDZ package's come out of the package (its asset map), a plain
-/// file's are found beside it through the shared finder.
-class UsdTextures {
-public:
-    UsdTextures(const std::string& path, bool usdz, RiggedImportInfo* info) : m_finder(fs::path(path).parent_path()), m_info(info) {
-        if (!usdz) {
-            return;
-        }
-        std::string warn, err;
-        if (!lu::ReadUSDZAssetInfoFromFile(path, &m_asset, &warn, &err)) {
-            if (info != nullptr) {
-                info->notes.push_back("the USDZ package's asset table could not be read: " + err);
-            }
-            return;
-        }
-        m_packaged = true;
-        for (const auto& [name, span] : m_asset.asset_map) {
-            m_byName.emplace(asciiLower(fs::path(name).filename().string()), name);
-        }
-    }
-
-    TextureSource resolve(const std::string& identifier) {
-        TextureSource out;
-        if (identifier.empty()) {
-            if (m_info != nullptr) {
-                ++m_info->missingTextures;
-            }
-            return out;
-        }
-        if (m_packaged) {
-            auto it = m_asset.asset_map.find(identifier);
-            if (it == m_asset.asset_map.end()) {
-                const auto byName = m_byName.find(asciiLower(fs::path(identifier).filename().string()));
-                if (byName != m_byName.end()) {
-                    it = m_asset.asset_map.find(byName->second);
-                }
-            }
-            if (it != m_asset.asset_map.end()) {
-                // The package's table gives an asset's bytes as where they BEGIN and where they END
-                // (lightusd.hh: "byte begin/end in USDZ data"). Read as a begin and a length, an
-                // image came with every byte that follows it in the package — and one in the
-                // package's second half, whose begin + end runs past the file, was not found at all.
-                const auto [begin, end] = it->second;
-                const uint8_t* base = m_asset.is_mmaped() ? m_asset.addr : m_asset.data.data();
-                const std::size_t total = m_asset.is_mmaped() ? m_asset.size : m_asset.data.size();
-                if (base != nullptr && begin < end && end <= total) {
-                    out.encoded.assign(base + begin, base + end);
-                    if (m_info != nullptr) {
-                        ++m_info->embeddedTextures;
-                    }
-                    return out;
-                }
-            }
-            // (not in the package: a USDZ may still refer to a file beside it)
-        }
-        return m_finder.resolve({identifier}, m_info, identifier);
-    }
-
-private:
-    TextureFinder                                m_finder;
-    RiggedImportInfo*                            m_info;
-    lu::USDZAsset                                m_asset;
-    bool                                         m_packaged = false;
-    std::unordered_map<std::string, std::string> m_byName;
+/// One mesh being read, as its parts (one a material) are read: readMesh makes it, readMeshPart
+/// reads by it.
+struct UsdMesh {
+    const ty::RenderMesh&          mesh;
+    const std::vector<uint32_t>&   fvi;          ///< The face-vertex indices ...
+    const std::vector<uint32_t>&   fvc;          ///< ... and how many each face has.
+    std::size_t                    np;           ///< The points.
+    const glm::mat4&               toWorld;      ///< Where each point stands in the world at bind ...
+    const glm::mat3&               normalXform;  ///< ... and its normal.
+    const std::vector<glm::uvec4>& pointJoints;  ///< Per point: the influences, normalized, as bone indices.
+    const std::vector<glm::vec4>&  pointWeights;
+    const std::vector<std::size_t>& faceStart;   ///< The first face-vertex of each face.
 };
 
-int channelIndex(ty::UVTexture::Channel c) {
-    switch (c) {
-    case ty::UVTexture::Channel::G: return 1;
-    case ty::UVTexture::Channel::B: return 2;
-    case ty::UVTexture::Channel::A: return 3;
-    default: return 0;
+/// ONE USD FILE BEING READ. The members are what the steps share — what were the locals of one
+/// 560-line load() — and the steps run in this order: open, collectNodeTransforms,
+/// buildSkeleton, readMeshes (per mesh pointInfluences, then readMeshPart for each material),
+/// finish.
+struct UsdReader {
+    UsdReader(const std::string& filePath, RiggedImportInfo* importInfo) : path(filePath), info(importInfo), usdz(lu::IsUSDZ(filePath)) {}
+
+    void      open();
+    void      collectNodeTransforms();
+    void      buildSkeleton();
+    void      readMeshes();
+    void      readMesh(std::size_t mi);
+    void      pointInfluences(const ty::RenderMesh& mesh, std::vector<glm::uvec4>& pointJoints, std::vector<glm::vec4>& pointWeights) const;
+    void      readMeshPart(const UsdMesh& m, int materialId, const std::vector<std::size_t>& faces);
+    ModelData finish();
+
+    /// A point (a direction) of the stage in the world the readers settle: metres, Y up.
+    glm::vec3 toWorldUnits(const glm::vec3& p) const { return axisTurn * (p * unit); }
+    glm::vec3 toWorldDir(const glm::vec3& n) const { return axisTurn * n; }
+
+    /// The bone a mesh's skeleton-joint index means: -1 for a joint this skeleton has not, or one
+    /// that was pruned.
+    int boneOfSkelJoint(int jointIndex) const {
+        const auto it = boneOfJoint.find(jointIndex);
+        if (it == boneOfJoint.end()) {
+            return -1;
+        }
+        return boneOfJointNode[static_cast<std::size_t>(it->second)];
     }
-}
 
-} // namespace
+    const ty::VertexAttribute* uvSlotFor(const ty::RenderMesh& mesh, int materialId) const;
 
-ModelData UsdFigureImporter::load(const std::string& path, RiggedImportInfo* info) const {
-    const bool        usdz = lu::IsUSDZ(path);
-    lu::Stage         stage;
+    const std::string& path;
+    RiggedImportInfo*  info; ///< The import's summary (may be null).
+    const bool         usdz; ///< A USDZ package (its textures are inside it).
+    lu::Stage          stage; ///< The loaded stage: kept for as long as the render scene made of it is read.
+    ty::RenderScene    scene; ///< The render-scene layer's reading of it: meshes triangulated, materials, skeletons.
+    float              unit = 1.0f;      ///< Metres per stage unit.
+    glm::mat3          axisTurn{1.0f};   ///< A Z-up stage turned Y-up; the identity otherwise.
+
+    std::unordered_map<int, glm::mat4> meshWorld; ///< The world transform of each mesh prim ...
+    std::unordered_map<int, glm::mat4> skelWorld; ///< ... and of each skeleton prim.
+
+    int                          skelIndex = -1;      ///< The figure's skeleton: the one with the most joints.
+    glm::mat4                    skelXform{1.0f};     ///< Its prim's world transform.
+    std::unordered_map<int, int> boneOfJoint;         ///< skeleton joint index -> joint list index
+    std::vector<int>             boneOfJointNode;     ///< joint list index -> bone index (-1: pruned)
+    std::vector<RawSkeletonBone> bones;
+    int                          boneCount = 0;
+
+    ModelData                    model;
+    std::unique_ptr<UsdTextures> textures; ///< Made when the meshes are read (it may note a package it cannot read).
+    bool                         anySkinned = false;
+    bool                         notedMaterialX = false, notedShapes = false;
+};
+
+/// Loads the stage, settles its units and axes, and has the render-scene layer convert it.
+void UsdReader::open() {
     lu::USDLoadOptions options;
     options.max_memory_limit_in_mb = 8192;
     options.max_allowed_asset_size_in_mb = 8192;
@@ -207,11 +197,9 @@ ModelData UsdFigureImporter::load(const std::string& path, RiggedImportInfo* inf
                       unitAuthored ? "" : " (default)");
         info->sourceAxes = axes;
     }
-    const float unit = static_cast<float>(metersPerUnit);
+    unit = static_cast<float>(metersPerUnit);
     // A Z-up stage turned Y-up: (x, y, z) -> (x, z, -y).
-    const glm::mat3 axisTurn = zUp ? glm::mat3(glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f)) : glm::mat3(1.0f);
-    const auto toWorldUnits = [&](const glm::vec3& p) { return axisTurn * (p * unit); };
-    const auto toWorldDir = [&](const glm::vec3& n) { return axisTurn * n; };
+    axisTurn = zUp ? glm::mat3(glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f)) : glm::mat3(1.0f);
 
     // The render-scene layer: meshes triangulated, every UV set, textures left ENCODED (their
     // identifiers alone — the Qt layer decodes, as for every format).
@@ -225,18 +213,18 @@ ModelData UsdFigureImporter::load(const std::string& path, RiggedImportInfo* inf
     env.usd_filename = path;
     env.set_search_paths({fs::path(path).parent_path().string()});
     ty::RenderSceneConverter converter;
-    ty::RenderScene          scene;
     if (!converter.ConvertToRenderScene(env, &scene)) {
         throw std::runtime_error("USD: " + (converter.GetError().empty() ? std::string("the scene could not be converted") : converter.GetError()));
     }
     if (!converter.GetWarning().empty() && info != nullptr) {
         info->notes.push_back("while converting: " + converter.GetWarning().substr(0, 300));
     }
+}
 
+/// The world transform of every mesh and skeleton prim.
+void UsdReader::collectNodeTransforms() {
     // ---- THE NODES: the world transform of every mesh and skeleton prim (the first node that
     // carries each wins).
-    std::unordered_map<int, glm::mat4> meshWorld;
-    std::unordered_map<int, glm::mat4> skelWorld;
     {
         std::vector<const ty::Node*> stack;
         for (const ty::Node& n : scene.nodes) {
@@ -266,9 +254,12 @@ ModelData UsdFigureImporter::load(const std::string& path, RiggedImportInfo* inf
             }
         }
     }
+}
 
+/// The skeleton: which joints are bones, where each stands.
+void UsdReader::buildSkeleton() {
     // ---- THE SKELETON: the one with the most joints; its joints depth-first, parents first.
-    int skelIndex = -1;
+    skelIndex = -1;
     for (std::size_t s = 0; s < scene.skeletons.size(); ++s) {
         if (skelIndex < 0 || scene.skeletons[s].num_joints() > scene.skeletons[static_cast<std::size_t>(skelIndex)].num_joints()) {
             skelIndex = static_cast<int>(s);
@@ -277,13 +268,12 @@ ModelData UsdFigureImporter::load(const std::string& path, RiggedImportInfo* inf
     if (scene.skeletons.size() > 1 && info != nullptr) {
         info->notes.push_back("the file holds " + std::to_string(scene.skeletons.size()) + " skeletons: the largest is the figure's, the others' meshes import rigid");
     }
-    const glm::mat4 skelXform = skelIndex >= 0 && skelWorld.count(skelIndex) != 0 ? skelWorld[skelIndex] : glm::mat4(1.0f);
+    skelXform = skelIndex >= 0 && skelWorld.count(skelIndex) != 0 ? skelWorld[skelIndex] : glm::mat4(1.0f);
     struct Joint {
         const ty::SkelNode* node;
         int                 parent;
     };
     std::vector<Joint>       joints; // (bone order)
-    std::unordered_map<int, int> boneOfJoint; // skeleton joint index -> bone index
     if (skelIndex >= 0) {
         const ty::SkelHierarchy& skel = scene.skeletons[static_cast<std::size_t>(skelIndex)];
         std::vector<Joint>       stack{{&skel.root_node, -1}};
@@ -315,28 +305,26 @@ ModelData UsdFigureImporter::load(const std::string& path, RiggedImportInfo* inf
             }
         }
     }
-    std::vector<char> keep(joints.size(), 1);
-    for (bool pruned = true; pruned;) {
-        pruned = false;
-        for (std::size_t i = 0; i < joints.size(); ++i) {
-            if (!keep[i] || jointWeight[i] > 0.0) {
-                continue;
-            }
-            bool keptChild = false;
-            for (std::size_t c = 0; c < joints.size() && !keptChild; ++c) {
-                keptChild = keep[c] && joints[c].parent == static_cast<int>(i);
-            }
-            if (!keptChild) {
-                keep[i] = 0;
-                pruned = true;
-                if (info != nullptr) {
-                    ++info->prunedLeaves;
-                }
-            }
+    // The skinless leaves out (riggedskeleton.h): the joints as a plain tree, each joint's children
+    // in the list's own order.
+    SkeletonTree tree(joints.size());
+    for (std::size_t i = 0; i < joints.size(); ++i) {
+        tree.parent[i] = joints[i].parent;
+        if (joints[i].parent >= 0) {
+            tree.children[static_cast<std::size_t>(joints[i].parent)].push_back(static_cast<int>(i));
         }
     }
-    std::vector<RawSkeletonBone> bones;
-    std::vector<int>             boneOfJointNode(joints.size(), -1); // joint list index -> bone index
+    std::vector<char> bound(joints.size(), 0);
+    for (std::size_t i = 0; i < joints.size(); ++i) {
+        bound[i] = jointWeight[i] > 0.0 ? 1 : 0;
+    }
+    std::vector<char> keep(joints.size(), 1);
+    std::vector<char> prunedLeaf;
+    const int         pruned = pruneSkinlessLeaves(tree, bound, keep, prunedLeaf);
+    if (info != nullptr) {
+        info->prunedLeaves += pruned;
+    }
+    boneOfJointNode.assign(joints.size(), -1);
     for (std::size_t i = 0; i < joints.size(); ++i) {
         const ty::SkelNode* node = joints[i].node;
         const glm::mat4     bindWorld = skelXform * toGlm(node->bind_transform);
@@ -365,379 +353,239 @@ ModelData UsdFigureImporter::load(const std::string& path, RiggedImportInfo* inf
         boneOfJointNode[i] = static_cast<int>(bones.size());
         bones.push_back(std::move(bone));
     }
-    const int boneCount = static_cast<int>(bones.size());
-    const auto boneOfSkelJoint = [&](int jointIndex) {
-        const auto it = boneOfJoint.find(jointIndex);
-        if (it == boneOfJoint.end()) {
-            return -1;
-        }
-        return boneOfJointNode[static_cast<std::size_t>(it->second)];
-    };
+    boneCount = static_cast<int>(bones.size());
+}
 
-    // ---- THE MESHES.
-    ModelData   model;
-    UsdTextures textures(path, usdz, info);
-    bool        anySkinned = false;
-    bool        notedMaterialX = false, notedShapes = false;
+/// THE MESHES.
+void UsdReader::readMeshes() {
+    textures = std::make_unique<UsdTextures>(path, usdz, info);
     for (std::size_t mi = 0; mi < scene.meshes.size(); ++mi) {
-        const ty::RenderMesh& mesh = scene.meshes[mi];
-        const std::vector<uint32_t>& fvi = mesh.faceVertexIndices();
-        const std::vector<uint32_t>& fvc = mesh.faceVertexCounts();
-        if (mesh.points.empty() || fvi.empty()) {
-            continue;
-        }
-        if (!mesh.targets.empty() && info != nullptr && !notedShapes) {
-            info->notes.push_back("blend shapes are not read");
-            notedShapes = true;
-        }
-        const bool skinned = skelIndex >= 0 && mesh.skel_id == skelIndex && !mesh.joint_and_weights.jointIndices.empty() &&
-                             mesh.joint_and_weights.elementSize > 0;
-        anySkinned = anySkinned || skinned;
-        if (info != nullptr) {
-            (skinned ? info->skinnedMeshes : info->rigidMeshes) += 1;
-        }
-        // Where each point stands in the world at bind: a skinned mesh through the geometry bind
-        // transform and the skeleton's transform, a rigid one through its prim's.
-        glm::mat4 toWorld = meshWorld.count(static_cast<int>(mi)) != 0 ? meshWorld[static_cast<int>(mi)] : glm::mat4(1.0f);
-        if (skinned) {
-            toWorld = skelXform * toGlm(mesh.joint_and_weights.geomBindTransform);
-        }
-        const glm::mat3 normalXform = glm::inverseTranspose(glm::mat3(toWorld));
-        // Per point: the influences, normalized, as bone indices.
-        const std::size_t       np = mesh.points.size();
-        std::vector<glm::uvec4> pointJoints(np, glm::uvec4(0));
-        std::vector<glm::vec4>  pointWeights(np, glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
-        if (skinned) {
-            const ty::JointAndWeight& jw = mesh.joint_and_weights;
-            const std::size_t         es = static_cast<std::size_t>(jw.elementSize);
-            struct Influence {
-                int   bone;
-                float w;
-            };
-            std::vector<Influence> infl;
-            for (std::size_t p = 0; p < np; ++p) {
-                infl.clear();
-                for (std::size_t k = 0; k < es; ++k) {
-                    const std::size_t i = p * es + k;
-                    if (i >= jw.jointIndices.size() || i >= jw.jointWeights.size() || jw.jointWeights[i] <= 0.0f) {
-                        continue;
-                    }
-                    const int bone = boneOfSkelJoint(jw.jointIndices[i]);
-                    if (bone >= 0) {
-                        infl.push_back({bone, jw.jointWeights[i]});
-                    }
-                }
-                if (infl.empty()) {
-                    continue;
-                }
-                std::sort(infl.begin(), infl.end(), [](const Influence& a, const Influence& b) { return a.w > b.w; });
-                if (infl.size() > 4) {
-                    infl.resize(4);
-                }
-                float total = 0.0f;
-                for (const Influence& in : infl) {
-                    total += in.w;
-                }
-                for (std::size_t k = 0; k < 4; ++k) {
-                    pointJoints[p][static_cast<glm::length_t>(k)] = static_cast<unsigned>(k < infl.size() ? infl[k].bone : infl[0].bone);
-                    pointWeights[p][static_cast<glm::length_t>(k)] = k < infl.size() ? infl[k].w / total : 0.0f;
-                }
+        readMesh(mi);
+    }
+}
+
+/// One mesh: where its points stand at the bind and what they are skinned to, its faces by
+/// material, then one MeshData a material.
+void UsdReader::readMesh(std::size_t mi) {
+    const ty::RenderMesh& mesh = scene.meshes[mi];
+    const std::vector<uint32_t>& fvi = mesh.faceVertexIndices();
+    const std::vector<uint32_t>& fvc = mesh.faceVertexCounts();
+    if (mesh.points.empty() || fvi.empty()) {
+        return;
+    }
+    if (!mesh.targets.empty() && info != nullptr && !notedShapes) {
+        info->notes.push_back("blend shapes are not read");
+        notedShapes = true;
+    }
+    const bool skinned = skelIndex >= 0 && mesh.skel_id == skelIndex && !mesh.joint_and_weights.jointIndices.empty() &&
+                         mesh.joint_and_weights.elementSize > 0;
+    anySkinned = anySkinned || skinned;
+    if (info != nullptr) {
+        (skinned ? info->skinnedMeshes : info->rigidMeshes) += 1;
+    }
+    // Where each point stands in the world at bind: a skinned mesh through the geometry bind
+    // transform and the skeleton's transform, a rigid one through its prim's.
+    glm::mat4 toWorld = meshWorld.count(static_cast<int>(mi)) != 0 ? meshWorld[static_cast<int>(mi)] : glm::mat4(1.0f);
+    if (skinned) {
+        toWorld = skelXform * toGlm(mesh.joint_and_weights.geomBindTransform);
+    }
+    const glm::mat3 normalXform = glm::inverseTranspose(glm::mat3(toWorld));
+    // Per point: the influences, normalized, as bone indices.
+    const std::size_t       np = mesh.points.size();
+    std::vector<glm::uvec4> pointJoints(np, glm::uvec4(0));
+    std::vector<glm::vec4>  pointWeights(np, glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
+    if (skinned) {
+        pointInfluences(mesh, pointJoints, pointWeights);
+    }
+    // The triangles, and which material each belongs to (a GeomSubset's, else the mesh's).
+    const std::size_t faceCount = fvc.size();
+    std::vector<int>  faceMaterial(faceCount, mesh.material_id);
+    for (const auto& [name, subset] : mesh.material_subsetMap) {
+        for (const int f : subset.indices()) {
+            if (f >= 0 && static_cast<std::size_t>(f) < faceCount) {
+                faceMaterial[static_cast<std::size_t>(f)] = subset.material_id;
             }
-        }
-        // The triangles, and which material each belongs to (a GeomSubset's, else the mesh's).
-        const std::size_t faceCount = fvc.size();
-        std::vector<int>  faceMaterial(faceCount, mesh.material_id);
-        for (const auto& [name, subset] : mesh.material_subsetMap) {
-            for (const int f : subset.indices()) {
-                if (f >= 0 && static_cast<std::size_t>(f) < faceCount) {
-                    faceMaterial[static_cast<std::size_t>(f)] = subset.material_id;
-                }
-            }
-        }
-        std::map<int, std::vector<std::size_t>> facesOfMaterial;
-        for (std::size_t f = 0; f < faceCount; ++f) {
-            facesOfMaterial[faceMaterial[f]].push_back(f);
-        }
-        // The UV set the material's base map samples (its primvar name), else the first.
-        const auto uvSlotFor = [&](int materialId) -> const ty::VertexAttribute* {
-            const ty::VertexAttribute* first = nullptr;
-            for (const auto& [slot, attr] : mesh.texcoords) {
-                if (first == nullptr) {
-                    first = &attr;
-                }
-            }
-            if (materialId >= 0 && static_cast<std::size_t>(materialId) < scene.materials.size()) {
-                const ty::RenderMaterial& m = scene.materials[static_cast<std::size_t>(materialId)];
-                if (m.surfaceShader.has_value() && m.surfaceShader->diffuseColor.is_texture()) {
-                    const int tid = m.surfaceShader->diffuseColor.texture_id;
-                    if (tid >= 0 && static_cast<std::size_t>(tid) < scene.textures.size()) {
-                        const std::string& varname = scene.textures[static_cast<std::size_t>(tid)].varname_uv;
-                        for (const auto& [slot, attr] : mesh.texcoords) {
-                            if (!varname.empty() && attr.name == varname) {
-                                return &attr;
-                            }
-                        }
-                    }
-                }
-            }
-            return first;
-        };
-        const std::vector<uint32_t>& fvMap = mesh.triangulatedToOrigFaceVertexIndexMap; // (a facevarying attribute's element for a triangulated corner)
-        const auto corner = [&](std::size_t i) { return i < fvMap.size() ? fvMap[i] : static_cast<uint32_t>(i); };
-        std::size_t              fvStart = 0; // (the first face-vertex of each face: faces are consecutive)
-        std::vector<std::size_t> faceStart(faceCount, 0);
-        for (std::size_t f = 0; f < faceCount; ++f) {
-            faceStart[f] = fvStart;
-            fvStart += fvc[f];
-        }
-        for (const auto& [materialId, faces] : facesOfMaterial) {
-            MeshData                   out;
-            const ty::VertexAttribute* uvAttr = uvSlotFor(materialId);
-            const ty::VertexAttribute& nAttr = mesh.normals;
-            const bool                 haveNormals = !nAttr.empty();
-            const bool                 haveUv = uvAttr != nullptr && !uvAttr->empty();
-            std::unordered_map<CornerKey, uint32_t, CornerKeyHash> corners;
-            for (const std::size_t f : faces) {
-                const uint32_t count = fvc[f];
-                if (count < 3) {
-                    continue;
-                }
-                // (triangulated meshes have three; a non-triangulated one is fanned)
-                for (uint32_t t = 1; t + 1 < count; ++t) {
-                    const std::size_t cornerIndices[3] = {faceStart[f], faceStart[f] + t, faceStart[f] + t + 1};
-                    // A corner outside the face-vertex list or the points (a damaged file): the
-                    // triangle is left out WHOLE — one corner skipped alone would shift every
-                    // later triangle of the zone by an index.
-                    bool sound = true;
-                    for (const std::size_t ci : cornerIndices) {
-                        sound = sound && ci < fvi.size() && fvi[ci] < np;
-                    }
-                    if (!sound) {
-                        continue;
-                    }
-                    for (const std::size_t ci : cornerIndices) {
-                        const uint32_t p = fvi[ci];
-                        const uint32_t nIndex = !haveNormals ? 0u : (nAttr.is_facevarying() ? corner(ci) : (nAttr.is_vertex() ? p : 0u));
-                        const uint32_t uvIndex = !haveUv ? 0u : (uvAttr->is_facevarying() ? corner(ci) : (uvAttr->is_vertex() ? p : 0u));
-                        const CornerKey key{p, nIndex, uvIndex};
-                        auto            it = corners.find(key);
-                        if (it == corners.end()) {
-                            Vertex vert;
-                            vert.pos = toWorldUnits(glm::vec3(toWorld * glm::vec4(toGlm(mesh.points[p]), 1.0f)));
-                            glm::vec3 n(0.0f);
-                            if (haveNormals) {
-                                float nn[3];
-                                if (readAttr(nAttr, nAttr.is_facevarying() ? corner(ci) : (nAttr.is_vertex() ? p : 0u), nn, 3)) {
-                                    n = toWorldDir(normalXform * glm::vec3(nn[0], nn[1], nn[2]));
-                                }
-                            }
-                            const float len = glm::length(n);
-                            vert.normal = len > 1e-12f ? n / len : glm::vec3(0.0f);
-                            vert.uv = glm::vec2(0.0f);
-                            if (haveUv) {
-                                float uv[2];
-                                if (readAttr(*uvAttr, uvAttr->is_facevarying() ? corner(ci) : (uvAttr->is_vertex() ? p : 0u), uv, 2)) {
-                                    vert.uv = glm::vec2(uv[0], 1.0f - uv[1]); // (USD's origin is the bottom-left)
-                                }
-                            }
-                            vert.joints = pointJoints[p];
-                            vert.weights = pointWeights[p];
-                            it = corners.emplace(key, static_cast<uint32_t>(out.vertices.size())).first;
-                            out.vertices.push_back(vert);
-                        }
-                        out.indices.push_back(it->second);
-                    }
-                }
-            }
-            if (out.indices.size() < 3) {
-                continue;
-            }
-            fillMissingNormals(out);
-            // The material: UsdPreviewSurface.
-            out.roughness = 0.65f;
-            out.specularWeight = 0.6f;
-            out.specularWeightWithMap = 0.6f;
-            if (materialId >= 0 && static_cast<std::size_t>(materialId) < scene.materials.size()) {
-                const ty::RenderMaterial& m = scene.materials[static_cast<std::size_t>(materialId)];
-                if (info != nullptr) {
-                    ++info->materials;
-                }
-                out.name = m.name; // the Materials tab's zone name
-                const auto textureOf = [&](int tid, int* channel) -> TextureSource {
-                    if (tid < 0 || static_cast<std::size_t>(tid) >= scene.textures.size()) {
-                        return TextureSource();
-                    }
-                    const ty::UVTexture& t = scene.textures[static_cast<std::size_t>(tid)];
-                    if (channel != nullptr) {
-                        *channel = channelIndex(t.connectedOutputChannel);
-                    }
-                    if (t.texture_image_id < 0 || static_cast<std::size_t>(t.texture_image_id) >= scene.images.size()) {
-                        return TextureSource();
-                    }
-                    return textures.resolve(scene.images[static_cast<std::size_t>(t.texture_image_id)].asset_identifier);
-                };
-                if (m.surfaceShader.has_value()) {
-                    const ty::PreviewSurfaceShader& s = *m.surfaceShader;
-                    out.baseColor = glm::vec3(s.diffuseColor.value[0], s.diffuseColor.value[1], s.diffuseColor.value[2]); // (linear)
-                    int diffuseImage = -1;
-                    if (s.diffuseColor.is_texture()) {
-                        out.diffuse = textureOf(s.diffuseColor.texture_id, nullptr);
-                        if (!out.diffuse.empty()) {
-                            out.baseColor = glm::vec3(1.0f);
-                            diffuseImage = static_cast<int>(scene.textures[static_cast<std::size_t>(s.diffuseColor.texture_id)].texture_image_id);
-                        }
-                    }
-                    out.roughness = std::max(0.05f, std::min(1.0f, s.roughness.value));
-                    if (s.roughness.is_texture()) {
-                        int channel = 0;
-                        out.roughnessMap = textureOf(s.roughness.texture_id, &channel);
-                        out.roughnessChannel = channel == 3 ? 0 : channel;
-                        if (!out.roughnessMap.empty()) {
-                            out.roughness = 1.0f; // (the map carries it)
-                        }
-                    }
-                    out.lobe1Roughness = out.roughness;
-                    out.lobe2Roughness = out.roughness;
-                    out.metalness = std::max(0.0f, std::min(1.0f, s.metallic.value));
-                    if (s.metallic.is_texture()) {
-                        // The metalness MAP (the Materials tab, 2026-11-09): read into the parameter
-                        // image's green channel by the decode layer, whichever channel its output names.
-                        int channel = 0;
-                        out.metalnessMap = textureOf(s.metallic.texture_id, &channel);
-                        out.metalnessChannel = channel == 3 ? 0 : channel;
-                        if (!out.metalnessMap.empty()) {
-                            out.metalness = 1.0f; // (the map carries it)
-                        }
-                    }
-                    if (s.useSpecularWorkflow) {
-                        // THE ONE MATERIAL MODEL (specgloss.h): a preview surface in the SPECULAR
-                        // workflow gives its reflectance at normal incidence as a color; the standard
-                        // solve turns it into a metalness (the scalars here, the maps per texel in
-                        // the decode layer).
-                        const glm::vec3 specular(s.specularColor.value[0], s.specularColor.value[1], s.specularColor.value[2]);
-                        const float     glossiness = 1.0f - std::max(0.0f, std::min(1.0f, s.roughness.value));
-                        const glm::vec3 diffuse = out.diffuse.empty() ? out.baseColor : glm::vec3(0.8f);
-                        const MetallicRoughness mr = convertSpecGloss(diffuse, specular, glossiness);
-                        out.convertSpecGloss = true;
-                        if (out.diffuse.empty()) {
-                            // (No diffuse map: the per-texel bake a specular map brings takes its
-                            // diffuse from this factor — left at white, the material's color was lost.)
-                            out.diffuseFactor = glm::vec4(diffuse, 1.0f);
-                        }
-                        out.specularColorFactor = s.specularColor.is_texture() ? glm::vec3(1.0f) : specular;
-                        if (s.specularColor.is_texture()) {
-                            out.specularColorMap = textureOf(s.specularColor.texture_id, nullptr);
-                        }
-                        out.glossinessFactor = glossiness;
-                        if (out.diffuse.empty() && out.specularColorMap.empty()) {
-                            out.baseColor = mr.baseColor; // the scalar solve: no maps to bake
-                            out.metalness = mr.metalness;
-                        }
-                        out.specularWeight = 1.0f;
-                        out.specularWeightWithMap = 1.0f;
-                        if (info != nullptr) {
-                            info->notes.push_back("material '" + out.name + "' converted from the specular workflow to metallic / roughness");
-                        }
-                    }
-                    if (s.normal.is_texture()) {
-                        out.normal = textureOf(s.normal.texture_id, nullptr);
-                        out.normalMode = out.normal.empty() ? 0 : 1;
-                    }
-                    out.opacity = std::max(0.0f, std::min(1.0f, s.opacity.value));
-                    if (s.opacity.is_texture()) {
-                        const int  tid = s.opacity.texture_id;
-                        const bool fromDiffuse = tid >= 0 && static_cast<std::size_t>(tid) < scene.textures.size() && diffuseImage >= 0 &&
-                                                 scene.textures[static_cast<std::size_t>(tid)].texture_image_id == diffuseImage &&
-                                                 scene.textures[static_cast<std::size_t>(tid)].connectedOutputChannel == ty::UVTexture::Channel::A;
-                        if (fromDiffuse) {
-                            out.opacityFromDiffuseAlpha = true;
-                        } else {
-                            out.opacityMask = textureOf(tid, nullptr);
-                        }
-                        out.opacity = 1.0f;
-                    }
-                    // The canonical material's further channels a preview surface carries: the
-                    // emissive color (and its map), the index of refraction, the clearcoat.
-                    {
-                        const glm::vec3 e(s.emissiveColor.value[0], s.emissiveColor.value[1], s.emissiveColor.value[2]);
-                        const float     peak = std::max(e.x, std::max(e.y, e.z));
-                        if (s.emissiveColor.is_texture()) {
-                            out.emissionMap = textureOf(s.emissiveColor.texture_id, nullptr);
-                            out.emissionColor = glm::vec3(1.0f);
-                            out.emission = out.emissionMap.empty() ? 0.0f : 1.0f;
-                        } else if (peak > 0.0f) {
-                            out.emissionColor = e / peak;
-                            out.emission = peak;
-                        }
-                    }
-                    out.ior = std::max(1.0f, std::min(3.0f, s.ior.value));
-                    if (s.clearcoat.value > 0.0f) {
-                        out.topCoatWeight = std::min(1.0f, s.clearcoat.value);
-                        out.topCoatRoughness = std::max(0.0f, std::min(1.0f, s.clearcoatRoughness.value));
-                    }
-                } else if (m.openPBRShader.has_value()) {
-                    const ty::OpenPBRSurfaceShader& s = *m.openPBRShader;
-                    out.baseColor = glm::vec3(s.base_color.value[0], s.base_color.value[1], s.base_color.value[2]);
-                    if (s.base_color.is_texture()) {
-                        out.diffuse = textureOf(s.base_color.texture_id, nullptr);
-                        if (!out.diffuse.empty()) {
-                            out.baseColor = glm::vec3(1.0f);
-                        }
-                    }
-                    out.roughness = std::max(0.05f, std::min(1.0f, s.specular_roughness.value));
-                    out.lobe1Roughness = out.roughness;
-                    out.lobe2Roughness = out.roughness;
-                    out.metalness = std::max(0.0f, std::min(1.0f, s.base_metalness.value));
-                } else if (info != nullptr && !notedMaterialX) {
-                    info->notes.push_back("a material without a UsdPreviewSurface (a MaterialX network, say) renders with its color alone");
-                    notedMaterialX = true;
-                }
-            }
-            model.meshes.push_back(std::move(out));
         }
     }
+    std::map<int, std::vector<std::size_t>> facesOfMaterial;
+    for (std::size_t f = 0; f < faceCount; ++f) {
+        facesOfMaterial[faceMaterial[f]].push_back(f);
+    }
+    std::size_t              fvStart = 0; // (the first face-vertex of each face: faces are consecutive)
+    std::vector<std::size_t> faceStart(faceCount, 0);
+    for (std::size_t f = 0; f < faceCount; ++f) {
+        faceStart[f] = fvStart;
+        fvStart += fvc[f];
+    }
+    const UsdMesh m{mesh, fvi, fvc, np, toWorld, normalXform, pointJoints, pointWeights, faceStart};
+    for (const auto& [materialId, faces] : facesOfMaterial) {
+        readMeshPart(m, materialId, faces);
+    }
+}
+
+/// Per point of a skinned mesh: its influences cut to four, normalized, as bone indices.
+void UsdReader::pointInfluences(const ty::RenderMesh& mesh, std::vector<glm::uvec4>& pointJoints, std::vector<glm::vec4>& pointWeights) const {
+    const std::size_t np = mesh.points.size();
+    const ty::JointAndWeight& jw = mesh.joint_and_weights;
+    const std::size_t         es = static_cast<std::size_t>(jw.elementSize);
+    std::vector<SkinInfluence> infl;
+    for (std::size_t p = 0; p < np; ++p) {
+        infl.clear();
+        for (std::size_t k = 0; k < es; ++k) {
+            const std::size_t i = p * es + k;
+            if (i >= jw.jointIndices.size() || i >= jw.jointWeights.size() || jw.jointWeights[i] <= 0.0f) {
+                continue;
+            }
+            const int bone = boneOfSkelJoint(jw.jointIndices[i]);
+            if (bone >= 0) {
+                infl.push_back({bone, jw.jointWeights[i], 0});
+            }
+        }
+        if (infl.empty()) {
+            continue;
+        }
+        normalizeInfluences(infl.data(), static_cast<int>(infl.size()), pointJoints[p], pointWeights[p]); // (riggedskeleton.h)
+    }
+}
+
+/// The UV set the material's base map samples (its primvar name), else the first.
+const ty::VertexAttribute* UsdReader::uvSlotFor(const ty::RenderMesh& mesh, int materialId) const {
+    const ty::VertexAttribute* first = nullptr;
+    for (const auto& [slot, attr] : mesh.texcoords) {
+        if (first == nullptr) {
+            first = &attr;
+        }
+    }
+    if (materialId >= 0 && static_cast<std::size_t>(materialId) < scene.materials.size()) {
+        const ty::RenderMaterial& m = scene.materials[static_cast<std::size_t>(materialId)];
+        if (m.surfaceShader.has_value() && m.surfaceShader->diffuseColor.is_texture()) {
+            const int tid = m.surfaceShader->diffuseColor.texture_id;
+            if (tid >= 0 && static_cast<std::size_t>(tid) < scene.textures.size()) {
+                const std::string& varname = scene.textures[static_cast<std::size_t>(tid)].varname_uv;
+                for (const auto& [slot, attr] : mesh.texcoords) {
+                    if (!varname.empty() && attr.name == varname) {
+                        return &attr;
+                    }
+                }
+            }
+        }
+    }
+    return first;
+}
+
+/// The faces of one material of a mesh into one MeshData (a material zone): its corners
+/// de-indexed into render vertices, then its material. A part without a triangle is left out.
+void UsdReader::readMeshPart(const UsdMesh& m, int materialId, const std::vector<std::size_t>& faces) {
+    const ty::RenderMesh&           mesh = m.mesh;
+    const std::vector<uint32_t>&    fvi = m.fvi;
+    const std::vector<uint32_t>&    fvc = m.fvc;
+    const std::size_t               np = m.np;
+    const glm::mat4&                toWorld = m.toWorld;
+    const glm::mat3&                normalXform = m.normalXform;
+    const std::vector<glm::uvec4>&  pointJoints = m.pointJoints;
+    const std::vector<glm::vec4>&   pointWeights = m.pointWeights;
+    const std::vector<std::size_t>& faceStart = m.faceStart;
+    const std::vector<uint32_t>& fvMap = mesh.triangulatedToOrigFaceVertexIndexMap; // (a facevarying attribute's element for a triangulated corner)
+    const auto corner = [&](std::size_t i) { return i < fvMap.size() ? fvMap[i] : static_cast<uint32_t>(i); };
+    MeshData                   out;
+    const ty::VertexAttribute* uvAttr = uvSlotFor(mesh, materialId);
+    const ty::VertexAttribute& nAttr = mesh.normals;
+    const bool                 haveNormals = !nAttr.empty();
+    const bool                 haveUv = uvAttr != nullptr && !uvAttr->empty();
+    std::unordered_map<CornerKey, uint32_t, CornerKeyHash> corners;
+    for (const std::size_t f : faces) {
+        const uint32_t count = fvc[f];
+        if (count < 3) {
+            continue;
+        }
+        // (triangulated meshes have three; a non-triangulated one is fanned)
+        for (uint32_t t = 1; t + 1 < count; ++t) {
+            const std::size_t cornerIndices[3] = {faceStart[f], faceStart[f] + t, faceStart[f] + t + 1};
+            // A corner outside the face-vertex list or the points (a damaged file): the
+            // triangle is left out WHOLE — one corner skipped alone would shift every
+            // later triangle of the zone by an index.
+            bool sound = true;
+            for (const std::size_t ci : cornerIndices) {
+                sound = sound && ci < fvi.size() && fvi[ci] < np;
+            }
+            if (!sound) {
+                continue;
+            }
+            for (const std::size_t ci : cornerIndices) {
+                const uint32_t p = fvi[ci];
+                const uint32_t nIndex = !haveNormals ? 0u : (nAttr.is_facevarying() ? corner(ci) : (nAttr.is_vertex() ? p : 0u));
+                const uint32_t uvIndex = !haveUv ? 0u : (uvAttr->is_facevarying() ? corner(ci) : (uvAttr->is_vertex() ? p : 0u));
+                const CornerKey key{p, nIndex, uvIndex};
+                auto            it = corners.find(key);
+                if (it == corners.end()) {
+                    Vertex vert;
+                    vert.pos = toWorldUnits(glm::vec3(toWorld * glm::vec4(toGlm(mesh.points[p]), 1.0f)));
+                    glm::vec3 n(0.0f);
+                    if (haveNormals) {
+                        float nn[3];
+                        if (readAttr(nAttr, nAttr.is_facevarying() ? corner(ci) : (nAttr.is_vertex() ? p : 0u), nn, 3)) {
+                            n = toWorldDir(normalXform * glm::vec3(nn[0], nn[1], nn[2]));
+                        }
+                    }
+                    const float len = glm::length(n);
+                    vert.normal = len > 1e-12f ? n / len : glm::vec3(0.0f);
+                    vert.uv = glm::vec2(0.0f);
+                    if (haveUv) {
+                        float uv[2];
+                        if (readAttr(*uvAttr, uvAttr->is_facevarying() ? corner(ci) : (uvAttr->is_vertex() ? p : 0u), uv, 2)) {
+                            vert.uv = glm::vec2(uv[0], 1.0f - uv[1]); // (USD's origin is the bottom-left)
+                        }
+                    }
+                    vert.joints = pointJoints[p];
+                    vert.weights = pointWeights[p];
+                    it = corners.emplace(key, static_cast<uint32_t>(out.vertices.size())).first;
+                    out.vertices.push_back(vert);
+                }
+                out.indices.push_back(it->second);
+            }
+        }
+    }
+    if (out.indices.size() < 3) {
+        return;
+    }
+    fillMissingNormals(out);
+    // The material: UsdPreviewSurface.
+    startInterchangeMaterial(out);
+    if (materialId >= 0 && static_cast<std::size_t>(materialId) < scene.materials.size()) {
+        readUsdMaterial(scene, materialId, *textures, info, notedMaterialX, out);
+    }
+    model.meshes.push_back(std::move(out));
+}
+
+/// What follows the meshes: the file refused if it gave none, the unit rule once more, the step
+/// every rigged reader ends with, the skinning mode.
+ModelData UsdReader::finish() {
     if (model.meshes.empty()) {
         throw std::runtime_error("USD: the file holds no mesh");
     }
 
     // ---- UNITS, once more: a stage that says metres and stands a character 20 m tall and more
     // was written in centimetres (a converted rig whose scale sat on a prim the skeleton layer
-    // does not carry): brought down by a hundred, as the glTF reader does.
-    if (boneCount >= 3) {
-        float minY = std::numeric_limits<float>::max(), maxY = -std::numeric_limits<float>::max();
-        for (const RawSkeletonBone& b : bones) {
-            minY = std::min(minY, b.position.y);
-            maxY = std::max(maxY, b.position.y);
-        }
-        if (maxY - minY > 20.0f) {
-            for (RawSkeletonBone& b : bones) {
-                b.position *= 0.01f;
-                b.tip *= 0.01f;
-            }
-            for (MeshData& mesh : model.meshes) {
-                for (Vertex& v : mesh.vertices) {
-                    v.pos *= 0.01f;
-                }
-            }
-            if (info != nullptr) {
-                info->notes.push_back("the skeleton stands over 20 m tall: read as centimetres and scaled by 0.01");
-            }
-        }
-    }
+    // does not carry): brought down by a hundred, as the glTF reader does (riggedimport.h).
+    rescaleCentimetreRig(model, bones, info);
 
     // ---- FACING, CENTRE AND FLOOR, and the raw bones: the step every rigged reader shares.
     finishRiggedModel(model, bones, info);
 
     // UsdSkel is linear blend skinning.
-    if (anySkinned) {
-        for (MeshData& mesh : model.meshes) {
-            mesh.linearSkinning = true;
-        }
-    }
-    if (info != nullptr) {
-        info->skinningMethod = anySkinned ? "linear" : (boneCount > 0 ? "rigid" : "none");
-    }
-    return model;
+    finishLinearSkinning(model, info, anySkinned, boneCount);
+    return std::move(model);
+}
+
+} // namespace
+
+ModelData UsdFigureImporter::load(const std::string& path, RiggedImportInfo* info) const {
+    UsdReader reader(path, info);
+    reader.open();
+    reader.collectNodeTransforms();
+    reader.buildSkeleton();
+    reader.readMeshes();
+    return reader.finish();
 }
 
 } // namespace pose

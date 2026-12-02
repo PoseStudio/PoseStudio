@@ -5,7 +5,8 @@
  * @file viewportstrip.h
  * @brief The control strip floating in the viewport's top-right corner: the shading-mode and
  *        view pickers, the Render / VR / Home / Ground / Skeleton / Selection buttons, and under
- *        them the Rendered mode's status line and the joint mouse mode's badge.
+ *        them the status line (the Rendered mode's progress, the Cartoon Shaded mode's cartoon
+ *        maps in the making) and the joint mouse mode's badge.
  *
  * The strip is a TOP-LEVEL window, not a child widget: the viewport is a native child window
  * (QWidget::createWindowContainer), which composites on top of every ordinary sibling widget,
@@ -62,9 +63,18 @@ public slots:
     /// Shows the joint-mode badge for @p kind (0/1/2 = Bend / Side-Side / Twist: the dial the
     /// mouse is turning) or hides it (-1), re-anchoring the strip as its row appears/disappears.
     void setJointModeBadge(int kind);
-    /// The Rendered mode's status ("Rendered: 48 / 128 samples"), shown under the strip's left
-    /// end; "" hides it.
+    /// THE STATUS LINE under the strip's left end has two tenants, one per shade mode that works
+    /// in the background, and each hands in its own text ("" = it has nothing to say):
+    ///   - the Rendered mode's ("Rendered: 48 / 128 samples"), and
+    ///   - the Cartoon Shaded mode's, while its cartoon maps are being made ("Cartoon maps: 3 of
+    ///     12").
+    /// The two modes are never on together, so at most one text stands — but the one mode's last
+    /// word and the other's first may arrive in either order as the user goes from one to the
+    /// other, which is why each has a slot of its own and neither can wipe the other's: the line
+    /// shows the Rendered mode's text where there is one, else the cartoon maps', and hides with
+    /// neither.
     void setRenderStatus(const QString& text);
+    void setCartoonStatus(const QString& text);
     /// Whether VR Mode is on: the VR button lights up and the view picker's VR Mode entry is
     /// checked. The real state, from the viewport — the controls only ASK (vrModeToggled).
     void setVrActive(bool on);
@@ -88,14 +98,20 @@ signals:
     void renderClicked();
 
 private:
+    /// Puts the status line in step with its two tenants' texts (see setRenderStatus).
+    void showStatusLine();
+
+    QString           m_renderStatusText;  // the Rendered mode's word for the status line ("" = none)
+    QString           m_cartoonStatusText; // the Cartoon Shaded mode's (its cartoon maps in the making)
     MenuPickerButton* m_shaderPicker = nullptr;  // "#ShaderModeButton"
     MenuPickerButton* m_viewPicker = nullptr;    // "#ViewPresetButton"
     QPushButton*      m_homeButton = nullptr;    // resets the camera to default framing
-    QPushButton*      m_groundButton = nullptr;  // drops the figure onto the floor plane
+    QPushButton*      m_groundButton = nullptr;  // drops the figure — or a selected prop — onto the floor plane
     QPushButton*      m_skeletonButton = nullptr; // toggles the skeleton overlay (checkable)
     QPushButton*      m_renderButton = nullptr;    // Render -> Render Image (F12), left of the shader picker
     QPushButton*      m_selectionButton = nullptr; // opens Preferences → Selection (the outline's and the highlight's look)
-    QLabel*           m_renderStatus = nullptr;  // what the Rendered mode is doing, under the Render button
+    QLabel*           m_renderStatus = nullptr;  // the status line, under the Render button: what the Rendered mode is
+                                                 // doing, or the Cartoon Shaded mode's cartoon maps (showStatusLine)
     JointModeBadge*   m_modeBadge = nullptr;     // "the mouse is turning Bend / Side-Side / Twist", under the buttons
     QPushButton*      m_vrButton = nullptr;      // "VR", right of the view picker: enters / leaves VR Mode, lit while on
     QAction*          m_vrMenuAction = nullptr;  // "VR Mode" at the bottom of the view picker's menu

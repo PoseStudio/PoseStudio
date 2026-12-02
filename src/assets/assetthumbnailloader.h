@@ -3,7 +3,7 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file assetthumbnailloader.h
- * @brief Off-thread thumbnail decoding for the asset grid, plus the shared thumbnail canvas.
+ * @brief Off-thread thumbnail decoding for the asset grid.
  *
  * A folder can hold hundreds of assets, each with a preview image of arbitrary size. Decoding
  * them on the GUI thread, even 20 per event-loop tick as the widget once did, stalled the grid
@@ -24,11 +24,20 @@
  * ratio set on the pixmap: the old 120x128 canvas was always drawn into a 120x120 icon rect,
  * so QIcon downscaled every thumbnail to 112x120 (a narrower gradient box, a second resample),
  * and without a device pixel ratio a 1.5x display showed 120 device pixels upscaled to 180.
+ *
+ * DECODED THUMBNAILS ARE KEPT (a bounded cache, least recently used out first), keyed by the
+ * picture's path, size, modification time and the device pixel ratio: a grid shown again —
+ * after one of its items was removed, renamed or filed elsewhere, after a Refresh, on the way
+ * back to a folder — sets the icons it has at once instead of going blank and decoding every
+ * picture a second time, and a picture file that CHANGED is another key, so it is read again.
+ * The cache is a member (QIcon data must not outlive the QApplication) and belongs to one
+ * browser.
  */
 
 #ifndef ASSETTHUMBNAILLOADER_H
 #define ASSETTHUMBNAILLOADER_H
 
+#include <QCache>
 #include <QIcon>
 #include <QImage>
 #include <QList>
@@ -50,9 +59,13 @@ public:
     explicit AssetThumbnailLoader(QListWidget* grid, QObject* parent = nullptr);
     ~AssetThumbnailLoader() override;
 
-    /// Queues the decode of `imagePath` for `item` and starts it as soon as a worker slot is
-    /// free. `item` must stay alive until clear() is called (i.e. until the grid is cleared).
-    void enqueue(QListWidgetItem* item, const QString& imagePath);
+    /// Gives `item` the thumbnail of `imagePath`: at once when that picture was decoded before,
+    /// else by a decode queued here and started as soon as a worker slot is free. `item` must
+    /// stay alive until clear() is called (i.e. until the grid is cleared). `bytes` and
+    /// `modifiedMs` are the picture file's size and modification time as the folder's listing
+    /// gave them (AssetScan::AssetHit): what tells this file from a changed one. With `bytes`
+    /// negative the thumbnail is decoded and not kept.
+    void enqueue(QListWidgetItem* item, const QString& imagePath, qint64 bytes = -1, qint64 modifiedMs = 0);
 
     /// Drops every pending job and invalidates every in-flight one. MUST be called before the
     /// grid's items are deleted (AssetManagerWidget::clearGrid does), or results would land on
@@ -64,15 +77,11 @@ public:
     /// once per displayFolder, as before, redid the same scaling for every folder shown.
     QIcon folderIcon();
 
-    /// Paints `image` (already no larger than the canvas) centred over the thumbnail gradient.
-    /// `dpr` is the device pixel ratio the canvas is rendered at (and stamped with). Pure QImage
-    /// work, so it is safe on a worker thread.
-    static QImage renderThumbnailCanvas(const QImage& image, qreal dpr);
-
 private:
     struct Job {
         QListWidgetItem* item = nullptr;
         QString imagePath;
+        QString cacheKey; ///< what the decoded thumbnail is kept under; empty = not kept
     };
 
     /// Starts pending jobs while fewer than m_maxInFlight are running.
@@ -88,6 +97,10 @@ private:
 
     QIcon m_folderIcon;
     qreal m_folderIconDpr = 0.0;
+
+    /// The decoded thumbnails, by picture file (path, size, time) and device pixel ratio. Its
+    /// cost unit is KiB of pixel data; see the .cpp for the bound.
+    QCache<QString, QIcon> m_cache;
 };
 
 #endif // ASSETTHUMBNAILLOADER_H

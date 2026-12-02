@@ -8,9 +8,11 @@
  * Two uses, both through the REAL importer (FigureImporter::load — Qt-free, no Vulkan device):
  *
  *   PoseStudioFigureCheck
- *       The CTest guard (figure-shape-check): writes a tiny synthetic content library into the OS
- *       temp folder — a base figure, shape morphs, controls, a follower, scenes of several
- *       figures — and checks what each character preset comes out as. The real thing is vendor
+ *       The CTest guard (figure-shape-check): writes a tiny synthetic content library into a
+ *       folder of its own under the OS temp folder — a base figure, shape morphs, controls, a
+ *       follower, scenes of several figures, compressed files, damaged ones — and checks what
+ *       each character preset comes out as (and what the model step, figuremodel, makes of it),
+ *       one function a rule (the check… functions; runChecks lists them). The real thing is vendor
  *       content and lives outside the repository; the rules that turn "a preset dials a control"
  *       into "the cage has this shape" and "this zone has that material" are tested here on files
  *       written for the purpose. Exit code = the number of failed checks.
@@ -27,9 +29,21 @@
  *       The same import printed WHOLE — every material field, every bone's frame and limits, every
  *       corrective's formulas, a hash of each zone's vertices. For proving a change neutral: two
  *       dumps that compare equal are two imports a caller cannot tell apart.
+ *
+ * Three files: this one (the checks and main), library.{h,cpp} (the synthetic content library
+ * and the JSON builders the checks compose their own presets from) and report.{h,cpp} (the two
+ * printing modes).
  */
 
 #include "figureimporter.h"
+#include "figuremodel.h" // the model step: the unit scale, the floor
+#include "figureutils.h" // … and the reference parser
+#include "uriresolver.h" // the reference checks ask the resolver itself
+
+#include "library.h" // the synthetic content library, and the builders the checks reuse
+#include "report.h"  // --report, --dump
+
+#include "checktool.h"
 
 #include <nlohmann/json.hpp>
 
@@ -44,721 +58,29 @@
 #include <fstream>
 #include <initializer_list>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 namespace {
 
-namespace fs = std::filesystem;
-using nlohmann::json;
-
-// ================================================================================================
-// --report
-// ================================================================================================
-
-std::string baseName(const std::string& path) {
-    return path.empty() ? std::string("-") : fs::path(path).filename().string();
-}
-
-// The content root a preset's "/data/…" references resolve against, as the application detects
-// it for an imported file (none: an empty list).
-std::vector<std::string> detectRoots(const std::string& file) {
-    const std::string root = pose::FigureImporter::contentRootOf(file);
-    return root.empty() ? std::vector<std::string>() : std::vector<std::string>{root};
-}
-
-int report(const std::string& preset, std::vector<std::string> roots) {
-    if (roots.empty()) {
-        roots = detectRoots(preset);
-    }
-    pose::FigureData fig;
-    try {
-        fig = pose::FigureImporter().load(preset, roots);
-    } catch (const std::exception& e) {
-        std::printf("FAILED %s\n", e.what());
-        return 1;
-    }
-
-    std::printf("scale %.4f\n", static_cast<double>(fig.figureScale));
-    std::printf("correctives %zu\n", fig.correctives.size());
-
-    std::printf("shape %zu morphs, %d joints moved\n", fig.shape.applied.size(), fig.shape.jointsMoved);
-    for (const pose::ShapeReport::Morph& m : fig.shape.applied) {
-        std::printf("  morph %s weight %.4f deltas %zu\n", m.id.c_str(), static_cast<double>(m.weight),
-                    m.deltas);
-    }
-    for (const std::string& missing : fig.shape.missing) {
-        std::printf("  MISSING %s\n", missing.c_str());
-    }
-    for (const std::string& skipped : fig.skipped) {
-        std::printf("  LEFT OUT %s\n", skipped.c_str());
-    }
-
-    glm::dvec3 originSum(0.0);
-    for (const pose::FigureBone& b : fig.bones) {
-        originSum += glm::dvec3(b.origin);
-    }
-    std::printf("bones %zu origins %.2f %.2f %.2f\n", fig.bones.size(), originSum.x, originSum.y,
-                originSum.z);
-    for (const pose::FigureBone& b : fig.bones) {
-        std::printf("  bone %s %.3f %.3f %.3f\n", b.name.c_str(), static_cast<double>(b.origin.x),
-                    static_cast<double>(b.origin.y), static_cast<double>(b.origin.z));
-    }
-
-    std::printf("meshes %zu\n", fig.meshes.size());
-    for (const pose::FigureMesh& m : fig.meshes) {
-        glm::dvec3 sum(0.0);
-        glm::vec3  lo(1e30f), hi(-1e30f);
-        for (const pose::Vertex& v : m.vertices) {
-            sum += glm::dvec3(v.pos);
-            lo = glm::min(lo, v.pos);
-            hi = glm::max(hi, v.pos);
-        }
-        if (m.vertices.empty()) {
-            lo = hi = glm::vec3(0.0f);
-        }
-        const pose::FigureMaterial& mat = m.material;
-        std::printf("  mesh %s verts %zu sum %.1f %.1f %.1f box %.2f %.2f %.2f .. %.2f %.2f %.2f\n",
-                    m.materialZone.c_str(), m.vertices.size(), sum.x, sum.y, sum.z,
-                    static_cast<double>(lo.x), static_cast<double>(lo.y), static_cast<double>(lo.z),
-                    static_cast<double>(hi.x), static_cast<double>(hi.y), static_cast<double>(hi.z));
-        std::printf("    material base %.3f %.3f %.3f opacity %.3f rough %.3f spec %.3f | diffuse %s | "
-                    "normal %s | bump %s | cutout %s\n",
-                    static_cast<double>(mat.baseColor.r), static_cast<double>(mat.baseColor.g),
-                    static_cast<double>(mat.baseColor.b), static_cast<double>(mat.opacity),
-                    static_cast<double>(mat.roughness), static_cast<double>(mat.specularWeight),
-                    baseName(mat.diffuseMapPath).c_str(), baseName(mat.normalMapPath).c_str(),
-                    baseName(mat.bumpMapPath).c_str(), baseName(mat.opacityMapPath).c_str());
-    }
-    return 0;
-}
-
-// ================================================================================================
-// --dump
-// ================================================================================================
-//
-// Everything the importer hands on, to the last bit: every field of every material, every bone
-// with its frame and limits, every corrective with its formulas, and a hash of each zone's
-// vertices and indices. Two dumps of one preset that compare equal are two imports that differ in
-// nothing a caller can see — the test for a change that must be NEUTRAL (--report prints what a
-// person reads; a moved roughness lobe or a re-ordered vertex does not show there).
-
-// FNV-1a over a byte range, chained through @p hash.
-void hashBytes(std::uint64_t& hash, const void* data, std::size_t size) {
-    const unsigned char* bytes = static_cast<const unsigned char*>(data);
-    for (std::size_t i = 0; i < size; ++i) {
-        hash ^= bytes[i];
-        hash *= 1099511628211ull;
-    }
-}
-
-int dump(const std::string& preset, std::vector<std::string> roots) {
-    if (roots.empty()) {
-        roots = detectRoots(preset);
-    }
-    pose::FigureData fig;
-    try {
-        fig = pose::FigureImporter().load(preset, roots);
-    } catch (const std::exception& e) {
-        std::printf("FAILED %s\n", e.what());
-        return 1;
-    }
-    const auto num = [](const char* name, double value) { std::printf(" %s %.9g", name, value); };
-    const auto vec = [](const char* name, const glm::vec3& v) {
-        std::printf(" %s %.9g %.9g %.9g", name, static_cast<double>(v.x), static_cast<double>(v.y),
-                    static_cast<double>(v.z));
-    };
-    const auto vec2 = [](const char* name, const glm::vec2& v) {
-        std::printf(" %s %.9g %.9g", name, static_cast<double>(v.x), static_cast<double>(v.y));
-    };
-    const auto text = [](const char* name, const std::string& value) {
-        if (!value.empty()) {
-            std::printf("\n      %s %s", name, value.c_str()); // (a map: only where there is one)
-        }
-    };
-
-    std::printf("scale %.9g baseVertexCount %zu graft %d node '%s' '%s' zonesOnOwnUvSet %d\n",
-                static_cast<double>(fig.figureScale), fig.baseVertexCount, fig.graftPopulated ? 1 : 0,
-                fig.figureNodeId.c_str(), fig.figureNodeName.c_str(), fig.zonesOnOwnUvSet);
-
-    std::printf("shape %zu morphs, %d joints moved\n", fig.shape.applied.size(), fig.shape.jointsMoved);
-    for (const pose::ShapeReport::Morph& m : fig.shape.applied) {
-        std::printf("  morph %s weight %.9g deltas %zu\n", m.id.c_str(), static_cast<double>(m.weight), m.deltas);
-    }
-    for (const std::string& missing : fig.shape.missing) {
-        std::printf("  MISSING %s\n", missing.c_str());
-    }
-    for (const std::string& skipped : fig.skipped) {
-        std::printf("  LEFT OUT %s\n", skipped.c_str());
-    }
-
-    std::printf("bones %zu\n", fig.bones.size());
-    for (const pose::FigureBone& b : fig.bones) {
-        std::printf("  bone %s '%s' parent %d order %s", b.name.c_str(), b.nodeName.c_str(), b.parent,
-                    b.rotationOrder.c_str());
-        vec("origin", b.origin);
-        vec("orientation", b.orientation);
-        vec("min", b.rotationMin);
-        vec("max", b.rotationMax);
-        std::printf(" limited %d%d%d\n", b.rotationLimited.x ? 1 : 0, b.rotationLimited.y ? 1 : 0,
-                    b.rotationLimited.z ? 1 : 0);
-    }
-
-    std::printf("correctives %zu\n", fig.correctives.size());
-    for (const pose::PoseCorrective& c : fig.correctives) {
-        std::uint64_t hash = 14695981039346656037ull;
-        for (const auto& [index, delta] : c.deltas) {
-            hashBytes(hash, &index, sizeof(index));
-            hashBytes(hash, &delta, sizeof(delta));
-        }
-        std::printf("  corrective %s gate %.9g clamped %d %.9g %.9g deltas %zu %016llx\n", c.id.c_str(),
-                    static_cast<double>(c.gateScale), c.clamped ? 1 : 0, static_cast<double>(c.clampMin),
-                    static_cast<double>(c.clampMax), c.deltas.size(), static_cast<unsigned long long>(hash));
-        for (const pose::CorrectiveFormula& f : c.sumFormulas) {
-            std::printf("    formula");
-            for (const pose::CorrectiveOp& op : f.ops) {
-                switch (op.kind) {
-                    case pose::CorrectiveOp::Kind::PushRotation:
-                        std::printf(" rot(%s,%d)", op.bone.c_str(), op.axis);
-                        break;
-                    case pose::CorrectiveOp::Kind::PushConst:
-                        std::printf(" const(%.9g)", static_cast<double>(op.value));
-                        break;
-                    case pose::CorrectiveOp::Kind::Spline:
-                        std::printf(op.linear ? " linear(" : " spline(");
-                        for (const pose::CorrectiveKnot& k : op.knots) {
-                            std::printf("%.9g:%.9g ", static_cast<double>(k.x), static_cast<double>(k.y));
-                        }
-                        std::printf(")");
-                        break;
-                    case pose::CorrectiveOp::Kind::Mult:
-                        std::printf(" mult");
-                        break;
-                    case pose::CorrectiveOp::Kind::Add:
-                        std::printf(" add");
-                        break;
-                }
-            }
-            std::printf("\n");
-        }
-    }
-
-    std::printf("meshes %zu\n", fig.meshes.size());
-    for (const pose::FigureMesh& m : fig.meshes) {
-        std::uint64_t vertexHash = 14695981039346656037ull;
-        std::uint64_t indexHash = 14695981039346656037ull;
-        std::uint64_t baseHash = 14695981039346656037ull;
-        if (!m.vertices.empty()) {
-            hashBytes(vertexHash, m.vertices.data(), m.vertices.size() * sizeof(pose::Vertex));
-        }
-        if (!m.indices.empty()) {
-            hashBytes(indexHash, m.indices.data(), m.indices.size() * sizeof(std::uint32_t));
-        }
-        if (!m.baseVertex.empty()) {
-            hashBytes(baseHash, m.baseVertex.data(), m.baseVertex.size() * sizeof(std::uint32_t));
-        }
-        std::printf("  mesh %s verts %zu %016llx indices %zu %016llx base %zu %016llx\n", m.materialZone.c_str(),
-                    m.vertices.size(), static_cast<unsigned long long>(vertexHash), m.indices.size(),
-                    static_cast<unsigned long long>(indexHash), m.baseVertex.size(),
-                    static_cast<unsigned long long>(baseHash));
-        const pose::FigureMaterial& mat = m.material;
-        std::printf("    material");
-        vec("base", mat.baseColor);
-        num("opacity", mat.opacity);
-        num("rough", mat.roughness);
-        num("spec", mat.specularWeight);
-        num("specWithMap", mat.specularWeightWithMap);
-        num("metallic", mat.metallic);
-        num("lobe1", mat.lobe1Roughness);
-        num("lobe2", mat.lobe2Roughness);
-        num("lobeRatio", mat.lobeRatio);
-        num("normalStrength", mat.normalStrength);
-        num("bumpStrength", mat.bumpStrength);
-        std::printf("\n     ");
-        num("coat", mat.topCoatWeight);
-        num("coatOn", mat.topCoatEnabled ? 1.0 : 0.0);
-        num("coatRough", mat.topCoatRoughness);
-        vec("coatColor", mat.coatColor);
-        num("coatIor", mat.coatIor);
-        num("coatAniso", mat.coatAnisotropy);
-        num("coatAnisoRot", mat.coatAnisotropyRotation);
-        num("coatBump", mat.coatBumpStrength);
-        std::printf("\n     ");
-        num("translucency", mat.translucencyWeight);
-        num("detail", mat.detailWeight);
-        num("detailTiles", mat.detailTiles);
-        num("detailTilesV", mat.detailTilesV);
-        vec2("detailOffset", mat.detailOffset);
-        num("detailRough", mat.detailRoughness);
-        num("disp", mat.displacementStrength);
-        num("dispMid", mat.displacementMidLevel);
-        num("dispSubdiv", mat.displacementSubdiv);
-        std::printf("\n     ");
-        vec("emissionColor", mat.emissionColor);
-        num("emission", mat.emission);
-        num("ior", mat.ior);
-        num("transmission", mat.transmission);
-        vec("transmissionColor", mat.transmissionColor);
-        num("transmissionDepth", mat.transmissionDepth);
-        num("transmissionRough", mat.transmissionRoughness);
-        num("thinWalled", mat.thinWalled ? 1.0 : 0.0);
-        std::printf("\n     ");
-        vec("sssColor", mat.subsurfaceColor);
-        vec("sssRadiusColor", mat.subsurfaceRadiusColor);
-        num("sssRadius", mat.subsurfaceRadius);
-        num("sssAniso", mat.subsurfaceAnisotropy);
-        num("sheen", mat.sheen);
-        vec("sheenColor", mat.sheenColor);
-        num("sheenRough", mat.sheenRoughness);
-        std::printf("\n     ");
-        num("thinFilm", mat.thinFilm);
-        num("thinFilmThickness", mat.thinFilmThickness);
-        num("thinFilmIor", mat.thinFilmIor);
-        num("aniso", mat.anisotropy);
-        num("anisoRot", mat.anisotropyRotation);
-        num("diffuseRough", mat.diffuseRoughness);
-        vec2("uvTiling", mat.uvTiling);
-        vec2("uvOffset", mat.uvOffset);
-        text("diffuse", mat.diffuseMapPath);
-        text("normal", mat.normalMapPath);
-        text("bump", mat.bumpMapPath);
-        text("cutout", mat.opacityMapPath);
-        text("roughness", mat.roughnessMapPath);
-        text("specMask", mat.specMaskMapPath);
-        text("translucency", mat.translucencyMapPath);
-        text("translucencyWeight", mat.translucencyWeightMapPath);
-        text("detailNormal", mat.detailNormalMapPath);
-        text("detailWeight", mat.detailWeightMapPath);
-        text("detailRoughness", mat.detailRoughnessMapPath);
-        text("displacement", mat.displacementMapPath);
-        text("emission", mat.emissionMapPath);
-        text("transmissionColor", mat.transmissionColorMapPath);
-        text("transmissionWeight", mat.transmissionWeightMapPath);
-        text("coatAnisotropy", mat.coatAnisotropyMapPath);
-        text("coatAnisotropyRotation", mat.coatAnisotropyRotationMapPath);
-        text("sheenWeight", mat.sheenWeightMapPath);
-        text("sheenColor", mat.sheenColorMapPath);
-        text("sheenRoughness", mat.sheenRoughnessMapPath);
-        text("thinFilmThickness", mat.thinFilmThicknessMapPath);
-        text("diffuseRoughness", mat.diffuseRoughnessMapPath);
-        text("coatWeight", mat.coatWeightMapPath);
-        text("coatColor", mat.coatColorMapPath);
-        text("coatRoughness", mat.coatRoughnessMapPath);
-        text("coatReflectivity", mat.coatReflectivityMapPath);
-        text("coatBump", mat.coatBumpMapPath);
-        text("specularColor", mat.specularColorMapPath);
-        text("anisotropy", mat.anisotropyMapPath);
-        text("anisotropyRotation", mat.anisotropyRotationMapPath);
-        text("lobe2Roughness", mat.lobe2RoughnessMapPath);
-        text("lobeRatio", mat.lobeRatioMapPath);
-        std::printf("\n");
-    }
-    return 0;
-}
-
-// ================================================================================================
-// The synthetic library
-// ================================================================================================
-//
-// One base figure — a box of eight vertices, two material zones, three bones — and the morph
-// files a character is made of. Every id that CAN have a space in it has one: that is the first
-// thing real content does that a reader written against tidy ids gets wrong.
-
-int g_checks = 0;
-int g_failures = 0;
-
-void check(bool ok, const std::string& what) {
-    ++g_checks;
-    if (!ok) {
-        ++g_failures;
-    }
-    std::printf("%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
-}
-
-void writeJson(const fs::path& path, const json& document) {
-    fs::create_directories(path.parent_path());
-    std::ofstream out(path, std::ios::binary);
-    out << document.dump(1);
-}
-
-// "Some Character Head" -> "Some%20Character%20Head", as a reference spells it.
-std::string encoded(const std::string& id) {
-    std::string out;
-    for (const char c : id) {
-        if (c == ' ') {
-            out += "%20";
-        } else {
-            out.push_back(c);
-        }
-    }
-    return out;
-}
-
-const char* kFigureFile = "/data/Maker/Figure/Figure.dsf";
-const char* kMorphs = "/data/Maker/Figure/Morphs/Maker";
-
-json xyz(double x, double y, double z) {
-    return json::array({{{"id", "x"}, {"value", x}}, {{"id", "y"}, {"value", y}}, {{"id", "z"}, {"value", z}}});
-}
-
-json bone(const std::string& id, const std::string& type, const std::string& parent, double y) {
-    json node = {{"id", id}, {"name", id}, {"type", type}, {"rotation_order", "YZX"},
-                 {"center_point", xyz(0, y, 0)}, {"orientation", xyz(0, 0, 0)}};
-    if (!parent.empty()) {
-        node["parent"] = "#" + encoded(parent);
-    }
-    return node;
-}
-
-// The base figure: a box, x and z within ±10, y from 0 to 100. Five faces of "Skin", the top face
-// "Eye Moisture" (a zone whose name has a space in it).
-json baseFigure() {
-    json vertices = json::array();
-    for (const double y : {0.0, 100.0}) {
-        for (const auto& [x, z] : std::initializer_list<std::pair<double, double>>{
-                 {-10, -10}, {10, -10}, {10, 10}, {-10, 10}}) {
-            vertices.push_back({x, y, z});
-        }
-    }
-    const json polylist = json::array({{0, 0, 0, 1, 2, 3}, {0, 0, 0, 4, 5, 1}, {0, 0, 1, 5, 6, 2},
-                                       {0, 0, 2, 6, 7, 3}, {0, 0, 3, 7, 4, 0}, {0, 1, 4, 7, 6, 5}});
-    json weights = json::array();
-    for (int v = 0; v < 8; ++v) {
-        weights.push_back({v, 1.0});
-    }
-    return {
-        {"file_version", "0.6.0.0"},
-        {"asset_info", {{"id", kFigureFile}, {"type", "figure"}}},
-        {"geometry_library",
-         json::array({{{"id", "geometry"},
-                       {"type", "polygon_mesh"},
-                       {"vertices", {{"count", 8}, {"values", vertices}}},
-                       {"polygon_groups", {{"count", 1}, {"values", {"All"}}}},
-                       {"polygon_material_groups", {{"count", 2}, {"values", {"Skin", "Eye Moisture"}}}},
-                       {"polylist", {{"count", 6}, {"values", polylist}}}}})},
-        {"node_library", json::array({bone("Figure", "figure", "", 0), bone("hip", "bone", "Figure", 50),
-                                      bone("chest", "bone", "hip", 80)})},
-        {"modifier_library",
-         json::array({{{"id", "SkinBinding"},
-                       {"skin",
-                        {{"node", "#Figure"},
-                         {"geometry", "#geometry"},
-                         {"vertex_count", 8},
-                         {"joints", json::array({{{"id", "hip"},
-                                                  {"node", "#hip"},
-                                                  {"node_weights", {{"count", 8}, {"values", weights}}}}})}}}}})},
-        {"scene",
-         {{"nodes", json::array({{{"id", "Figure"},
-                                  {"url", "#Figure"},
-                                  {"geometries", json::array({{{"id", "geometry-1"}, {"url", "#geometry"}}})}}})}}}};
-}
-
-json push(const std::string& url) {
-    return {{"op", "push"}, {"url", url}};
-}
-json push(double value) {
-    return {{"op", "push"}, {"val", value}};
-}
-const json kMult = {{"op", "mult"}};
-
-// "<output> += <driver's value> x <factor>", in the stage given ("" = the default, sum).
-json drives(const std::string& driverId, const std::string& output, double factor,
-            const std::string& stage = std::string()) {
-    json formula = {{"output", output},
-                    {"operations", json::array({push("Figure:#" + encoded(driverId) + "?value"),
-                                                push(factor), kMult})}};
-    if (!stage.empty()) {
-        formula["stage"] = stage;
-    }
-    return formula;
-}
-
-// A reference to another morph file's value channel: "Figure:/data/…/<folder>/<file>.dsf#<id>?value".
-std::string valueOf(const std::string& folder, const std::string& file, const std::string& id) {
-    return std::string("Figure:") + kMorphs + "/" + encoded(folder) + "/" + encoded(file) + ".dsf#" +
-           encoded(id) + "?value";
-}
-
-// One modifier file: a channel limited to [lo, hi], a morph moving @p vertex (none when negative),
-// and its formulas. @p vertexCount is what the morph says its geometry has.
-void writeModifier(const fs::path& library, const std::string& folder, const std::string& file,
-                   const std::string& id, int vertex, json formulas = json::array(), double lo = 0.0,
-                   double hi = 1.0, int vertexCount = 8) {
-    json modifier = {{"id", id},
-                     {"name", id},
-                     {"parent", std::string(kFigureFile) + "#Figure"},
-                     {"channel",
-                      {{"id", "value"}, {"type", "float"}, {"value", 0}, {"min", lo}, {"max", hi}, {"clamped", true}}}};
-    if (vertex >= 0) {
-        modifier["morph"] = {{"vertex_count", vertexCount},
-                             {"deltas", {{"count", 1}, {"values", json::array({{vertex, 1.0, 2.0, 3.0}})}}}};
-    }
-    if (!formulas.empty()) {
-        modifier["formulas"] = std::move(formulas);
-    }
-    writeJson(library / "data/Maker/Figure/Morphs/Maker" / folder / (file + ".dsf"),
-              {{"file_version", "0.6.0.0"},
-               {"asset_info", {{"id", std::string(kMorphs) + "/" + encoded(folder) + "/" + encoded(file) + ".dsf"},
-                               {"type", "modifier"}}},
-               {"modifier_library", json::array({modifier})}});
-}
-
-// The folder of the synthetic library's pose-corrective pack (under the figure's Morphs/Maker).
-const char* kPack = "Base Correctives";
-
-// A corrective's driver: "<id> += the hip's bend x 0.01" (the "sum" stage).
-json hipDriven(const std::string& id) {
-    return {{"output", "Figure:#" + encoded(id) + "?value"},
-            {"operations", json::array({push(std::string("hip:") + kFigureFile + "#hip?rotation/x"), push(0.01), kMult})}};
-}
-
-// A corrective's gate: "<id> x= @p operations" (the "mult" stage).
-json gatedBy(const std::string& id, json operations) {
-    return {{"output", "Figure:#" + encoded(id) + "?value"}, {"stage", "mult"}, {"operations", std::move(operations)}};
-}
-
-// A scene modifier: the dial a preset sets on the figure node @p parent.
-json dial(const std::string& folder, const std::string& file, const std::string& id, double value,
-          const std::string& parent = "Figure") {
-    return {{"id", id},
-            {"url", std::string(kMorphs) + "/" + encoded(folder) + "/" + encoded(file) + ".dsf#" + encoded(id)},
-            {"parent", "#" + encoded(parent)},
-            {"channel", {{"id", "value"}, {"type", "float"}, {"current_value", value}}}};
-}
-
-json figureNode() {
-    return {{"id", "Figure"},
-            {"url", std::string(kFigureFile) + "#Figure"},
-            {"geometries", json::array({{{"id", "geometry"}, {"url", std::string(kFigureFile) + "#geometry"}}})}};
-}
-
-json preset(json nodes, json modifiers) {
-    return {{"file_version", "0.6.0.0"},
-            {"asset_info", {{"type", "character"}}},
-            {"scene", {{"nodes", std::move(nodes)}, {"modifiers", std::move(modifiers)}}}};
-}
-
-void writeLibrary(const fs::path& library) {
-    writeJson(library / "data/Maker/Figure/Figure.dsf", baseFigure());
-
-    const std::string character = "Some Character";
-    // The character's one dial: it drives her head, her body and her feet — and, as a GATE (the
-    // "mult" stage), a pose corrective of hers, which must not be added to her shape.
-    writeModifier(library, character, "Some Character", "Some Character-0x1a", -1,
-                  json::array({drives("Some Character-0x1a", valueOf(character, "Some Character Head", "Some Character Head"), 1.0),
-                               drives("Some Character-0x1a", valueOf(character, "Some Character Body", "Some Character Body"), 1.0),
-                               drives("Some Character-0x1a", valueOf(character, "Feet", "XTFeet"), 1.0),
-                               drives("Some Character-0x1a", valueOf(character, "Corrective", "Corrective"), 1.0, "mult")}));
-    // The head: moves the chest joint up 3 with it, takes the base navel OFF (drives it by -1), and
-    // drives the toes by id ALONE — no file in the reference.
-    writeModifier(library, character, "Some Character Head", "Some Character Head", 4,
-                  json::array({drives("Some Character Head", std::string("chest:") + kFigureFile + "#chest?center_point/y", 3.0),
-                               drives("Some Character Head", valueOf("Base", "Navel", "Navel"), -1.0),
-                               drives("Some Character Head", "Figure:#Toes?value", 0.5)}));
-    // The body: also sets the figure's height (scale/general of the figure node, -10%).
-    writeModifier(library, character, "Some Character Body", "Some Character Body", 0,
-                  json::array({drives("Some Character Body", std::string("Figure:") + kFigureFile + "#Figure?scale/general", -0.1)}));
-    writeModifier(library, character, "Feet", "XTFeet", 1);
-    // A pose corrective: driven by a joint's rotation, gated by the character.
-    writeModifier(library, character, "Corrective", "Corrective", 2,
-                  json::array({{{"output", "Figure:#Corrective?value"},
-                                {"operations", json::array({push(std::string("hip:") + kFigureFile + "#hip?rotation/x"),
-                                                            push(0.01), kMult})}}}));
-    writeModifier(library, "Base", "Navel", "Navel", 3);
-    writeModifier(library, "Base", "Toes", "Toes", 5);
-    // A control that shapes one morph below zero and another above it: two splines.
-    writeModifier(library, "Base", "Size", "Size", -1,
-                  json::array({{{"output", valueOf("Base", "Small", "Small")},
-                                {"operations", json::array({push("Figure:#Size?value"),
-                                                            {{"op", "push"}, {"val", {-1, 1, 0, 0, 0}}},
-                                                            {{"op", "push"}, {"val", {0, 0, 0, 0, 0}}},
-                                                            push(2.0), {{"op", "spline_tcb"}}})}},
-                               {{"output", valueOf("Base", "Large", "Large")},
-                                {"operations", json::array({push("Figure:#Size?value"),
-                                                            {{"op", "push"}, {"val", {0, 0}}},
-                                                            {{"op", "push"}, {"val", {1, 1}}},
-                                                            push(2.0), {{"op", "spline_linear"}}})}}}),
-                  -1.0, 1.0);
-    writeModifier(library, "Base", "Small", "Small", 6);
-    writeModifier(library, "Base", "Large", "Large", 7);
-    // A morph made for a geometry of 99 vertices.
-    writeModifier(library, "Base", "Other Geometry", "Other Geometry", 0, json::array(), 0.0, 1.0, 99);
-
-    // A follower figure: one quad, the zone name the figure's own top face has, a root node whose
-    // id has a space in it, and a morph of its own.
-    writeJson(library / "data/Maker/Lashes/Lashes.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"asset_info", {{"id", "/data/Maker/Lashes/Lashes.dsf"}, {"type", "figure"}}},
-               {"geometry_library",
-                json::array({{{"id", "Lashes Shape"},
-                              {"vertices", {{"count", 4}, {"values", {{-1, 90, 10}, {1, 90, 10}, {1, 91, 10}, {-1, 91, 10}}}}},
-                              {"polygon_groups", {{"count", 1}, {"values", {"All"}}}},
-                              {"polygon_material_groups", {{"count", 1}, {"values", {"Eye Moisture"}}}},
-                              {"polylist", {{"count", 1}, {"values", {{0, 0, 0, 1, 2, 3}}}}}}})},
-               {"node_library", json::array({bone("Lashes Figure", "figure", "", 0),
-                                             bone("lash", "bone", "Lashes Figure", 90)})},
-               {"scene",
-                {{"nodes", json::array({{{"id", "Lashes Figure"},
-                                         {"url", "#Lashes%20Figure"},
-                                         {"geometries", json::array({{{"id", "Lashes Shape-1"}, {"url", "#Lashes%20Shape"}}})}}})}}}});
-    writeJson(library / "data/Maker/Lashes/Morphs/Maker/Base/Lash Length.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"modifier_library",
-                json::array({{{"id", "Lash Length"},
-                              {"channel", {{"id", "value"}, {"value", 0}, {"min", 0}, {"max", 1}, {"clamped", true}}},
-                              {"morph", {{"vertex_count", 4}, {"deltas", {{"count", 1}, {"values", {{0, 9.0, 9.0, 9.0}}}}}}}}})}});
-
-    // A morph file that is not well typed: a delta whose x is a string, and — beside one formula
-    // that drives the body — two entries that are no formulas at all.
-    writeJson(library / "data/Maker/Figure/Morphs/Maker/Base/Broken.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"modifier_library",
-                json::array({{{"id", "Broken"},
-                              {"channel", {{"id", "value"}, {"value", 0}, {"min", 0}, {"max", 1}, {"clamped", true}}},
-                              {"morph", {{"vertex_count", 8},
-                                         {"deltas", {{"count", 1}, {"values", json::array({json::array({4, "0.1", 0, 0})})}}}}},
-                              {"formulas", json::array({nullptr,
-                                                        {{"output", 7}},
-                                                        drives("Broken", valueOf(character, "Some Character Body", "Some Character Body"), 1.0)})}}})}});
-
-    // A head that drives, by id ALONE, a morph no file of the library defines.
-    writeModifier(library, "Base", "Lone Head", "Lone Head", 4,
-                  json::array({drives("Lone Head", "Figure:#Nowhere?value", 0.5)}));
-
-    // A shape that is ON by default (its file's value is 1).
-    writeJson(library / "data/Maker/Figure/Morphs/Maker/Base/Default On.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"modifier_library",
-                json::array({{{"id", "Default On"},
-                              {"channel", {{"id", "value"}, {"value", 1}, {"min", 0}, {"max", 1}, {"clamped", true}}},
-                              {"morph", {{"vertex_count", 8}, {"deltas", {{"count", 1}, {"values", {{6, 1.0, 2.0, 3.0}}}}}}}}})}});
-
-    // A shader file: a base material (its id has a space in it) that scene materials extend.
-    writeJson(library / "data/Maker/Shaders/Shader.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"material_library",
-                json::array({{{"id", "Skin Base"},
-                              {"diffuse", {{"channel", {{"id", "diffuse"}, {"type", "float_color"}, {"value", {0.9, 0.1, 0.1}}}}}}}})}});
-
-    // A pose-corrective PACK — a folder the scan always reads, by its name — and the switch that
-    // gates it: a boolean channel, on by default, in a file of its own.
-    writeJson(library / "data/Maker/Figure/Morphs/Maker/Base/Correctives On.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"modifier_library",
-                json::array({{{"id", "Correctives On"},
-                              {"channel", {{"id", "value"}, {"type", "bool"}, {"value", true}}}}})}});
-    writeModifier(library, kPack, "Gated Corrective", "Gated Corrective", 2,
-                  json::array({hipDriven("Gated Corrective"),
-                               gatedBy("Gated Corrective", json::array({push(valueOf("Base", "Correctives On", "Correctives On"))}))}));
-
-    // A corrective of the pack that was made for a geometry of 99 vertices.
-    writeModifier(library, kPack, "Foreign Corrective", "Foreign Corrective", 2,
-                  json::array({hipDriven("Foreign Corrective")}), 0.0, 1.0, 99);
-
-    // A dial (2 by default, 0 to 4) that a corrective's weight is DIVIDED by: a gate of
-    // "push <dial>, inv".
-    writeJson(library / "data/Maker/Figure/Morphs/Maker/Base/Fit.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"modifier_library",
-                json::array({{{"id", "Fit"},
-                              {"channel", {{"id", "value"}, {"value", 2}, {"min", 0}, {"max", 4}, {"clamped", true}}}}})}});
-    writeModifier(library, kPack, "Divided Corrective", "Divided Corrective", 2,
-                  json::array({hipDriven("Divided Corrective"),
-                               gatedBy("Divided Corrective",
-                                       json::array({push(valueOf("Base", "Fit", "Fit")), {{"op", "inv"}}}))}));
-
-    // A control whose formulas use the rest of the vocabulary — a reciprocal, a negation, a step
-    // between two knots — and one operation nobody knows.
-    const std::string ratio = "Figure:#Ratio?value";
-    writeModifier(library, "Base", "Ratio", "Ratio", -1,
-                  json::array({{{"output", valueOf("Base", "Reciprocal", "Reciprocal")},
-                                {"operations", json::array({push(ratio), {{"op", "inv"}}})}},
-                               {{"output", valueOf("Base", "Negated", "Negated")},
-                                {"operations", json::array({push(ratio), {{"op", "neg"}}})}},
-                               {{"output", valueOf("Base", "Stepped", "Stepped")},
-                                {"operations", json::array({push(ratio),
-                                                            {{"op", "push"}, {"val", {0, 0}}},
-                                                            {{"op", "push"}, {"val", {8, 1}}},
-                                                            push(2.0), {{"op", "spline_constant"}}})}},
-                               {{"output", valueOf("Base", "Mystery", "Mystery")},
-                                {"operations", json::array({push(ratio), {{"op", "frobnicate"}}})}}}),
-                  0.0, 8.0);
-    writeModifier(library, "Base", "Reciprocal", "Reciprocal", 1);
-    writeModifier(library, "Base", "Negated", "Negated", 3, json::array(), -8.0, 8.0);
-    writeModifier(library, "Base", "Stepped", "Stepped", 5);
-    writeModifier(library, "Base", "Mystery", "Mystery", 7);
-
-    // Correctives of the pack that cannot be carried — one whose driver ends in an operation
-    // nobody knows, one that takes the reciprocal of a joint's angle — and two that can: a
-    // straight ramp (spline_linear) and a smooth one (spline_tcb) over the hip's bend.
-    const std::string hipBend = std::string("hip:") + kFigureFile + "#hip?rotation/x";
-    json odd = hipDriven("Odd Corrective");
-    odd["operations"].push_back({{"op", "frobnicate"}});
-    writeModifier(library, kPack, "Odd Corrective", "Odd Corrective", 2, json::array({odd}));
-    writeModifier(library, kPack, "Inverse Corrective", "Inverse Corrective", 2,
-                  json::array({{{"output", "Figure:#Inverse%20Corrective?value"},
-                                {"operations", json::array({push(hipBend), {{"op", "inv"}}})}}}));
-    writeModifier(library, kPack, "Linear Corrective", "Linear Corrective", 2,
-                  json::array({{{"output", "Figure:#Linear%20Corrective?value"},
-                                {"operations", json::array({push(hipBend),
-                                                            {{"op", "push"}, {"val", {0, 0}}},
-                                                            {{"op", "push"}, {"val", {90, 1}}},
-                                                            push(2.0), {{"op", "spline_linear"}}})}}}));
-    writeModifier(library, kPack, "Smooth Corrective", "Smooth Corrective", 2,
-                  json::array({{{"output", "Figure:#Smooth%20Corrective?value"},
-                                {"operations", json::array({push(hipBend),
-                                                            {{"op", "push"}, {"val", {0, 0, 0, 0, 0}}},
-                                                            {{"op", "push"}, {"val", {90, 1, 0, 0, 0}}},
-                                                            push(2.0), {{"op", "spline_tcb"}}})}}}));
-
-    // A figure with a joint whose id has a space in it, and a corrective of its own pack that the
-    // joint drives: the driver's url spells the id percent-encoded.
-    json spaced = baseFigure();
-    spaced["node_library"].push_back(bone("Left Arm", "bone", "chest", 85));
-    writeJson(library / "data/Maker/Spaced/Spaced.dsf", spaced);
-    writeJson(library / "data/Maker/Spaced/Morphs/Maker/Base Correctives/Arm Corrective.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"modifier_library",
-                json::array({{{"id", "Arm Corrective"},
-                              {"channel", {{"id", "value"}, {"value", 0}, {"min", 0}, {"max", 1}, {"clamped", true}}},
-                              {"morph", {{"vertex_count", 8}, {"deltas", {{"count", 1}, {"values", {{2, 1.0, 2.0, 3.0}}}}}}},
-                              {"formulas",
-                               json::array({{{"output", "Figure:#Arm%20Corrective?value"},
-                                             {"operations",
-                                              json::array({push("Left%20Arm:/data/Maker/Spaced/Spaced.dsf#Left%20Arm?rotation/x"),
-                                                           push(0.01), kMult})}}})}}})}});
-
-    // The base figure again, its skeleton listed CHILDREN FIRST.
-    json unordered = baseFigure();
-    unordered["node_library"] = json::array({bone("chest", "bone", "hip", 80), bone("hip", "bone", "Figure", 50),
-                                             bone("Figure", "figure", "", 0)});
-    writeJson(library / "data/Maker/Unordered/Unordered.dsf", unordered);
-
-    // The base figure once more, its geometry listing NO material zones (every face is then one
-    // unnamed zone), and mapped: a UV per vertex, u from 0.1 to 0.8.
-    json untagged = baseFigure();
-    untagged["geometry_library"][0].erase("polygon_material_groups");
-    untagged["geometry_library"][0]["default_uv_set"] = "/data/Maker/Untagged/UV/Layout.dsf#Layout";
-    writeJson(library / "data/Maker/Untagged/Untagged.dsf", untagged);
-    json uvs = json::array();
-    for (int v = 0; v < 8; ++v) {
-        uvs.push_back({0.1 + 0.1 * v, 0.25});
-    }
-    writeJson(library / "data/Maker/Untagged/UV/Layout.dsf",
-              {{"file_version", "0.6.0.0"},
-               {"uv_set_library", json::array({{{"id", "Layout"},
-                                                {"vertex_count", 8},
-                                                {"uvs", {{"count", 8}, {"values", uvs}}}}})}});
-}
+using namespace figurecheck; // (fs, json, the library's builders)
+using checktool::check;
 
 // ------------------------------------------------------------------------------------------------
 
+// Imports @p presetPath with @p library as its one content root. An import that THROWS is a
+// failed check of its own — unless the caller takes the reason in @p error and folds it into
+// the check it makes: a check that asserts an ABSENCE ("nothing was applied", "no such
+// corrective") passes on the empty figure a failed import leaves, and used to.
 pose::FigureData load(const fs::path& library, const fs::path& presetPath, std::string* error = nullptr) {
     try {
         return pose::FigureImporter().load(presetPath.string(), {library.string()});
     } catch (const std::exception& e) {
         if (error) {
             *error = e.what();
+        } else {
+            check(false, presetPath.filename().string() + " imports (" + e.what() + ")");
         }
         return {};
     }
@@ -821,399 +143,1099 @@ const pose::FigureBone* boneNamed(const pose::FigureData& fig, const std::string
     return nullptr;
 }
 
-int runChecks() {
-    std::error_code ec;
-    const fs::path library = fs::temp_directory_path() / "posestudio-figure-check";
-    fs::remove_all(library, ec);
-    writeLibrary(library);
-    const fs::path presets = library / "People/Figure/Characters";
-    const std::string character = "Some Character";
+// True when @p fig's report of what was LEFT OUT names @p id with the reason @p why.
+bool leftOut(const pose::FigureData& fig, const std::string& id, const std::string& why) {
+    return std::any_of(fig.skipped.begin(), fig.skipped.end(), [&](const std::string& s) {
+        return s.find(id) != std::string::npos && s.find(why) != std::string::npos;
+    });
+}
 
-    // --- 1. A character is ONE dial that drives several shapes --------------------------------
-    {
-        writeJson(presets / "Some Character.duf",
-                  preset(json::array({figureNode()}),
-                         json::array({dial(character, "Some Character", "Some Character-0x1a", 1.0)})));
-        const pose::FigureData fig = load(library, presets / "Some Character.duf");
-        check(about(applied(fig, "Some Character Head"), 1.0),
-              "a control whose id has a space in it is found: the head it drives is applied");
-        check(about(applied(fig, "Some Character Body"), 1.0), "… and the body");
-        check(about(applied(fig, "XTFeet"), 1.0), "… and the feet");
-        check(about(applied(fig, "Toes"), 0.5),
-              "a morph driven by id alone (no file in the reference) is found by its file's name");
-        check(!wasApplied(fig, "Corrective"),
-              "a pose corrective the control only GATES (the mult stage) is not added to the shape");
-        check(!wasApplied(fig, "Navel"),
-              "a morph driven below its range is held at its limit: not applied the other way round");
-        const pose::FigureBone* chest = boneNamed(fig, "chest");
-        check(chest && about(chest->origin.y, 83.0),
-              "the joint a shape moves follows it (a morph whose id has a space in it included)");
-        check(about(fig.figureScale, 0.9), "the height the body sets is the figure's scale");
-        check(fig.shape.missing.empty(), "nothing is reported missing");
-        check(fig.shape.jointsMoved == 1, "one joint is reported moved");
+// ================================================================================================
+// The checks: one function a rule, each on presets it writes itself (and on the library's)
+// ================================================================================================
+
+// --- 1. A character is ONE dial that drives several shapes ---------------------------------------
+void checkOneDialDrivesSeveralShapes(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Some Character.duf",
+              preset(json::array({figureNode()}),
+                     json::array({dial(character, "Some Character", "Some Character-0x1a", 1.0)})));
+    const pose::FigureData fig = load(library, presets / "Some Character.duf");
+    check(about(applied(fig, "Some Character Head"), 1.0),
+          "a control whose id has a space in it is found: the head it drives is applied");
+    check(about(applied(fig, "Some Character Body"), 1.0), "… and the body");
+    check(about(applied(fig, "XTFeet"), 1.0), "… and the feet");
+    check(about(applied(fig, "Toes"), 0.5),
+          "a morph driven by id alone (no file in the reference) is found by its file's name");
+    check(!wasApplied(fig, "Corrective"),
+          "a pose corrective the control only GATES (the mult stage) is not added to the shape");
+    check(!wasApplied(fig, "Navel"),
+          "a morph driven below its range is held at its limit: not applied the other way round");
+    const pose::FigureBone* chest = boneNamed(fig, "chest");
+    check(chest && about(chest->origin.y, 83.0),
+          "the joint a shape moves follows it (a morph whose id has a space in it included)");
+    check(about(fig.figureScale, 0.9), "the height the body sets is the figure's scale");
+    check(fig.shape.missing.empty(), "nothing is reported missing");
+    check(fig.shape.jointsMoved == 1, "one joint is reported moved");
+}
+
+// --- 2. Dialed AND driven: limited, not doubled --------------------------------------------------
+void checkDialedAndDrivenIsLimited(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Dialed Twice.duf",
+              preset(json::array({figureNode()}),
+                     json::array({dial(character, "Some Character", "Some Character-0x1a", 1.0),
+                                  dial(character, "Some Character Body", "Some Character Body", 1.0),
+                                  dial("Base", "Navel", "Navel", 1.0)})));
+    const pose::FigureData fig = load(library, presets / "Dialed Twice.duf");
+    check(about(applied(fig, "Some Character Body"), 1.0),
+          "a body dialed at 1 AND driven by 1 is applied at its limit, 1 — not at 2");
+    check(!wasApplied(fig, "Navel"),
+          "a navel dialed at 1 that the head takes off again (-1) is off");
+}
+
+// --- 3. Splines ----------------------------------------------------------------------------------
+void checkSplines(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Larger.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Size", "Size", 0.5)})));
+    const pose::FigureData larger = load(library, presets / "Larger.duf");
+    check(about(applied(larger, "Large"), 0.5) && !wasApplied(larger, "Small"),
+          "a control above zero drives its upper morph through the spline, and not the lower");
+    writeJson(presets / "Smaller.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Size", "Size", -0.5)})));
+    const pose::FigureData smaller = load(library, presets / "Smaller.duf");
+    check(about(applied(smaller, "Small"), 0.5) && !wasApplied(smaller, "Large"),
+          "… and below zero the lower, and not the upper");
+    writeJson(presets / "Unsized.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Size", "Size", 0.0)})));
+    const pose::FigureData unsized = load(library, presets / "Unsized.duf");
+    check(unsized.shape.applied.empty(), "… and listed at zero, neither (a spline is not its knot count)");
+}
+
+// --- 4. A scene of several figures ---------------------------------------------------------------
+void checkSceneOfSeveralFigures(const fs::path& library, const fs::path& presets) {
+    const json lashes = {{"id", "Lashes Figure"},
+                         {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Figure"},
+                         {"conform_target", "#Figure"},
+                         {"parent", "#Figure"},
+                         {"geometries", json::array({{{"id", "Lashes Shape"},
+                                                      {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Shape"}}})}};
+    json scene = preset(json::array({figureNode(), lashes}),
+                        json::array({dial(character, "Some Character", "Some Character-0x1a", 1.0),
+                                     {{"id", "Lash Length"},
+                                      {"url", "/data/Maker/Lashes/Morphs/Maker/Base/Lash%20Length.dsf#Lash%20Length"},
+                                      {"parent", "#Lashes%20Shape"},
+                                      {"channel", {{"id", "value"}, {"current_value", 1.0}}}}}));
+    // The figure's own "Eye Moisture" extends a base whose id has a space in it and takes its
+    // color from that base; the follower's "Eye Moisture", listed after it, is red.
+    scene["material_library"] = json::array(
+        {{{"id", "Eye Moisture"},
+          {"diffuse", {{"channel", {{"id", "diffuse"}, {"type", "float_color"}, {"value", {0.2, 0.4, 0.6}}}}}}}});
+    scene["scene"]["materials"] = json::array(
+        {{{"id", "Eye Moisture-1"}, {"url", "#Eye%20Moisture"}, {"geometry", "#geometry"}, {"groups", {"Eye Moisture"}}},
+         {{"id", "Eye Moisture-2"},
+          {"geometry", "#Lashes%20Shape"},
+          {"groups", {"Eye Moisture"}},
+          {"diffuse", {{"channel", {{"id", "diffuse"}, {"type", "float_color"}, {"current_value", {1.0, 0.0, 0.0}}}}}}}});
+    writeJson(presets / "With Lashes.duf", scene);
+    const pose::FigureData fig = load(library, presets / "With Lashes.duf");
+    check(about(applied(fig, "Some Character Head"), 1.0), "in a scene of two figures the character keeps her dials");
+    check(!wasApplied(fig, "Lash Length") && !missingMentions(fig, "Lash Length"),
+          "… and is not given her follower's: its morph is neither applied to her nor reported");
+    const pose::FigureMesh* moisture = zone(fig, "Eye Moisture");
+    check(moisture && about(moisture->material.baseColor.r, 0.2) && about(moisture->material.baseColor.b, 0.6),
+          "her zone keeps HER material where the follower has a zone of the same name — and a "
+          "material base whose id has a space in it is found");
+}
+
+// --- 5. A control the preset carries in its own modifier_library ---------------------------------
+void checkControlInThePreset(const fs::path& library, const fs::path& presets) {
+    json embedded = preset(json::array({figureNode()}),
+                           json::array({{{"id", "Embedded Control-1"},
+                                         {"url", "#Embedded%20Control"},
+                                         {"parent", "#Figure"},
+                                         {"channel", {{"id", "value"}, {"current_value", 1.0}}}}}));
+    embedded["modifier_library"] = json::array(
+        {{{"id", "Embedded Control"},
+          {"channel", {{"id", "value"}, {"value", 0}, {"min", 0}, {"max", 1}, {"clamped", true}}},
+          {"formulas", json::array({drives("Embedded Control",
+                                           valueOf(character, "Some Character Body", "Some Character Body"), 1.0)})}}});
+    writeJson(presets / "Embedded Control.duf", embedded);
+    const pose::FigureData fig = load(library, presets / "Embedded Control.duf");
+    check(about(applied(fig, "Some Character Body"), 1.0),
+          "a control defined in the preset itself drives the morph it names");
+}
+
+// --- 6. What cannot be applied is said -----------------------------------------------------------
+void checkWhatCannotBeAppliedIsSaid(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Missing.duf",
+              preset(json::array({figureNode()}),
+                     json::array({dial("Gone", "Gone", "Gone", 1.0),
+                                  dial("Base", "Other Geometry", "Other Geometry", 1.0)})));
+    const pose::FigureData fig = load(library, presets / "Missing.duf");
+    check(fig.shape.applied.empty(), "a morph whose file is gone, and one made for another geometry, are not applied");
+    check(missingMentions(fig, "Gone: file not found"), "… the first is reported with its file");
+    check(missingMentions(fig, "Other Geometry: made for another geometry"), "… the second with its vertex count");
+}
+
+// --- 7. A character saved with a prop embedded in the scene file ---------------------------------
+void checkEmbeddedProp(const fs::path& library, const fs::path& presets) {
+    json withProp = preset(json::array({figureNode(),
+                                        {{"id", "Prop"},
+                                         {"url", "#Prop"},
+                                         {"parent", "#Figure"},
+                                         {"geometries", json::array({{{"id", "Prop Shape-1"}, {"url", "#Prop%20Shape"}}})}}}),
+                           json::array({dial(character, "Some Character", "Some Character-0x1a", 1.0)}));
+    withProp["geometry_library"] = json::array(
+        {{{"id", "Prop Shape"},
+          {"vertices", {{"count", 3}, {"values", {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}}}},
+          {"polygon_material_groups", {{"count", 1}, {"values", {"Prop"}}}},
+          {"polylist", {{"count", 1}, {"values", {{0, 0, 0, 1, 2}}}}}}});
+    withProp["node_library"] = json::array({bone("Prop", "node", "", 0)});
+    writeJson(presets / "With Prop.duf", withProp);
+    std::string error;
+    const pose::FigureData fig = load(library, presets / "With Prop.duf", &error);
+    check(zone(fig, "Skin") != nullptr && zone(fig, "Prop") == nullptr && fig.bones.size() == 3,
+          "a character whose file embeds a prop's geometry imports as the character, not the prop" +
+              (error.empty() ? std::string() : " (" + error + ")"));
+    check(about(applied(fig, "Some Character Head"), 1.0), "… with her shape");
+}
+
+// --- 8. A wearable saved "to be added": the selected figure is a placeholder ---------------------
+void checkWearableAfterPlaceholder(const fs::path& library, const fs::path& presets) {
+    const json placeholder = {{"id", "Figure"},
+                              {"url", "name://@selection/Figure:"},
+                              {"geometries", json::array({{{"id", "geometry"}, {"url", "name://@selection#geometries/Figure:"}}})}};
+    const json lashes = {{"id", "Lashes Figure"},
+                         {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Figure"},
+                         {"conform_target", "name://@selection:"},
+                         {"parent", "#Figure"},
+                         {"geometries", json::array({{{"id", "Lashes Shape"},
+                                                      {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Shape"}}})}};
+    writeJson(presets / "Added Lashes.duf", preset(json::array({placeholder, lashes}), json::array()));
+    std::string error;
+    const pose::FigureData fig = load(library, presets / "Added Lashes.duf", &error);
+    check(fig.meshes.size() == 1 && zone(fig, "Eye Moisture") != nullptr && boneNamed(fig, "lash") != nullptr,
+          "a wearable listed after a placeholder for the selected figure imports as itself" +
+              (error.empty() ? std::string() : " (" + error + ")"));
+    const pose::FigureBone* lash = boneNamed(fig, "lash");
+    check(lash && lash->parent >= 0 && fig.bones[static_cast<std::size_t>(lash->parent)].name == "Lashes Figure",
+          "… and a bone under a root node whose id has a space in it keeps its parent");
+}
+
+// --- 9. A morph file that is not well typed costs that morph, never the figure -------------------
+void checkBrokenMorphFile(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Broken.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Broken", "Broken", 1.0)})));
+    std::string error;
+    const pose::FigureData fig = load(library, presets / "Broken.duf", &error);
+    check(zone(fig, "Skin") != nullptr,
+          "a morph file with a wrongly typed delta and entries that are no formulas does not fail the import" +
+              (error.empty() ? std::string() : " (" + error + ")"));
+    check(about(applied(fig, "Some Character Body"), 1.0),
+          "… the one formula of it that can be read still drives what it names");
+    check(!wasApplied(fig, "Broken") && missingMentions(fig, "Broken: its deltas could not be read"),
+          "… and the morph itself is left out, and said");
+}
+
+// --- 10. A skeleton listed children first comes out parents first --------------------------------
+void checkSkeletonParentsFirst(const fs::path& library, const fs::path& /*presets*/) {
+    std::string error;
+    const pose::FigureData fig = load(library, library / "data/Maker/Unordered/Unordered.dsf", &error);
+    bool parentsFirst = fig.bones.size() == 3;
+    for (std::size_t i = 0; i < fig.bones.size(); ++i) {
+        parentsFirst = parentsFirst && fig.bones[i].parent < static_cast<int>(i);
     }
+    check(parentsFirst, "every bone's parent has a lower index than the bone (the engine's contract)" +
+                            (error.empty() ? std::string() : " (" + error + ")"));
+    const pose::FigureBone* chest = boneNamed(fig, "chest");
+    const pose::FigureBone* hip = boneNamed(fig, "hip");
+    check(chest && hip && chest->parent >= 0 && fig.bones[static_cast<std::size_t>(chest->parent)].name == "hip" &&
+              hip->parent >= 0 && fig.bones[static_cast<std::size_t>(hip->parent)].name == "Figure",
+          "… and each keeps the parent its file names");
+}
 
-    // --- 2. Dialed AND driven: limited, not doubled ---------------------------------------------
-    {
-        writeJson(presets / "Dialed Twice.duf",
-                  preset(json::array({figureNode()}),
-                         json::array({dial(character, "Some Character", "Some Character-0x1a", 1.0),
-                                      dial(character, "Some Character Body", "Some Character Body", 1.0),
-                                      dial("Base", "Navel", "Navel", 1.0)})));
-        const pose::FigureData fig = load(library, presets / "Dialed Twice.duf");
-        check(about(applied(fig, "Some Character Body"), 1.0),
-              "a body dialed at 1 AND driven by 1 is applied at its limit, 1 — not at 2");
-        check(!wasApplied(fig, "Navel"),
-              "a navel dialed at 1 that the head takes off again (-1) is off");
-    }
+// --- 11. A corrective's gate reads what the PRESET set its switch to -----------------------------
+void checkGateReadsThePreset(const fs::path& library, const fs::path& presets) {
+    const pose::FigureData plain = load(library, presets / "Plain.duf");
+    check(about(gateOf(plain, "Gated Corrective"), 1.0),
+          "a corrective behind a switch that is on by default (a boolean channel) is live");
+    writeJson(presets / "Correctives Off.duf",
+              preset(json::array({figureNode()}),
+                     json::array({dial("Base", "Correctives On", "Correctives On", 0.0)})));
+    const pose::FigureData off = load(library, presets / "Correctives Off.duf");
+    check(corrective(off, "Gated Corrective") == nullptr,
+          "… and dropped where the preset switches it OFF: the dial at zero, not the file's default");
+}
 
-    // --- 3. Splines -----------------------------------------------------------------------------
-    {
-        writeJson(presets / "Larger.duf",
-                  preset(json::array({figureNode()}), json::array({dial("Base", "Size", "Size", 0.5)})));
-        const pose::FigureData larger = load(library, presets / "Larger.duf");
-        check(about(applied(larger, "Large"), 0.5) && !wasApplied(larger, "Small"),
-              "a control above zero drives its upper morph through the spline, and not the lower");
-        writeJson(presets / "Smaller.duf",
-                  preset(json::array({figureNode()}), json::array({dial("Base", "Size", "Size", -0.5)})));
-        const pose::FigureData smaller = load(library, presets / "Smaller.duf");
-        check(about(applied(smaller, "Small"), 0.5) && !wasApplied(smaller, "Large"),
-              "… and below zero the lower, and not the upper");
-        writeJson(presets / "Unsized.duf",
-                  preset(json::array({figureNode()}), json::array({dial("Base", "Size", "Size", 0.0)})));
-        const pose::FigureData unsized = load(library, presets / "Unsized.duf");
-        check(unsized.shape.applied.empty(), "… and listed at zero, neither (a spline is not its knot count)");
-    }
+// --- 12. A driven morph that is nowhere is reported — not found in its driver's file -------------
+void checkDrivenMorphNowhere(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Lone Head.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Lone Head", "Lone Head", 1.0)})));
+    const pose::FigureData fig = load(library, presets / "Lone Head.duf");
+    check(about(applied(fig, "Lone Head"), 1.0) && fig.shape.applied.size() == 1,
+          "a head that drives a morph no file defines is applied once, and nothing else is");
+    check(!wasApplied(fig, "Nowhere") && missingMentions(fig, "Nowhere: named by id alone"),
+          "… the missing morph is reported, and not baked from the head's own deltas");
+}
 
-    // --- 4. A scene of several figures -----------------------------------------------------------
-    {
-        const json lashes = {{"id", "Lashes Figure"},
-                             {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Figure"},
-                             {"conform_target", "#Figure"},
+// --- 13. A scene entry that carries no value is no dial ------------------------------------------
+void checkEntryWithoutValueIsNoDial(const fs::path& library, const fs::path& presets) {
+    const json limitsOnly = {{"id", "Default On"},
+                             {"url", std::string(kMorphs) + "/Base/Default%20On.dsf#Default%20On"},
                              {"parent", "#Figure"},
-                             {"geometries", json::array({{{"id", "Lashes Shape"},
-                                                          {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Shape"}}})}};
-        json scene = preset(json::array({figureNode(), lashes}),
-                            json::array({dial(character, "Some Character", "Some Character-0x1a", 1.0),
-                                         {{"id", "Lash Length"},
-                                          {"url", "/data/Maker/Lashes/Morphs/Maker/Base/Lash%20Length.dsf#Lash%20Length"},
-                                          {"parent", "#Lashes%20Shape"},
-                                          {"channel", {{"id", "value"}, {"current_value", 1.0}}}}}));
-        // The figure's own "Eye Moisture" extends a base whose id has a space in it and takes its
-        // color from that base; the follower's "Eye Moisture", listed after it, is red.
-        scene["material_library"] = json::array(
-            {{{"id", "Eye Moisture"},
-              {"diffuse", {{"channel", {{"id", "diffuse"}, {"type", "float_color"}, {"value", {0.2, 0.4, 0.6}}}}}}}});
-        scene["scene"]["materials"] = json::array(
-            {{{"id", "Eye Moisture-1"}, {"url", "#Eye%20Moisture"}, {"geometry", "#geometry"}, {"groups", {"Eye Moisture"}}},
-             {{"id", "Eye Moisture-2"},
-              {"geometry", "#Lashes%20Shape"},
-              {"groups", {"Eye Moisture"}},
-              {"diffuse", {{"channel", {{"id", "diffuse"}, {"type", "float_color"}, {"current_value", {1.0, 0.0, 0.0}}}}}}}});
-        writeJson(presets / "With Lashes.duf", scene);
-        const pose::FigureData fig = load(library, presets / "With Lashes.duf");
-        check(about(applied(fig, "Some Character Head"), 1.0), "in a scene of two figures the character keeps her dials");
-        check(!wasApplied(fig, "Lash Length") && !missingMentions(fig, "Lash Length"),
-              "… and is not given her follower's: its morph is neither applied to her nor reported");
-        const pose::FigureMesh* moisture = zone(fig, "Eye Moisture");
-        check(moisture && about(moisture->material.baseColor.r, 0.2) && about(moisture->material.baseColor.b, 0.6),
-              "her zone keeps HER material where the follower has a zone of the same name — and a "
-              "material base whose id has a space in it is found");
-    }
+                             {"channel", {{"id", "value"}, {"min", -2}, {"max", 2}}}};
+    writeJson(presets / "Limits Only.duf", preset(json::array({figureNode()}), json::array({limitsOnly})));
+    const pose::FigureData fig = load(library, presets / "Limits Only.duf");
+    check(about(applied(fig, "Default On"), 1.0),
+          "a channel the scene lists with new limits and no value keeps its file's default (1), not 0");
+}
 
-    // --- 5. A control the preset carries in its own modifier_library ----------------------------
-    {
-        json embedded = preset(json::array({figureNode()}),
-                               json::array({{{"id", "Embedded Control-1"},
-                                             {"url", "#Embedded%20Control"},
-                                             {"parent", "#Figure"},
-                                             {"channel", {{"id", "value"}, {"current_value", 1.0}}}}}));
-        embedded["modifier_library"] = json::array(
-            {{{"id", "Embedded Control"},
-              {"channel", {{"id", "value"}, {"value", 0}, {"min", 0}, {"max", 1}, {"clamped", true}}},
-              {"formulas", json::array({drives("Embedded Control",
-                                               valueOf(character, "Some Character Body", "Some Character Body"), 1.0)})}}});
-        writeJson(presets / "Embedded Control.duf", embedded);
-        const pose::FigureData fig = load(library, presets / "Embedded Control.duf");
-        check(about(applied(fig, "Some Character Body"), 1.0),
-              "a control defined in the preset itself drives the morph it names");
-    }
+// --- 14. A material's base in ANOTHER file is not shadowed by a same-named one of the preset -----
+void checkCrossFileMaterialBase(const fs::path& library, const fs::path& presets) {
+    json shadowed = preset(json::array({figureNode()}), json::array());
+    shadowed["material_library"] = json::array(
+        {{{"id", "Skin Base"},
+          {"diffuse", {{"channel", {{"id", "diffuse"}, {"type", "float_color"}, {"value", {0.1, 0.9, 0.1}}}}}}}});
+    shadowed["scene"]["materials"] = json::array(
+        {{{"id", "Skin-1"},
+          {"url", "/data/Maker/Shaders/Shader.dsf#Skin%20Base"},
+          {"geometry", "#geometry"},
+          {"groups", {"Skin"}}}});
+    writeJson(presets / "Shadowed.duf", shadowed);
+    const pose::FigureData fig = load(library, presets / "Shadowed.duf");
+    const pose::FigureMesh* skin = zone(fig, "Skin");
+    check(skin && about(skin->material.baseColor.r, 0.9) && about(skin->material.baseColor.g, 0.1),
+          "a material that extends a base of another file gets THAT base, whatever the preset's own "
+          "material_library calls its entries");
+}
 
-    // --- 6. What cannot be applied is said --------------------------------------------------------
-    {
-        writeJson(presets / "Missing.duf",
-                  preset(json::array({figureNode()}),
-                         json::array({dial("Gone", "Gone", "Gone", 1.0),
-                                      dial("Base", "Other Geometry", "Other Geometry", 1.0)})));
-        const pose::FigureData fig = load(library, presets / "Missing.duf");
-        check(fig.shape.applied.empty(), "a morph whose file is gone, and one made for another geometry, are not applied");
-        check(missingMentions(fig, "Gone: file not found"), "… the first is reported with its file");
-        check(missingMentions(fig, "Other Geometry: made for another geometry"), "… the second with its vertex count");
-    }
-
-    // --- 7. A character saved with a prop embedded in the scene file -----------------------------
-    {
-        json withProp = preset(json::array({figureNode(),
-                                            {{"id", "Prop"},
-                                             {"url", "#Prop"},
-                                             {"parent", "#Figure"},
-                                             {"geometries", json::array({{{"id", "Prop Shape-1"}, {"url", "#Prop%20Shape"}}})}}}),
-                               json::array({dial(character, "Some Character", "Some Character-0x1a", 1.0)}));
-        withProp["geometry_library"] = json::array(
-            {{{"id", "Prop Shape"},
-              {"vertices", {{"count", 3}, {"values", {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}}}},
-              {"polygon_material_groups", {{"count", 1}, {"values", {"Prop"}}}},
-              {"polylist", {{"count", 1}, {"values", {{0, 0, 0, 1, 2}}}}}}});
-        withProp["node_library"] = json::array({bone("Prop", "node", "", 0)});
-        writeJson(presets / "With Prop.duf", withProp);
-        std::string error;
-        const pose::FigureData fig = load(library, presets / "With Prop.duf", &error);
-        check(zone(fig, "Skin") != nullptr && zone(fig, "Prop") == nullptr && fig.bones.size() == 3,
-              "a character whose file embeds a prop's geometry imports as the character, not the prop" +
-                  (error.empty() ? std::string() : " (" + error + ")"));
-        check(about(applied(fig, "Some Character Head"), 1.0), "… with her shape");
-    }
-
-    // --- 8. A wearable saved "to be added": the selected figure is a placeholder ------------------
-    {
-        const json placeholder = {{"id", "Figure"},
-                                  {"url", "name://@selection/Figure:"},
-                                  {"geometries", json::array({{{"id", "geometry"}, {"url", "name://@selection#geometries/Figure:"}}})}};
-        const json lashes = {{"id", "Lashes Figure"},
-                             {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Figure"},
-                             {"conform_target", "name://@selection:"},
-                             {"parent", "#Figure"},
-                             {"geometries", json::array({{{"id", "Lashes Shape"},
-                                                          {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Shape"}}})}};
-        writeJson(presets / "Added Lashes.duf", preset(json::array({placeholder, lashes}), json::array()));
-        std::string error;
-        const pose::FigureData fig = load(library, presets / "Added Lashes.duf", &error);
-        check(fig.meshes.size() == 1 && zone(fig, "Eye Moisture") != nullptr && boneNamed(fig, "lash") != nullptr,
-              "a wearable listed after a placeholder for the selected figure imports as itself" +
-                  (error.empty() ? std::string() : " (" + error + ")"));
-        const pose::FigureBone* lash = boneNamed(fig, "lash");
-        check(lash && lash->parent >= 0 && fig.bones[static_cast<std::size_t>(lash->parent)].name == "Lashes Figure",
-              "… and a bone under a root node whose id has a space in it keeps its parent");
-    }
-
-    // --- 9. A morph file that is not well typed costs that morph, never the figure ----------------
-    {
-        writeJson(presets / "Broken.duf",
-                  preset(json::array({figureNode()}), json::array({dial("Base", "Broken", "Broken", 1.0)})));
-        std::string error;
-        const pose::FigureData fig = load(library, presets / "Broken.duf", &error);
-        check(zone(fig, "Skin") != nullptr,
-              "a morph file with a wrongly typed delta and entries that are no formulas does not fail the import" +
-                  (error.empty() ? std::string() : " (" + error + ")"));
-        check(about(applied(fig, "Some Character Body"), 1.0),
-              "… the one formula of it that can be read still drives what it names");
-        check(!wasApplied(fig, "Broken") && missingMentions(fig, "Broken: its deltas could not be read"),
-              "… and the morph itself is left out, and said");
-    }
-
-    // --- 10. A skeleton listed children first comes out parents first ------------------------------
-    {
-        std::string error;
-        const pose::FigureData fig = load(library, library / "data/Maker/Unordered/Unordered.dsf", &error);
-        bool parentsFirst = fig.bones.size() == 3;
-        for (std::size_t i = 0; i < fig.bones.size(); ++i) {
-            parentsFirst = parentsFirst && fig.bones[i].parent < static_cast<int>(i);
+// --- 15. A geometry that lists no material zones keeps its UVs -----------------------------------
+void checkUntaggedGeometryKeepsUvs(const fs::path& library, const fs::path& /*presets*/) {
+    std::string error;
+    const pose::FigureData fig = load(library, library / "data/Maker/Untagged/Untagged.dsf", &error);
+    bool mapped = fig.meshes.size() == 1 && !fig.meshes[0].vertices.empty();
+    if (mapped) {
+        // Every corner's u lies between the layout's 0.1 and 0.8, and v is the flipped 0.25:
+        // read through no set at all, every vertex sat at (0, 1).
+        for (const pose::Vertex& v : fig.meshes[0].vertices) {
+            mapped = mapped && v.uv.x > 0.09f && v.uv.x < 0.81f && about(v.uv.y, 0.75);
         }
-        check(parentsFirst, "every bone's parent has a lower index than the bone (the engine's contract)" +
-                                (error.empty() ? std::string() : " (" + error + ")"));
-        const pose::FigureBone* chest = boneNamed(fig, "chest");
-        const pose::FigureBone* hip = boneNamed(fig, "hip");
-        check(chest && hip && chest->parent >= 0 && fig.bones[static_cast<std::size_t>(chest->parent)].name == "hip" &&
-                  hip->parent >= 0 && fig.bones[static_cast<std::size_t>(hip->parent)].name == "Figure",
-              "… and each keeps the parent its file names");
     }
+    check(mapped, "a geometry with no material zones is one zone, read through its default UV set" +
+                      (error.empty() ? std::string() : " (" + error + ")"));
+}
 
-    // --- 11. A corrective's gate reads what the PRESET set its switch to ---------------------------
-    {
-        writeJson(presets / "Plain.duf", preset(json::array({figureNode()}), json::array()));
-        const pose::FigureData plain = load(library, presets / "Plain.duf");
-        check(about(gateOf(plain, "Gated Corrective"), 1.0),
-              "a corrective behind a switch that is on by default (a boolean channel) is live");
-        writeJson(presets / "Correctives Off.duf",
-                  preset(json::array({figureNode()}),
-                         json::array({dial("Base", "Correctives On", "Correctives On", 0.0)})));
-        const pose::FigureData off = load(library, presets / "Correctives Off.duf");
-        check(corrective(off, "Gated Corrective") == nullptr,
-              "… and dropped where the preset switches it OFF: the dial at zero, not the file's default");
-    }
+// --- 16. A corrective made for another geometry is refused, and said -----------------------------
+void checkForeignCorrectiveRefused(const fs::path& library, const fs::path& presets) {
+    const pose::FigureData plain = load(library, presets / "Plain.duf");
+    const bool said = std::any_of(plain.skipped.begin(), plain.skipped.end(), [](const std::string& s) {
+        return s.find("Foreign Corrective") != std::string::npos &&
+               s.find("made for another geometry (99 vertices, this one has 8)") != std::string::npos;
+    });
+    check(corrective(plain, "Foreign Corrective") == nullptr && said &&
+              corrective(plain, "Gated Corrective") != nullptr,
+          "a corrective whose morph was made for another geometry is left out and reported; its "
+          "neighbour in the pack is carried");
+}
 
-    // --- 12. A driven morph that is nowhere is reported — not found in its driver's file -----------
-    {
-        writeJson(presets / "Lone Head.duf",
-                  preset(json::array({figureNode()}), json::array({dial("Base", "Lone Head", "Lone Head", 1.0)})));
-        const pose::FigureData fig = load(library, presets / "Lone Head.duf");
-        check(about(applied(fig, "Lone Head"), 1.0) && fig.shape.applied.size() == 1,
-              "a head that drives a morph no file defines is applied once, and nothing else is");
-        check(!wasApplied(fig, "Nowhere") && missingMentions(fig, "Nowhere: named by id alone"),
-              "… the missing morph is reported, and not baked from the head's own deltas");
-    }
+// --- 17. A corrective's weight DIVIDED by a dial: the gate "push <dial>, inv" --------------------
+void checkGateDividedByDial(const fs::path& library, const fs::path& presets) {
+    const pose::FigureData plain = load(library, presets / "Plain.duf");
+    check(about(gateOf(plain, "Divided Corrective"), 0.5),
+          "a corrective gated by 'push <dial>, inv' is DIVIDED by the dial: its default of 2 gives a half");
+    writeJson(presets / "Fit Four.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Fit", "Fit", 4.0)})));
+    check(about(gateOf(load(library, presets / "Fit Four.duf"), "Divided Corrective"), 0.25),
+          "… and the dial at 4 a quarter (read without the inv, it was multiplied by 4)");
+    writeJson(presets / "Fit Zero.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Fit", "Fit", 0.0)})));
+    check(corrective(load(library, presets / "Fit Zero.duf"), "Divided Corrective") == nullptr,
+          "… and a divisor of 0 switches the corrective off: the reciprocal of 0 reads 0");
+}
 
-    // --- 13. A scene entry that carries no value is no dial ----------------------------------------
-    {
-        const json limitsOnly = {{"id", "Default On"},
-                                 {"url", std::string(kMorphs) + "/Base/Default%20On.dsf#Default%20On"},
-                                 {"parent", "#Figure"},
-                                 {"channel", {{"id", "value"}, {"min", -2}, {"max", 2}}}};
-        writeJson(presets / "Limits Only.duf", preset(json::array({figureNode()}), json::array({limitsOnly})));
-        const pose::FigureData fig = load(library, presets / "Limits Only.duf");
-        check(about(applied(fig, "Default On"), 1.0),
-              "a channel the scene lists with new limits and no value keeps its file's default (1), not 0");
-    }
+// --- 18. The walk's inv, neg and step spline; an operation nobody knows --------------------------
+void checkWalkVocabulary(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Ratio.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Ratio", "Ratio", 4.0)})));
+    const pose::FigureData fig = load(library, presets / "Ratio.duf");
+    check(about(applied(fig, "Reciprocal"), 0.25), "a control's 'inv' is the reciprocal: a dial of 4 drives a quarter");
+    check(about(applied(fig, "Negated"), -4.0), "… and its 'neg' the negative: -4");
+    check(!wasApplied(fig, "Stepped"),
+          "a spline_constant holds its earlier knot between two knots: 0 at 4 of 8, not the curve's half");
+    check(!wasApplied(fig, "Mystery") && missingMentions(fig, "Mystery: a formula that drives it uses an "
+                                                              "operation this importer does not know (frobnicate)"),
+          "a formula with an operation outside the vocabulary is not run: what it drives is left alone, and said");
+}
 
-    // --- 14. A material's base in ANOTHER file is not shadowed by a same-named one of the preset ----
-    {
-        json shadowed = preset(json::array({figureNode()}), json::array());
-        shadowed["material_library"] = json::array(
-            {{{"id", "Skin Base"},
-              {"diffuse", {{"channel", {{"id", "diffuse"}, {"type", "float_color"}, {"value", {0.1, 0.9, 0.1}}}}}}}});
-        shadowed["scene"]["materials"] = json::array(
-            {{{"id", "Skin-1"},
-              {"url", "/data/Maker/Shaders/Shader.dsf#Skin%20Base"},
-              {"geometry", "#geometry"},
-              {"groups", {"Skin"}}}});
-        writeJson(presets / "Shadowed.duf", shadowed);
-        const pose::FigureData fig = load(library, presets / "Shadowed.duf");
-        const pose::FigureMesh* skin = zone(fig, "Skin");
-        check(skin && about(skin->material.baseColor.r, 0.9) && about(skin->material.baseColor.g, 0.1),
-              "a material that extends a base of another file gets THAT base, whatever the preset's own "
-              "material_library calls its entries");
-    }
+// --- 19. A corrective whose driver cannot be read or said is refused whole -----------------------
+void checkUnreadableCorrectiveRefused(const fs::path& library, const fs::path& presets) {
+    const pose::FigureData plain = load(library, presets / "Plain.duf");
+    check(corrective(plain, "Odd Corrective") == nullptr &&
+              leftOut(plain, "Odd Corrective", "an operation this importer does not know (frobnicate)"),
+          "a corrective whose driver uses an unknown operation is left out and reported, not carried without it");
+    check(corrective(plain, "Inverse Corrective") == nullptr &&
+              leftOut(plain, "Inverse Corrective", "applies 'inv' to a joint's angle"),
+          "… as is one that takes the reciprocal of a joint's angle, which the pose-time program cannot say");
+}
 
-    // --- 15. A geometry that lists no material zones keeps its UVs ---------------------------------
-    {
-        std::string error;
-        const pose::FigureData fig = load(library, library / "data/Maker/Untagged/Untagged.dsf", &error);
-        bool mapped = fig.meshes.size() == 1 && !fig.meshes[0].vertices.empty();
-        if (mapped) {
-            // Every corner's u lies between the layout's 0.1 and 0.8, and v is the flipped 0.25:
-            // read through no set at all, every vertex sat at (0, 1).
-            for (const pose::Vertex& v : fig.meshes[0].vertices) {
-                mapped = mapped && v.uv.x > 0.09f && v.uv.x < 0.81f && about(v.uv.y, 0.75);
+// --- 20. A spline_linear driver stays linear at pose time ----------------------------------------
+void checkLinearDriverStaysLinear(const fs::path& library, const fs::path& presets) {
+    const pose::FigureData plain = load(library, presets / "Plain.duf");
+    const auto splineOf = [&](const std::string& id) -> const pose::CorrectiveOp* {
+        const pose::PoseCorrective* c = corrective(plain, id);
+        if (!c || c->sumFormulas.size() != 1) {
+            return nullptr;
+        }
+        for (const pose::CorrectiveOp& op : c->sumFormulas[0].ops) {
+            if (op.kind == pose::CorrectiveOp::Kind::Spline) {
+                return &op;
             }
         }
-        check(mapped, "a geometry with no material zones is one zone, read through its default UV set" +
-                          (error.empty() ? std::string() : " (" + error + ")"));
-    }
+        return nullptr;
+    };
+    const pose::CorrectiveOp* linear = splineOf("Linear Corrective");
+    const pose::CorrectiveOp* smooth = splineOf("Smooth Corrective");
+    check(linear && linear->linear && linear->knots.size() == 2 && smooth && !smooth->linear &&
+              smooth->knots.size() == 2,
+          "a corrective driven through spline_linear is marked linear for the engine; a spline_tcb one is not");
+}
 
-    // --- 16. A corrective made for another geometry is refused, and said ---------------------------
+// --- 21. A driver joint whose id has a space in it -----------------------------------------------
+void checkDriverJointWithSpace(const fs::path& library, const fs::path& /*presets*/) {
+    std::string error;
+    const pose::FigureData fig = load(library, library / "data/Maker/Spaced/Spaced.dsf", &error);
+    const pose::PoseCorrective* arm = corrective(fig, "Arm Corrective");
+    check(arm && arm->sumFormulas.size() == 1 && !arm->sumFormulas[0].ops.empty() &&
+              arm->sumFormulas[0].ops[0].kind == pose::CorrectiveOp::Kind::PushRotation &&
+              arm->sumFormulas[0].ops[0].bone == "Left Arm",
+          "a corrective driven by a joint whose id has a space in it is carried, the joint named as the "
+          "skeleton names it" + (error.empty() ? std::string() : " (" + error + ")"));
+}
+
+// --- 22. A failed import says what KIND of failure it is ------------------------------------------
+// The application answers "not a figure" with one message and "content not found" with an offer to
+// locate the content folder; it tells them apart by the error's kind, never by words in its text.
+void checkFailureKinds(const fs::path& library, const fs::path& presets) {
+    enum Failure { None, NotAFigure, ContentNotFound, Other };
+    const auto failureOf = [](const fs::path& file, const std::vector<std::string>& roots) {
+        try {
+            pose::FigureImporter().load(file.string(), roots);
+            return None;
+        } catch (const pose::FigureImportError& e) {
+            return e.kind() == pose::FigureImportError::Kind::NotAFigure ? NotAFigure : ContentNotFound;
+        } catch (const std::exception&) {
+            return Other;
+        }
+    };
+    writeJson(presets / "A Pose.duf",
+              {{"file_version", "0.6.0.0"},
+               {"asset_info", {{"type", "preset_pose"}}},
+               {"scene", {{"animations", json::array()}}}});
+    check(failureOf(presets / "A Pose.duf", {library.string()}) == NotAFigure,
+          "a preset that names no figure fails as NOT A FIGURE");
+    writeJson(presets / "Rootless.duf", preset(json::array({figureNode()}), json::array()));
+    check(failureOf(presets / "Rootless.duf", {library.string()}) == None &&
+              failureOf(presets / "Rootless.duf", {}) == ContentNotFound,
+          "a figure whose base geometry is under no content root fails as CONTENT NOT FOUND");
+    // A file that is no JSON, in a folder whose NAME holds the word the old classification
+    // searched the message for — and with no content root at all, which it also took for "missing
+    // content": neither kind, so no content folder is asked for.
+    const fs::path damaged = library / "Resolved Content" / "Damaged.duf";
+    std::error_code ec;
+    fs::create_directories(damaged.parent_path(), ec);
+    std::ofstream(damaged, std::ios::binary) << "{ \"scene\": this is no JSON";
+    check(failureOf(damaged, {}) == Other,
+          "a file that cannot be parsed is neither, whatever its folder is called and whatever roots there are");
+}
+
+// --- 23. A root-relative reference names a place under a content root, and nothing else ------------
+// (A reference with three leading slashes used to become a NETWORK path — "///host/share/…" — and
+// the existence probe then went to a machine of the file's choosing. That cannot be observed here
+// without a network; what can is the same rule's other half: nothing leaves the root.)
+void checkReferencesStayUnderTheRoots(const fs::path& library, const fs::path& /*presets*/) {
+    // The content root for this check is the library's "data/Maker" folder; a file lies OUTSIDE
+    // it, one level up.
+    const fs::path root = library / "data" / "Maker";
+    writeJson(library / "data" / "Outside.dsf", {{"file_version", "0.6.0.0"}});
+    const pose::UriResolver resolver({root.string()});
+    check(resolver.resolve("/Figure/Figure.dsf#geometry").resolved(),
+          "a root-relative reference resolves under the content root");
+    check(resolver.resolve("///Figure/Figure.dsf").resolved() && resolver.resolve("/\\Figure/Figure.dsf").resolved(),
+          "… however many slashes it begins with: it is never a path with a root of its own");
+    check(!resolver.resolve("/../Outside.dsf").resolved() && !resolver.resolve("/Figure/../../Outside.dsf").resolved(),
+          "a reference that climbs out of the content root with '..' resolves to nothing");
+    check(resolver.resolve("/Figure/../Figure/Figure.dsf").resolved(),
+          "… and one whose '..' stays inside the root still resolves");
+    check(resolver.listFiles("/../../data", ".dsf").empty() && !resolver.listFiles("/Figure/Morphs", ".dsf").empty(),
+          "a folder outside the root lists nothing; the figure's own Morphs folder lists its files");
+    const fs::path absolute = fs::absolute(library / "data" / "Outside.dsf");
+    if (absolute.has_root_name()) { // (a drive path: how a scene saved on the user's machine names its textures)
+        check(resolver.resolve("/" + absolute.generic_string()).resolved(),
+              "a drive path keeps resolving to that local file");
+    }
+}
+
+// --- 24. A skin binding's vertex count is never the size of an allocation --------------------------
+// (The count sized two arrays as the file states it: two thousand million vertices asked for a
+// hundred gigabytes, and the import failed with "bad allocation" — or paged for minutes first.)
+void checkSkinVertexCount(const fs::path& library, const fs::path& /*presets*/) {
+    std::string error;
+    const pose::FigureData fig =
+        load(library, library / "data/Maker/Overcounted/Overcounted.dsf", &error);
+    bool bound = !fig.meshes.empty();
+    for (const pose::FigureMesh& mesh : fig.meshes) {
+        bound = bound && !mesh.vertices.empty();
+        for (const pose::Vertex& v : mesh.vertices) {
+            bound = bound && about(v.weights.x, 1.0) && v.joints.x < fig.bones.size() &&
+                    fig.bones[v.joints.x].name == "hip";
+        }
+    }
+    check(bound, "a skin binding that states far more vertices than the mesh has imports, every vertex "
+                 "bound as its weights say" + (error.empty() ? std::string() : " (" + error + ")"));
+}
+
+// --- 25. A program that pushes nothing is no gate ----------------------------------------------------
+// (Evaluated, an empty program came to 0: in the "mult" stage it zeroed its channel and the shape
+// went, unreported — while the corrective translator reads the same program as "no gate".)
+void checkEmptyProgramIsNoGate(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Mute Gate.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Mute Gate", "Mute Gate", 1.0)})));
+    const pose::FigureData fig = load(library, presets / "Mute Gate.duf");
+    check(about(applied(fig, "Mute Gate"), 1.0),
+          "a shape whose gate is a formula with an empty program is applied as dialed");
+}
+
+// --- 26. A point release takes its predecessor's correctives, however its own folder is spelled ------
+// (The figure's own folder is no sibling. It was told apart by its SPELLING — the reference's
+// against the disk's — and where the two differ by case alone it "matched" itself: same file stem,
+// same vertex count, an empty Morphs tree collected, and the search over.)
+void checkSiblingBaseCorrectives(const fs::path& library, const fs::path& presets) {
+    const std::string file = "/data/Maker/DELUXE/Figure%202.dsf"; // (on disk the folder is "Deluxe")
+    writeJson(presets / "Successor.duf",
+              preset(json::array({{{"id", "Figure"},
+                                   {"url", file + "#Figure"},
+                                   {"geometries", json::array({{{"id", "geometry"}, {"url", file + "#geometry"}}})}}}),
+                     json::array()));
+    std::string error;
+    const pose::FigureData fig = load(library, presets / "Successor.duf", &error);
+    check(corrective(fig, "Gated Corrective") != nullptr && corrective(fig, "Linear Corrective") != nullptr,
+          "a figure with no corrective pack of its own gets the pack of the figure it is a point release "
+          "of, also where the preset spells its folder in another case than the disk" +
+              (error.empty() ? std::string() : " (" + error + ")"));
+}
+
+// --- 27. A colon inside an id is no scope -------------------------------------------------------------
+// (A reference's "Name:" scope ends at its first colon — if that colon comes before the path AND
+// before the '#'. The second half was missing: "#Some:Channel?value", which has no slash, lost
+// "#Some" as a scope and named the channel "Channel".)
+void checkColonInAnId() {
+    const pose::ChannelRef sameFile = pose::parseChannelRef("#Some:Channel?value");
+    check(sameFile.scope.empty() && sameFile.fileUrl == "#Some:Channel" && sameFile.decodedKey == "Some:Channel" &&
+              sameFile.property == "value",
+          "a same-file reference whose id has a colon in it keeps its whole id, and has no scope");
+    const pose::ChannelRef otherFile = pose::parseChannelRef("/data/x.dsf#Some:Channel?value");
+    check(otherFile.scope.empty() && otherFile.decodedKey == "Some:Channel",
+          "… as one that names its file always did");
+    const pose::ChannelRef scoped = pose::parseChannelRef("Figure:#Some%20Channel?value");
+    const pose::ChannelRef scopedFile = pose::parseChannelRef("hip:/data/x.dsf#hip?rotation/x");
+    check(scoped.scope == "Figure" && scoped.fileUrl == "#Some%20Channel" && scoped.decodedKey == "Some Channel" &&
+              scopedFile.scope == "hip" && scopedFile.fileUrl == "/data/x.dsf#hip" &&
+              scopedFile.property == "rotation/x",
+          "… and a scope before the '#' or before the path is still a scope");
+}
+
+// --- 28. A damaged OPTIONAL part leaves the figure importable; a damaged cage says what is wrong ------
+void checkDamagedParts(const fs::path& library, const fs::path& /*presets*/) {
+    const auto totalIndices = [](const pose::FigureData& fig) {
+        std::size_t n = 0;
+        for (const pose::FigureMesh& m : fig.meshes) {
+            n += m.indices.size();
+        }
+        return n;
+    };
+    const std::size_t whole = totalIndices(load(library, library / "data/Maker/Figure/Figure.dsf"));
+
+    // The figure's default UV set: a file that is THERE and cannot be read. (A missing one always
+    // left the figure unmapped; this one failed the import.)
+    json unmappable = baseFigure();
+    unmappable["geometry_library"][0]["default_uv_set"] = "/data/Maker/Unmappable/UV/Layout.dsf#Layout";
+    writeJson(library / "data/Maker/Unmappable/Unmappable.dsf", unmappable);
+    std::error_code ec;
+    fs::create_directories(library / "data/Maker/Unmappable/UV", ec);
+    std::ofstream(library / "data/Maker/Unmappable/UV/Layout.dsf", std::ios::binary) << "{ \"uv_set_library\": no JSON";
+    std::string error;
+    const pose::FigureData unmapped = load(library, library / "data/Maker/Unmappable/Unmappable.dsf", &error);
+    check(whole > 0 && totalIndices(unmapped) == whole && leftOut(unmapped, "the default UV set", ""),
+          "a figure whose default UV set cannot be read imports unmapped, and says so" +
+              (error.empty() ? std::string() : " (" + error + ")"));
+
+    // A zone whose name is no string, and a polygon whose zone index is no number.
+    json loose = baseFigure();
+    loose["geometry_library"][0]["polygon_material_groups"]["values"] = json::array({"Skin", 7});
+    loose["geometry_library"][0]["polylist"]["values"][1][1] = "first";
+    writeJson(library / "data/Maker/Loose/Loose.dsf", loose);
+    error.clear();
+    const pose::FigureData loosely = load(library, library / "data/Maker/Loose/Loose.dsf", &error);
+    check(whole > 0 && totalIndices(loosely) == whole && loosely.meshes.size() == 2 && zone(loosely, "Skin") &&
+              zone(loosely, "") && zone(loosely, "")->indices.size() * 6 == whole,
+          "a zone name that is no string is an unnamed zone, a polygon whose zone index is no number goes to "
+          "the first zone: every polygon is still there" + (error.empty() ? std::string() : " (" + error + ")"));
+
+    // The cage itself: failing is right, in the importer's own words.
+    json badVertex = baseFigure();
+    badVertex["geometry_library"][0]["vertices"]["values"][0][0] = "left";
+    writeJson(library / "data/Maker/Bad Vertex/Bad Vertex.dsf", badVertex);
+    json badCorner = baseFigure();
+    badCorner["geometry_library"][0]["polylist"]["values"][0][2] = "first";
+    writeJson(library / "data/Maker/Bad Corner/Bad Corner.dsf", badCorner);
+    std::string vertexError;
+    std::string cornerError;
+    load(library, library / "data/Maker/Bad Vertex/Bad Vertex.dsf", &vertexError);
+    load(library, library / "data/Maker/Bad Corner/Bad Corner.dsf", &cornerError);
+    check(vertexError.find("figure geometry: malformed vertex entry") != std::string::npos &&
+              cornerError.find("figure geometry: a polygon's vertex index is not a number") != std::string::npos,
+          "a vertex or a polygon corner that is no number fails the import with a message of the importer's "
+          "own (\"" + vertexError + "\"; \"" + cornerError + "\")");
+}
+
+// --- 29. Compressed files: how the format is usually stored ------------------------------------------
+// (Every file of the checks above is plain JSON; a content library's are mostly gzip.)
+void checkCompressedFiles(const fs::path& library, const fs::path& presets) {
+    // A shape in a compressed file, dialed by a compressed preset.
+    const auto shapeFile = [&](const std::string& id, int vertex) {
+        return json{{"file_version", "0.6.0.0"},
+                    {"modifier_library",
+                     json::array({{{"id", id},
+                                   {"channel", {{"id", "value"}, {"value", 0}, {"min", 0}, {"max", 1}, {"clamped", true}}},
+                                   {"morph", {{"vertex_count", 8},
+                                              {"deltas", {{"count", 1}, {"values", json::array({{vertex, 1.0, 2.0, 3.0}})}}}}}}})}};
+    };
+    const fs::path base = library / "data/Maker/Figure/Morphs/Maker/Base";
+    writeGzipJson(base / "Packed.dsf", shapeFile("Packed", 1));
+    // Two more whose trailers state their size WRONG: far too small, and far too large.
+    const std::string understatedText = shapeFile("Understated", 2).dump();
+    writeGzipJson(base / "Understated.dsf", shapeFile("Understated", 2), 16);
+    writeGzipJson(base / "Overstated.dsf", shapeFile("Overstated", 3),
+                  static_cast<long long>(understatedText.size()) * 50);
+    writeGzipJson(presets / "Packed.duf",
+                  preset(json::array({figureNode()}),
+                         json::array({dial("Base", "Packed", "Packed", 1.0), dial("Base", "Understated", "Understated", 1.0),
+                                      dial("Base", "Overstated", "Overstated", 1.0)})));
+    const pose::FigureData fig = load(library, presets / "Packed.duf");
+    check(about(applied(fig, "Packed"), 1.0) && fig.shape.missing.empty(),
+          "a gzip-compressed preset that dials a shape of a gzip-compressed file imports as the plain files do");
+    check(about(applied(fig, "Understated"), 1.0) && about(applied(fig, "Overstated"), 1.0),
+          "… also where a file's trailer states its size wrong (too small, too large): the stream is what counts");
+
+    // The character's own preset, compressed byte for byte: the same shape, height and skeleton.
     {
-        const pose::FigureData plain = load(library, presets / "Plain.duf");
-        const bool said = std::any_of(plain.skipped.begin(), plain.skipped.end(), [](const std::string& s) {
-            return s.find("Foreign Corrective") != std::string::npos &&
-                   s.find("made for another geometry (99 vertices, this one has 8)") != std::string::npos;
-        });
-        check(corrective(plain, "Foreign Corrective") == nullptr && said &&
-                  corrective(plain, "Gated Corrective") != nullptr,
-              "a corrective whose morph was made for another geometry is left out and reported; its "
-              "neighbour in the pack is carried");
+        std::ifstream     plainFile(presets / "Some Character.duf", std::ios::binary);
+        const std::string plainText((std::istreambuf_iterator<char>(plainFile)), std::istreambuf_iterator<char>());
+        const std::vector<std::uint8_t> packedPreset = gzipOf(plainText);
+        std::ofstream(presets / "Some Character Packed.duf", std::ios::binary)
+            .write(reinterpret_cast<const char*>(packedPreset.data()), static_cast<std::streamsize>(packedPreset.size()));
+        const pose::FigureData asPlain = load(library, presets / "Some Character.duf");
+        const pose::FigureData asPacked = load(library, presets / "Some Character Packed.duf");
+        bool same = !plainText.empty() && asPlain.shape.applied.size() == asPacked.shape.applied.size() &&
+                    !asPlain.shape.applied.empty() && about(asPlain.figureScale, asPacked.figureScale) &&
+                    asPlain.bones.size() == asPacked.bones.size() && asPlain.shape.missing == asPacked.shape.missing;
+        for (std::size_t i = 0; same && i < asPlain.shape.applied.size(); ++i) {
+            same = asPlain.shape.applied[i].id == asPacked.shape.applied[i].id &&
+                   about(asPlain.shape.applied[i].weight, asPacked.shape.applied[i].weight);
+        }
+        for (std::size_t i = 0; same && i < asPlain.bones.size(); ++i) {
+            same = about(asPlain.bones[i].origin.y, asPacked.bones[i].origin.y);
+        }
+        check(same, "the character's preset, compressed, imports as the plain one: the same shapes at the same "
+                    "weights, the same height, the same skeleton");
     }
 
-    const auto leftOut = [](const pose::FigureData& fig, const std::string& id, const std::string& why) {
-        return std::any_of(fig.skipped.begin(), fig.skipped.end(), [&](const std::string& s) {
-            return s.find(id) != std::string::npos && s.find(why) != std::string::npos;
-        });
+    // The inflater itself: exact, and bounded.
+    const std::string text = shapeFile("Packed", 1).dump();
+    const std::vector<std::uint8_t> packed = gzipOf(text);
+    bool exact = false;
+    try {
+        const std::vector<std::uint8_t> plain = pose::gunzip(packed.data(), packed.size());
+        exact = std::string(plain.begin(), plain.end()) == text;
+    } catch (const std::exception&) {
+    }
+    check(exact, "a gzip stream inflates to exactly the bytes that were compressed");
+    const auto refused = [](const std::vector<std::uint8_t>& stream, std::size_t limit, const char* why) {
+        try {
+            pose::gunzip(stream.data(), stream.size(), limit);
+        } catch (const std::exception& e) {
+            return std::string(e.what()).find(why) != std::string::npos;
+        }
+        return false;
+    };
+    std::vector<std::uint8_t> cut(packed.begin(), packed.begin() + static_cast<std::ptrdiff_t>(packed.size() / 2));
+    check(refused(cut, pose::kGunzipMaxBytes, "gunzip:"), "a gzip stream cut off half way is refused");
+    // Four megabytes of nothing deflate to a few kilobytes: with a limit of one megabyte the
+    // stream is refused — whatever its trailer says (truthfully four megabytes; or sixteen bytes).
+    const std::string nothing(std::size_t(4) << 20, ' ');
+    const std::vector<std::uint8_t> bomb = gzipOf(nothing);
+    const std::vector<std::uint8_t> lyingBomb = gzipOf(nothing, 16);
+    bool wholeWithinLimit = false;
+    try {
+        wholeWithinLimit = pose::gunzip(bomb.data(), bomb.size(), std::size_t(8) << 20).size() == nothing.size() &&
+                           pose::gunzip(lyingBomb.data(), lyingBomb.size(), std::size_t(8) << 20).size() == nothing.size();
+    } catch (const std::exception&) {
+    }
+    check(bomb.size() < (std::size_t(64) << 10) && wholeWithinLimit &&
+              refused(bomb, std::size_t(1) << 20, "inflates to more than") &&
+              refused(lyingBomb, std::size_t(1) << 20, "inflates to more than"),
+          "a stream that inflates past the limit is refused, whatever size its trailer states; within the "
+          "limit it is read whole");
+}
+
+// --- 30. A morph made for another geometry drives nothing ------------------------------------------
+// (Its shape was refused — in the bake, after the walk had run the formulas its modifier carries:
+// the mesh stayed the base figure's while the skeleton and the height became the other shape's.)
+void checkForeignMorphDrivesNothing(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Foreign Body.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Foreign Body", "Foreign Body", 1.0)})));
+    const pose::FigureData fig = load(library, presets / "Foreign Body.duf");
+    const pose::FigureBone* chest = boneNamed(fig, "chest");
+    check(missingMentions(fig, "Foreign Body: made for another geometry (99 vertices, this one has 8)"),
+          "a body made for another geometry is left out, and said");
+    check(chest && about(chest->origin.y, 80.0) && fig.shape.jointsMoved == 0 && about(fig.figureScale, 1.0),
+          "… and so is what its modifier drives: the skeleton and the height stay this figure's");
+    check(fig.shape.applied.empty(), "… and the shape it drives is not applied");
+
+    writeJson(presets / "Foreign Control.duf",
+              preset(json::array({figureNode()}),
+                     json::array({dial("Base", "Foreign Control", "Foreign Control", 1.0)})));
+    const pose::FigureData controlled = load(library, presets / "Foreign Control.duf");
+    check(about(applied(controlled, "Large"), 1.0) && controlled.shape.missing.empty(),
+          "a control that names another vertex count but moves no vertex is still a control: what it drives is applied");
+}
+
+// --- 31. Dials that drive themselves; a height that is none ----------------------------------------
+// (A loop's values used to stand at whatever the sixteenth round had made of them: 2^16 times
+// the dial, baked into the cage, with nothing said.)
+void checkLoopsAndHeights(const fs::path& library, const fs::path& presets) {
+    const auto dials = [&](const std::string& name, std::initializer_list<const char*> ids) {
+        json modifiers = json::array();
+        for (const char* id : ids) {
+            modifiers.push_back(dial("Base", id, id, 1.0));
+        }
+        writeJson(presets / (name + ".duf"), preset(json::array({figureNode()}), std::move(modifiers)));
+        return load(library, presets / (name + ".duf"));
+    };
+    const pose::FigureData loop = dials("Loop", {"Loop A"});
+    check(about(applied(loop, "Loop A"), 1.0) && !wasApplied(loop, "Loop B") &&
+              missingMentions(loop, "did not settle (a channel drives itself): Loop A, Loop B: held at their own dials"),
+          "two shapes that drive each other without end are held at their own dials, and named");
+    check(about(applied(loop, "Below Loop"), 0.5),
+          "… and a shape that only hangs below the loop is driven from there, not held");
+    const pose::FigureData echo = dials("Echo", {"Echo"});
+    check(about(applied(echo, "Echo"), 1.0) && missingMentions(echo, "did not settle (a channel drives itself): Echo:"),
+          "a shape its own formula reads is held at its dial, and named");
+    const pose::FigureData burst = dials("Burst", {"Burst A"});
+    check(about(applied(burst, "Burst A"), 1.0) && !wasApplied(burst, "Burst B") &&
+              missingMentions(burst, "did not settle (a channel drives itself): Burst A, Burst B:"),
+          "… also where the loop reaches infinity first (which used to read as \"settled\")");
+    const pose::FigureData calm = dials("Calm", {"Calm A"});
+    check(about(applied(calm, "Calm A"), 4.0 / 3.0) && about(applied(calm, "Calm B"), 2.0 / 3.0) &&
+              calm.shape.missing.empty(),
+          "a loop that converges is given the rounds to: its shapes come to the values the formulas agree on");
+
+    const pose::FigureData flat = dials("No Height", {"No Height"});
+    check(about(flat.figureScale, 1.0) && missingMentions(flat, "the figure's scale") &&
+              missingMentions(flat, "which is no size: left at 1"),
+          "dials that take the figure's whole height away leave it its own, and say so");
+    const pose::FigureData speck = dials("Speck", {"Speck"});
+    check(about(speck.figureScale, 0.05) && missingMentions(speck, "the figure's scale") &&
+              missingMentions(speck, "held to 0.05"),
+          "… and a height no figure has is held to the least one has");
+}
+
+// --- 32. A program that is not well formed reads the same in the walk and in a gate ------------------
+// (One formula language, three evaluators: the walk took a missing operand for 0 — a "mult" with
+// one operand zeroed it — and gave a spline with no knots its input back; the gate and the engine
+// leave the operand and give 0.)
+void checkMalformedPrograms(const fs::path& library, const fs::path& presets) {
+    writeJson(presets / "Lame.duf",
+              preset(json::array({figureNode()}), json::array({dial("Base", "Lame", "Lame", 1.0)})));
+    const pose::FigureData fig = load(library, presets / "Lame.duf");
+    check(about(applied(fig, "Half Mult"), 1.0) && about(gateOf(fig, "Lame Gate Corrective"), 1.0),
+          "an operation short of an operand does nothing — in a shape's formula as in a corrective's gate");
+    check(!wasApplied(fig, "Knotless"), "a spline with no knots gives 0, not its input");
+}
+
+// --- 33. A corrective's gate that is named by its id alone ------------------------------------------
+// (A gate that was not found was remembered as "off" under its bare id — and switched off every
+// later corrective behind that id, the one in the switch's own file included: what a figure got
+// depended on the order its pack's files were listed in. And such a gate was looked for in the
+// file it stood in alone, where the morph walk also looks by file name.)
+void checkGatesNamedByIdAlone(const fs::path& library, const fs::path& presets) {
+    const pose::FigureData plain = load(library, presets / "Plain.duf");
+    check(about(gateOf(plain, "Late Corrective"), 1.0),
+          "a corrective behind a switch of its own file is live, whatever an earlier file's gate of the "
+          "same name came to");
+    check(corrective(plain, "Early Corrective") == nullptr,
+          "… and the earlier one, whose switch is in no file that could be found for it, is not");
+    check(about(gateOf(plain, "Named Gate Corrective"), 1.0),
+          "a gate named by id alone is found in the file of the figure's Morphs folder that is named after it");
+    check(about(gateOf(plain, "Current Gate Corrective"), 1.0),
+          "a switch whose file states its default as current_value alone reads on in a gate, as the walk reads it");
+}
+
+// --- 34. A map named through the image library ------------------------------------------------------
+// A channel carries its texture as "image_file" (a path) or as "image": an entry of the
+// document's image_library, by index or by "#id" — and an entry may layer several images, a layer
+// being a flat color as readily as a file. (The figure's material reader knew the index alone
+// and read the entry's first layer only; a hierarchical preset's "…/image" tracks were not read
+// at all.)
+void checkMapsThroughTheImageLibrary(const fs::path& library, const fs::path& presets) {
+    const auto endsWith = [](const std::string& path, const std::string& name) {
+        return path.size() >= name.size() && path.compare(path.size() - name.size(), name.size(), name) == 0;
+    };
+    // (The importer resolves a map's file and never opens it: any bytes will do.)
+    for (const char* name : {"skin.png", "eye.png", "plain.png", "lash.png", "lash mask.png"}) {
+        const fs::path file = library / "Runtime/Textures/Maker" / name;
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        std::ofstream(file, std::ios::binary) << "not a picture";
+    }
+    const std::string textures = "/Runtime/Textures/Maker/";
+    const json white = {{"color", {1.0, 1.0, 1.0}}};
+    const auto colorChannel = [](json map) {
+        json channel = {{"id", "diffuse"}, {"type", "float_color"}, {"current_value", {1.0, 1.0, 1.0}}};
+        channel.update(map);
+        return json{{"channel", channel}};
     };
 
-    // --- 17. A corrective's weight DIVIDED by a dial: the gate "push <dial>, inv" ------------------
-    {
-        const pose::FigureData plain = load(library, presets / "Plain.duf");
-        check(about(gateOf(plain, "Divided Corrective"), 0.5),
-              "a corrective gated by 'push <dial>, inv' is DIVIDED by the dial: its default of 2 gives a half");
-        writeJson(presets / "Fit Four.duf",
-                  preset(json::array({figureNode()}), json::array({dial("Base", "Fit", "Fit", 4.0)})));
-        check(about(gateOf(load(library, presets / "Fit Four.duf"), "Divided Corrective"), 0.25),
-              "… and the dial at 4 a quarter (read without the inv, it was multiplied by 4)");
-        writeJson(presets / "Fit Zero.duf",
-                  preset(json::array({figureNode()}), json::array({dial("Base", "Fit", "Fit", 0.0)})));
-        check(corrective(load(library, presets / "Fit Zero.duf"), "Divided Corrective") == nullptr,
-              "… and a divisor of 0 switches the corrective off: the reciprocal of 0 reads 0");
-    }
+    // The figure's own materials: the skin's map named by "#id" (an id with a space in it, an
+    // entry whose FIRST layer is a flat color), the eye's by index (the same kind of entry).
+    json painted = preset(json::array({figureNode()}), json::array());
+    painted["image_library"] = json::array(
+        {{{"id", "Skin Paint"}, {"map", json::array({white, {{"url", textures + "skin.png"}}})}},
+         {{"id", "Eye Paint"}, {"map", json::array({white, {{"url", textures + "eye.png"}}})}}});
+    painted["scene"]["materials"] = json::array(
+        {{{"id", "Skin-1"}, {"geometry", "#geometry"}, {"groups", {"Skin"}},
+          {"diffuse", colorChannel({{"image", "#Skin%20Paint"}, {"image_file", nullptr}})}},
+         {{"id", "Eye-1"}, {"geometry", "#geometry"}, {"groups", {"Eye Moisture"}},
+          {"diffuse", colorChannel({{"image", 1}})}}});
+    writeJson(presets / "Painted.duf", painted);
+    const pose::FigureData fig = load(library, presets / "Painted.duf");
+    const pose::FigureMesh* skin = zone(fig, "Skin");
+    const pose::FigureMesh* eye = zone(fig, "Eye Moisture");
+    check(skin && endsWith(skin->material.diffuseMapPath, "skin.png"),
+          "a map named by \"#id\" in the image library is found (the id percent-encoded in the reference)");
+    check(eye && endsWith(eye->material.diffuseMapPath, "eye.png"),
+          "… and of an entry that layers a flat color over an image, the image is read — by index too");
 
-    // --- 18. The walk's inv, neg and step spline; an operation nobody knows -------------------------
-    {
-        writeJson(presets / "Ratio.duf",
-                  preset(json::array({figureNode()}), json::array({dial("Base", "Ratio", "Ratio", 4.0)})));
-        const pose::FigureData fig = load(library, presets / "Ratio.duf");
-        check(about(applied(fig, "Reciprocal"), 0.25), "a control's 'inv' is the reciprocal: a dial of 4 drives a quarter");
-        check(about(applied(fig, "Negated"), -4.0), "… and its 'neg' the negative: -4");
-        check(!wasApplied(fig, "Stepped"),
-              "a spline_constant holds its earlier knot between two knots: 0 at 4 of 8, not the curve's half");
-        check(!wasApplied(fig, "Mystery") && missingMentions(fig, "Mystery: a formula that drives it uses an "
-                                                                  "operation this importer does not know (frobnicate)"),
-              "a formula with an operation outside the vocabulary is not run: what it drives is left alone, and said");
-    }
+    // The plain forms still read as they did: a path, and an index whose first layer is the image.
+    json plain = preset(json::array({figureNode()}), json::array());
+    plain["image_library"] = json::array({{{"id", "Plain"}, {"map", json::array({{{"url", textures + "plain.png"}}})}}});
+    plain["scene"]["materials"] = json::array(
+        {{{"id", "Skin-1"}, {"geometry", "#geometry"}, {"groups", {"Skin"}},
+          {"diffuse", colorChannel({{"image_file", textures + "skin.png"}})}},
+         {{"id", "Eye-1"}, {"geometry", "#geometry"}, {"groups", {"Eye Moisture"}},
+          {"diffuse", colorChannel({{"image", 0}})}}});
+    writeJson(presets / "Plainly Painted.duf", plain);
+    const pose::FigureData plainly = load(library, presets / "Plainly Painted.duf");
+    check(zone(plainly, "Skin") && endsWith(zone(plainly, "Skin")->material.diffuseMapPath, "skin.png") &&
+              zone(plainly, "Eye Moisture") && endsWith(zone(plainly, "Eye Moisture")->material.diffuseMapPath, "plain.png"),
+          "a map given as a path, or by the index of a one-layer entry, reads as it always did");
 
-    // --- 19. A corrective whose driver cannot be read or said is refused whole ----------------------
-    {
-        const pose::FigureData plain = load(library, presets / "Plain.duf");
-        check(corrective(plain, "Odd Corrective") == nullptr &&
-                  leftOut(plain, "Odd Corrective", "an operation this importer does not know (frobnicate)"),
-              "a corrective whose driver uses an unknown operation is left out and reported, not carried without it");
-        check(corrective(plain, "Inverse Corrective") == nullptr &&
-                  leftOut(plain, "Inverse Corrective", "applies 'inv' to a joint's angle"),
-              "… as is one that takes the reciprocal of a joint's angle, which the pose-time program cannot say");
+    // A FOLLOWER the preset loads after the figure (the "post-load" block), with a hierarchical
+    // material preset of its own: its tracks set the maps — one by "…/image" and "#id" (beside
+    // the "…/image_file" track that says null, as such presets write the pair), one by index.
+    json lashMaterials = {
+        {"file_version", "0.6.0.0"},
+        {"asset_info", {{"type", "preset_hierarchical_material"}}},
+        {"image_library",
+         json::array({{{"id", "Lash Mask"}, {"map", json::array({{{"url", textures + "lash%20mask.png"}}})}},
+                      {{"id", "Lash Paint"}, {"map", json::array({white, {{"url", textures + "lash.png"}}})}}})},
+        {"scene",
+         {{"animations",
+           json::array({{{"url", "Lashes%20Figure#materials/Eye%20Moisture:?diffuse/image"},
+                         {"keys", json::array({json::array({0, "#Lash%20Paint"})})}},
+                        {{"url", "Lashes%20Figure#materials/Eye%20Moisture:?diffuse/image_file"},
+                         {"keys", json::array({json::array({0, nullptr})})}},
+                        {{"url", "Lashes%20Figure#materials/Eye%20Moisture:?extra/studio_material_channels/channels/"
+                                 "Cutout%20Opacity/image"},
+                         {"keys", json::array({json::array({0, 0})})}}})}}}};
+    writeJson(library / "People/Figure/Materials/Lash Materials.duf", lashMaterials);
+    json withLashes = preset(json::array({figureNode()}), json::array());
+    // (The block's nesting, a level a line: settings / PostLoadAddons / value / <slot> / value /
+    // { AssetFile, Presets / value / <name> / value / PresetFile }. The preset's path is written
+    // without its leading slash, as shipping presets write it as often as with.)
+    json postLoad;
+    postLoad["type"] = "scene_post_load_script";
+    json& lashAddon = postLoad["settings"]["PostLoadAddons"]["value"]["Lashes"]["value"];
+    lashAddon["AssetFile"] = "/data/Maker/Lashes/Lashes.dsf";
+    lashAddon["Presets"]["value"]["Mat"]["value"]["PresetFile"] = "People/Figure/Materials/Lash%20Materials.duf";
+    withLashes["scene"]["extra"] = json::array({postLoad});
+    writeJson(presets / "Lashes After.duf", withLashes);
+    const pose::FigureData lashed = load(library, presets / "Lashes After.duf");
+    const pose::FigureMesh* lashes = nullptr;
+    for (const pose::FigureMesh& m : lashed.meshes) {
+        // (The follower's one quad lies at a height of 90 to 91; the figure's own top face, the
+        // other zone of that name, at 100.)
+        if (m.materialZone == "Eye Moisture" && !m.vertices.empty() && m.vertices.front().pos.y < 95.0f) {
+            lashes = &m;
+        }
     }
+    check(lashed.meshes.size() == 3 && boneNamed(lashed, "lash") != nullptr,
+          "a follower the preset names in its post-load block is loaded and merged: its zone and its bone are the figure's");
+    check(lashes && endsWith(lashes->material.diffuseMapPath, "lash.png") &&
+              endsWith(lashes->material.opacityMapPath, "lash mask.png"),
+          "… and its hierarchical material preset's \"…/image\" tracks give its zone its maps, by \"#id\" and by index");
+}
 
-    // --- 20. A spline_linear driver stays linear at pose time --------------------------------------
-    {
-        const pose::FigureData plain = load(library, presets / "Plain.duf");
-        const auto splineOf = [&](const std::string& id) -> const pose::CorrectiveOp* {
-            const pose::PoseCorrective* c = corrective(plain, id);
-            if (!c || c->sumFormulas.size() != 1) {
-                return nullptr;
-            }
-            for (const pose::CorrectiveOp& op : c->sumFormulas[0].ops) {
-                if (op.kind == pose::CorrectiveOp::Kind::Spline) {
-                    return &op;
+// --- 35. The rules of the walk that nothing held ------------------------------------------------------
+void checkWalkRules(const fs::path& library, const fs::path& presets) {
+    const auto dialing = [&](const std::string& name, json modifiers, json nodes = json::array()) {
+        if (nodes.empty()) {
+            nodes.push_back(figureNode());
+        }
+        writeJson(presets / (name + ".duf"), preset(std::move(nodes), std::move(modifiers)));
+        return load(library, presets / (name + ".duf"));
+    };
+
+    // A pose-driven formula is the corrective path's — also one that is NOT ZERO AT REST: read
+    // by the walk at the bind (the hip unbent), it would be baked into the character at full.
+    const pose::FigureData second =
+        dialing("Second Character", json::array({dial("Second", "Second Character", "Second Character", 1.0)}));
+    check(about(applied(second, "Second Head"), 1.0) && !wasApplied(second, "Rest Corrective") &&
+              corrective(second, "Rest Corrective") != nullptr,
+          "a corrective that is on at rest is not baked into the shape: it is carried as a corrective");
+    // Only "?value" outputs are channels.
+    const pose::FigureBone* chest = boneNamed(second, "chest");
+    check(second.shape.applied.size() == 1 && second.shape.missing.empty() && second.shape.jointsMoved == 0 &&
+              chest && about(chest->origin.y, 80.0),
+          "a formula that writes to a bone's translation, rotation, end point or orientation is no channel: "
+          "nothing is applied, reported or moved for it");
+
+    // A formula whose output names ANOTHER figure of the scene is not this figure's.
+    const json lashes = {{"id", "Lashes Figure"},
+                         {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Figure"},
+                         {"conform_target", "#Figure"},
+                         {"parent", "#Figure"},
+                         {"geometries", json::array({{{"id", "Lashes Shape"},
+                                                      {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Shape"}}})}};
+    const pose::FigureData dressed = dialing("Dressed", json::array({dial("Base", "Dresser", "Dresser", 1.0)}),
+                                             json::array({figureNode(), lashes}));
+    check(about(applied(dressed, "Large"), 1.0) && !wasApplied(dressed, "Lash Length") &&
+              !missingMentions(dressed, "Lash Length"),
+          "a control of hers that also drives a morph of ANOTHER figure of the scene drives hers alone: the "
+          "other's is neither applied to her nor reported");
+
+    // The scene's own channel block overrides the file's limits.
+    json wide = dial("Base", "Default On", "Default On", 1.5);
+    wide["channel"]["min"] = -2;
+    wide["channel"]["max"] = 2;
+    wide["channel"]["clamped"] = true;
+    const pose::FigureData widened = dialing("Widened", json::array({wide}));
+    check(about(applied(widened, "Default On"), 1.5),
+          "a dial the scene gives wider limits than its file is held to the scene's: 1.5, not the file's 1");
+
+    // A channel named by id alone is looked for in the file the reference stands in …
+    const pose::FigureData pair = dialing("Pair", json::array({dial("Base", "Pair", "Pair Control", 1.0)}));
+    check(about(applied(pair, "Pair Shape"), 1.0) && pair.shape.missing.empty(),
+          "a shape driven by id alone from a control of its OWN file is found there (no file is named after it)");
+    // … and where that finds nothing, a later reference that names its file settles it.
+    const pose::FigureData settled = dialing("Settled", json::array({dial("Base", "Settler", "Settler", 1.0)}));
+    check(about(applied(settled, "Odd Name"), 1.0) && settled.shape.missing.empty(),
+          "a shape first named by id alone, and found nowhere, is found once a later reference names its file");
+}
+
+// --- 36. The skin: a joint named with a space in it, and the per-axis form ---------------------------
+void checkSkinForms(const fs::path& library, const fs::path& /*presets*/) {
+    // The weight a vertex of @p fig has on the bone @p name: the largest over its vertices.
+    const auto mostOn = [](const pose::FigureData& fig, const std::string& name) {
+        float most = 0.0f;
+        for (const pose::FigureMesh& mesh : fig.meshes) {
+            for (const pose::Vertex& v : mesh.vertices) {
+                for (int k = 0; k < 4; ++k) {
+                    if (v.joints[k] < fig.bones.size() && fig.bones[v.joints[k]].name == name) {
+                        most = std::max(most, v.weights[k]);
+                    }
                 }
             }
-            return nullptr;
-        };
-        const pose::CorrectiveOp* linear = splineOf("Linear Corrective");
-        const pose::CorrectiveOp* smooth = splineOf("Smooth Corrective");
-        check(linear && linear->linear && linear->knots.size() == 2 && smooth && !smooth->linear &&
-                  smooth->knots.size() == 2,
-              "a corrective driven through spline_linear is marked linear for the engine; a spline_tcb one is not");
+        }
+        return static_cast<double>(most);
+    };
+    std::string error;
+    const pose::FigureData spaced = load(library, library / "data/Maker/Spaced/Spaced.dsf", &error);
+    check(about(mostOn(spaced, "Left Arm"), 0.5) && about(mostOn(spaced, "hip"), 1.0),
+          "a skin joint whose node has a space in it binds its vertex: half that joint's, half the hip's" +
+              (error.empty() ? std::string() : " (" + error + ")"));
+    error.clear();
+    const pose::FigureData perAxis = load(library, library / "data/Maker/Per Axis/Per Axis.dsf", &error);
+    check(about(mostOn(perAxis, "chest"), 0.75) && about(mostOn(perAxis, "hip"), 1.0),
+          "a skin with per-axis weight maps and no general one is bound by their mean: 0.6 against the hip's "
+          "0.2 is three quarters of the vertex" + (error.empty() ? std::string() : " (" + error + ")"));
+    bool everyVertexBound = !perAxis.meshes.empty();
+    for (const pose::FigureMesh& mesh : perAxis.meshes) {
+        for (const pose::Vertex& v : mesh.vertices) {
+            everyVertexBound = everyVertexBound && about(v.weights.x + v.weights.y + v.weights.z + v.weights.w, 1.0);
+        }
     }
+    check(everyVertexBound, "… and every vertex of such a figure has weights that sum to one (none imports unskinned)");
 
-    // --- 21. A driver joint whose id has a space in it ---------------------------------------------
-    {
-        std::string error;
-        const pose::FigureData fig = load(library, library / "data/Maker/Spaced/Spaced.dsf", &error);
-        const pose::PoseCorrective* arm = corrective(fig, "Arm Corrective");
-        check(arm && arm->sumFormulas.size() == 1 && !arm->sumFormulas[0].ops.empty() &&
-                  arm->sumFormulas[0].ops[0].kind == pose::CorrectiveOp::Kind::PushRotation &&
-                  arm->sumFormulas[0].ops[0].bone == "Left Arm",
-              "a corrective driven by a joint whose id has a space in it is carried, the joint named as the "
-              "skeleton names it" + (error.empty() ? std::string() : " (" + error + ")"));
-    }
-
-    fs::remove_all(library, ec);
-    std::printf("%d checks, %d failed\n", g_checks, g_failures);
-    return g_failures;
+    // The joint's range of motion.
+    error.clear();
+    const pose::FigureData limited = load(library, library / "data/Maker/Limited/Limited.dsf", &error);
+    const pose::FigureBone* chest = boneNamed(limited, "chest");
+    check(chest && chest->rotationLimited.x && about(chest->rotationMin.x, -10.0) && about(chest->rotationMax.x, 20.0),
+          "a rotation channel with limits in use carries its range" + (error.empty() ? std::string() : " (" + error + ")"));
+    check(chest && chest->rotationLimited.y && about(chest->rotationMin.y, 0.0) && about(chest->rotationMax.y, 0.0),
+          "… a LOCKED one is held at rest, whatever range it also states");
+    check(chest && !chest->rotationLimited.z, "… and one whose limits are not in use is free");
 }
+
+// --- 37. The model step: world units, the character's height, and the floor --------------------------
+void checkModelStep(const fs::path& library, const fs::path& presets) {
+    // The lowest and the highest point of a figure's skin (its own units), and of a model's.
+    const auto figureExtent = [](const pose::FigureData& fig, float& lowest, float& highest) {
+        lowest = 1e9f;
+        highest = -1e9f;
+        for (const pose::FigureMesh& mesh : fig.meshes) {
+            for (const pose::Vertex& v : mesh.vertices) {
+                lowest = std::min(lowest, v.pos.y);
+                highest = std::max(highest, v.pos.y);
+            }
+        }
+    };
+    const auto modelExtent = [](const pose::ModelData& model, float& lowest, float& highest) {
+        lowest = 1e9f;
+        highest = -1e9f;
+        for (const pose::MeshData& mesh : model.meshes) {
+            for (const pose::Vertex& v : mesh.vertices) {
+                lowest = std::min(lowest, v.pos.y);
+                highest = std::max(highest, v.pos.y);
+            }
+        }
+    };
+    const auto boneY = [](const pose::ModelData& model, const std::string& name) {
+        for (const pose::ModelBone& b : model.bones) {
+            if (b.name == name) {
+                return static_cast<double>(b.bindGlobal[3].y);
+            }
+        }
+        return -1e9;
+    };
+    float cmLow = 0.0f, cmHigh = 0.0f, low = 0.0f, high = 0.0f;
+
+    // The base figure: a box 100 cm tall that stands on the floor as its file has it.
+    pose::FigureData plain = load(library, presets / "Plain.duf");
+    figureExtent(plain, cmLow, cmHigh);
+    pose::FigureModelReport report;
+    const pose::ModelData   model = pose::toModelData(std::move(plain), &report);
+    modelExtent(model, low, high);
+    check(model.meshes.size() == 2 && cmHigh > cmLow + 50.0f && about(high - low, (cmHigh - cmLow) * 0.01) &&
+              about(boneY(model, "chest") - boneY(model, "hip"), 0.30),
+          "a figure's centimetres become world units — a hundredth — mesh and skeleton alike");
+    check(about(cmLow, 0.0) && !report.grounded && about(low, 0.0) && about(boneY(model, "hip"), 0.50),
+          "a figure that stands on the floor as authored is left where it is");
+
+    // The same figure authored 7 cm off the floor (its skeleton as it was).
+    json raised = baseFigure();
+    for (auto& vertex : raised["geometry_library"][0]["vertices"]["values"]) {
+        vertex[1] = vertex[1].get<double>() + 7.0;
+    }
+    writeJson(library / "data/Maker/Raised/Raised.dsf", raised);
+    std::string error;
+    pose::FigureData floating = load(library, library / "data/Maker/Raised/Raised.dsf", &error);
+    pose::FigureModelReport raisedReport;
+    const pose::ModelData   landed = pose::toModelData(std::move(floating), &raisedReport);
+    modelExtent(landed, low, high);
+    check(raisedReport.grounded && about(raisedReport.restedAboveFloor, 0.07) && about(low, 0.0),
+          "a figure that rests off the floor as authored is put ON it: its lowest point at 0, and the report "
+          "says where it stood" + (error.empty() ? std::string() : " (" + error + ")"));
+    check(about(boneY(landed, "hip"), 0.43) && about(boneY(landed, "chest"), 0.73),
+          "… and its skeleton goes with it, by the same amount");
+
+    // A character whose body sets her height: the scale is hers, mesh and skeleton alike.
+    pose::FigureData herFigure = load(library, presets / "Some Character.duf");
+    const double scale = static_cast<double>(herFigure.figureScale);
+    figureExtent(herFigure, cmLow, cmHigh);
+    const pose::ModelData scaled = pose::toModelData(std::move(herFigure));
+    modelExtent(scaled, low, high);
+    check(about(scale, 0.9) && cmLow > 0.2f && about(high - low, (cmHigh - cmLow) * 0.009) && about(low, 0.0) &&
+              about(boneY(scaled, "chest"), (83.0 - cmLow) * 0.009),
+          "a character's own height scales her mesh and her skeleton together (nine tenths of a hundredth), "
+          "and she is put on the floor too");
+}
+
+int runChecks() {
+    // The synthetic library's folder: one of THIS process's own under the OS temp folder, removed
+    // when the run ends — however it ends. (It was one fixed folder: two runs at once — two build
+    // configurations under CTest — deleted each other's files in mid-run.)
+    const checktool::TempDir run("figure-check");
+    if (!run.valid()) {
+        return checktool::exitCode();
+    }
+    const fs::path& library = run.path();
+    writeLibrary(library);
+    const fs::path presets = library / "People/Figure/Characters";
+    writeSharedPresets(presets);
+
+    checkOneDialDrivesSeveralShapes(library, presets);
+    checkDialedAndDrivenIsLimited(library, presets);
+    checkSplines(library, presets);
+    checkSceneOfSeveralFigures(library, presets);
+    checkControlInThePreset(library, presets);
+    checkWhatCannotBeAppliedIsSaid(library, presets);
+    checkEmbeddedProp(library, presets);
+    checkWearableAfterPlaceholder(library, presets);
+    checkBrokenMorphFile(library, presets);
+    checkSkeletonParentsFirst(library, presets);
+    checkGateReadsThePreset(library, presets);
+    checkDrivenMorphNowhere(library, presets);
+    checkEntryWithoutValueIsNoDial(library, presets);
+    checkCrossFileMaterialBase(library, presets);
+    checkUntaggedGeometryKeepsUvs(library, presets);
+    checkForeignCorrectiveRefused(library, presets);
+    checkGateDividedByDial(library, presets);
+    checkWalkVocabulary(library, presets);
+    checkUnreadableCorrectiveRefused(library, presets);
+    checkLinearDriverStaysLinear(library, presets);
+    checkDriverJointWithSpace(library, presets);
+    checkFailureKinds(library, presets);
+    checkReferencesStayUnderTheRoots(library, presets);
+    checkSkinVertexCount(library, presets);
+    checkEmptyProgramIsNoGate(library, presets);
+    checkSiblingBaseCorrectives(library, presets);
+    checkColonInAnId();
+    checkDamagedParts(library, presets);
+    checkCompressedFiles(library, presets);
+    checkForeignMorphDrivesNothing(library, presets);
+    checkLoopsAndHeights(library, presets);
+    checkMalformedPrograms(library, presets);
+    checkGatesNamedByIdAlone(library, presets);
+    checkMapsThroughTheImageLibrary(library, presets);
+    checkWalkRules(library, presets);
+    checkSkinForms(library, presets);
+    checkModelStep(library, presets);
+
+    return checktool::finish();
+}
+
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioFigureCheck                                   the checks of the native figure importer\n"
+    "                                                               (CTest figure-shape-check)\n"
+    "       PoseStudioFigureCheck --report <preset> [content root ...]  what a real preset imports as\n"
+    "       PoseStudioFigureCheck --dump <preset> [content root ...]    the same import, whole: two builds are\n"
+    "                                                               compared by it\n";
 
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--report", 1}, {"--dump", 1}}, kUsage); code >= 0) {
+        return code;
+    }
     if (argc >= 3 && (std::string(argv[1]) == "--report" || std::string(argv[1]) == "--dump")) {
         std::vector<std::string> roots;
         for (int i = 3; i < argc; ++i) {
             roots.emplace_back(argv[i]);
         }
-        return std::string(argv[1]) == "--dump" ? dump(argv[2], std::move(roots))
-                                                : report(argv[2], std::move(roots));
-    }
-    if (argc > 1) {
-        std::printf("usage: PoseStudioFigureCheck                                   the checks\n"
-                    "       PoseStudioFigureCheck --report <preset> [content root ...]\n"
-                    "       PoseStudioFigureCheck --dump <preset> [content root ...]\n");
-        return 2;
+        return std::string(argv[1]) == "--dump" ? figurecheck::dump(argv[2], std::move(roots))
+                                                : figurecheck::report(argv[2], std::move(roots));
     }
     return runChecks();
 }

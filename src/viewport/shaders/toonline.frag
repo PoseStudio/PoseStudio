@@ -22,9 +22,9 @@
 // Run as the across pass it writes the blurred band on; as the down pass it writes the line —
 // its color, with its coverage as alpha — and the pipeline BLENDS that over the scene's color.
 //
-// Pass:    PostProcess::recordToonLines — across into the second scratch target, down into the
+// Pass:    ToonLines::record (rendering/toonlines.h) — across into the second scratch target, down into the
 //          scene's color (the overlay pass: loaded, blended).
-// Inputs:  set 0.0 the previous pass's target; push: ToonPush (postprocess.cpp).
+// Inputs:  set 0.0 the previous pass's target; push: ToonPush (toonlines.cpp).
 // Outputs: location 0 -> the blurred band (across), or the line's color and coverage (down).
 
 layout(set = 0, binding = 0) uniform sampler2D uSrc;

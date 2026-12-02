@@ -19,6 +19,17 @@
  *     normalized it by, else the procedural studio's pixels — and the backdrop;
  *   - how the viewport shows it (exposure, tonemap, size).
  * Gaussian splat scenes are left out and counted: a path tracer has no triangles to trace there.
+ *
+ * ALSO HERE, each beside the capture it belongs to:
+ *   - captureRenderLightingOnly(): the lighting half alone (the lights, the environment, the
+ *     floor) — what the Rendered viewport mode sends when only a light or a dial moved;
+ *   - captureSplatLayers(): a scene's Gaussian splats drawn as a render's two layers at the
+ *     render's size, with the environment backdrop a render draws behind them
+ *     (render/splatcomposite.h says what a render does with them);
+ *   - preferredRenderDevice(): the device a render this window starts on its own uses;
+ *   - traceSnapshot(): POSESTUDIO_RENDER_TRACE's dump of what the engine is handed;
+ *   - scriptRender(): the scripted in-app test's `render` (the rule of vulkanwindow.h's file
+ *     comment: a feature's scripted command is defined in the feature's file).
  */
 
 #include "vulkanwindow.h"
@@ -39,12 +50,12 @@
 #include "rendersnapshot.h"
 #include "scene.h"
 #include "vulkanrenderer.h"
+#include "vulkanwindow_script_detail.h" // say: the scripted test's log line
 
 #include "parallelfor.h"
 
 #include <QDir>
 #include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFileInfo>
 #include <QImage>
 #include <QPointer>
@@ -60,6 +71,67 @@
 #include <utility>
 
 namespace pose {
+
+namespace {
+
+/// POSESTUDIO_RENDER_TRACE=1: what a render engine is handed — every zone's material in the
+/// interface's own terms, the lights, the environment. The first thing to read when a render
+/// and the viewport disagree about a surface.
+void traceSnapshot(const RenderSnapshot* snapshot) {
+    using renderapi::MapSlot;
+    const renderapi::Environment& environment = snapshot->description.environment;
+    const auto map = [](const renderapi::Material& m, MapSlot slot) {
+        return m.maps[static_cast<int>(slot)].image >= 0 ? '+' : '-';
+    };
+    for (std::size_t i = 0; i < snapshot->meshes.size(); ++i) {
+        const renderapi::Mesh&     mesh = snapshot->meshes[i];
+        const renderapi::Material& m = snapshot->materials[static_cast<std::size_t>(mesh.material)];
+        std::fprintf(stderr,
+                     "[render] %-22s %7u tris  base %.2f %.2f %.2f  metal %.2f  rough %.2f  spec %.2f  ior %.2f  "
+                     "opacity %.2f  transmission %.2f (%.2f %.2f %.2f at %.3f m, rough %.2f)%s  sss %.2f (%.4f %.4f %.4f m)  coat %.2f/%.2f  "
+                     "sheen %.2f  emission %.2f  normal %.2f  bump %.2f  maps base%c cut%c rough%c metal%c spec%c "
+                     "normal%c bump%c sss%c\n",
+                     mesh.name != nullptr ? mesh.name : "", mesh.indexCount / 3, m.baseColor[0], m.baseColor[1],
+                     m.baseColor[2], m.metallic, m.roughness, m.specular, m.ior, m.opacity, m.transmission,
+                     m.transmissionColor[0], m.transmissionColor[1], m.transmissionColor[2], m.transmissionDepth,
+                     m.transmissionRoughness,
+                     (m.flags & renderapi::kMaterialThinWalled) != 0 ? " thin" : "", m.subsurface, m.subsurfaceRadius[0],
+                     m.subsurfaceRadius[1], m.subsurfaceRadius[2], m.coat, m.coatRoughness, m.sheen, m.emissionStrength,
+                     m.normalStrength, m.bumpStrength, map(m, MapSlot::BaseColor), map(m, MapSlot::Opacity),
+                     map(m, MapSlot::Roughness), map(m, MapSlot::Metallic), map(m, MapSlot::Specular),
+                     map(m, MapSlot::Normal), map(m, MapSlot::Bump), map(m, MapSlot::Subsurface));
+        // (The tangent frame a normal map is read in: the bitangents' handedness, and the
+        // map's convention as the engine is told it.)
+        std::size_t right = 0;
+        std::size_t left = 0;
+        for (const glm::vec4& t : snapshot->geometry[i].tangents) {
+            right += t.w > 0.5f ? 1u : 0u;
+            left += t.w < -0.5f ? 1u : 0u;
+        }
+        std::fprintf(stderr, "[render] %-22s tangent handedness +1: %zu, -1: %zu; normal map read as %s\n", "", right, left,
+                     (m.flags & renderapi::kMaterialFlipNormalY) != 0 ? "DirectX-style" : "OpenGL-style");
+    }
+    for (const renderapi::Light& light : snapshot->lights) {
+        static const char* const kKinds[] = {"sun", "point", "spot", "area"};
+        std::fprintf(stderr,
+                     "[render] %s light at %.2f %.2f %.2f  shining %.2f %.2f %.2f  color %.2f %.2f %.2f  strength %.2f  "
+                     "angle %.1f deg  radius %.3f  size %.2f x %.2f\n",
+                     kKinds[static_cast<int>(light.type) & 3], light.position[0], light.position[1], light.position[2],
+                     light.direction[0], light.direction[1], light.direction[2], light.color[0], light.color[1],
+                     light.color[2], light.strength, light.angle * 57.29578f, light.radius, light.sizeU, light.sizeV);
+    }
+    std::fprintf(stderr,
+                 "[render] environment %s  strength %.3f  ambient %.3f  rotation %.1f deg  backdrop %d (%.3f %.3f %.3f x %.2f)  "
+                 "floor shadows %d  exposure %.2f  tonemap %d\n",
+                 environment.file != nullptr ? environment.file : "(studio)", environment.strength, environment.ambient,
+                 environment.rotation * 57.29578f, static_cast<int>(environment.backdrop), environment.backdropColor[0],
+                 environment.backdropColor[1], environment.backdropColor[2], environment.backdropStrength,
+                 snapshot->description.floorShadows, snapshot->viewSettings.exposure,
+                 snapshot->viewSettings.tonemap ? 1 : 0);
+    std::fflush(stderr);
+}
+
+} // namespace
 
 QString VulkanWindow::preferredRenderDevice() {
     const QString chosen = PreferencesManager::instance().getValue(Constants::PREF_RENDER_DEVICE).toString();
@@ -84,7 +156,6 @@ const std::vector<glm::vec3>& VulkanWindow::studioEnvironmentPixels() const {
 }
 
 void VulkanWindow::captureRenderLighting(RenderSnapshot& snapshotRef) const {
-    using renderapi::ColorSpace;
     RenderSnapshot* const   snapshot = &snapshotRef;
     const Scene&            live = scene();
     const LightingSettings& lighting = live.lightingSettings();
@@ -98,18 +169,8 @@ void VulkanWindow::captureRenderLighting(RenderSnapshot& snapshotRef) const {
         luminanceScale = m_appliedEnvironmentScale;
     } else {
         studioEnvironmentPixels(); // (made once: see RenderSnapshot::environmentPixels)
-        snapshot->environmentPixels = m_studioEnvironment;
-        renderapi::Image image;
-        image.id = RenderSnapshot::kStudioEnvironmentImageId;
-        image.pixels = snapshot->environmentPixels->data();
-        image.width = m_studioEnvironmentWidth;
-        image.height = m_studioEnvironmentHeight;
-        image.channels = 3;
-        image.format = renderapi::PixelFormat::Float32;
-        image.colorSpace = ColorSpace::Linear;
-        image.name = "studio environment";
-        environment.image = static_cast<int32_t>(snapshot->images.size());
-        snapshot->images.push_back(image);
+        snapshot->setEnvironmentPixels(RenderSnapshot::kStudioEnvironmentImageId, m_studioEnvironment, m_studioEnvironmentWidth,
+                                       m_studioEnvironmentHeight, "studio environment");
     }
     renderEnvironment(lighting, luminanceScale, environment);
 
@@ -218,6 +279,13 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderLightingOnly() {
     snapshot->description.camera = renderCamera(m_renderer->camera());
     snapshot->link();
     return snapshot;
+}
+
+RenderMaterialContext VulkanWindow::renderMaterialContext(const Model& model, float subsurfaceDial) {
+    RenderMaterialContext context;
+    context.subsurfaceDial = subsurfaceDial;
+    context.translucencyAuthored = ImportFormats::isNativeFigureFile(QString::fromStdString(model.sourcePath()));
+    return context;
 }
 
 renderapi::Material VulkanWindow::captureZoneMaterial(RenderSnapshot& snapshot, OverlayBake& bake, int modelIndex, int meshIndex,
@@ -363,8 +431,19 @@ void VulkanWindow::displaceCapturedZones(RenderSnapshot& snapshot, OverlayBake& 
             shared.addMesh(snapshot.geometry[geometry].positions);
         }
     }
-    static const bool trace = qEnvironmentVariableIsSet("POSESTUDIO_RENDER_TRACE");
-    for (const Job& job : jobs) {
+    // THE JOBS RUN SIDE BY SIDE. Each displaces ITS OWN zone's mesh (an element of
+    // snapshot.geometry — a deque, whose elements never move) by a height image it only reads,
+    // and `shared` was filled above, before any of them moves a vertex, and is only read from
+    // here on: no job touches what another does, so the meshes come out the same whatever the
+    // order, to the last bit. (displaceMesh is mostly serial inside — the weld, the sort of every
+    // edge per level — so a figure with displacement on several zones paid their SUM on this, the
+    // GUI, thread.) The trace lines are printed afterwards, in the zones' order.
+    static const bool            trace = qEnvironmentVariableIsSet("POSESTUDIO_RENDER_TRACE");
+    const SharedPositions* const neighbours = zones.size() > 1 ? &shared : nullptr;
+    std::vector<DisplaceReport>  reports(jobs.size());
+    std::vector<qint64>          elapsed(jobs.size(), 0);
+    parallelFor(static_cast<int>(jobs.size()), [&](int j) {
+        const Job&    job = jobs[static_cast<std::size_t>(j)];
         QElapsedTimer clock;
         clock.start();
         HeightMap map;
@@ -372,13 +451,18 @@ void VulkanWindow::displaceCapturedZones(RenderSnapshot& snapshot, OverlayBake& 
         map.width = static_cast<int>(job.image->width);
         map.height = static_cast<int>(job.image->height);
         map.channel = job.channel;
-        const DisplaceReport report = displaceMesh(snapshot.geometry[job.geometry], map, job.settings, zones.size() > 1 ? &shared : nullptr);
+        reports[static_cast<std::size_t>(j)] = displaceMesh(snapshot.geometry[job.geometry], map, job.settings, neighbours);
+        elapsed[static_cast<std::size_t>(j)] = clock.elapsed();
+    });
+    for (std::size_t j = 0; j < jobs.size(); ++j) {
+        const Job&            job = jobs[j];
+        const DisplaceReport& report = reports[j];
         if (trace && report.displaced) {
             std::fprintf(stderr,
                          "[render] displaced zone %d of model %d: %d of %d subdivision levels, %zu triangles, %zu vertices (%zu points, "
                          "%zu held on shared borders), map halved %d times, moved up to %.2f mm, in %lld ms\n",
                          job.mesh, modelIndex, report.levels, job.settings.levels, report.triangles, report.vertices, report.points,
-                         report.pinned, report.mipLevel, report.maxOffset * 1000.0f, static_cast<long long>(clock.elapsed()));
+                         report.pinned, report.mipLevel, report.maxOffset * 1000.0f, static_cast<long long>(elapsed[j]));
             std::fflush(stderr);
         }
     }
@@ -393,7 +477,6 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
     if (!m_renderer) {
         return nullptr;
     }
-    using renderapi::MapSlot;
 
     Scene&                  live = scene();
     const LightingSettings& lighting = live.lightingSettings();
@@ -411,9 +494,7 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
             ++snapshot->splatScenes;
             continue;
         }
-        RenderMaterialContext context;
-        context.subsurfaceDial = lighting.subsurface;
-        context.translucencyAuthored = ImportFormats::isNativeFigureFile(QString::fromStdString(model->sourcePath()));
+        const RenderMaterialContext context = renderMaterialContext(*model, lighting.subsurface);
         const int modelIndex = static_cast<int>(mi);
         std::vector<std::pair<std::size_t, int>> captured; // (its place in snapshot->geometry, the mesh): this model's zones
 
@@ -469,61 +550,10 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
         };
     }
 
-    // POSESTUDIO_RENDER_TRACE=1: what a render engine is handed — every zone's material in the
-    // interface's own terms, the lights, the environment. The first thing to read when a render
-    // and the viewport disagree about a surface.
+    // POSESTUDIO_RENDER_TRACE=1: what the engine is handed (traceSnapshot).
     static const bool trace = qEnvironmentVariableIsSet("POSESTUDIO_RENDER_TRACE");
     if (trace) {
-        const renderapi::Environment& environment = snapshot->description.environment;
-        const auto map = [](const renderapi::Material& m, MapSlot slot) {
-            return m.maps[static_cast<int>(slot)].image >= 0 ? '+' : '-';
-        };
-        for (std::size_t i = 0; i < snapshot->meshes.size(); ++i) {
-            const renderapi::Mesh&     mesh = snapshot->meshes[i];
-            const renderapi::Material& m = snapshot->materials[static_cast<std::size_t>(mesh.material)];
-            std::fprintf(stderr,
-                         "[render] %-22s %7u tris  base %.2f %.2f %.2f  metal %.2f  rough %.2f  spec %.2f  ior %.2f  "
-                         "opacity %.2f  transmission %.2f (%.2f %.2f %.2f at %.3f m, rough %.2f)%s  sss %.2f (%.4f %.4f %.4f m)  coat %.2f/%.2f  "
-                         "sheen %.2f  emission %.2f  normal %.2f  bump %.2f  maps base%c cut%c rough%c metal%c spec%c "
-                         "normal%c bump%c sss%c\n",
-                         mesh.name != nullptr ? mesh.name : "", mesh.indexCount / 3, m.baseColor[0], m.baseColor[1],
-                         m.baseColor[2], m.metallic, m.roughness, m.specular, m.ior, m.opacity, m.transmission,
-                         m.transmissionColor[0], m.transmissionColor[1], m.transmissionColor[2], m.transmissionDepth,
-                         m.transmissionRoughness,
-                         (m.flags & renderapi::kMaterialThinWalled) != 0 ? " thin" : "", m.subsurface, m.subsurfaceRadius[0],
-                         m.subsurfaceRadius[1], m.subsurfaceRadius[2], m.coat, m.coatRoughness, m.sheen, m.emissionStrength,
-                         m.normalStrength, m.bumpStrength, map(m, MapSlot::BaseColor), map(m, MapSlot::Opacity),
-                         map(m, MapSlot::Roughness), map(m, MapSlot::Metallic), map(m, MapSlot::Specular),
-                         map(m, MapSlot::Normal), map(m, MapSlot::Bump), map(m, MapSlot::Subsurface));
-            // (The tangent frame a normal map is read in: the bitangents' handedness, and the
-            // map's convention as the engine is told it.)
-            std::size_t right = 0;
-            std::size_t left = 0;
-            for (const glm::vec4& t : snapshot->geometry[i].tangents) {
-                right += t.w > 0.5f ? 1u : 0u;
-                left += t.w < -0.5f ? 1u : 0u;
-            }
-            std::fprintf(stderr, "[render] %-22s tangent handedness +1: %zu, -1: %zu; normal map read as %s\n", "", right, left,
-                         (m.flags & renderapi::kMaterialFlipNormalY) != 0 ? "DirectX-style" : "OpenGL-style");
-        }
-        for (const renderapi::Light& light : snapshot->lights) {
-            static const char* const kKinds[] = {"sun", "point", "spot", "area"};
-            std::fprintf(stderr,
-                         "[render] %s light at %.2f %.2f %.2f  shining %.2f %.2f %.2f  color %.2f %.2f %.2f  strength %.2f  "
-                         "angle %.1f deg  radius %.3f  size %.2f x %.2f\n",
-                         kKinds[static_cast<int>(light.type) & 3], light.position[0], light.position[1], light.position[2],
-                         light.direction[0], light.direction[1], light.direction[2], light.color[0], light.color[1],
-                         light.color[2], light.strength, light.angle * 57.29578f, light.radius, light.sizeU, light.sizeV);
-        }
-        std::fprintf(stderr,
-                     "[render] environment %s  strength %.3f  ambient %.3f  rotation %.1f deg  backdrop %d (%.3f %.3f %.3f x %.2f)  "
-                     "floor shadows %d  exposure %.2f  tonemap %d\n",
-                     environment.file != nullptr ? environment.file : "(studio)", environment.strength, environment.ambient,
-                     environment.rotation * 57.29578f, static_cast<int>(environment.backdrop), environment.backdropColor[0],
-                     environment.backdropColor[1], environment.backdropColor[2], environment.backdropStrength,
-                     snapshot->description.floorShadows, snapshot->viewSettings.exposure,
-                     snapshot->viewSettings.tonemap ? 1 : 0);
-        std::fflush(stderr);
+        traceSnapshot(snapshot.get());
     }
     return snapshot;
 }
@@ -548,10 +578,7 @@ void VulkanWindow::scriptRender(const QStringList& words) {
             return;
         }
     }
-    const auto note = [](const QString& text) {
-        std::fprintf(stderr, "[ikscript]   render: %s\n", qPrintable(text));
-        std::fflush(stderr);
-    };
+    const auto note = [](const QString& text) { scriptdetail::say("[ikscript]   render: %s\n", qPrintable(text)); };
 
     const std::shared_ptr<RenderSceneHolder> captured = captureRenderScene();
     if (!captured) {
@@ -600,14 +627,12 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     }
 
     RenderSession session;
-    QEventLoop    loop;
-    connect(&session, &RenderSession::ended, &loop, &QEventLoop::quit);
-    QString error;
+    QString       error;
     if (!session.start(captured, options, &error)) {
         note(QStringLiteral("could not start (%1)").arg(error));
         return;
     }
-    loop.exec();
+    session.waitUntilEnded();
 
     const renderapi::Status& status = session.status();
     s.renderSeconds = status.seconds;
@@ -616,7 +641,7 @@ void VulkanWindow::scriptRender(const QStringList& words) {
         return;
     }
     QDir(s.outDir).mkpath(QStringLiteral("render"));
-    const QString path = QDir(s.outDir).filePath(QStringLiteral("render/") + words[1] + QStringLiteral(".png"));
+    const QString path = s.runPath(QStringLiteral("render/") + words[1] + QStringLiteral(".png"));
     if (!session.save(path, &error)) {
         note(QStringLiteral("could not save %1 (%2)").arg(path, error));
         return;
@@ -643,8 +668,8 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     s.renderSplats = session.compositesSplats() ? 1.0 : 0.0;
     s.renderImage = image.copy();
     note(QStringLiteral("%1 x %2, %3 samples on %4: %5 s, mean %6, covered %7 % -> %8")
-             .arg(options.width)
-             .arg(options.height)
+             .arg(session.options().width) // (the size rendered: a session bounds what it is asked)
+             .arg(session.options().height)
              .arg(options.samples)
              .arg(options.deviceId.isEmpty() ? QStringLiteral("the CPU") : options.deviceId)
              .arg(status.seconds, 0, 'f', 1)

@@ -26,7 +26,9 @@ namespace pose {
 
 namespace {
 
-/// The reader a path takes, by its extension; the label the dialogs and the log use.
+/// The reader a path takes, by its extension; the label the dialogs and the log use. (A "File",
+/// not a "Character": these formats carry props and scenes as often, and the same service reads
+/// them.)
 struct Format {
     const char* tag;      ///< The log prefix: "fbx", "gltf", "usd".
     const char* kind;     ///< The upload log's kind prefix.
@@ -37,12 +39,12 @@ struct Format {
 
 Format formatOf(const QString& path) {
     if (ImportFormats::isGltfFile(path)) {
-        return {"gltf", "glTF ", QObject::tr("Importing glTF Character"), QObject::tr("Reading glTF…"), QObject::tr("Import glTF Character")};
+        return {"gltf", "glTF ", QObject::tr("Importing glTF File"), QObject::tr("Reading glTF…"), QObject::tr("Import glTF File")};
     }
     if (ImportFormats::isUsdFile(path)) {
-        return {"usd", "USD ", QObject::tr("Importing USD Character"), QObject::tr("Reading USD…"), QObject::tr("Import USD Character")};
+        return {"usd", "USD ", QObject::tr("Importing USD File"), QObject::tr("Reading USD…"), QObject::tr("Import USD File")};
     }
-    return {"fbx", "FBX ", QObject::tr("Importing FBX Character"), QObject::tr("Reading FBX…"), QObject::tr("Import FBX Character")};
+    return {"fbx", "FBX ", QObject::tr("Importing FBX File"), QObject::tr("Reading FBX…"), QObject::tr("Import FBX File")};
 }
 
 ModelData readFile(const QString& path, RiggedImportInfo& info) {
@@ -58,8 +60,9 @@ ModelData readFile(const QString& path, RiggedImportInfo& info) {
 
 } // namespace
 
-bool RiggedImportService::importInto(VulkanRenderer& renderer, const QString& path, bool showProgress) {
-    const Format format = formatOf(path);
+bool RiggedImportService::importInto(VulkanRenderer& renderer, const QString& givenPath, bool showProgress) {
+    const QString path = ImportFormats::absolutePath(givenPath); // (see there for what depends on it)
+    const Format  format = formatOf(path);
     try {
         ImportProgress progress(showProgress, format.title, format.reading);
         RiggedImportInfo info;
@@ -120,6 +123,13 @@ bool RiggedImportService::importInto(VulkanRenderer& renderer, const QString& pa
     } catch (const std::exception& e) {
         qWarning() << "[viewport]" << format.tag << "import failed:" << path << "-" << e.what();
         reportImportFailure(showProgress, format.failed, path, QString::fromUtf8(e.what()));
+        return false;
+    } catch (...) {
+        // (Everything the readers throw themselves is a std::exception; this is for whatever a
+        // library under them throws that is not — which would otherwise unwind through the
+        // viewport's import into the event loop, and end the application.)
+        qWarning() << "[viewport]" << format.tag << "import failed:" << path << "- an exception that is no std::exception";
+        reportImportFailure(showProgress, format.failed, path, QObject::tr("The reader failed in an unexpected way."));
         return false;
     }
 }

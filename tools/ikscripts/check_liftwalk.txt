@@ -1,0 +1,56 @@
+# WALKED, LIFTED, HUNG AND SET DOWN AGAIN IN ONE DRAG OF THE HIPS — the lift-off's re-base pays
+# the trunk's share back (2026-12-01; Armature::ikLiftOffRebase, kLiftOffTrunkPayStep).
+#
+# What it guards: at a hips lift-off every bone's posture reference is re-based to the pose she
+# stands in (the drag-start pose may be a sit's fold she has long stood up out of). After a
+# SIDEWAYS WALK by the hips that pose holds the hip sway's roll and the spine's counter-bend, and
+# re-based whole, the roll became "home" for the rest of the drag: she hung with her hips cocked
+# 17 degrees and landed with them tilted, her head 4 cm off where it began. The trunk's share of
+# the re-base (the root's rotation, the pelvis bone, the spine) is now a debt paid back over
+# about half a second, so the pelvis comes upright as the legs come to hang.
+#
+# ONE drag: the hips taken 90 cm to her left and 25 cm up (she walks, then lifts off), held
+# there, brought back to where the drag began, held, let go of. As she hangs the pelvis and the
+# spine must be level (the hip's and the pelvis bone's side channel, euler.<bone>.z, within a
+# few degrees of 0); back on the floor she stands as she stood, the head where it began.
+#
+# The A/B: IK_LIFTOFF_REBASE_ALL=1 is the whole re-base, as before — with it 7 of the 14
+# expectations fail (hip z 17.5 degrees hanging and 17.2 back down, head 44 mm off):
+#   tools/ikscripts/run.sh tools/ikscripts/check_liftwalk.txt <out> IK_LIFTOFF_REBASE_ALL=1
+# The harness's `walk-lift-land` phase gates the same gesture on every reference rig; this is
+# the application's side of it (the real picker, the real tick, the pictures). The amounts are
+# the base figure's: on a body of other proportions read the numbers before the verdict.
+view front
+lookat 0.45 1.0 0 1.5
+press hip
+dragw 0.50 0.139 0 50 0
+shot 01_lifting
+report lifting
+dragw 0.10 0.028 0 10 0
+shot 01b_lifting_10_ticks_on
+report lifting2
+dragw 0.30 0.083 0 30 4
+shot 01c_just_lifted
+report justlifted
+dragw 0 0 0 1 40
+shot 02_hanging
+report hanging
+expect euler.hip.z < 3
+expect euler.hip.z > -3
+expect euler.abdomen2.z < 2
+expect euler.abdomen2.z > -2
+expect euler.pelvis.z < 2
+expect euler.pelvis.z > -2
+dragw -0.90 -0.25 0 90 60
+shot 03_back_where_she_began
+report back
+expect hips < 5
+expect euler.hip.z < 2
+expect euler.hip.z > -2
+expect euler.pelvis.z < 2
+expect euler.pelvis.z > -2
+expect head < 15
+release
+shot 04_released
+expect euler.hip.z < 2
+expect euler.hip.z > -2

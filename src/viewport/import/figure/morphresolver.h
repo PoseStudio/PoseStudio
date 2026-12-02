@@ -46,12 +46,14 @@
 
 #include <glm/glm.hpp>
 
+#include <cstddef>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace pose {
 
+class MorphNameIndex;
 class UriResolver;
 struct FigureScope;
 
@@ -94,9 +96,16 @@ struct ResolvedShape {
 
 /// Evaluates the dials @p presetRoot's scene sets on the figure @p scope names through their
 /// channel-driver formulas. Never throws: an unreadable file is a `missing` entry, and a field
-/// of the wrong type reads as absent.
+/// of the wrong type reads as absent. @p cageVertexCount is the figure's base cage size (0: not
+/// known): a morph that moves vertices and says it was made for a geometry of another size is
+/// ANOTHER FIGURE's — it is reported ("made for another geometry") and nothing of it is used:
+/// not its shape, and not the formulas its modifier carries, which move that other figure's
+/// joints, set its height and drive its morphs. @p names (optional) is the import's index of
+/// the figure's morph files by name, shared with the corrective scan; without one the walk
+/// makes its own.
 ResolvedShape resolveDialedMorphs(const nlohmann::json& presetRoot, UriResolver& resolver,
-                                  const std::string& presetDir, const FigureScope& scope);
+                                  const std::string& presetDir, const FigureScope& scope,
+                                  std::size_t cageVertexCount = 0, MorphNameIndex* names = nullptr);
 
 } // namespace pose
 

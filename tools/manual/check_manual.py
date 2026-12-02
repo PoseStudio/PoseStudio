@@ -9,10 +9,19 @@ menu action and viewport-strip control the app shows is mentioned somewhere in i
     python tools/manual/check_manual.py --strict   # coverage warnings count as errors too
 
 Errors (exit code): a manifest that does not parse, a page listed but missing, a page present but
-unlisted, a duplicate id, a link to a page or an anchor that does not exist, an image that does
-not exist. Warnings: a menu action or strip control label that no page mentions (the coverage
-check reads the labels out of src/shell/menumanager.cpp and src/viewport/viewportstrip.cpp, so it
-needs no build). The anchor rule mirrors HelpManual::slugFor in src/help/helpmanual.cpp.
+unlisted (anywhere under docs/manual/: the build embeds the folder recursively), a duplicate id, a
+link to a page or an anchor that does not exist, an image that does not exist — a file name
+counting only in EXACTLY the case it is written in: the application reads the pages from its
+resources, where names are case-sensitive on every platform, so a page that a Windows folder
+finds under another spelling is a dead page in the application.
+
+Warnings: a UI label that no page mentions. The coverage check reads the labels out of the
+sources, so it needs no build: every label of a menu — the menu bar's and every context menu's,
+wherever in src/ a menu is built (the tr("...") texts inside each addAction( / addMenu( call) —
+and the viewport strip's tooltips (src/viewport/viewportstrip.cpp). A menu entry whose text is
+not a literal (a collection's name, a light kind from a table) cannot be read and is not checked.
+
+The anchor rule mirrors HelpManual::slugFor in src/help/helpmanual.cpp.
 """
 import json
 import os
@@ -35,6 +44,52 @@ _WRAP = r'(?:(?:QObject::)?tr|QStringLiteral)\('
 _LITERAL = r'"((?:[^"\\]|\\.)+)"'
 MENU_LABEL = re.compile(r'add(?:Action|Menu)\(' + _ICON_ARG + '(?:' + _WRAP + ')?' + _LITERAL)
 TOOLTIP_LABEL = re.compile(r'setToolTip\(' + _WRAP + _LITERAL + r'\)\)')
+# ... and, for a call the pattern above cannot follow — an icon argument that is itself a call
+# with a call in it (icon(QStringLiteral("refresh"))), a label chosen by a condition
+# (pinned ? tr("Unpin Joint") : tr("Pin Joint")), a call over several lines — every translated
+# literal anywhere inside the call's parentheses.
+MENU_CALL = re.compile(r'add(?:Action|Menu)\(')
+TR_LITERAL = re.compile(r'(?:QObject::)?tr\(\s*' + _LITERAL)
+
+
+def call_arguments(code, start):
+    """The text between a call's '(' (which ends just before `start`) and its matching ')'."""
+    depth, i, n = 1, start, len(code)
+    while i < n and depth:
+        c = code[i]
+        if c == '"':  # a string literal: its parentheses are text
+            i += 1
+            while i < n and code[i] != '"':
+                i += 2 if code[i] == "\\" else 1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        i += 1
+    return code[start:i - 1]
+
+
+def exists_exactly(root, relative):
+    """Whether root/relative is a file SPELLED EXACTLY SO, every folder on the way included.
+
+    os.path.isfile() says yes to any spelling on a case-insensitive file system (Windows, the
+    default macOS volume); the manual is read from the application's resources and on Linux,
+    where "Posing.md" is not "posing.md"."""
+    folder = root
+    for part in relative.replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            folder = os.path.dirname(folder)
+            continue
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return False
+        if part not in names:
+            return False
+        folder = os.path.join(folder, part)
+    return os.path.isfile(folder)
 
 
 def slug_for(text):
@@ -123,12 +178,20 @@ def main():
         if not os.path.isfile(path):
             errors.append("page '%s' lists %s, which does not exist" % (p.get("id"), name))
             continue
+        if name != "changelog.md" and not exists_exactly(MANUAL, name):
+            errors.append("page '%s' lists %s, but the file is spelled in another case: the "
+                          "application would not find it" % (p.get("id"), name))
+            continue
         with open(path, encoding="utf-8") as f:
             files[name] = f.read()
-    # every .md in the folder (README.md aside) should be listed
-    for name in sorted(os.listdir(MANUAL)):
-        if name.endswith(".md") and name != "README.md" and name not in files:
-            errors.append("%s is in docs/manual/ but not in manual.json" % name)
+    # every .md under the folder (its own README.md aside) should be listed — in subfolders too:
+    # the build embeds docs/manual/ recursively (the root CMakeLists.txt's GLOB_RECURSE), so a
+    # page forgotten in a subfolder would be shipped and never shown.
+    for folder, _dirs, names in sorted(os.walk(MANUAL)):
+        for name in sorted(names):
+            relative = os.path.relpath(os.path.join(folder, name), MANUAL).replace(os.sep, "/")
+            if name.endswith(".md") and relative != "README.md" and relative not in files:
+                errors.append("%s is in docs/manual/ but not in manual.json" % relative)
 
     # --- the pages: one title, the links, the images ---
     anchors = {name: {h[2] for h in headings_of(text)} for name, text in files.items()}
@@ -144,6 +207,9 @@ def main():
             if is_image:
                 if not os.path.isfile(os.path.join(MANUAL, target)):
                     errors.append("%s: image %s does not exist" % (name, target))
+                elif not exists_exactly(MANUAL, target):
+                    errors.append("%s: image %s is spelled in another case than its file: the "
+                                  "application would not find it" % (name, target))
                 continue
             file_part, _, anchor = target.partition("#")
             page = file_part or name
@@ -154,9 +220,14 @@ def main():
                 errors.append("%s: link to %s: no such heading (anchors: %s)" % (
                     name, target, ", ".join(sorted(anchors[page])[:12]) + ("…" if len(anchors[page]) > 12 else "")))
 
-    # --- coverage: every menu action and strip control label appears somewhere ---
+    # --- coverage: every menu label and strip control label appears somewhere ---
     corpus = "\n".join(text.lower() for text in files.values())
     labels = set()
+
+    def add_label(literal):
+        labels.add(literal.replace("\\t", "\t").replace('\\"', '"'))
+
+    # The two files whose every menu call and tooltip is a label (the menu bar, the strip) ...
     for source in (os.path.join(ROOT, "src", "shell", "menumanager.cpp"),
                    os.path.join(ROOT, "src", "viewport", "viewportstrip.cpp")):
         try:
@@ -166,7 +237,23 @@ def main():
             continue
         for pattern in (MENU_LABEL, TOOLTIP_LABEL):
             for m in pattern.finditer(code):
-                labels.add(m.group(1).replace("\\t", "\t").replace('\\"', '"'))
+                add_label(m.group(1))
+    # ... and every menu built anywhere else in the application: the context menus of the Asset
+    # Manager, the viewport, the Materials tab's slots and overlays. (Until 2026-12-01 only the
+    # two files above were read: "Pin Joint", "Aim at Subject", "Export Package..." and sixty
+    # more entries were never checked.)
+    for folder, _dirs, names in sorted(os.walk(os.path.join(ROOT, "src"))):
+        for name in sorted(names):
+            if not name.endswith(".cpp"):
+                continue
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    code = f.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            for call in MENU_CALL.finditer(code):
+                for m in TR_LITERAL.finditer(call_arguments(code, call.end())):
+                    add_label(m.group(1))
     for label in sorted(labels):
         plain = label.split("\t")[0].rstrip(".").replace("...", "").strip().lower()
         plain = plain.replace("&&", "&")

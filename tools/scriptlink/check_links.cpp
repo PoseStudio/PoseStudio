@@ -24,7 +24,8 @@
 
 #include "assetscriptlink.h"
 
-#include <miniz.h>
+#include "checktool_gzip.h"
+#include "checktool_qt.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -38,14 +39,7 @@
 
 namespace {
 
-int g_failures = 0;
-int g_checks = 0;
-
-void check(bool ok, const QString& what) {
-    ++g_checks;
-    if (!ok) ++g_failures;
-    std::printf("%s  %s\n", ok ? "PASS" : "FAIL", qPrintable(what));
-}
+using checktool::check;
 
 bool samePath(const QString& a, const QString& b) {
     return QDir::cleanPath(a).compare(QDir::cleanPath(b), Qt::CaseInsensitive) == 0;
@@ -74,33 +68,16 @@ const char* problemName(AssetScriptLink::Link::Problem p) {
     return "?";
 }
 
+/// A file of the test's own. One that cannot be written is a FAILED CHECK that names it
+/// (checktool_qt.h): it said "cannot write" before, and the run could still pass.
 void write(const QString& path, const QByteArray& bytes) {
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly)) {
-        std::printf("cannot write %s\n", qPrintable(path));
-        return;
-    }
-    f.write(bytes);
+    checktool::writeFile(path, bytes);
 }
 
-/// A gzip stream around @p data (raw deflate between the gzip header and its CRC/size trailer).
+/// A gzip stream around @p data (checktool_gzip.h).
 QByteArray gzip(const QByteArray& data) {
-    size_t rawLen = 0;
-    void* raw = tdefl_compress_mem_to_heap(data.constData(), static_cast<size_t>(data.size()), &rawLen,
-                                           TDEFL_DEFAULT_MAX_PROBES);
-    QByteArray out;
-    const char header[10] = {'\x1f', '\x8b', 8, 0, 0, 0, 0, 0, 0, '\xff'};
-    out.append(header, 10);
-    out.append(static_cast<const char*>(raw), static_cast<qsizetype>(rawLen));
-    mz_free(raw);
-    const auto crc = static_cast<std::uint32_t>(
-        mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(data.constData()),
-                 static_cast<size_t>(data.size())));
-    const auto size = static_cast<std::uint32_t>(data.size());
-    for (int i = 0; i < 4; ++i) out.append(static_cast<char>((crc >> (8 * i)) & 0xff));
-    for (int i = 0; i < 4; ++i) out.append(static_cast<char>((size >> (8 * i)) & 0xff));
-    return out;
+    const std::vector<std::uint8_t> packed = checktool::gzip(data.constData(), static_cast<std::size_t>(data.size()));
+    return QByteArray(reinterpret_cast<const char*>(packed.data()), static_cast<qsizetype>(packed.size()));
 }
 
 /// A character preset: the figure node and its skeleton, a chain of 30 bones parented in the file.
@@ -159,9 +136,18 @@ int followOne(const QStringList& args) {
     return 0;
 }
 
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioScriptLinkCheck                                     the checks of the script-link reader\n"
+    "                                                                     (CTest script-link-check)\n"
+    "       PoseStudioScriptLinkCheck --follow <script> [content root...]  where a real script leads\n";
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--follow", 1}}, kUsage); code >= 0) {
+        return code;
+    }
     QCoreApplication app(argc, argv);
     const QStringList args = QCoreApplication::arguments();
     if (args.size() >= 3 && args.at(1) == QLatin1String("--follow")) {
@@ -244,6 +230,29 @@ int main(int argc, char** argv) {
     QByteArray deadEnds;
     for (int i = 0; i < 70; ++i) deadEnds += "App.getContentMgr().openFile(sPath + \"/gone " + QByteArray::number(i) + ".duf\");\n";
     write(chars + QStringLiteral("/Dead Ends.dsa"), deadEnds + folderLink(QStringLiteral("/Vendor Char")));
+    // A chain as long as the reader follows, and one script longer: "Hop 1" leads through three
+    // more scripts to the folder the fourth names; "Hop 0" is a fifth in front of them.
+    write(chars + QStringLiteral("/Hop 4.dsa"), folderLink(QStringLiteral("/Vendor Char")));
+    for (int hop = 3; hop >= 0; --hop) {
+        write(chars + QStringLiteral("/Hop %1.dsa").arg(hop), QStringLiteral("openFile(sPath + \"/Hop %1.dsa\");").arg(hop + 1).toUtf8());
+    }
+    // A script as a Windows editor may save it: UTF-8 behind a byte-order mark, and UTF-16.
+    write(chars + QStringLiteral("/Marked.dsa"), QByteArray("\xEF\xBB\xBF") + folderLink(QStringLiteral("/Vendor Char")));
+    {
+        const QString text = QString::fromUtf8(folderLink(QStringLiteral("/Vendor Char")));
+        QByteArray    wide("\xFF\xFE", 2);
+        wide.append(reinterpret_cast<const char*>(text.utf16()), text.size() * 2);
+        write(chars + QStringLiteral("/Wide.dsa"), wide);
+    }
+    // A path spelled like a share is a CONTENT path (the reader never asks a machine of the
+    // script's choosing): where the library has that folder, the file in it is what is found ...
+    const QString inLibrary = lib + QStringLiteral("/server.invalid/found/Char.duf");
+    write(inLibrary, kFigurePreset);
+    write(chars + QStringLiteral("/Share Found.dsa"), "App.getContentMgr().openFile(\"//server.invalid/found/Char.duf\");");
+#ifdef Q_OS_WIN
+    // ... and a file that IS there is not reached by spelling its path as a device path.
+    write(chars + QStringLiteral("/Device.dsa"), QStringLiteral("App.getContentMgr().openFile(\"//?/%1\");").arg(charDuf).toUtf8());
+#endif
     // A script outside the library, linking by a content-relative path.
     const QString outside = tmp.path() + QStringLiteral("/Elsewhere/Outside.dsa");
     write(outside, "App.getContentMgr().openFile(\"/People/Gen Female/Characters/Vendor Char/Char for Gen/Char.duf\");");
@@ -303,6 +312,14 @@ int main(int argc, char** argv) {
     expect(chars + QStringLiteral("/Multiplying.dsa"), Link::Kind::None, {}, Link::Problem::NotALink); // 40^7 terms are not evaluated
     check(boundedTimer.elapsed() < 20000, QStringLiteral("... and both are read at once, not after minutes"));
     expect(chars + QStringLiteral("/Dead Ends.dsa"), Link::Kind::None, {}, Link::Problem::Missing);  // the reader gives up
+    expect(chars + QStringLiteral("/Hop 1.dsa"), Link::Kind::Folder, product);                       // four scripts in a row are followed
+    expect(chars + QStringLiteral("/Hop 0.dsa"), Link::Kind::None, {}, Link::Problem::NotALink);     // ... and a fifth is one too many
+    expect(chars + QStringLiteral("/Marked.dsa"), Link::Kind::Folder, product);                      // a byte-order mark is passed over
+    expect(chars + QStringLiteral("/Wide.dsa"), Link::Kind::None, {}, Link::Problem::Unreadable);    // UTF-16 reads as a binary script: not followed
+    expect(chars + QStringLiteral("/Share Found.dsa"), Link::Kind::File, inLibrary);                 // "//host/…" is read as a content path
+#ifdef Q_OS_WIN
+    expect(chars + QStringLiteral("/Device.dsa"), Link::Kind::None, {}, Link::Problem::Missing);     // "//?/C:/…" too: the file is not reached
+#endif
     expect(outside, Link::Kind::None, {}, Link::Problem::Missing);          // no root to find it under
     expect(outside, Link::Kind::File, charDuf, Link::Problem::None, {lib}); // ... and with the library
 
@@ -326,6 +343,5 @@ int main(int argc, char** argv) {
     expectFigure(lib + QStringLiteral("/Prop"), {});                 // nor is a prop with no skeleton
     expectFigure(lib + QStringLiteral("/Dressed"), lib + QStringLiteral("/Dressed/Char.duf")); // ... beside one
 
-    std::printf("\n%d of %d checks passed\n", g_checks - g_failures, g_checks);
-    return g_failures;
+    return checktool::finish();
 }

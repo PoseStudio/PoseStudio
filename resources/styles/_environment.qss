@@ -5,67 +5,54 @@
  *        Physics (softbodypanel.*), Lights (lightspanel.*) and Cartoon (toonpanel.*).
  *
  * Concatenated after global.qss (shell/apptheme.cpp), so these rules override the base.
- * Everything is scoped under #EnvironmentPanel / #TransformPanel / #SoftBodyPanel or the tabs' own object names so
- * it can't leak into other widgets; what the tabs share — the section frames, the per-row restore
- * button, the quiet reset button (built by src/properties/propertyrows.*) — is styled ONCE, under
- * the #Property… names. Palette matches the app: pane #252627, inputs #2a2b2d, borders
- * #3a3b3d/#4a4b4d, accent #5b87cc, hover #314D7A, text #e0e0e0.
+ *
+ * WHAT EVERY TAB NEEDS IS WRITTEN ONCE, against the dynamic property `propertyTab` that
+ * propertyrows::makeScrollColumn sets on a tab's panel and on its scrolled content: the pane's
+ * background, the row labels' size and color, the checkboxes' — so a new tab built from
+ * makeScrollColumn needs no line of this file. (Until the refactoring round of 2026-12-01 each
+ * of those rules listed the six tabs by object name, eight lists in all, and a tab missing from
+ * one came up white, at the application's 18 px.) What the tabs' builders make — the section
+ * frames, the per-row restore button, the quiet reset button, the grey hint line
+ * (src/properties/propertyrows.*) — is styled once too, under the #Property… names; a tab's own
+ * things are scoped under its object name, so nothing here can leak into other widgets. Palette
+ * matches the app: pane #252627, inputs #2a2b2d, borders #3a3b3d/#4a4b4d, accent #5b87cc, hover
+ * #314D7A, text #e0e0e0.
+ *
+ * (An attribute selector weighs less than an object name: a rule here that names a LABEL or a
+ * CHECKBOX by its object name alone now outranks the tab-wide rules below, where "#SomePanel
+ * QLabel" used to outrank it.)
  */
 
-#EnvironmentPanel,
-#EnvironmentContent,
-#TransformPanel,
-#TransformContent,
-#MaterialPanel,
-#MaterialContent,
-#SoftBodyPanel,
-#SoftBodyContent,
-#LightsPanel,
-#LightsContent,
-#ToonPanel,
-#ToonContent {
+QWidget[propertyTab="true"] {
     background-color: #252627; /* same as the QTabWidget::pane the tab sits in */
 }
 
-#EnvironmentPanel QScrollArea,
-#TransformPanel QScrollArea,
-#MaterialPanel QScrollArea,
-#SoftBodyPanel QScrollArea,
-#LightsPanel QScrollArea,
-#ToonPanel QScrollArea {
+QWidget[propertyTab="true"] QScrollArea {
     background: transparent;
     border: none;
 }
 
 /* Row labels: the global QLabel rule is white/18px — far too big here. Reset to the app's body size. */
-#EnvironmentPanel QLabel,
-#TransformPanel QLabel,
-#MaterialPanel QLabel,
-#SoftBodyPanel QLabel,
-#LightsPanel QLabel,
-#ToonPanel QLabel {
+QWidget[propertyTab="true"] QLabel {
     color: #c7c8cb;
     font-size: 12px;
     padding: 0;
 }
-/* A row whose dial the selected joint does not have (or no joint selected): the label dims with it. */
-#TransformPanel QLabel:disabled { color: #6f7073; }
-#MaterialPanel QLabel:disabled { color: #6f7073; }
-#SoftBodyPanel QLabel:disabled { color: #6f7073; }
-#LightsPanel QLabel:disabled { color: #6f7073; }
-#ToonPanel QLabel:disabled { color: #6f7073; }
+/* A row that does nothing in the state shown — a dial the selected joint does not have, the
+ * backdrop's rows with the backdrop off, a layer's with its switch off: the label dims with it. */
+QWidget[propertyTab="true"] QLabel:disabled { color: #6f7073; }
 
-/* The Materials tab's heading (the selected object's name) and its hint lines (the zone note, the
- * maps list, the how-to while nothing is selected). The Base Color swatch's look is set in code:
- * its background IS the color (materialpanel.cpp). */
+/* The grey hint lines (a tab's how-to under its rows, the Materials tab's zone note and a slot
+ * row's file name). */
+QWidget[propertyTab="true"] #PropertyHint { color: #8b9096; }
+
+/* The Materials tab's heading (the selected object's name). A color swatch's look is set in
+ * code: its background IS the color (colorswatch.cpp). */
 #MaterialPanel #MaterialObjectName {
     color: #e0e0e0;
     font-size: 13px;
     font-weight: bold;
 }
-#MaterialPanel #MaterialHint { color: #8b9096; }
-#MaterialPanel QCheckBox { color: #c7c8cb; font-size: 12px; }
-#MaterialPanel QCheckBox:disabled { color: #6f7073; }
 
 /* Collapsible sections (propertyrows::addCollapsibleGroup — the Materials tab's Base, Specular,
  * Coat …): a header button with an arrow over a body, framed like #PropertyGroup. */
@@ -88,16 +75,15 @@
 #PropertyCollapsibleHeader:checked { color: #e0e0e0; }
 #PropertyCollapsibleBody { background: transparent; }
 
-/* The Textures group's rows: the bound map's name (elided), and the three small buttons —
- * choose a file, clear, back to the imported map. */
-
 /* The Materials tab's layer switches, at the right of a section header. */
 #MaterialPanel #PropertyLayerToggle { spacing: 0px; }
 
 /* The Overlays header's summary while folded: a "+" (drawn in code: PlusMark) with no overlay,
- * else the count. Marks on the header, not controls: no background, no hover of their own. */
+ * else the count. Marks on the header, not controls: no background, no hover of their own.
+ * (The color is the row labels': what the count has always been drawn in — the tab-wide label
+ * rule used to outrank the #cfcfd2 written here.) */
 #MaterialSectionCount {
-    color: #cfcfd2;
+    color: #c7c8cb;
     font-size: 12px;
     font-weight: bold;
     background: transparent;
@@ -106,8 +92,8 @@
 }
 
 /* The Overlays section's cards (overlaystack.cpp): one framed card per overlay — a header (the
- * color image's thumbnail, the fold arrow + name, the on/off switch, move up / down, remove)
- * over its controls. A shade lighter than the pane, so a stack of them reads as layers. */
+ * fold arrow + name, the on/off switch, move up / down, remove) over its controls. A shade
+ * lighter than the pane, so a stack of them reads as layers. */
 #OverlayCard {
     border: 1px solid #3a3b3d;
     border-radius: 5px;
@@ -146,16 +132,12 @@
 #OverlayCardButton:pressed  { background-color: #2f3f5c; }
 #OverlayCardButton:disabled { color: #55565a; }
 
-/* The Transform tab's heading (the selected joint's name) and its hint line under the rows. */
+/* The Transform tab's heading (the selected joint's name). */
 #TransformPanel #TransformJointName {
     color: #e0e0e0;
     font-size: 13px;
     font-weight: bold;
 }
-#TransformPanel #TransformHint { color: #8b9096; }
-#SoftBodyPanel #SoftBodyHint { color: #8b9096; }
-#LightsPanel #TransformHint { color: #8b9096; }
-#ToonPanel #TransformHint { color: #8b9096; }
 /* The Lights tab's name field: the app's input look. */
 #LightsPanel #LightNameEdit {
     background-color: #2a2b2d;
@@ -251,7 +233,6 @@
     background-color: #314D7A;
     color: #ffffff;
 }
-#HdriEmptyLabel { color: #8b9096; }
 
 /* Numeric rows are DragNumberBoxes (src/widgets/dragnumberbox.*) — the app-standard scrub field.
  * It paints itself in C++ with the palette above as defaults; re-theme via its color Q_PROPERTYs
@@ -268,20 +249,16 @@
 #PropertyRowRestore:hover   { background-color: #314D7A; }
 #PropertyRowRestore:pressed { background-color: #2f3f5c; }
 
-/* The toggles (tonemap, shadows): the label matches the row labels; the indicator itself is the
- * app-wide QCheckBox::indicator rule in global.qss. */
-#EnvironmentPanel QCheckBox,
-#SoftBodyPanel QCheckBox,
-#LightsPanel QCheckBox,
-#ToonPanel QCheckBox {
+/* The checkboxes (the Environment tab's toggles, the Soft Body tab's switches, the Materials
+ * tab's flags …): the label matches the row labels; the indicator itself is the app-wide
+ * QCheckBox::indicator rule in global.qss. A disabled one dims (the Soft Body Physics tab's part
+ * switches with the master switch off). */
+QWidget[propertyTab="true"] QCheckBox {
     color: #c7c8cb;
     font-size: 12px;
     spacing: 6px;
 }
-/* The Soft Body Physics tab's part switches dim with the master switch off. */
-#SoftBodyPanel QCheckBox:disabled { color: #6f7073; }
-#LightsPanel QCheckBox:disabled { color: #6f7073; }
-#ToonPanel QCheckBox:disabled { color: #6f7073; }
+QWidget[propertyTab="true"] QCheckBox:disabled { color: #6f7073; }
 
 /* Reset button: quiet, secondary. */
 #PropertyResetButton {

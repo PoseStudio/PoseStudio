@@ -8,7 +8,7 @@
  * Each row names one picker entry and says how the scene draws in it: which mesh.frag mode (if
  * any) shades the surface, whether that surface is real shading, absent, or a hidden-line depth
  * fill, and whether every mesh's triangle edges are drawn over it (wireframe). The picker
- * (ViewportWidget) lists the names in this order with separators where flagged, and the index it
+ * (ViewportStrip) lists the names in this order with separators where flagged, and the index it
  * hands down through setShadeMode() is an index into THIS table — never a mesh.frag mode
  * directly; the fragMode column is the one place the two meet, so mesh.frag's own mode numbering
  * can stay stable while the picker is rearranged. Qt-free (plain constexpr data — the Qt layer
@@ -34,7 +34,11 @@ enum class FillKind {
 };
 
 struct ShadeMode {
-    const char* name;           ///< Picker label.
+    const char* name;           ///< Picker label — and the name a project file stores the mode
+                                ///< under ("view": { "shadeMode": … }, scene/projectfile.h). A row
+                                ///< that is RENAMED needs its old name kept as an alias in
+                                ///< projectShadeModeRow, or the projects saved under it no longer
+                                ///< find their mode and open in the default one.
     int         fragMode;       ///< mesh.frag mode of the shaded surface (see its table); -1 = none.
     FillKind    fill;
     bool        wireframe;      ///< Draw every mesh's triangle edges (over the surface, if any).

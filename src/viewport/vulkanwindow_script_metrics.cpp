@@ -10,11 +10,12 @@
  * document's, the pictures', the Materials tab's, the widgets', and what is read off the figure —
  * and each family reads what a user would see, off the same state the application shows it from.
  * The metrics of a feature that has a translation unit of its own are forwarded there (`traced.`,
- * `lamp`). tools/ikscripts/README.md lists the metrics: one added here is added there.
+ * `toon.`, `lamp`). tools/ikscripts/README.md lists the metrics: one added here is added there.
  */
 
 #include "vulkanwindow.h"
 
+#include "colorcurves.h"
 #include "ikscript.h"
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
@@ -91,6 +92,18 @@ double changeCorrelation(const QImage& a, const QImage& b, const QImage& base) {
     return var > 0.0 ? cov / std::sqrt(var) : 0.0;
 }
 
+/// Whether two pictures can be compared: both there, at one size.
+bool comparable(const QImage& a, const QImage& b) {
+    return !a.isNull() && !b.isNull() && a.size() == b.size();
+}
+
+/// Whether the last press recorded where @p bone stood — false before any press of the run, and
+/// for a bone the figure does not have: `moved.<bone>`, `hips` and `head` then have NO value (the
+/// expectation fails) where they used to read 0, a travel nothing was measured for.
+bool recordedAtPress(const IkScript& s, int bone) {
+    return bone >= 0 && static_cast<std::size_t>(bone) < s.pressPositions.size();
+}
+
 /// How far @p bone has moved since the press (mm), 0 for a bone the press did not record.
 double movedSincePress(const Armature& arm, const IkScript& s, int bone) {
     return bone >= 0 && static_cast<std::size_t>(bone) < s.pressPositions.size()
@@ -123,29 +136,19 @@ bool longestChildDirection(const Armature& arm, int bone, glm::vec3& direction) 
 
 } // namespace
 
-/// A number a script can `expect` on — what `report` prints, and a few per-bone readings:
-///   grab            grab point to cursor, mm (during a drag)   grabpx  the same on screen, pixels
-///   hips, head      moved since the last press, mm          steps   steps taken in the drag
-///   jump            worst single-tick move of any joint, mm  lowest  the lowest joint's height, mm
-///   meshlow         the posed MESH's lowest point over the floor, mm (negative = flesh through it)
-///   gaze            the head's look direction over the horizon, degrees (negative = down)
-///   headroll        the head's sideways tilt, degrees
-///   tilt.<bone>     a bone's tilt from upright, degrees      y.<bone>     its height, mm
-///   hang.<bone>     a bone's direction (origin to its longest child) from straight DOWN, degrees
-///   moved.<bone>    moved since the last press, mm           euler.<bone>.<x|y|z>  a posed channel
-///   movedxz.<bone>  moved along the FLOOR since the last press, mm (a planted foot's place, heel lift aside)
-///   selected.<bone> 1 if the selected joint is that bone or a bone of its rigid segment (a click's pick), else 0
-///   lit.<bone>      1 if the selection highlight tints that bone's flesh (the selected joint, or its twist twin), else 0
-///   folds           the limb folds with contact fields      foldrungs.<bone> / foldonset.<bone>  a fold's ladder
-///   folddeg.<bone>  a fold as posed, degrees                foldpress.<bone> / foldspread.<bone>  its press / spread fields' weight
-///   foldoverlap.<bone> / foldvolume.<bone>  how far its two segments stand inside each other as drawn (mm; cm3)
-///   foldbare.<bone>  that volume with the contact fields left out   foldresolved.<bone>  the share of it they take away
-///   palm.<bone>.<x|y|z>  a HAND's palm normal, that world component (where a laid hand faces)
-///   figure.<x|y|z|turn|tip|tilt>  the figure's place (cm, world) and rotation (deg): the Transform tab's Figure group
-///   dial.<forward|sideways|twist>  the selected joint's Transform-tab dial, as it reads now
-///   dialmin.<kind>, dialmax.<kind>  that dial's range     dialjoint.<bone>  1 if the tab shows that joint
-///   modal                  the dial the joint mouse mode turns (0/1/2 = bend / side / twist), -1 when off
-///   figures                models in the scene          dirty  1 if the .pss document has unsaved changes
+/// A NUMBER A SCRIPT CAN `expect` ON, by its name; false for a name nothing knows (the
+/// expectation then FAILS). The names and what each reads are tools/ikscripts/README.md's
+/// "Metrics" table — the one list, kept there. Here a name goes to the family that owns it:
+///   traced.*                          the Rendered mode       (scriptTracedMetric, vulkanwindow_traced.cpp)
+///   toon.*                            the cartoon renderer    (scriptToonMetric, vulkanwindow_toon.cpp)
+///   lamps, lampselected, lamp.*       the light objects       (scriptLampMetric, vulkanwindow_lights.cpp)
+///   figures, dirty, shademode, selection, exists.*, count.*   the document and the run's folder
+///   shot.*, render.*, matfile.*, maticon.*                    pictures read as numbers
+///   zones, zone, zonename.*, matlinked, mat.*, matimported.*, matmap.*, mattex.*, matstore.*,
+///   matfaceted …, overlays, overlayzones, overlay.*, metalbaked         the Materials tab
+///   selstyle.*, uicount.*, uivalue.*, uienabled.*, uivisible.*          the widgets
+///   everything else                   read off the figure     (scriptFigureMetric: the Figure rows,
+///                                     the drag, the joints, the dials, the soft body, the folds)
 bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     // THE RENDERED MODE: traced.on / .shown / .done / .sample / .samples / .updates / .scenes / .held.
     if (name.startsWith(QLatin1String("traced."), Qt::CaseInsensitive)) {
@@ -180,18 +183,24 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     return scriptFigureMetric(name, value);
 }
 
-/// The document and the run's folder: figures, dirty, selection, exists.<path>, count.<glob>.
+/// The document and the run's folder: figures, dirty, shademode, selection, exists.<path>, count.<glob>.
 /// @p mine false when the name is none of them (as for every family below).
 bool VulkanWindow::scriptDocumentMetric(const QString& name, double& value, bool& mine) {
     IkScript&       s = *m_script;
     mine = true;
-    // (The two document metrics need no figure: an empty scene is what they are asked about.)
+    // (The document metrics need no figure: an empty scene is what they are asked about.)
     if (name.compare(QLatin1String("figures"), Qt::CaseInsensitive) == 0) {
         value = m_renderer ? static_cast<double>(scene().modelCount()) : 0.0;
         return true;
     }
     if (name.compare(QLatin1String("dirty"), Qt::CaseInsensitive) == 0) {
         value = isProjectDirty() ? 1.0 : 0.0;
+        return true;
+    }
+    if (name.compare(QLatin1String("shademode"), Qt::CaseInsensitive) == 0) {
+        // shademode: the viewport's shade mode — the picker's row, as `shade <row>` sets it
+        // (0 = PBR Shaded; scene/shademode.h). What a project saved in a mode opens in.
+        value = static_cast<double>(shadeMode());
         return true;
     }
     if (name.compare(QLatin1String("selection"), Qt::CaseInsensitive) == 0) {
@@ -201,13 +210,13 @@ bool VulkanWindow::scriptDocumentMetric(const QString& name, double& value, bool
     if (name.startsWith(QLatin1String("exists."), Qt::CaseInsensitive)) {
         // exists.<path>: 1 when that file or folder is in the run's folder (the path is
         // relative to it and may hold dots and slashes, no spaces).
-        value = QFileInfo::exists(QDir(s.outDir).absoluteFilePath(name.mid(7))) ? 1.0 : 0.0;
+        value = QFileInfo::exists(s.absoluteRunPath(name.mid(7))) ? 1.0 : 0.0;
         return true;
     }
     if (name.startsWith(QLatin1String("count."), Qt::CaseInsensitive)) {
         // count.<folder>/<pattern>: how many files and folders of that folder of the run's
         // folder match the pattern (`*`, `?`) — for names a script cannot spell (a space).
-        const QFileInfo what(QDir(s.outDir).absoluteFilePath(name.mid(6)));
+        const QFileInfo what(s.absoluteRunPath(name.mid(6)));
         value = static_cast<double>(what.absoluteDir().entryList({what.fileName()}, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot).size());
         return true;
     }
@@ -223,37 +232,36 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
     // (the three channels' mean, 0-255) — and `shot.below.<n>` — how many of its pixels are
     // darker than n. For a view framed so that everything in it is bright, they catch a dark
     // line that should not be there (a silhouette blended with the backdrop instead of with
-    // the Gaussian splats behind it: tools/ikscripts/splats/edge.txt). -1 before any shot.
+    // the Gaussian splats behind it: tools/ikscripts/splats/edge.txt). UNKNOWN before any shot,
+    // as the two comparisons are without the pictures they compare: a number read off nothing
+    // (-1, or a correlation of 0) passed every `<` gate.
     if (name.startsWith(QLatin1String("shot."), Qt::CaseInsensitive)) {
         const QString what = name.mid(5).toLower();
         if (what == QLatin1String("fromref")) {
             value = meanDifference(s.shotImage, s.shotReference); // (see `shotref`)
-            return true;
+            return comparable(s.shotImage, s.shotReference);
         }
         if (what == QLatin1String("likeref")) {
             value = changeCorrelation(s.shotImage, s.shotReference, s.shotBase); // (see `shotbase`)
-            return true;
+            return comparable(s.shotImage, s.shotReference) && comparable(s.shotImage, s.shotBase);
         }
         const bool    darkest = what == QLatin1String("darkest");
         bool          numbered = false;
         const double  limit = what.startsWith(QLatin1String("below.")) ? what.mid(6).toDouble(&numbered) : 0.0;
-        if (!darkest && !numbered) {
+        if ((!darkest && !numbered) || s.shotImage.isNull()) {
             return false;
         }
-        value = -1.0;
-        if (!s.shotImage.isNull()) {
-            double least = 255.0;
-            double below = 0.0;
-            for (int y = 0; y < s.shotImage.height(); ++y) {
-                const uchar* row = s.shotImage.constScanLine(y); // (RGB888: three bytes a pixel)
-                for (int x = 0; x < s.shotImage.width(); ++x) {
-                    const double brightness = (row[3 * x] + row[3 * x + 1] + row[3 * x + 2]) / 3.0;
-                    least = std::min(least, brightness);
-                    below += brightness < limit ? 1.0 : 0.0;
-                }
+        double least = 255.0;
+        double below = 0.0;
+        for (int y = 0; y < s.shotImage.height(); ++y) {
+            const uchar* row = s.shotImage.constScanLine(y); // (RGB888: three bytes a pixel)
+            for (int x = 0; x < s.shotImage.width(); ++x) {
+                const double brightness = (row[3 * x] + row[3 * x + 1] + row[3 * x + 2]) / 3.0;
+                least = std::min(least, brightness);
+                below += brightness < limit ? 1.0 : 0.0;
             }
-            value = darkest ? least : below;
         }
+        value = darkest ? least : below;
         return true;
     }
     // THE LAST `savematerial` / `applymaterial`: matfile.ok, matfile.embedded, matfile.missing,
@@ -262,17 +270,22 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
     // pixel at a place given in percent of its width and height: maticon.<r|g|b|a>.<x>.<y>.
     if (name.startsWith(QLatin1String("matfile."), Qt::CaseInsensitive)) {
         const QString what = name.mid(8).toLower();
-        value = what == QLatin1String("ok") ? s.matFileOk
-                : what == QLatin1String("embedded") ? s.matFileEmbedded
-                : what == QLatin1String("missing") ? s.matFileMissing
-                : what == QLatin1String("copied") ? s.matFileCopied
-                : what == QLatin1String("reused") ? s.matFileReused
-                : what == QLatin1String("written") ? s.matFileWritten
-                : what == QLatin1String("linked") ? s.matFileLinked
-                : what == QLatin1String("relocated") ? s.matFileRelocated
-                : what == QLatin1String("materials") ? s.matFileMaterials
-                : what == QLatin1String("notes") ? s.matFileNotes : 0.0;
-        return true;
+        const struct {
+            const char*   name;
+            const double* value;
+        } counts[] = {
+            {"ok", &s.matFileOk},           {"embedded", &s.matFileEmbedded},   {"missing", &s.matFileMissing},
+            {"copied", &s.matFileCopied},   {"reused", &s.matFileReused},       {"written", &s.matFileWritten},
+            {"linked", &s.matFileLinked},   {"relocated", &s.matFileRelocated}, {"materials", &s.matFileMaterials},
+            {"notes", &s.matFileNotes},
+        };
+        for (const auto& count : counts) {
+            if (what == QLatin1String(count.name)) {
+                value = *count.value;
+                return true;
+            }
+        }
+        return false; // (a name that is none of them — `matfile.mising` — used to read 0)
     }
     if (name.startsWith(QLatin1String("maticon."), Qt::CaseInsensitive)) {
         const QStringList part = name.mid(8).toLower().split(QLatin1Char('.'));
@@ -282,14 +295,13 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
             value = s.matIconEngine;
         } else if (part[0] == QLatin1String("size")) {
             value = s.matIcon.isNull() ? 0.0 : s.matIcon.width();
-        } else if (part.size() >= 3 && !s.matIcon.isNull()) {
+        } else if (const int c = channelIndex(part[0]); c >= 0 && part.size() >= 3 && !s.matIcon.isNull()) {
             const int  x = qBound(0, static_cast<int>(part[1].toDouble() / 100.0 * s.matIcon.width()), s.matIcon.width() - 1);
             const int  y = qBound(0, static_cast<int>(part[2].toDouble() / 100.0 * s.matIcon.height()), s.matIcon.height() - 1);
             const QRgb p = s.matIcon.pixel(x, y);
-            value = part[0] == QLatin1String("r") ? qRed(p) : part[0] == QLatin1String("g") ? qGreen(p)
-                    : part[0] == QLatin1String("b") ? qBlue(p) : qAlpha(p);
+            value = c == 0 ? qRed(p) : c == 1 ? qGreen(p) : c == 2 ? qBlue(p) : qAlpha(p);
         } else {
-            value = 0.0;
+            return false; // (no icon to read a pixel of, a name that is none, a channel that is not r / g / b / a)
         }
         return true;
     }
@@ -302,6 +314,9 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
         if (what == QLatin1String("ok")) {
             value = s.renderOk;
         } else if (what == QLatin1String("chroma")) {
+            if (s.renderImage.isNull()) {
+                return false; // (no picture is not "a grey picture")
+            }
             int most = 0;
             for (int y = 0; y < s.renderImage.height(); ++y) {
                 for (int x = 0; x < s.renderImage.width(); ++x) {
@@ -320,36 +335,42 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
             value = s.renderSplats;
         } else if (what == QLatin1String("fromref")) {
             value = meanDifference(s.renderImage, s.renderReference); // (see `shotref`)
+            return comparable(s.renderImage, s.renderReference);
         } else if (what == QLatin1String("likeref")) {
             value = changeCorrelation(s.renderImage, s.renderReference, s.renderBase); // (see `shotbase`)
+            return comparable(s.renderImage, s.renderReference) && comparable(s.renderImage, s.renderBase);
         } else if (what.startsWith(QLatin1String("probe."))) {
             // The last render where the probe's world point is seen: the mean of a 5 x 5 block,
-            // as 8-bit display values (lum: the three channels' mean). -1 off the picture.
-            value = -1.0;
-            QPointF at;
-            if (s.probeSet && !s.renderImage.isNull() && m_renderer && width() > 0 && height() > 0 &&
-                projectToScreen(glm::vec3(s.probe[0], s.probe[1], s.probe[2]), at)) {
-                const int cx = static_cast<int>(at.x() / width() * s.renderImage.width());
-                const int cy = static_cast<int>(at.y() / height() * s.renderImage.height());
-                if (cx >= 2 && cy >= 2 && cx < s.renderImage.width() - 2 && cy < s.renderImage.height() - 2) {
-                    double r = 0.0, g = 0.0, b = 0.0, a = 0.0;
-                    for (int y = cy - 2; y <= cy + 2; ++y) {
-                        for (int x = cx - 2; x <= cx + 2; ++x) {
-                            const QRgb pixel = s.renderImage.pixel(x, y);
-                            r += qRed(pixel);
-                            g += qGreen(pixel);
-                            b += qBlue(pixel);
-                            a += qAlpha(pixel);
-                        }
-                    }
-                    const QString channel = what.mid(6);
-                    value = channel == QLatin1String("r")   ? r / 25.0
-                            : channel == QLatin1String("g") ? g / 25.0
-                            : channel == QLatin1String("b") ? b / 25.0
-                            : channel == QLatin1String("a") ? a / 25.0 // (a transparent render's coverage)
-                                                            : (r + g + b) / 75.0;
+            // as 8-bit display values (lum: the three channels' mean). UNKNOWN — the expectation
+            // fails — with no `probe`, no render, a point that is not on the picture, or a
+            // channel that is none of r / g / b / a / lum (it used to read -1, or the luminance).
+            const QString which = what.mid(6);
+            const int     channel = channelIndex(which);
+            QPointF       at;
+            if ((channel < 0 && which != QLatin1String("lum")) || !s.probeSet || s.renderImage.isNull() || !m_renderer || width() <= 0 ||
+                height() <= 0 || !projectToScreen(glm::vec3(s.probe[0], s.probe[1], s.probe[2]), at)) {
+                return false;
+            }
+            const int cx = static_cast<int>(at.x() / width() * s.renderImage.width());
+            const int cy = static_cast<int>(at.y() / height() * s.renderImage.height());
+            if (cx < 2 || cy < 2 || cx >= s.renderImage.width() - 2 || cy >= s.renderImage.height() - 2) {
+                return false;
+            }
+            double r = 0.0, g = 0.0, b = 0.0, a = 0.0;
+            for (int y = cy - 2; y <= cy + 2; ++y) {
+                for (int x = cx - 2; x <= cx + 2; ++x) {
+                    const QRgb pixel = s.renderImage.pixel(x, y);
+                    r += qRed(pixel);
+                    g += qGreen(pixel);
+                    b += qBlue(pixel);
+                    a += qAlpha(pixel);
                 }
             }
+            value = channel == 0   ? r / 25.0
+                    : channel == 1 ? g / 25.0
+                    : channel == 2 ? b / 25.0
+                    : channel == 3 ? a / 25.0 // (a transparent render's coverage)
+                                   : (r + g + b) / 75.0;
         } else {
             return false;
         }
@@ -389,28 +410,28 @@ bool VulkanWindow::scriptMaterialMetric(const QString& name, double& value, bool
     // the file's own geometry is kept beside a smoothed one).
     if (name.compare(QLatin1String("matfaceted"), Qt::CaseInsensitive) == 0 || name.compare(QLatin1String("matvertices"), Qt::CaseInsensitive) == 0 ||
         name.compare(QLatin1String("mattriangles"), Qt::CaseInsensitive) == 0 || name.compare(QLatin1String("matfilekept"), Qt::CaseInsensitive) == 0) {
-        value = -1.0;
         const MaterialView view = materialView();
         const Model*       model = (m_renderer && view.valid) ? scene().modelAt(static_cast<std::size_t>(view.model)) : nullptr;
-        if (model != nullptr && view.zone >= 0 && static_cast<std::size_t>(view.zone) < model->meshCount()) {
-            const Mesh& mesh = model->mesh(static_cast<std::size_t>(view.zone));
-            if (name.compare(QLatin1String("matfaceted"), Qt::CaseInsensitive) == 0) {
-                value = 100.0 * static_cast<double>(facetedShare(mesh.cpuVertices(), mesh.cpuIndices()));
-            } else if (name.compare(QLatin1String("matvertices"), Qt::CaseInsensitive) == 0) {
-                value = static_cast<double>(mesh.cpuVertices().size());
-            } else if (name.compare(QLatin1String("mattriangles"), Qt::CaseInsensitive) == 0) {
-                value = static_cast<double>(mesh.cpuIndices().size() / 3);
-            } else {
-                value = (&mesh.fileVertices() != &mesh.cpuVertices()) ? 1.0 : 0.0;
-            }
+        if (model == nullptr || view.zone < 0 || static_cast<std::size_t>(view.zone) >= model->meshCount()) {
+            return false; // (nothing selected: no geometry to read — it used to read -1)
+        }
+        const Mesh& mesh = model->mesh(static_cast<std::size_t>(view.zone));
+        if (name.compare(QLatin1String("matfaceted"), Qt::CaseInsensitive) == 0) {
+            value = 100.0 * static_cast<double>(facetedShare(mesh.cpuVertices(), mesh.cpuIndices()));
+        } else if (name.compare(QLatin1String("matvertices"), Qt::CaseInsensitive) == 0) {
+            value = static_cast<double>(mesh.cpuVertices().size());
+        } else if (name.compare(QLatin1String("mattriangles"), Qt::CaseInsensitive) == 0) {
+            value = static_cast<double>(mesh.cpuIndices().size() / 3);
+        } else {
+            value = (&mesh.fileVertices() != &mesh.cpuVertices()) ? 1.0 : 0.0;
         }
         return true;
     }
     if (name.startsWith(QLatin1String("matmap."), Qt::CaseInsensitive) || name.startsWith(QLatin1String("mattex."), Qt::CaseInsensitive)) {
         // matmap.<slot>: 1 when the selected zone carries that map — the slot names are the
-        // Materials tab's (materialMapName: basecolor, normal, bump, roughness, metalness,
-        // specmask, translucency, emission, pore, cutout); mattex.<slot>: where the
-        // slot's map comes from — 0 none, 1 the imported map, 2 a file chosen in the tab.
+        // Materials tab's (materialMapName, materialparams.h: thirty-five, listed in
+        // tools/ikscripts/README.md); mattex.<slot>: where the slot's map comes from — 0 none,
+        // 1 the imported map, 2 a file chosen in the tab.
         const MaterialView view = materialView();
         if (!view.valid) {
             return false;
@@ -455,7 +476,12 @@ bool VulkanWindow::scriptMaterialMetric(const QString& name, double& value, bool
     if (name.compare(QLatin1String("metalbaked"), Qt::CaseInsensitive) == 0) {
         // The Metallic value (percent) the selected zone's bound metalness was baked for — an
         // overlay's metal is painted on the zone's absolute metalness — or -1: not baked.
-        const float baked = m_renderer ? scene().meshMetalBaked(scene().selectedModelIndex(), scene().selectedZoneIndex()) : -1.0f;
+        // Unknown with no zone selected (that is not "not baked").
+        const MaterialView view = materialView();
+        if (!view.valid || view.zone < 0) {
+            return false;
+        }
+        const float baked = scene().meshMetalBaked(scene().selectedModelIndex(), scene().selectedZoneIndex());
         value = baked < 0.0f ? -1.0 : static_cast<double>(baked) * 100.0;
         return true;
     }
@@ -469,7 +495,11 @@ bool VulkanWindow::scriptMaterialMetric(const QString& name, double& value, bool
         }
         const MaterialOverlay& o = view.params.overlays[static_cast<std::size_t>(n)];
         if (part[2] == QLatin1String("tint") && part.size() > 3) {
-            value = part[3] == QLatin1String("g") ? o.tint.y : part[3] == QLatin1String("b") ? o.tint.z : o.tint.x;
+            const int channel = channelIndex(part[3]);
+            if (channel < 0 || channel > 2) {
+                return false; // (not r, g or b: it used to read the red)
+            }
+            value = o.tint[channel];
             return true;
         }
         if (part[2] == QLatin1String("has") && part.size() > 3) {
@@ -518,8 +548,11 @@ bool VulkanWindow::scriptMaterialMetric(const QString& name, double& value, bool
                 MaterialColor which = MaterialColor::Base;
                 if (colorName == QLatin1String("color") || materialColorByName(colorName.toStdString(), which)) {
                     const glm::vec3 c = materialColorValue(p, which);
-                    const QChar     channel = rest.size() > dot + 1 ? rest[dot + 1] : QLatin1Char('r');
-                    value = channel == QLatin1Char('g') ? c.y : channel == QLatin1Char('b') ? c.z : c.x;
+                    const int       channel = channelIndex(rest.mid(dot + 1));
+                    if (channel < 0 || channel > 2) {
+                        return false; // (not r, g or b: it used to read the red)
+                    }
+                    value = c[channel];
                     return true;
                 }
             }
@@ -546,16 +579,13 @@ bool VulkanWindow::scriptUiMetric(const QString& name, double& value, bool& mine
         if (part.size() == 3 && (part[1] == QLatin1String("outline") || part[1] == QLatin1String("joint"))) {
             const bool       outline = part[1] == QLatin1String("outline");
             const glm::vec3& linear = outline ? m_selectionStyle.outlineColor : m_selectionStyle.jointColor;
-            const auto displayByte = [](float c) {
-                c = std::clamp(c, 0.0f, 1.0f);
-                return std::round((c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f) * 255.0f);
-            };
+            const auto displayByte = [](float c) { return std::round(colorcurves::linearToSrgb(c) * 255.0f); };
             if (part[2] == QLatin1String("opacity")) {
                 value = std::round((outline ? m_selectionStyle.outlineOpacity : m_selectionStyle.jointOpacity) * 100.0f);
                 return true;
             }
-            const int channel = part[2] == QLatin1String("r") ? 0 : part[2] == QLatin1String("g") ? 1 : part[2] == QLatin1String("b") ? 2 : -1;
-            if (channel >= 0) {
+            const int channel = channelIndex(part[2]);
+            if (channel >= 0 && channel < 3) {
                 value = displayByte(linear[channel]);
                 return true;
             }
@@ -590,83 +620,12 @@ bool VulkanWindow::scriptUiMetric(const QString& name, double& value, bool& mine
     return false;
 }
 
-/// What is read off the figure: the Figure group's rows, and everything on the armature.
-bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
-    IkScript&       s = *m_script;
-    if (name.startsWith(QLatin1String("figure."), Qt::CaseInsensitive)) {
-        // (The Figure group's rows: a posable figure's, or a selected STATIC model's — a splat
-        // scene, an OBJ — which has no armature.)
-        const JointTransform::Figure fig = jointTransform().figure;
-        const QString                which = name.mid(7).toLower();
-        value = which == QLatin1String("x") ? fig.x : which == QLatin1String("y") ? fig.y : which == QLatin1String("z") ? fig.z
-                : which == QLatin1String("tip") ? fig.tipDeg : which == QLatin1String("tilt") ? fig.tiltDeg
-                : which == QLatin1String("scale") ? fig.scalePct : which == QLatin1String("static") ? (fig.isStatic ? 1.0f : 0.0f)
-                                                                                                   : fig.turnDeg;
-        return true;
-    }
-    const Armature* arm = scene().figureArmature();
-    if (arm == nullptr) {
-        return false;
-    }
-    const auto moved = [&](int bone) { return movedSincePress(*arm, s, bone); };
-    const auto axisOf = [&](int bone, const glm::vec3& local) {
-        return glm::normalize(glm::mat3(arm->poseGlobal(static_cast<std::size_t>(bone))) * local);
-    };
-    const QStringList part = name.split(QLatin1Char('.'));
-    const QString     key = part[0].toLower();
-    const int         bone = part.size() > 1 ? scriptBone(arm, part[1].toStdString()) : -1;
-    const int         head = scriptBone(arm, "head"); // (by role on a rig in another convention)
-    if (key == QLatin1String("grab")) {
-        glm::vec3 grab(0.0f);
-        if (!s.dragging || !scene().ikGrabPointWorld(grab)) {
-            return false;
-        }
-        value = glm::length(grab - s.cursorWorld) * 1000.0;
-    } else if ((key == QLatin1String("dial") || key == QLatin1String("dialmin") || key == QLatin1String("dialmax")) &&
-               part.size() > 1) {
-        const JointTransform transform = jointTransform();
-        const QString        which = part[1].toLower();
-        const int            dial = which == QLatin1String("forward") ? 0 : which == QLatin1String("sideways") ? 1 : 2;
-        if (!transform.valid || !transform.dials[dial].enabled) {
-            return false;
-        }
-        value = key == QLatin1String("dial") ? transform.dials[dial].value
-                : key == QLatin1String("dialmin") ? transform.dials[dial].minValue : transform.dials[dial].maxValue;
-    } else if (key == QLatin1String("modal")) {
-        value = m_modal.kind; // the dial the mouse turns (0/1/2), -1 with the mode off
-    } else if (key == QLatin1String("dialjoint") && bone >= 0) {
-        const JointTransform transform = jointTransform();
-        value = transform.valid && transform.name == arm->boneName(static_cast<std::size_t>(bone)) ? 1.0 : 0.0;
-    } else if (key == QLatin1String("palm") && bone >= 0 && part.size() > 2) {
-        const glm::vec3 pn = arm->handPalmNormal(bone);
-        if (glm::length(pn) < 0.5f) {
-            return false;
-        }
-        const QString axis = part[2].toLower();
-        value = axis == QLatin1String("x") ? pn.x : axis == QLatin1String("y") ? pn.y : pn.z;
-    } else if (key == QLatin1String("grabpx")) {
-        // ... on SCREEN, in pixels: what the user sees. (A knee pulled up in a front view is taken
-        // FORWARD onto its thigh's reach: under the pointer, and 40cm from the cursor's plane.)
-        glm::vec3 grab(0.0f);
-        QPointF   at;
-        if (!s.dragging || !scene().ikGrabPointWorld(grab) || !projectToScreen(grab, at)) {
-            return false;
-        }
-        value = std::hypot(at.x() - s.cursorPx.x(), at.y() - s.cursorPx.y());
-    } else if (key == QLatin1String("hips")) {
-        value = moved(scriptBone(arm, "hip")); // (by the alias layer: any rig's hips)
-    } else if (key == QLatin1String("head") && part.size() == 1) {
-        value = moved(head);
-    } else if (key == QLatin1String("group")) {
-        value = static_cast<double>(scene().groupBones().size()) + (arm->selectedBone() >= 0 ? 1.0 : 0.0); // the selected joints
-    } else if (key == QLatin1String("ingroup") && bone >= 0) {
-        const int posed = arm->knownPosingBone(bone);
-        value = (posed == arm->selectedBone() || arm->inGroup(posed)) ? 1.0 : 0.0;
-    } else if (key == QLatin1String("steps")) {
-        value = arm->ikRig() != nullptr ? arm->ikRig()->stepsTaken() : 0;
-    } else if (key == QLatin1String("jump")) {
-        value = s.jumpMax * 1000.0;
-    } else if (key == QLatin1String("breastl") || key == QLatin1String("breastr")) {
+/// THE SOFT BODY's readings (the soft-body round's parts: the breasts on their bones or as fields,
+/// the buttocks, the thighs): how far the flesh has moved from the sculpt. @p mine false when
+/// @p key is none of them.
+bool VulkanWindow::scriptSoftBodyMetric(const QString& key, const Armature& arm, double& value, bool& mine) {
+    mine = true;
+    if (key == QLatin1String("breastl") || key == QLatin1String("breastr")) {
         // THE SOFT BREASTS: the left / right breast's swing from the sculpt, degrees (0 with the
         // soft body switched off, or on a flat chest).
         value = static_cast<double>(scene().breastSwingDeg(key == QLatin1String("breastl") ? 0 : 1));
@@ -685,11 +644,11 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
     } else if (key == QLatin1String("breastfields")) {
         // THE BONELESS BREASTS: how many of the figure's breasts are delta fields (a rig with no
         // breast bone: 2; a figure whose pectoral bones carry them, or a flat chest: 0).
-        value = static_cast<double>(arm->breastFieldCount());
+        value = static_cast<double>(arm.breastFieldCount());
     } else if (key == QLatin1String("breastfieldl") || key == QLatin1String("breastfieldr")) {
         // ... and how far the left / right one's field moves the skin at its apex, mm: what the GPU
         // blends (the mass's displacement within the field's travel limit).
-        value = static_cast<double>(arm->breastFieldMoveMm(key == QLatin1String("breastfieldl") ? 0 : 1));
+        value = static_cast<double>(arm.breastFieldMoveMm(key == QLatin1String("breastfieldl") ? 0 : 1));
     } else if (key == QLatin1String("thighl") || key == QLatin1String("thighr")) {
         // THE SOFT THIGHS: how far that thigh's flesh has moved (mm); 0 at rest, between drags, or off.
         value = static_cast<double>(scene().thighMoveMm(key == QLatin1String("thighl") ? 0 : 1));
@@ -697,12 +656,24 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
         // THE SOFT BUTTOCKS: how far the left / right cheek has moved from the sculpt, mm (0 at
         // rest in any pose — they never hang — and while the soft body is switched off).
         value = static_cast<double>(scene().buttockMoveMm(key == QLatin1String("buttl") ? 0 : 1));
-    } else if (key == QLatin1String("folds")) {
+    } else {
+        mine = false;
+        return false;
+    }
+    return true;
+}
+
+/// FOLD CONTACT's readings (where a knee or an elbow folds a limb onto itself): `folds`, and the
+/// per-fold ones named by the fold's own bone @p bone (-1: the name had none, or an unknown one).
+/// @p mine false when @p key is none of them.
+bool VulkanWindow::scriptFoldMetric(const QString& key, const Armature& arm, int bone, double& value, bool& mine) {
+    mine = true;
+    if (key == QLatin1String("folds")) {
         // FOLD CONTACT: the limb folds the figure has contact fields for (two knees and two elbows
         // on a whole rig whose limbs meet themselves).
         int baked = 0;
-        for (int f = 0; f < arm->foldCount(); ++f) {
-            baked += arm->fold(f).samples > 0 ? 1 : 0;
+        for (int f = 0; f < arm.foldCount(); ++f) {
+            baked += arm.fold(f).samples > 0 ? 1 : 0;
         }
         value = static_cast<double>(baked);
     } else if (key == QLatin1String("foldrungs") || key == QLatin1String("foldonset") || key == QLatin1String("folddeg") ||
@@ -716,20 +687,20 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
         // drawn — the deepest, in mm, and the volume they share, in cm3; `foldbare` is that volume
         // with the contact fields left out of the same pose, and `foldresolved` the share of it
         // the fields take away (1 = the two stand apart; 0 while nothing presses, or the part is off).
-        const int f = bone >= 0 ? arm->foldOfBone(bone) : -1;
+        const int f = bone >= 0 ? arm.foldOfBone(bone) : -1;
         if (f < 0) {
             return false;
         }
         if (key == QLatin1String("foldrungs")) {
-            value = static_cast<double>(arm->fold(f).samples);
+            value = static_cast<double>(arm.fold(f).samples);
         } else if (key == QLatin1String("foldonset")) {
-            value = static_cast<double>(arm->fold(f).onsetDeg);
+            value = static_cast<double>(arm.fold(f).onsetDeg);
         } else if (key == QLatin1String("folddeg")) {
-            value = static_cast<double>(arm->foldDeg(f));
+            value = static_cast<double>(arm.foldDeg(f));
         } else if (key == QLatin1String("foldpress")) {
-            value = static_cast<double>(arm->foldContactShare(f));
+            value = static_cast<double>(arm.foldContactShare(f));
         } else if (key == QLatin1String("foldspread")) {
-            value = static_cast<double>(arm->foldContactShare(f, true));
+            value = static_cast<double>(arm.foldContactShare(f, true));
         } else if (key == QLatin1String("foldbare")) {
             value = static_cast<double>(scene().foldOverlap(f, true).overlapVolume) * 1.0e6;
         } else if (key == QLatin1String("foldresolved")) {
@@ -741,10 +712,128 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
             value = key == QLatin1String("foldoverlap") ? static_cast<double>(report.overlapDepth) * 1000.0
                                                         : static_cast<double>(report.overlapVolume) * 1.0e6;
         }
+    } else {
+        mine = false;
+        return false;
+    }
+    return true;
+}
+
+/// What is read off the figure: the Figure group's rows, and everything on the armature (the soft
+/// body's readings and fold contact's through their own functions above).
+bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
+    IkScript&       s = *m_script;
+    if (name.startsWith(QLatin1String("figure."), Qt::CaseInsensitive)) {
+        // (The Figure group's rows: a posable figure's, or a selected STATIC model's — a splat
+        // scene, an OBJ — which has no armature.)
+        // Unknown — the expectation fails — with neither (the rows would read zeros for nothing),
+        // and for a row that is none of these (it used to read the Turn).
+        const JointTransform::Figure fig = jointTransform().figure;
+        const QString                which = name.mid(7).toLower();
+        const struct {
+            const char* name;
+            float       value;
+        } rows[] = {
+            {"x", fig.x},         {"y", fig.y},           {"z", fig.z},              {"turn", fig.turnDeg},
+            {"tip", fig.tipDeg},  {"tilt", fig.tiltDeg},  {"scale", fig.scalePct},   {"static", fig.isStatic ? 1.0f : 0.0f},
+        };
+        for (const auto& row : rows) {
+            if (fig.valid && which == QLatin1String(row.name)) {
+                value = row.value;
+                return true;
+            }
+        }
+        return false;
+    }
+    const Armature* arm = scene().figureArmature();
+    if (arm == nullptr) {
+        return false;
+    }
+    const auto moved = [&](int bone) { return movedSincePress(*arm, s, bone); };
+    const auto axisOf = [&](int bone, const glm::vec3& local) {
+        return glm::normalize(glm::mat3(arm->poseGlobal(static_cast<std::size_t>(bone))) * local);
+    };
+    const QStringList part = name.split(QLatin1Char('.'));
+    const QString     key = part[0].toLower();
+    const int         bone = part.size() > 1 ? scriptBone(arm, part[1].toStdString()) : -1;
+    const int         head = scriptBone(arm, "head"); // (by role on a rig in another convention)
+    {
+        bool mine = false;
+        bool known = scriptSoftBodyMetric(key, *arm, value, mine);
+        if (mine) {
+            return known;
+        }
+        known = scriptFoldMetric(key, *arm, bone, value, mine);
+        if (mine) {
+            return known;
+        }
+    }
+    if (key == QLatin1String("grab")) {
+        glm::vec3 grab(0.0f);
+        if (!s.dragging || !scene().ikGrabPointWorld(grab)) {
+            return false;
+        }
+        value = glm::length(grab - s.cursorWorld) * 1000.0;
+    } else if ((key == QLatin1String("dial") || key == QLatin1String("dialmin") || key == QLatin1String("dialmax")) &&
+               part.size() > 1) {
+        const JointTransform transform = jointTransform();
+        int                  dial = 0;
+        if (!dialByName(part[1].toLower(), dial) || !transform.valid || !transform.dials[dial].enabled) {
+            return false; // (a name that is no dial used to read the Twist)
+        }
+        value = key == QLatin1String("dial") ? transform.dials[dial].value
+                : key == QLatin1String("dialmin") ? transform.dials[dial].minValue : transform.dials[dial].maxValue;
+    } else if (key == QLatin1String("modal")) {
+        value = m_modal.kind; // the dial the mouse turns (0/1/2), -1 with the mode off
+    } else if (key == QLatin1String("dialjoint") && bone >= 0) {
+        const JointTransform transform = jointTransform();
+        value = transform.valid && transform.name == arm->boneName(static_cast<std::size_t>(bone)) ? 1.0 : 0.0;
+    } else if (key == QLatin1String("palm") && bone >= 0 && part.size() > 2) {
+        const glm::vec3 pn = arm->handPalmNormal(bone);
+        if (glm::length(pn) < 0.5f) {
+            return false;
+        }
+        const QString axis = part[2].toLower();
+        if (axis != QLatin1String("x") && axis != QLatin1String("y") && axis != QLatin1String("z")) {
+            return false; // (it used to read z)
+        }
+        value = axis == QLatin1String("x") ? pn.x : axis == QLatin1String("y") ? pn.y : pn.z;
+    } else if (key == QLatin1String("grabpx")) {
+        // ... on SCREEN, in pixels: what the user sees. (A knee pulled up in a front view is taken
+        // FORWARD onto its thigh's reach: under the pointer, and 40cm from the cursor's plane.)
+        glm::vec3 grab(0.0f);
+        QPointF   at;
+        if (!s.dragging || !scene().ikGrabPointWorld(grab) || !projectToScreen(grab, at)) {
+            return false;
+        }
+        value = std::hypot(at.x() - s.cursorPx.x(), at.y() - s.cursorPx.y());
+    } else if (key == QLatin1String("hips")) {
+        const int hip = scriptBone(arm, "hip"); // (by the alias layer: any rig's hips)
+        if (!recordedAtPress(s, hip)) {
+            return false;
+        }
+        value = moved(hip);
+    } else if (key == QLatin1String("head") && part.size() == 1) {
+        if (!recordedAtPress(s, head)) {
+            return false;
+        }
+        value = moved(head);
+    } else if (key == QLatin1String("group")) {
+        value = static_cast<double>(scene().groupBones().size()) + (arm->selectedBone() >= 0 ? 1.0 : 0.0); // the selected joints
+    } else if (key == QLatin1String("ingroup") && bone >= 0) {
+        const int posed = arm->knownPosingBone(bone);
+        value = (posed == arm->selectedBone() || arm->inGroup(posed)) ? 1.0 : 0.0;
+    } else if (key == QLatin1String("steps")) {
+        value = arm->ikRig() != nullptr ? arm->ikRig()->stepsTaken() : 0;
+    } else if (key == QLatin1String("jump")) {
+        value = s.jumpMax * 1000.0;
     } else if (key == QLatin1String("lowest")) {
         // (Not the figure node and its like: parentless, or hanging straight off a parentless node
         // at the origin — the hip's own parent.)
         const int hip = scriptBone(arm, "hip");
+        if (hip < 0) {
+            return false; // (a rig with no hips the alias layer knows: it used to read 1e9)
+        }
         value = 1.0e9;
         for (std::size_t i = 0; i < arm->boneCount(); ++i) {
             bool body = false;
@@ -790,7 +879,7 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
         value = glm::degrees(std::atan2(glm::dot(dir, fore), -dir.y));
     } else if (key == QLatin1String("y") && bone >= 0) {
         value = arm->boneWorldPosition(static_cast<std::size_t>(bone)).y * 1000.0;
-    } else if (key == QLatin1String("moved") && bone >= 0) {
+    } else if (key == QLatin1String("moved") && recordedAtPress(s, bone)) {
         value = moved(bone);
     } else if (key == QLatin1String("selected") && bone >= 0) {
         value = arm->selectedBone() >= 0 && arm->sameRigidSegment(arm->selectedBone(), bone) ? 1.0 : 0.0;
@@ -809,7 +898,11 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
         const glm::vec3 d = arm->boneWorldPosition(b) - s.pressPositions[b];
         value = static_cast<double>(glm::length(glm::vec2(d.x, d.z))) * 1000.0;
     } else if (key == QLatin1String("euler") && bone >= 0 && part.size() > 2) {
-        const int axis = part[2].toLower() == QLatin1String("x") ? 0 : part[2].toLower() == QLatin1String("y") ? 1 : 2;
+        const QString letter = part[2].toLower();
+        const int     axis = letter == QLatin1String("x") ? 0 : letter == QLatin1String("y") ? 1 : letter == QLatin1String("z") ? 2 : -1;
+        if (axis < 0) {
+            return false; // (it used to read z)
+        }
         value = arm->boneEuler(static_cast<std::size_t>(bone))[axis];
     } else {
         return false;

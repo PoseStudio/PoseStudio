@@ -41,8 +41,8 @@ void VulkanWindow::resetView() {
     withRenderer([this](VulkanRenderer& r) {
         r.camera().reset();
         noteView(ViewPreset::Home);
+        noteCameraChange(); // (in here: with no renderer no camera moved, and nothing is unsaved)
     });
-    noteCameraChange();
 }
 
 void VulkanWindow::setAxisView(AxisView view) {
@@ -56,8 +56,8 @@ void VulkanWindow::setAxisView(AxisView view) {
         case AxisView::Top:    noteView(ViewPreset::Top);    break;
         case AxisView::Bottom: noteView(ViewPreset::Bottom); break;
         }
+        noteCameraChange();
     });
-    noteCameraChange();
 }
 
 void VulkanWindow::flipView() {
@@ -74,8 +74,8 @@ void VulkanWindow::flipView() {
         case ViewPreset::Bottom: break;
         default: noteView(ViewPreset::Free); break;
         }
+        noteCameraChange();
     });
-    noteCameraChange();
 }
 
 void VulkanWindow::frameSelected() {

@@ -8,6 +8,7 @@
 
 #include "modelimportservice.h"
 
+#include "importformats.h"
 #include "texturedecode.h"
 
 #include "aobaker.h"
@@ -85,8 +86,9 @@ void ModelImportService::uploadModelData(VulkanRenderer& renderer, ModelData& da
     }
 }
 
-bool ModelImportService::importInto(VulkanRenderer& renderer, const QString& path,
+bool ModelImportService::importInto(VulkanRenderer& renderer, const QString& givenPath,
                                     bool showProgress) {
+    const QString path = ImportFormats::absolutePath(givenPath); // (see there for what depends on it)
     // Pick the importer for this file up front — if the format is unsupported, bail before we put
     // any progress UI on screen.
     const QString       failed = QObject::tr("Import Model"); // (the failure box's title)
@@ -111,6 +113,12 @@ bool ModelImportService::importInto(VulkanRenderer& renderer, const QString& pat
         // the progress dialog and then nothing, the reason in the log alone.
         qWarning() << "[viewport] Model import failed:" << path << "-" << e.what();
         reportImportFailure(showProgress, failed, path, QString::fromUtf8(e.what()));
+        return false;
+    } catch (...) {
+        // (An exception that is no std::exception — none of this code's own — must not unwind
+        // through the viewport's import into the event loop.)
+        qWarning() << "[viewport] Model import failed:" << path << "- an exception that is no std::exception";
+        reportImportFailure(showProgress, failed, path, QObject::tr("The reader failed in an unexpected way."));
         return false;
     }
 }

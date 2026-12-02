@@ -16,7 +16,7 @@
 #ifndef LIGHTINGSETTINGS_H
 #define LIGHTINGSETTINGS_H
 
-#include <tuple>
+#include <cstddef>
 
 namespace pose {
 
@@ -58,23 +58,75 @@ struct LightingSettings {
                                          ///< shadow's penumbra growth (the key light's area size).
     float shadowReach           = 4.0f;  ///< World distance (caster→floor along the light) over
                                          ///< which the ground shadow dissolves; bigger = longer trail.
-
-    /// EVERY field as one tuple of references — the single list that operator== compares, so a
-    /// new dial is added here (next to its declaration) and can't silently drop out of the "did
-    /// this edit change anything" check.
-    auto tie() const {
-        return std::tie(exposure, diffuseIntensity, specularIntensity, ambientFill, keyIntensity,
-                        environmentRotationDeg, keyAzimuthDeg, keyElevationDeg, subsurface,
-                        rimIntensity, tonemap, backdropMode, backdropBlur, backdropBrightness,
-                        domeRadius, shadowsEnabled, shadowIntensity, shadowSoftness, shadowReach);
-    }
-
-    /// Field-wise equality, so callers can tell whether an edit actually changed anything (the
-    /// Environment panel skips the undo entry for a no-op gesture). Exact float compares are right
-    /// here: both sides come from the same widget values, never from computation.
-    bool operator==(const LightingSettings& o) const { return tie() == o.tie(); }
-    bool operator!=(const LightingSettings& o) const { return !(*this == o); }
 };
+
+/// THE DIALS BY NAME — the ONE list of LightingSettings' fields that code walks. A project file
+/// reads and writes every dial by its key from these tables (scene/projectfile.cpp), and the
+/// equality below compares by them, so a NEW DIAL is added in two places that stand together:
+/// its declaration in the struct above and its row here. (Until 2026-12-01 every field was
+/// named in three hand-kept lists — the equality's, the project reader's and the writer's — and
+/// a dial forgotten in one of the codec's was saved by no project, silently.) The keys are the
+/// project file's own: a key renamed here is a dial older projects no longer restore.
+struct LightingFloat {
+    const char* key;                      ///< The dial's name in a project's `environment.settings`.
+    float LightingSettings::*member;
+};
+struct LightingSwitch {
+    const char* key;
+    bool LightingSettings::*member;
+};
+inline constexpr LightingFloat kLightingFloats[] = {
+    {"exposure", &LightingSettings::exposure},
+    {"diffuseIntensity", &LightingSettings::diffuseIntensity},
+    {"specularIntensity", &LightingSettings::specularIntensity},
+    {"ambientFill", &LightingSettings::ambientFill},
+    {"keyIntensity", &LightingSettings::keyIntensity},
+    {"environmentRotationDeg", &LightingSettings::environmentRotationDeg},
+    {"keyAzimuthDeg", &LightingSettings::keyAzimuthDeg},
+    {"keyElevationDeg", &LightingSettings::keyElevationDeg},
+    {"subsurface", &LightingSettings::subsurface},
+    {"rimIntensity", &LightingSettings::rimIntensity},
+    {"backdropBlur", &LightingSettings::backdropBlur},
+    {"backdropBrightness", &LightingSettings::backdropBrightness},
+    {"domeRadius", &LightingSettings::domeRadius},
+    {"shadowIntensity", &LightingSettings::shadowIntensity},
+    {"shadowSoftness", &LightingSettings::shadowSoftness},
+    {"shadowReach", &LightingSettings::shadowReach},
+};
+inline constexpr LightingSwitch kLightingSwitches[] = {
+    {"tonemap", &LightingSettings::tonemap},
+    {"shadowsEnabled", &LightingSettings::shadowsEnabled},
+};
+/// ... and the one dial that is a whole number, the backdrop's mode (LightingSettings::backdropMode).
+inline constexpr const char* kLightingBackdropModeKey = "backdropMode";
+
+// A dial declared in the struct and left out of the tables would be compared by no equality and
+// saved by no project. Every field occupies one four-byte slot (a float, the int, or a switch
+// padded to the next field's alignment), so the struct's size counts them: this fails to compile
+// for a field the tables do not list. (Two switches declared side by side would share a slot and
+// break the count the other way — then say so here, with the arithmetic.)
+static_assert(sizeof(LightingSettings) ==
+                  (sizeof(kLightingFloats) / sizeof(kLightingFloats[0]) + sizeof(kLightingSwitches) / sizeof(kLightingSwitches[0]) + 1) *
+                      sizeof(float),
+              "a LightingSettings field is missing from kLightingFloats / kLightingSwitches (lightingsettings.h)");
+
+/// Field-wise equality, so callers can tell whether an edit actually changed anything (the
+/// Environment panel skips the undo entry for a no-op gesture). Exact float compares are right
+/// here: both sides come from the same widget values, never from computation.
+inline bool operator==(const LightingSettings& a, const LightingSettings& b) {
+    for (const LightingFloat& dial : kLightingFloats) {
+        if (!(a.*dial.member == b.*dial.member)) {
+            return false;
+        }
+    }
+    for (const LightingSwitch& dial : kLightingSwitches) {
+        if (a.*dial.member != b.*dial.member) {
+            return false;
+        }
+    }
+    return a.backdropMode == b.backdropMode;
+}
+inline bool operator!=(const LightingSettings& a, const LightingSettings& b) { return !(a == b); }
 
 /// The key light's color (linear RGB, a warm white): what keyIntensity scales, wherever the key
 /// light is drawn — the camera block's lightColor, a render's sun, the material ball's shader.

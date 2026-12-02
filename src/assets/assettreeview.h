@@ -51,9 +51,10 @@ public:
     // drag paints. Given a global cursor position they light up the Collection/Favorites node under
     // it (or clear if none), reusing AssetTreeView's paintEvent highlight for visual parity with the
     // node-move gesture.
-    /// Highlights the droppable Collection/Favorites node at globalPos and returns its UserRole
-    /// id-string ("FAVORITES_ROOT" or "COLLECTION_<id>"), or an empty string if there's no valid
-    /// target under the cursor.
+    /// Highlights the droppable node at globalPos and returns its UserRole id-string —
+    /// "FAVORITES_ROOT", "COLLECTION_<id>", or "COLLECTIONS_ROOT" (a drop on the Collections
+    /// header makes a new collection) — or an empty string if there's no valid target under the
+    /// cursor.
     QString updateAssetDropHighlight(const QPoint &globalPos);
     void clearAssetDropHighlight();
 

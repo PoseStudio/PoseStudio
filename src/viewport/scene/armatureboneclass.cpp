@@ -216,14 +216,8 @@ BoneClass Armature::boneClass(int bone) {
 }
 
 int Armature::posingBone(int bone) {
-    const BoneClass cls = boneClass(bone);
-    if (cls == BoneClass::Face) {
-        return m_ikRig->headNode();
-    }
-    if (cls == BoneClass::Carpal && static_cast<std::size_t>(bone) < m_boneLimbEnd.size() && m_boneLimbEnd[static_cast<std::size_t>(bone)] >= 0) {
-        return m_boneLimbEnd[static_cast<std::size_t>(bone)]; // (the hand, the foot)
-    }
-    return bone;
+    boneClass(bone); // (builds the rig and the classes on first use; a boneless model has neither)
+    return knownPosingBone(bone); // ... the ONE statement of the mapping
 }
 
 int Armature::knownPosingBone(int bone) const {
@@ -236,7 +230,7 @@ int Armature::knownPosingBone(int bone) const {
     }
     if (cls == static_cast<char>(BoneClass::Carpal) && static_cast<std::size_t>(bone) < m_boneLimbEnd.size() &&
         m_boneLimbEnd[static_cast<std::size_t>(bone)] >= 0) {
-        return m_boneLimbEnd[static_cast<std::size_t>(bone)];
+        return m_boneLimbEnd[static_cast<std::size_t>(bone)]; // (the hand, the foot — or a helper's joint)
     }
     return bone;
 }

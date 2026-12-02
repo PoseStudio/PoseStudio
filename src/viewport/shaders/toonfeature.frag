@@ -28,13 +28,16 @@
 //   PAINTED FEATURES — a border of the painted color too faint for the texture lines' own
 //   setting: lips, an areola. The same test as theirs (toonedge.frag), at this family's threshold.
 //
-// Pass:    PostProcess::recordToonLines, into the first scratch target.
+// Pass:    ToonLines::record (rendering/toonlines.h), into the first scratch target.
 // Inputs:  set 0.0 the scene's color (alpha = the second color signature), 0.1 the record
-//          (normal.xy, depth, the first signature + the class); push: ToonPush (postprocess.cpp).
+//          (normal.xy, depth, the first signature + the class); push: ToonPush (toonlines.cpp).
 // Outputs: location 0 -> r = the strength of what is a band already (the eye's opening, a painted
 //          border), g = the form measure over its threshold (1 = at it; capped at 8), b = the
 //          direction it was found along (its index, the whole part) and how far out its two
 //          points stand (pixels / 64, the fraction), a = where in the fold the pixel is (-1 .. 1).
+
+#extension GL_GOOGLE_include_directive : enable
+#include "toon_record.glsl" // the record's layout, and how it is read
 
 layout(set = 0, binding = 0) uniform sampler2D uColor;
 layout(set = 0, binding = 1) uniform sampler2D uRecord;
@@ -54,28 +57,19 @@ layout(push_constant) uniform PC {
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
-// The record's fourth value is the first color signature (under 1) plus the surface's class:
-// 0 an ordinary surface, 2 an eyeball's; a pixel the two share resolves to something between.
-float classOf(float w) {
-    return floor(w + 1.0e-3);
-}
-
-// The distance from the camera of a recorded depth (toonShade: one over it in a perspective
-// view; 2 less it, in units of the camera's own distance, in an orthographic one).
+// The distance from the camera of a recorded depth, in this view (toon_record.glsl).
 float distanceOf(float depth) {
-    return pc.texel.w > 0.0 ? (2.0 - depth) / pc.texel.w : 1.0 / max(depth, 1.0e-6);
+    return toonRecordDistance(depth, pc.texel.w);
 }
 
 void main() {
-    const vec2 kDirs[4] = vec2[4](vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(0.70710678, 0.70710678),
-                                  vec2(0.70710678, -0.70710678));
     const vec4  centre = textureLod(uRecord, vUv, 0.0);
     if (centre.z <= 0.0) {
         outColor = vec4(0.0, 0.0, 0.0, 1.0); // the backdrop: its border is the outline's
         return;
     }
-    const float centreClass = classOf(centre.w);
-    const float centreSig = fract(centre.w);
+    const float centreClass = toonRecordClass(centre.w);
+    const float centreSig = toonRecordSignature(centre.w);
     const float centreSig2 = textureLod(uColor, vUv, 0.0).a;
     const float centreDistance = distanceOf(centre.z);
     // A pixel's size in the scene, here.
@@ -96,16 +90,17 @@ void main() {
     const float foldDepth = 4.0 * reachWorld * (pc.texel.w > 0.0 ? pc.texel.w : centre.z * centre.z);
     for (int i = 0; i < 4; ++i) {
         // --- the eye's opening and the painted borders: neighbours a tap away ---
-        const vec2 offset = kDirs[i] * pc.texel.xy * pc.texel.z;
+        const vec2 offset = kToonDirs[i] * pc.texel.xy * pc.texel.z;
         for (int s = 0; s < 2; ++s) {
             const vec2  sideUv = vUv + (s == 0 ? offset : -offset);
             const vec4  side = textureLod(uRecord, sideUv, 0.0);
             if (side.z <= 0.0) {
                 continue;
             }
-            const float sideClass = classOf(side.w);
-            if (centre.w < 2.0 && side.w >= 2.0) {
-                eye = 1.0; // an eyeball's surface next to what is not one
+            const float sideClass = toonRecordClass(side.w);
+            if (centreClass == 0.0 && sideClass != 0.0) {
+                eye = 1.0; // an ordinary surface next to one set apart (an eyeball's), or to a
+                           // pixel the two share
             }
             if (sideClass != centreClass || centreClass != 0.0) {
                 continue; // (signatures compare within a class — and what is set apart, an eye,
@@ -115,20 +110,18 @@ void main() {
             if (abs(side.z - centre.z) > 0.06 * max(side.z, centre.z)) {
                 continue; // (another surface: the outline's border)
             }
-            const float sideSig = fract(side.w);
+            const float sideSig = toonRecordSignature(side.w);
             const float sideSig2 = textureLod(uColor, sideUv, 0.0).a;
-            if (centreSig <= sideSig + 0.004) {
-                paint = max(paint, max(sideSig - centreSig, abs(sideSig2 - centreSig2) * 0.8));
-            }
+            paint = max(paint, toonPaintedBorder(centreSig, centreSig2, sideSig, sideSig2));
         }
         // --- the form: the two neighbours further out, on an ordinary surface ---
         if (pc.thresholds.x <= 0.0 || centreClass != 0.0) {
             continue;
         }
-        const vec2  formOffset = kDirs[i] * pc.texel.xy * reach;
+        const vec2  formOffset = kToonDirs[i] * pc.texel.xy * reach;
         const vec4  a = textureLod(uRecord, vUv + formOffset, 0.0);
         const vec4  b = textureLod(uRecord, vUv - formOffset, 0.0);
-        if (a.z <= 0.0 || b.z <= 0.0 || classOf(a.w) != 0.0 || classOf(b.w) != 0.0) {
+        if (a.z <= 0.0 || b.z <= 0.0 || toonRecordClass(a.w) != 0.0 || toonRecordClass(b.w) != 0.0) {
             continue;
         }
         const float most = max(max(a.z, b.z), centre.z);
@@ -138,7 +131,7 @@ void main() {
         }
         // The normals' turn TOWARD each other along this direction (the screen's y runs down,
         // the view's up): positive in a hollow, negative on a bulge.
-        const vec2  along = vec2(kDirs[i].x, -kDirs[i].y);
+        const vec2  along = vec2(kToonDirs[i].x, -kToonDirs[i].y);
         const float turn = dot(b.xy - a.xy, along);
         if (turn <= 0.0) {
             continue;

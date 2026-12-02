@@ -12,7 +12,7 @@
  * every rig seen — so the breasts' rigid skin transform is no use here. The buttocks are a
  * SOFT-BODY DELTA FIELD blended by the GPU exactly as the pose correctives are (correctiveset.h):
  * at import every render vertex near a cheek's fullest point gets a bind-space delta of the
- * field's weight along the figure's lateral axis and another along her trunk (softBodyFieldWeight:
+ * field's weight along the figure's lateral axis and another along her trunk (buttockFieldWeight:
  * a quartic bump of kButtockRadius about the APEX — the rearmost skin the pelvis bone or the hips
  * dominate on that side, behind the hip joint — on the skin the hips, the pelvis bone or that
  * side's thigh dominates, never in front of the hip joint), and the two CORRECTIVE WEIGHTS per
@@ -37,7 +37,7 @@
  */
 
 #include "armature.h"
-#include "armaturesoftbodyshared.h" // the env levers' reader, the trace switches, "still moving"
+#include "armaturesoftbodyshared.h" // the env levers' reader, the trace switches, "at rest", the delta-field mass's step
 
 #include "ikrig.h"
 #include "rigroles.h"
@@ -68,7 +68,7 @@ constexpr float kButtockHz = 2.4f;             ///< The bounce's frequency: the 
 constexpr float kButtockDamping = 0.6f;        ///< Its damping ratio: one swing past the rest and a settle.
 constexpr float kButtockCapDefault = 0.020f;   ///< The stiffening spring's cap (m): the excursion past which the tissue runs out.
 constexpr float kButtockStiffenMax = 16.0f;    ///< The stiffening factor is capped here (stability with the substeps).
-constexpr int   kButtockSubsteps = 4;          ///< The spring's substeps per tick (semi-implicit Euler: omega × step well under 2).
+constexpr int   kButtockSubsteps = 4;          ///< The spring's substeps per tick (semi-implicit Euler: omega × step well under 2). FIXED, where the breasts' and the thighs' count grows with the tick (softBodySubsteps) — left so on purpose: a tick-following rule (four a 60 Hz tick's worth) is the same four at the 60 Hz tick and MORE on every longer one — the fall's and the landing's wall-clock frames — which would change how the cheeks land on a slow frame from the look they were approved with, and stability does not ask for it: at the 1/20 s clamp, the stiffening at its cap, omega × step is 0.75 (the bound is 2).
 constexpr float kButtockSplay = 0.3f;          ///< THE FIGURE OF EIGHT: the sideways rest moves outward by this share of the drop.
 constexpr float kButtockDetune = 0.985f;       ///< The right cheek's frequency against the left's.
 constexpr float kButtockImpactShareDefault = 0.4f; ///< THE LANDING'S KICK: the share of the impact speed the cheeks keep (0.25, half of the breasts' 0.5 of that day, at the first look: the drop read too subtle; the breasts keep 0.6 now).
@@ -78,10 +78,10 @@ constexpr float kButtockAccelSmooth = 0.3f;    ///< ... and the acceleration by 
 constexpr float kButtockAccelDeadG = 0.15f;    ///< ... and accelerations under this (g) read as none: the breasts' reader as it stood that day (theirs is 0.55 / 0.45 / 0.18 since).
 constexpr float kButtockAccelMaxG = 1.5f;      ///< ... and read up to this.
 
-const float kButtockDown = softBodyEnv("POSESTUDIO_BUTTOCK_DOWN", kButtockDownDefault * 1000.0f) / 1000.0f;
-const float kButtockSide = softBodyEnv("POSESTUDIO_BUTTOCK_SIDE", kButtockSideDefault * 1000.0f) / 1000.0f;
-const float kButtockCap = softBodyEnv("POSESTUDIO_BUTTOCK_CAP", kButtockCapDefault * 1000.0f) / 1000.0f;
-const float kButtockImpactShare = softBodyEnv("POSESTUDIO_BUTTOCK_IMPACT", kButtockImpactShareDefault);
+const float kButtockDown = envNonEmptyOr("POSESTUDIO_BUTTOCK_DOWN", kButtockDownDefault * 1000.0f) / 1000.0f;
+const float kButtockSide = envNonEmptyOr("POSESTUDIO_BUTTOCK_SIDE", kButtockSideDefault * 1000.0f) / 1000.0f;
+const float kButtockCap = envNonEmptyOr("POSESTUDIO_BUTTOCK_CAP", kButtockCapDefault * 1000.0f) / 1000.0f;
+const float kButtockImpactShare = envNonEmptyOr("POSESTUDIO_BUTTOCK_IMPACT", kButtockImpactShareDefault);
 
 } // namespace
 
@@ -164,7 +164,7 @@ void Armature::setupButtocks() {
     }
 }
 
-float Armature::softBodyFieldWeight(const glm::vec3& bindPos, int dominantBone, int& side) const {
+float Armature::buttockFieldWeight(const glm::vec3& bindPos, int dominantBone, int& side) const {
     side = -1;
     if (!m_buttocksReady || dominantBone < 0 || static_cast<std::size_t>(dominantBone) >= m_buttockAllowed.size()) {
         return 0.0f;
@@ -194,7 +194,7 @@ float Armature::softBodyFieldWeight(const glm::vec3& bindPos, int dominantBone, 
     return best;
 }
 
-void Armature::tickButtocks(float dt, bool& movingOut) {
+void Armature::tickButtocks(float dt, float readDt, bool& movingOut) {
     if (!softbody::buttockMotion() || !m_buttocksReady || m_buttocks.empty() || m_buttockRoot < 0 ||
         static_cast<std::size_t>(m_buttockRoot) >= m_poseGlobal.size()) {
         return;
@@ -209,14 +209,13 @@ void Armature::tickButtocks(float dt, bool& movingOut) {
     // THE HIPS' ACCELERATION, read as the breasts read the chest's: the hip joint's velocity
     // smoothed before it is differenced, the acceleration smoothed after, the dead band, the cap.
     float           mag = 0.0f;
-    const glm::vec3 felt = m_buttockReader.sample(glm::vec3(m_transform * m_poseGlobal[static_cast<std::size_t>(m_buttockRoot)][3]), dt,
+    const glm::vec3 felt = m_buttockReader.sample(glm::vec3(m_transform * m_poseGlobal[static_cast<std::size_t>(m_buttockRoot)][3]), readDt, // (the tick's real length — tickSoftBody)
                                                   kButtockVelSmooth, kButtockAccelSmooth, kButtockAccelDeadG, kButtockAccelMaxG, mag);
     // Into the hips' frame (the model transform taken off first): the rest the mass is drawn to is
     // the acceleration's alone — a pose changes nothing — sideways and along the trunk.
     const glm::vec3 aFrame = worldInBoneFrame(m_buttockRoot, felt) * kButtockJoltShare;
     const float     strength = softbody::buttockStrength(); // (the tab's Softness of the buttocks' own; the breasts' until 2026-11-07)
     const glm::vec3 restBase(-kButtockSide * aFrame.x * strength, -kButtockDown * aFrame.y * strength, 0.0f);
-    const glm::vec3 damping(kButtockDamping, kButtockDamping, kButtockDamping);
     const float     h = dt / static_cast<float>(kButtockSubsteps);
     bool            moving = false;
     for (Buttock& b : m_buttocks) {
@@ -225,10 +224,7 @@ void Armature::tickButtocks(float dt, bool& movingOut) {
         for (int k = 0; k < kButtockSubsteps; ++k) {
             rest = restBase;
             rest.x += b.side * kButtockSplay * (0.0f - b.disp.y); // (the figure of eight: a drop spreads the cheeks)
-            const glm::vec3 excursion = b.disp - rest;
-            const float     stiffen = std::min(kButtockStiffenMax, 1.0f + glm::dot(excursion, excursion) / (kButtockCap * kButtockCap));
-            b.vel += (omega * omega * stiffen * (rest - b.disp) - 2.0f * damping * omega * b.vel) * h;
-            b.disp += b.vel * h;
+            softBodyStiffenedStep(b.disp, b.vel, rest, omega, kButtockDamping, kButtockCap, kButtockStiffenMax, h);
             b.disp.z = 0.0f; // (nothing in and out)
             b.vel.z = 0.0f;
         }
@@ -236,7 +232,7 @@ void Armature::tickButtocks(float dt, bool& movingOut) {
             b.disp = glm::vec3(0.0f);
             b.vel = glm::vec3(0.0f);
         }
-        if (glm::length(rest - b.disp) > kSoftBodyRestDistance || glm::length(b.vel) > kSoftBodyRestSpeed) {
+        if (!softBodyAtRest(rest - b.disp, b.vel)) {
             moving = true;
         }
     }
@@ -283,7 +279,7 @@ bool Armature::buttocksMoving() const {
         return false;
     }
     for (const Buttock& b : m_buttocks) {
-        if (glm::length(b.disp) > kSoftBodyRestDistance || glm::length(b.vel) > kSoftBodyRestSpeed) {
+        if (!softBodyAtRest(b.disp, b.vel)) {
             return true;
         }
     }

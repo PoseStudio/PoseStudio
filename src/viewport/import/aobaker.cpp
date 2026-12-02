@@ -217,37 +217,74 @@ void bakeVertexAO(ModelData& data) {
         if (!castsOcclusion(mesh)) {
             continue;
         }
+        // (A triangle that names a vertex the mesh has not got, or has a corner at a position
+        // that is not a number, is no occluder: every reader hands over sound meshes — see
+        // meshrepair.h — but the bake is also run on models that came another way, and one NaN
+        // among the centroids makes the tree's median split compare by an order that is none.)
+        const std::size_t vertexCount = mesh.vertices.size();
+        const auto        finite = [](const glm::vec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
         for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-            tris.push_back({mesh.vertices[mesh.indices[i]].pos,
-                            mesh.vertices[mesh.indices[i + 1]].pos,
-                            mesh.vertices[mesh.indices[i + 2]].pos});
+            const uint32_t i0 = mesh.indices[i], i1 = mesh.indices[i + 1], i2 = mesh.indices[i + 2];
+            if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) {
+                continue;
+            }
+            const glm::vec3& a = mesh.vertices[i0].pos;
+            const glm::vec3& b = mesh.vertices[i1].pos;
+            const glm::vec3& c = mesh.vertices[i2].pos;
+            if (!finite(a) || !finite(b) || !finite(c)) {
+                continue;
+            }
+            tris.push_back({a, b, c});
         }
     }
     const Bvh bvh(std::move(tris));
     const std::vector<glm::vec3> hemisphere = cosineHemisphere(kSamples);
 
-    for (MeshData& mesh : data.meshes) {
-        parallelFor(static_cast<int>(mesh.vertices.size()), [&](int vi) {
-            Vertex& v = mesh.vertices[static_cast<std::size_t>(vi)];
-            const glm::vec3 n = glm::normalize(v.normal);
-            // Tangent frame about the vertex normal for the hemisphere directions.
-            const glm::vec3 helper =
-                (std::abs(n.y) < 0.99f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
-            const glm::vec3 tangent = glm::normalize(glm::cross(helper, n));
-            const glm::vec3 bitangent = glm::cross(n, tangent);
-            const glm::vec3 origin = v.pos + n * kRayEpsilon;
+    // One vertex's bake: it reads the tree and writes its own `ao`, nothing else.
+    const auto bakeVertex = [&](Vertex& v) {
+        const glm::vec3 n = glm::normalize(v.normal);
+        // Tangent frame about the vertex normal for the hemisphere directions.
+        const glm::vec3 helper =
+            (std::abs(n.y) < 0.99f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+        const glm::vec3 tangent = glm::normalize(glm::cross(helper, n));
+        const glm::vec3 bitangent = glm::cross(n, tangent);
+        const glm::vec3 origin = v.pos + n * kRayEpsilon;
 
-            float occlusion = 0.0f;
-            for (const glm::vec3& h : hemisphere) {
-                const glm::vec3 dir = tangent * h.x + bitangent * h.y + n * h.z;
-                const float t = bvh.raycast(origin, dir, kMaxDistance);
-                if (t > 0.0f) {
-                    occlusion += 1.0f - t / kMaxDistance; // nearer blockers occlude harder
-                }
+        float occlusion = 0.0f;
+        for (const glm::vec3& h : hemisphere) {
+            const glm::vec3 dir = tangent * h.x + bitangent * h.y + n * h.z;
+            const float t = bvh.raycast(origin, dir, kMaxDistance);
+            if (t > 0.0f) {
+                occlusion += 1.0f - t / kMaxDistance; // nearer blockers occlude harder
             }
-            v.ao = glm::clamp(1.0f - occlusion / static_cast<float>(kSamples), 0.0f, 1.0f);
-        });
+        }
+        v.ao = glm::clamp(1.0f - occlusion / static_cast<float>(kSamples), 0.0f, 1.0f);
+    };
+
+    // ONE parallel loop over fixed blocks of vertices across ALL the meshes. parallelFor started
+    // its threads per call when this was written (util/parallelfor.h: a pool since 2026-12-02),
+    // and a call per mesh — nothing for a figure's thirty zones — was a second and more of
+    // thread starts alone for a scene of two thousand small primitives. One loop is the better
+    // shape with a pool too: the blocks balance across the meshes, a small one beside a large.
+    // A vertex's result does not depend on which thread bakes it, or when.
+    struct Block {
+        MeshData*   mesh;
+        std::size_t first;
+        std::size_t count;
+    };
+    constexpr std::size_t kBlockVertices = 512;
+    std::vector<Block>    blocks;
+    for (MeshData& mesh : data.meshes) {
+        for (std::size_t first = 0; first < mesh.vertices.size(); first += kBlockVertices) {
+            blocks.push_back({&mesh, first, std::min(kBlockVertices, mesh.vertices.size() - first)});
+        }
     }
+    parallelFor(static_cast<int>(blocks.size()), [&](int b) {
+        const Block& block = blocks[static_cast<std::size_t>(b)];
+        for (std::size_t i = 0; i < block.count; ++i) {
+            bakeVertex(block.mesh->vertices[block.first + i]);
+        }
+    });
 }
 
 } // namespace pose

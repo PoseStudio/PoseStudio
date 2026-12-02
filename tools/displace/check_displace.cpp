@@ -9,9 +9,15 @@
  * On meshes and maps made here: a UV sphere (its seam and its poles duplicated, as a render mesh
  * has them), a plane, a box with hard edges, two planes that share a border; a white, a black
  * and a grey map, a ramp, a step, a one-texel checker. No Qt, no device. CTest: displace-check.
+ *
+ * `PoseStudioDisplaceCheck --digest` prints, instead, a hash of the exact bytes of eight displaced
+ * meshes: run it before and after a change that must not move a float (a refactoring of
+ * displaceMesh) and compare the two outputs.
  */
 
 #include "meshdisplace.h"
+
+#include "checktool.h"
 
 #include <glm/glm.hpp>
 
@@ -29,14 +35,7 @@ using pose::SharedPositions;
 
 namespace {
 
-int failures = 0;
-
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
+using checktool::check;
 
 const float kPi = 3.14159265358979f;
 
@@ -289,6 +288,22 @@ void checkSubdivision() {
     s.maxTriangles = pose::kDisplaceMaxTriangles;
     r = pose::displaceMesh(m, grey.map(), s);
     check(r.levels == pose::kDisplaceMaxLevels, "… and never more than five");
+
+    // A budget BELOW the mesh's own count takes every level away — and the mesh is displaced all
+    // the same: the budget is a limit on subdivision, never a refusal (a dense scan displaced at
+    // its own vertices is what was asked for; a mesh left as it came is not).
+    m = source;
+    s.levels = 3;
+    s.maxTriangles = triangles / 2;
+    s.midLevel = 0.0f; // (the grey map now moves every point out: 0.05 × 128 / 255)
+    r = pose::displaceMesh(m, grey.map(), s);
+    const bool whole = m.positions.size() == source.positions.size();
+    float      off = 0.0f;
+    for (std::size_t v = 0; v < m.positions.size() && whole; ++v) {
+        off = std::max(off, std::abs(glm::length(m.positions[v]) - (1.0f + 0.05f * 128.0f / 255.0f)));
+    }
+    check(r.displaced && r.levels == 0 && r.triangles == triangles && whole && off < 1.0e-5f,
+          "a budget below the mesh's own triangles leaves it at no levels, and displaced all the same");
 }
 
 void checkSeam() {
@@ -303,7 +318,6 @@ void checkSeam() {
         // (The subdivided mesh to compare places against: the same subdivision with nothing moved.)
         PosedMesh        still = source;
         DisplaceSettings none = s;
-        none.midLevel = 0.5f;
         const Image grey = makeImage(4, 4, [](int, int) { return 128; });
         none.midLevel = 128.0f / 255.0f;
         pose::displaceMesh(still, grey.map(), none);
@@ -488,6 +502,24 @@ void checkUvTransform() {
     s.uvRotation = kPi * 0.5f; // (mesh.vert: u' = c·u + s·v = v)
     pose::displaceMesh(turned, step.map(), s);
     check(heightAt(turned, 0.5f, 0.25f) < 0.05f && heightAt(turned, 0.5f, 0.75f) > 0.95f, "… and its rotation turns it, as the vertex shader turns the UVs");
+
+    // TILED AND TURNED. The vertex shader tiles FIRST and turns what it tiled (uvtransform.h).
+    // Two tiles across and a quarter turn: u' = v and v' = -2u — where turning first would give
+    // u' = 2v and v' = -u. Each alone cannot tell (the checks above pass with the order swapped):
+    // a map that steps along u' is read ONCE down the plane, and one that steps down its rows
+    // TWICE across it.
+    PosedMesh across = makePlane(16);
+    s.uvTiling = glm::vec2(2.0f, 1.0f);
+    pose::displaceMesh(across, step.map(), s);
+    check(heightAt(across, 0.5f, 0.125f) < 0.05f && heightAt(across, 0.5f, 0.375f) < 0.05f && heightAt(across, 0.5f, 0.625f) > 0.95f &&
+              heightAt(across, 0.5f, 0.875f) > 0.95f,
+          "tiled and turned: the tiling comes first — the map's step is read once along v, not twice");
+    const Image rows = makeImage(4, 64, [](int, int y) { return y < 32 ? 0 : 255; });
+    PosedMesh   down = makePlane(16);
+    pose::displaceMesh(down, rows.map(), s);
+    check(heightAt(down, 0.125f, 0.5f) > 0.95f && heightAt(down, 0.375f, 0.5f) < 0.05f && heightAt(down, 0.625f, 0.5f) > 0.95f &&
+              heightAt(down, 0.875f, 0.5f) < 0.05f,
+          "… and its two tiles lie along the turned axis: a map that steps down its rows is read twice along u");
 }
 
 void checkFiltering() {
@@ -511,9 +543,112 @@ void checkFiltering() {
     check(fineReport.mipLevel == 0, "a mesh as fine as the map samples it as it is");
 }
 
+// --- `--digest`: the displaced meshes as numbers to compare -------------------------------------
+// A REFACTORING of displaceMesh must leave every float of every mesh where it was. The checks
+// above hold what a displacement MEANS, to a tolerance; this prints a hash of the exact bytes of
+// a spread of displaced meshes — a sphere with its seam, a box with hard edges, a plane that
+// shares a border, a rotated tiling, a reduced map — so that two builds can be compared line by
+// line: `PoseStudioDisplaceCheck --digest` before and after, and the outputs must be identical.
+
+uint64_t hashBytes(uint64_t hash, const void* data, std::size_t size) {
+    const unsigned char* bytes = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < size; ++i) {
+        hash = (hash ^ bytes[i]) * 1099511628211ull; // FNV-1a
+    }
+    return hash;
+}
+
+uint64_t meshDigest(const PosedMesh& m) {
+    uint64_t   hash = 14695981039346656037ull;
+    const auto add = [&](const auto& values) {
+        const uint64_t count = values.size();
+        hash = hashBytes(hash, &count, sizeof(count));
+        if (!values.empty()) {
+            hash = hashBytes(hash, values.data(), values.size() * sizeof(values[0]));
+        }
+    };
+    add(m.positions);
+    add(m.normals);
+    add(m.uvs);
+    add(m.tangents);
+    add(m.indices);
+    return hash;
+}
+
+void printDigest(const char* name, const PosedMesh& mesh, const DisplaceReport& r) {
+    std::printf("%-34s %016llx  levels %d  triangles %zu  vertices %zu  points %zu  pinned %zu  mip %d  max %.9g\n", name,
+                static_cast<unsigned long long>(meshDigest(mesh)), r.levels, r.triangles, r.vertices, r.points, r.pinned, r.mipLevel,
+                static_cast<double>(r.maxOffset));
+}
+
+int digest() {
+    const Image bumps = makeImage(64, 64, [](int x, int y) {
+        return static_cast<int>(127.5 + 127.5 * std::sin(0.37 * x) * std::cos(0.23 * y));
+    });
+    const Image fineNoise = makeImage(512, 512, [](int x, int y) { return (x * 73 + y * 151 + ((x * y) % 97) * 5) % 256; });
+
+    DisplaceSettings s;
+    s.scale = 0.05f;
+    s.midLevel = 0.5f;
+    for (const int levels : {0, 1, 3}) {
+        s.levels = levels;
+        PosedMesh sphere = makeSphere(0.5f, 24, 12);
+        char      name[64];
+        std::snprintf(name, sizeof(name), "sphere, %d levels", levels);
+        printDigest(name, sphere, pose::displaceMesh(sphere, bumps.map(), s));
+    }
+    {
+        s.levels = 2;
+        PosedMesh box = makeBox();
+        printDigest("box (hard edges), 2 levels", box, pose::displaceMesh(box, bumps.map(), s));
+    }
+    {
+        PosedMesh       a = makePlane(6);
+        const PosedMesh b = makePlane(6, 1.0f);
+        SharedPositions shared;
+        shared.addMesh(a.positions);
+        shared.addMesh(b.positions);
+        printDigest("plane with a shared border", a, pose::displaceMesh(a, bumps.map(), s, &shared));
+    }
+    {
+        DisplaceSettings turned = s;
+        turned.uvTiling = glm::vec2(3.0f, 2.0f);
+        turned.uvOffset = glm::vec2(0.13f, -0.41f);
+        turned.uvRotation = 0.6f;
+        turned.scale = -0.03f;
+        turned.midLevel = 0.25f;
+        PosedMesh sphere = makeSphere(0.5f, 16, 8);
+        printDigest("sphere, tiled, turned, inverted", sphere, pose::displaceMesh(sphere, bumps.map(1), turned));
+    }
+    {
+        PosedMesh plane = makePlane(8);
+        printDigest("plane under a map finer than it", plane, pose::displaceMesh(plane, fineNoise.map(), s));
+    }
+    {
+        DisplaceSettings capped = s;
+        capped.levels = 5;
+        capped.maxTriangles = 20000;
+        PosedMesh sphere = makeSphere(0.5f, 12, 6);
+        printDigest("sphere, levels cut by the budget", sphere, pose::displaceMesh(sphere, bumps.map(), capped));
+    }
+    return 0;
+}
+
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioDisplaceCheck             the checks of displacement (CTest displace-check)\n"
+    "       PoseStudioDisplaceCheck --digest    a hash of the exact bytes of eight displaced meshes: two builds\n"
+    "                                           are compared by it\n";
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--digest", 0}}, kUsage); code >= 0) {
+        return code;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--digest") == 0) {
+        return digest();
+    }
     checkNothingToDo();
     checkAmounts();
     checkSubdivision();
@@ -524,6 +659,5 @@ int main() {
     checkRelief();
     checkUvTransform();
     checkFiltering();
-    std::printf("%s (%d failed)\n", failures == 0 ? "ALL PASSED" : "FAILED", failures);
-    return failures == 0 ? 0 : 1;
+    return checktool::finish();
 }

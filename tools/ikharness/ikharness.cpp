@@ -3,28 +3,27 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file ikharness.cpp
- * @brief The full-body-IK harness: unit tests for the IK math and constraints, plus a drag-loop
- *        simulator that runs the REAL engine loop (Armature: beginIkDrag -> dragIkTo per tick ->
- *        the settle -> endIkDrag, through the same cursor filter and tick order as the viewport)
- *        on a figure's dumped skeleton and gates the measured behaviour.
+ * @brief The full-body-IK harness: unit tests for the IK math, the solver, the rig standard's roles
+ *        and name rules and the soft body's acceleration reader (unitphases.h lists them), plus a
+ *        drag-loop simulator that runs the REAL engine loop (Armature: beginIkDrag
+ *        -> dragIkTo per tick -> the settle -> endIkDrag, through the same cursor filter and tick
+ *        order as the viewport) on a figure's dumped skeleton and gates the measured behaviour.
  *
  * Every FBIK policy in scene/ik/ and scene/armatureik.cpp traces to a user-visible failure that
  * was first reproduced here; a change to either is not done until this passes. Build target
  * PoseStudioIkHarness (Qt-free, Vulkan-free); `ctest` runs it. The real-skeleton phases need a
  * dump of an imported figure — run the app once with POSESTUDIO_DUMP_SKELETON=<path> and pass
- * that file as the first argument or in POSESTUDIO_IK_SKELETON; without one they are skipped
- * (the synthetic unit tests always run). The dump is a vendor's rig and stays out of the repo.
+ * that file as an argument or in POSESTUDIO_IK_SKELETON; without one they are skipped (the
+ * synthetic unit tests always run). The dump is a vendor's rig and stays out of the repo.
+ * README.md beside this file is the guide: reading the output, adding a phase, the sweep.
  *
+ * Usage (kUsage below is what the tool prints): the exit code is 0 when no phase failed, 1 when
+ * one did, 2 for a command line it does not understand.
  *
- * Usage: ikharness [skeleton.skel] [--only <phase-substring>] [--verbose]
- *        ikharness <skeleton.skel> --custom <bone> <dx> <dy> <dz> <moveTicks> <holdTicks> [pin ...]
- *                  [--pose <bone> <x> <y> <z>]... [--hover <m>] [--scale <s>] [--return <ticks>]
- *                  [--before <bone> <dx> <dy> <dz>]... [--to-rest] [--share <0..1>] [--pin-after]
- *
- * The sources split by role: report.{h,cpp} (gates + printing), simulator.{h,cpp} (the drag-loop
- * simulator over the real Armature), unitphases.{h,cpp} (the skeleton-free unit tests),
- * realphases.{h,cpp} (the gated real-figure phases), and this file (argument parsing, the
- * --custom ad-hoc scenario, main).
+ * The sources split by role: report.{h,cpp} (gates + printing), simulator.{h,cpp} with
+ * scenariorun.{h,cpp} (the drag-loop simulator over the real Armature), unitphases.{h,cpp} (the
+ * skeleton-free unit tests), realphases*.{h,cpp} (the gated real-figure phases), and this file
+ * (argument parsing, --list, the --custom ad-hoc scenario, main).
  */
 
 #include "armature.h"
@@ -38,11 +37,41 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
 using namespace pose;
 using namespace ikharness;
+
+namespace {
+
+const char* const kUsage =
+    "Usage: PoseStudioIkHarness [<skeleton dump>] [--only <text>] [--verbose]\n"
+    "       PoseStudioIkHarness --list\n"
+    "       PoseStudioIkHarness <skeleton dump> --custom <bone> <dx> <dy> <dz> <moveTicks> <holdTicks> [<pin> ...]\n"
+    "                 [--pose <bone> <x> <y> <z>]... [--before <bone> <dx> <dy> <dz>]... [--share <0..1>]\n"
+    "                 [--pin-after] [--to-rest] [--return <ticks>] [--hover <m>] [--scale <s>]\n"
+    "\n"
+    "  <skeleton dump>  written by the application: POSESTUDIO_DUMP_SKELETON=<path> with a figure on its\n"
+    "                   command line. POSESTUDIO_IK_SKELETON names one too; an argument wins. Without a\n"
+    "                   dump only the unit phases run.\n"
+    "  --only <text>    the phases whose KEY contains <text> (--only kneel: every kneel phase);\n"
+    "                   --only =<key> the phases of exactly that key; --list prints the keys.\n"
+    "  --verbose, -v    the information rows, the leg diagnostics and each run's motion profile.\n"
+    "  --custom ...     ONE drag of <bone> by (dx dy dz) metres over <moveTicks> ticks, held <holdTicks>,\n"
+    "                   reported in full; bones by their canonical name or the rig's own id.\n"
+    "\n"
+    "Exit code: 0 no phase failed, 1 a phase failed, 2 the command line was not understood.\n";
+
+/// The command line was not understood: says what, prints the usage, exits 2. (An unknown option
+/// used to be taken for the skeleton's path - `--verbos` ended in "could not read --verbos".)
+[[noreturn]] void usageError(const std::string& what) {
+    std::fprintf(stderr, "PoseStudioIkHarness: %s\n\n%s", what.c_str(), kUsage);
+    std::exit(2);
+}
+
+bool fileExists(const char* path) { return std::ifstream(path).good(); }
 
 // --custom <bone> <dx> <dy> <dz> <moveTicks> <holdTicks> [pin ...]: one ad-hoc scenario, fully
 // reported (verbose), for investigating a behaviour before it becomes a gated phase.
@@ -51,22 +80,72 @@ struct CustomSpec {
     Scenario scenario;
 };
 
+/// The unit phases the report wants, by a key each (`--only "[unit]"` runs them all; `--only
+/// "[unit] solver"` one).
+void unitPhases(Report& report) {
+    report.group("unit phases (no skeleton needed)");
+    if (report.wants("[unit] euler")) {
+        testEulerRoundTrip(report);
+    }
+    if (report.wants("[unit] graph")) {
+        testSkeletonGraph(report);
+    }
+    if (report.wants("[unit] balance")) {
+        testBalance(report);
+    }
+    if (report.wants("[unit] zero-euler")) {
+        testZeroEulerIsBind(report);
+    }
+    if (report.wants("[unit] solver")) {
+        testJointSolver(report);
+    }
+    if (report.wants("[unit] gates")) {
+        testGateVerdict(report);
+    }
+    if (report.wants("[unit] roles")) {
+        testRigRoles(report);
+    }
+    if (report.wants("[unit] names")) {
+        testSegmentWords(report);
+    }
+    if (report.wants("[unit] accel-reader")) {
+        testSoftBodyAccelReader(report);
+    }
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     // Unbuffered, so the harness's per-tick rows and the rig's stderr events interleave in order.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     Report report;
     std::string skeletonPath;
+    bool pathGiven = false;
     CustomSpec custom;
     int customReturnTicks = 0; // --return <ticks>: bring the cursor back to the start, then hold
     if (const char* env = std::getenv("POSESTUDIO_IK_SKELETON")) {
         skeletonPath = env;
     }
+    // An option that takes values and did not get them all is an error, not a skeleton path.
+    const auto values = [&](int i, int count) {
+        if (i + count >= argc) {
+            usageError(std::string(argv[i]) + " needs " + std::to_string(count) + (count == 1 ? " value" : " values"));
+        }
+    };
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--verbose") == 0 || std::strcmp(argv[i], "-v") == 0) {
+        const auto is = [&](const char* option) { return std::strcmp(argv[i], option) == 0; };
+        if (is("--verbose") || is("-v")) {
             report.verbose = true;
-        } else if (std::strcmp(argv[i], "--only") == 0 && i + 1 < argc) {
+        } else if (is("--help") || is("-h")) {
+            std::printf("%s", kUsage);
+            return 0;
+        } else if (is("--list")) {
+            report.listing = true;
+        } else if (is("--only")) {
+            values(i, 1);
             report.only = argv[++i];
-        } else if (std::strcmp(argv[i], "--custom") == 0 && i + 6 < argc) {
+        } else if (is("--custom")) {
+            values(i, 6);
             custom.set = true;
             custom.scenario.grab = argv[i + 1];
             const glm::vec3 offset(static_cast<float>(std::atof(argv[i + 2])),
@@ -74,21 +153,25 @@ int main(int argc, char** argv) {
                                    static_cast<float>(std::atof(argv[i + 4])));
             custom.scenario.path = pullPath(offset, std::atoi(argv[i + 5]), std::atoi(argv[i + 6]));
             i += 6;
-            while (i + 1 < argc && argv[i + 1][0] != '-') {
+            // (The pins: every following argument up to the next option - or up to one that names a
+            // file, which is the skeleton dump written after the --custom block, not a bone.)
+            while (i + 1 < argc && argv[i + 1][0] != '-' && !fileExists(argv[i + 1])) {
                 custom.scenario.userPins.emplace_back(argv[++i]);
             }
             report.only = "custom";
             report.verbose = true;
-        } else if (std::strcmp(argv[i], "--pose") == 0 && i + 4 < argc) {
+        } else if (is("--pose")) {
             // --pose <bone> <x> <y> <z>: an FK pre-pose (Euler degrees) for --custom; repeatable.
+            values(i, 4);
             custom.scenario.prePose.emplace_back(
                 argv[i + 1], glm::vec3(static_cast<float>(std::atof(argv[i + 2])),
                                        static_cast<float>(std::atof(argv[i + 3])),
                                        static_cast<float>(std::atof(argv[i + 4]))));
             i += 4;
-        } else if (std::strcmp(argv[i], "--before") == 0 && i + 4 < argc) {
+        } else if (is("--before")) {
             // --before <bone> <dx> <dy> <dz>: a drag made and RELEASED before the custom one
             // (repeatable, in order) — the custom drag starts from the pose it left.
+            values(i, 4);
             PreludeDrag pre;
             pre.grab = argv[i + 1];
             pre.offset = glm::vec3(static_cast<float>(std::atof(argv[i + 2])),
@@ -96,28 +179,55 @@ int main(int argc, char** argv) {
                                    static_cast<float>(std::atof(argv[i + 4])));
             custom.scenario.before.push_back(pre);
             i += 4;
-        } else if (std::strcmp(argv[i], "--share") == 0 && i + 1 < argc) {
+        } else if (is("--share")) {
             // --share <0..1>: grab the bone's BODY, that share of the way along its rigid limb
             // segment (what a click on the flesh takes hold of), instead of its joint.
+            values(i, 1);
             custom.scenario.grabShare = static_cast<float>(std::atof(argv[++i]));
-        } else if (std::strcmp(argv[i], "--pin-after") == 0) {
+        } else if (is("--pin-after")) {
             // --pin-after: the pins go on after the --before drags ("sit her down, then pin the hips").
             custom.scenario.pinsAfterBefore = true;
-        } else if (std::strcmp(argv[i], "--to-rest") == 0) {
+        } else if (is("--to-rest")) {
             // --to-rest: the custom drag takes the joint back to where it sat before the --before
             // drags (the given offset only says "move"; its ticks are kept).
             custom.scenario.toRest = true;
-        } else if (std::strcmp(argv[i], "--return") == 0 && i + 1 < argc) {
+        } else if (is("--return")) {
             // --return <ticks>: after the hold, the cursor returns to where the drag began over
             // this many ticks and holds there 60 more — a there-and-back gesture.
+            values(i, 1);
             customReturnTicks = std::atoi(argv[++i]);
-        } else if (std::strcmp(argv[i], "--hover") == 0 && i + 1 < argc) {
+        } else if (is("--hover")) {
+            values(i, 1);
             custom.scenario.hover = static_cast<float>(std::atof(argv[++i]));
-        } else if (std::strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
+        } else if (is("--scale")) {
+            values(i, 1);
             custom.scenario.scale = static_cast<float>(std::atof(argv[++i]));
+        } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
+            usageError(std::string("unknown option ") + argv[i]);
         } else {
+            if (pathGiven) {
+                usageError("two skeleton dumps: " + skeletonPath + " and " + argv[i]);
+            }
             skeletonPath = argv[i];
+            pathGiven = true;
         }
+    }
+
+    if (report.listing) {
+        // Nothing runs: every phase block is ASKED for its key (Report::wants records it) and the
+        // keys are printed as they were asked - the code's own list, which cannot go stale.
+        unitPhases(report);
+        realPhases(report, {});
+        std::printf("The phase keys, in the order the phases run. `--only <text>` runs every phase whose key\n"
+                    "CONTAINS the text (kneel: all the kneel-... phases too); `--only =<key>` that key alone.\n\n");
+        for (const auto& group : report.listed) {
+            std::string line;
+            for (const std::string& key : group.second) {
+                line += (line.empty() ? "" : ", ") + key;
+            }
+            std::printf("  %-34s %s\n", group.first.c_str(), line.c_str());
+        }
+        return 0;
     }
 
     if (custom.set && customReturnTicks > 0 && !custom.scenario.path.empty()) {
@@ -125,13 +235,7 @@ int main(int argc, char** argv) {
         custom.scenario.path.push_back({last + customReturnTicks, glm::vec3(0.0f), "return"});
         custom.scenario.path.push_back({last + customReturnTicks + 60, glm::vec3(0.0f), "hold-return"});
     }
-    if (report.only.empty() || report.only.find("unit") != std::string::npos) {
-        testEulerRoundTrip(report);
-        testSkeletonGraph(report);
-        testBalance(report);
-        testZeroEulerIsBind(report);
-        testJointSolver(report);
-    }
+    unitPhases(report);
 
     std::vector<ArmatureBone> bones;
     if (skeletonPath.empty()) {
@@ -178,12 +282,17 @@ int main(int argc, char** argv) {
             for (const auto& d : r.topEulerDeltas) {
                 gates.push_back(info(("largest channel move: " + d.first + " (deg)").c_str(), d.second));
             }
-            // Where a few named joints ended up at mouse-up (world height) — the floor checks.
-            for (const char* name : {"lHand", "rHand", "head", "lShin", "rShin"}) {
-                for (std::size_t i = 0; i < bones.size() && i < r.dragEndPos.size(); ++i) {
-                    if (bones[i].name == name) {
+            // Where a few named joints ended up at mouse-up (world height) — the floor checks. By
+            // CANONICAL name (resolveBone): the literal reference names found nothing on the other
+            // generations, and these rows were missing there.
+            {
+                Armature named;
+                named.build(bones);
+                for (const char* name : {"lHand", "rHand", "head", "lShin", "rShin"}) {
+                    const int bone = resolveBone(named, name);
+                    if (bone >= 0 && static_cast<std::size_t>(bone) < r.dragEndPos.size()) {
                         gates.push_back(info((std::string(name) + " y at mouse-up (m)").c_str(),
-                                             r.dragEndPos[i].y));
+                                             r.dragEndPos[static_cast<std::size_t>(bone)].y));
                     }
                 }
             }

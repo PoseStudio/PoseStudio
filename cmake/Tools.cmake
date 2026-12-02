@@ -22,8 +22,7 @@
 #     SOURCES      <files...>     the tool's own sources, and the application sources it compiles
 #     [INCLUDES    <dirs...>]     its include directories
 #     [LIBRARIES   <targets...>]  what it links: a shared library of the application's sources,
-#                                 posestudio_glm for anything that includes GLM, Vulkan::Headers,
-#                                 Qt modules
+#                                 posestudio_glm for anything that includes GLM, Qt modules
 #     [DEFINITIONS <defs...>])    compile definitions of its own
 #
 # No tool has a Q_OBJECT in it, so Qt's generators (moc, uic, rcc) are switched off for all of
@@ -37,6 +36,20 @@ function(posestudio_check_tool target test_name)
     cmake_parse_arguments(PARSE_ARGV 2 tool "" "" "SOURCES;INCLUDES;LIBRARIES;DEFINITIONS")
     add_executable(${target} ${tool_SOURCES})
     set_target_properties(${target} PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    posestudio_own_code(${target}) # the project's compiler settings (cmake/CompilerSettings.cmake)
+    # What the tools share (tools/common/checktool.h: the PASS / FAIL count, the exit code, the
+    # arguments, a run's own temp folder), on every tool's include path.
+    target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/tools/common)
+    # The application's manifest (Windows): it holds one setting, the process's code page —
+    # UTF-8 — and with it a tool reads a path as the application does. The engine's readers and
+    # writers take paths as UTF-8 std::strings and hand them to the narrow file functions; under
+    # the system's own code page a tool exercised that code differently from the program it
+    # guards (a temp folder under an account with a non-ASCII name, a --report of a folder with
+    # one), and failed or passed for reasons of its own. Nothing else changes for a console
+    # program: the manifest sets no DPI mode, no privilege, no dependency.
+    if(WIN32)
+        target_sources(${target} PRIVATE ${CMAKE_SOURCE_DIR}/resources/PoseStudio.manifest)
+    endif()
     if(tool_INCLUDES)
         target_include_directories(${target} PRIVATE ${tool_INCLUDES})
     endif()
@@ -53,7 +66,7 @@ function(posestudio_check_tool target test_name)
     endif()
 endfunction()
 
-# The full-body-IK harness: unit tests for the IK math/constraints plus a drag-loop simulator
+# The full-body-IK harness: unit tests for the IK math and the solver plus a drag-loop simulator
 # that runs the REAL engine loop (the Armature's own drag tick: the joint-space solve, applied in
 # full, through the same cursor filter and tick order as the viewport) on a dumped figure
 # skeleton and gates the measured behaviour. Built by default so it can't rot, and registered
@@ -65,15 +78,24 @@ endfunction()
 # unit tests still run.
 posestudio_check_tool(PoseStudioIkHarness ik-harness
     SOURCES
-        tools/ikharness/ikharness.cpp   # argument parsing, --custom, main
+        tools/ikharness/ikharness.cpp   # argument parsing, --list, --custom, main
         tools/ikharness/report.cpp      # gates + phase printing
         tools/ikharness/report.h
         tools/ikharness/simulator.cpp   # the drag-loop simulator over the real Armature
         tools/ikharness/simulator.h
+        tools/ikharness/simulator_detail.h  # what simulator.cpp and scenariorun.cpp share
+        tools/ikharness/scenariorun.cpp # one scenario run and measured (runScenario's body)
+        tools/ikharness/scenariorun.h
         tools/ikharness/unitphases.cpp  # skeleton-free unit phases
         tools/ikharness/unitphases.h
-        tools/ikharness/realphases.cpp  # the gated real-figure phases
+        tools/ikharness/realphases.cpp  # the gated real-figure phases: the class's helpers, runAll
         tools/ikharness/realphases.h
+        tools/ikharness/realphases_detail.h   # ... the RealPhases class and the shared measures
+        tools/ikharness/realphases_basic.cpp  # ... rig roles, hand gestures, utilities, pins, grabs, the soft body's fields, the tail
+        tools/ikharness/realphases_arm.cpp    # ... the arms, the lift-off
+        tools/ikharness/realphases_floor.cpp  # ... crouches, contacts, the kneel family, sitting
+        tools/ikharness/realphases_legs.cpp   # ... self-collision, the feet, limb drags, pelvis drags
+        tools/ikharness/realphases_trunk.cpp  # ... the trunk
     INCLUDES
         tools/ikharness
     LIBRARIES
@@ -87,21 +109,26 @@ set_tests_properties(ik-harness PROPERTIES
     SKIP_REGULAR_EXPRESSION "\\[SKIP\\] \\[real\\] figure phases \\(no skeleton dump")
 add_test(NAME ik-harness-unit COMMAND PoseStudioIkHarness --only "[unit]")
 
-# The .pss project codec's round-trip guard (tools/projectfile): writes a fully-populated
-# ProjectDocument and reads it back field-by-field, then the reader's rejection cases and a
-# forward-compatibility document. Compiles the codec alone — scene/projectfile.cpp, the material
-# codec it shares with the .psm file (scene/materialjson.cpp) and the material's name tables
-# (scene/materialparams.cpp) — no Qt, no Vulkan; its scratch files live in the OS temp dir, so it
-# runs on every platform the app builds for.
+# The .pss project codec's and the .pose file's round-trip guard (tools/projectfile): writes a
+# fully-populated ProjectDocument and reads it back field-by-field, then the reader's rejection
+# cases and a forward-compatibility document; the pose file likewise. Compiles the two codecs —
+# scene/projectfile.cpp and scene/posefile.cpp — with the material codec the project shares with
+# the .psm file (scene/materialjson.cpp), the material's name tables (scene/materialparams.cpp),
+# the overlay's (scene/materialoverlay.cpp) and the cartoon settings (scene/toonsettings.cpp) —
+# no Qt, no Vulkan; its scratch files go to a folder of the run's own under the OS temp dir,
+# removed at exit, so it runs on every platform the app builds for.
 posestudio_check_tool(PoseStudioProjectFileCheck project-file-check
     SOURCES
         tools/projectfile/roundtrip.cpp
         src/viewport/scene/projectfile.cpp
+        src/viewport/scene/posefile.cpp
         src/viewport/scene/materialjson.cpp
         src/viewport/scene/materialparams.cpp
+        src/viewport/scene/materialoverlay.cpp
         src/viewport/scene/toonsettings.cpp
     INCLUDES
         src/viewport/scene
+        src/viewport/util                    # colorcurves.h, for the cartoon settings' colors
         ${nlohmann_json_SOURCE_DIR}/single_include
     LIBRARIES
         posestudio_glm
@@ -110,26 +137,26 @@ posestudio_check_tool(PoseStudioProjectFileCheck project-file-check
 # The overlay compositor's guard (tools/overlay): the blend modes and bitmap adjustments on known
 # colors, the crop of an overlay image, and whole composites — color over a skin map, gloss into
 # the roughness map, a height added about mid grey, a normal blended, a stack's order, a
-# mismatched overlay size, a zone without the map. scene/overlaycompositor.cpp alone; the Vulkan
-# HEADERS only (modeldata.h's vertex layout names them) — no Qt, no device.
+# mismatched overlay size, a zone without the map. scene/overlaycompositor.cpp alone — no Qt, no
+# Vulkan (import/modeldata.h and vertex.h are plain data: std + GLM).
 posestudio_check_tool(PoseStudioOverlayCheck overlay-check
     SOURCES
         tools/overlay/check_overlay.cpp
         src/viewport/scene/overlaycompositor.cpp
         src/viewport/scene/materialparams.cpp
+        src/viewport/scene/materialoverlay.cpp
     INCLUDES
         src/viewport/scene
         src/viewport/import
         src/viewport/util
     LIBRARIES
         posestudio_glm
-        Vulkan::Headers
 )
 
 # The guard of THE SMOOTHING BY ANGLE (tools/smoothing): a faceted sphere made round, a cube's
 # and a hexagon's edges kept, a surface smoothed across its material zones, what a vertex
 # carries over, and the import's rule for which meshes get it. import/smoothnormals.cpp and the
-# per-mesh tangents alone; the Vulkan HEADERS only — no Qt, no device.
+# per-mesh tangents alone — no Qt, no Vulkan.
 posestudio_check_tool(PoseStudioSmoothingCheck smoothing-check
     SOURCES
         tools/smoothing/check_smoothing.cpp
@@ -139,7 +166,6 @@ posestudio_check_tool(PoseStudioSmoothingCheck smoothing-check
         src/viewport/import
     LIBRARIES
         posestudio_glm
-        Vulkan::Headers
 )
 
 # The guard of DISPLACEMENT (tools/displace): scene/meshdisplace alone — a sphere grown by its
@@ -157,43 +183,80 @@ posestudio_check_tool(PoseStudioDisplaceCheck displace-check
         posestudio_glm
 )
 
-# The guard of FOLD CONTACT (tools/foldcontact): scene/foldcontact alone — on a limb of two
-# spindles made in the tool: nothing moves while they do not touch, folded deep they stood
-# centimetres inside each other and stand apart afterwards, each keeps its volume, its far side
-# and its symmetry, a thick segment gives more than a thin one, a point's weight and the figure's
-# size scale the answer. std + GLM; no Qt, no device.
+# The guard of FOLD CONTACT (tools/foldcontact): the solver alone (scene/foldcontact*.cpp) — on a
+# limb of two spindles made in the tool: nothing moves while they do not touch; folded deep, the
+# overlap inside the contact is pressed away (under a tenth of the volume left: the two share a
+# rim on purpose) and the line they meet along stays closed; each keeps its volume, its far side
+# and its symmetry; a thick segment gives more than a thin one; the swell asks for the limb's own
+# skin; the lips, and the normals that turn with them. `--hash` prints checksums of the solver's
+# raw output (two builds compared line by line). std + GLM; no Qt, no device.
 posestudio_check_tool(PoseStudioFoldContactCheck fold-contact-check
     SOURCES
         tools/foldcontact/check_foldcontact.cpp
         src/viewport/scene/foldcontact.cpp
+        src/viewport/scene/foldcontactlattice.cpp
+        src/viewport/scene/foldcontactshading.cpp
     INCLUDES
         src/viewport/scene
+        src/viewport/util
     LIBRARIES
         posestudio_glm
 )
 
-# The guard of THE CARTOON MAP (tools/toonmap): scene/toonmap alone — on images made in the tool:
-# a skin's grain gone, a feature that fades into the skin made one color with a border a texel or
-# two wide, a thin line kept, a faint blotch melted, a slow gradient left a gradient, a tiling map
-# seamless, the working size, the Color Merge setting. `--bake` cartoonizes a raw RGBA file. The
-# Vulkan HEADERS only — no Qt, no device.
+# The guard of THE CARTOON MAP (tools/toonmap): scene/toonmap*.cpp alone — on images made in the
+# tool: the filter (grain gone, a fading feature bordered, a thin line kept, a faint blotch
+# melted, a gradient left, a tiling map seamless, the sizes, Color Merge), Bold Features, an eye's
+# map (at its cell grid's size and larger), the model's eye parts and their rasterizer, a dark
+# eye, a preview size. `--bake` cartoonizes a raw RGBA file (two builds compared byte for byte).
+# No Qt, no Vulkan.
 posestudio_check_tool(PoseStudioToonMapCheck toon-map-check
     SOURCES
         tools/toonmap/check_toonmap.cpp
         src/viewport/scene/toonmap.cpp
+        src/viewport/scene/toonmapfilter.cpp
+        src/viewport/scene/toonmaptone.cpp
+        src/viewport/scene/toonmapeye.cpp
     INCLUDES
         src/viewport/scene
         src/viewport/import
         src/viewport/util
     LIBRARIES
         posestudio_glm
-        Vulkan::Headers
+)
+
+# The guard of the cartoon renderer's ZONE RULES (tools/zoneclass): what a material zone is taken
+# for — an eyeball's surface and its part, a feature a drawing outlines, lashes, a brow, an eye's
+# dressing — by its name and where it is, as a table of the names models give their zones and of
+# the ones that must not be taken for an eye. scene/zoneclass.cpp alone: pure std.
+posestudio_check_tool(PoseStudioZoneClassCheck zone-class-check
+    SOURCES
+        tools/zoneclass/check_zoneclass.cpp
+        src/viewport/scene/zoneclass.cpp
+    INCLUDES
+        src/viewport/scene
+)
+
+# The guard of the CPU SURFACE (tools/groundsampler): scene/groundsampler — where a model's skin
+# is in its current pose, as the Ground button's scan and a click's casts read it — on a skeleton
+# and a few triangles made in the tool: a static model, a skinned one at bind, posed and moved,
+# opaque against see-through, and a vertex no joint weighs (drawn at bind; it was summed to the
+# origin). The Armature is the application's own (posestudio_ik) — no Qt, no Vulkan.
+posestudio_check_tool(PoseStudioGroundSamplerCheck ground-sampler-check
+    SOURCES
+        tools/groundsampler/check_groundsampler.cpp
+        src/viewport/scene/groundsampler.cpp
+    INCLUDES
+        src/viewport/scene
+        src/viewport/import
+    LIBRARIES
+        posestudio_ik
+        posestudio_glm
 )
 
 # The guard of import/texturegutters (tools/gutters): the import's gutter fill leaves every texel
 # a UV triangle covers and fills the rest — a quad over the WHOLE UV square (corners on 0 and 1:
 # a cube's or a plane's mapping) included, whose second triangle the duplicate test used to drop.
-# That one file; the Vulkan HEADERS only — no Qt, no device.
+# That one file — no Qt, no Vulkan.
 posestudio_check_tool(PoseStudioGutterCheck gutter-check
     SOURCES
         tools/gutters/check_gutters.cpp
@@ -203,20 +266,19 @@ posestudio_check_tool(PoseStudioGutterCheck gutter-check
         src/viewport/util
     LIBRARIES
         posestudio_glm
-        Vulkan::Headers
 )
 
 # The saved material's guard (tools/materialfile): the .psm codec as text — a round trip, the
 # overlays left out, every way a text is not a material — and the ball a material is pictured
 # on: the mesh a render engine traces (winding, normals, where the map's middle is) and the
-# built-in shader a copy without an engine draws the icon with. No Qt, no device (the Vulkan
-# HEADERS only: modeldata.h's vertex layout names them).
+# built-in shader a copy without an engine draws the icon with. No Qt, no Vulkan.
 posestudio_check_tool(PoseStudioMaterialFileCheck material-file-check
     SOURCES
         tools/materialfile/check_materialfile.cpp
         src/viewport/scene/materialfile.cpp
         src/viewport/scene/materialjson.cpp
         src/viewport/scene/materialparams.cpp
+        src/viewport/scene/materialoverlay.cpp
         src/viewport/scene/materialball.cpp
         src/viewport/scene/environment.cpp
     INCLUDES
@@ -227,7 +289,6 @@ posestudio_check_tool(PoseStudioMaterialFileCheck material-file-check
         ${nlohmann_json_SOURCE_DIR}/single_include
     LIBRARIES
         posestudio_glm
-        Vulkan::Headers
 )
 
 # The MaterialX material reader's guard and report tool (tools/materialx): the four shading
@@ -239,7 +300,9 @@ posestudio_check_tool(PoseStudioMaterialXCheck materialx-check
     SOURCES
         tools/materialx/check_materialx.cpp
         src/viewport/scene/materialxfile.cpp
+        src/viewport/scene/materialxml.cpp
         src/viewport/scene/materialparams.cpp
+        src/viewport/scene/materialoverlay.cpp
     INCLUDES
         src/viewport/scene
         src/viewport/util
@@ -259,6 +322,7 @@ posestudio_check_tool(PoseStudioShaderPresetCheck shader-preset-check
         tools/shaderpreset/check_shaderpreset.cpp
         src/viewport/scene/shaderpresetfile.cpp
         src/viewport/scene/materialparams.cpp
+        src/viewport/scene/materialoverlay.cpp
         src/viewport/import/specgloss.cpp
         src/viewport/stb_impl.cpp
     INCLUDES
@@ -323,11 +387,18 @@ posestudio_check_tool(PoseStudioAssetDbCheck asset-db-check
         src/core
     DEFINITIONS
         POSESTUDIO_VERSION="0.0.0"
-        POSESTUDIO_SCHEMA_FILE="${CMAKE_SOURCE_DIR}/resources/database/initialize.sql"
     LIBRARIES
         Qt6::Core
         Qt6::Sql
 )
+# The schema file, embedded where the application has it (:/resources/database/initialize.sql):
+# the check runs the statements a fresh install runs, from the copy this BUILD carries — it was a
+# path into the source tree fixed at configure time, and a tree moved since left the tool with no
+# schema — and initializeDatabase() itself finds its schema in the tool as in the application.
+qt_add_resources(PoseStudioAssetDbCheck "assetdbcheck_schema"
+    PREFIX "/resources"
+    BASE "${CMAKE_SOURCE_DIR}/resources"
+    FILES "${CMAKE_SOURCE_DIR}/resources/database/initialize.sql")
 
 # The asset store's guard (tools/assetstore): the standard for where a saved asset's files live
 # (src/assets/assetstore.h) run on folders it makes in the OS temp folder — textures collected
@@ -355,11 +426,19 @@ posestudio_check_tool(PoseStudioAssetStoreCheck asset-store-check
 # into the OS temp folder and checks what a character preset comes out as (the rules that turn "a
 # preset dials a control" into "the cage has this shape" and "this zone has that material");
 # with --report <preset> it prints what a REAL preset imports as, for a before/after diff across a
-# content library. The whole Qt-free importer (posestudio_figureimport, with the Vulkan HEADERS
-# its vertex layout names) + miniz — no Qt, no device.
+# content library, and with --dump <preset> the same import whole (every material field, every
+# bone's frame, a hash of each zone's vertices): two dumps that compare equal are two imports a
+# caller cannot tell apart. The whole Qt-free importer (posestudio_figureimport) + miniz — no
+# Qt, no Vulkan.
 posestudio_check_tool(PoseStudioFigureCheck figure-shape-check
     SOURCES
-        tools/figurecheck/check_figure.cpp
+        tools/figurecheck/check_figure.cpp   # the checks, main
+        tools/figurecheck/library.cpp        # the synthetic content library the checks import from
+        tools/figurecheck/library.h
+        tools/figurecheck/report.cpp         # --report, --dump: what a real preset imports as
+        tools/figurecheck/report.h
+    INCLUDES
+        tools/figurecheck
     LIBRARIES
         posestudio_figureimport
         posestudio_miniz
@@ -381,8 +460,12 @@ posestudio_check_tool(PoseStudioRenderCheck render-engine-check
         Qt6::Core
         Qt6::Gui
 )
+# TIMEOUT: about forty renders of a second or two each on the processor; a render that does not
+# end is given up by the tool itself after five minutes (kRenderDeadlineMs), and the whole test
+# here, well before CTest's own 25.
 set_tests_properties(render-engine-check PROPERTIES
-    SKIP_REGULAR_EXPRESSION "skipped \\(a build without Cycles\\)")
+    SKIP_REGULAR_EXPRESSION "skipped \\(a build without Cycles\\)"
+    TIMEOUT 900)
 
 # The user manual's checker (docs/manual/README.md): the manifest, the pages, every link, and a
 # warning per menu action the manual does not mention. Needs only Python.
@@ -392,3 +475,64 @@ if(Python3_Interpreter_FOUND)
              COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/manual/check_manual.py"
              WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
+
+# The model readers' guard and digest tool (tools/importcheck): the OBJ, glTF / GLB / VRM, FBX,
+# USD and Gaussian splat readers and what they share (the texture finder, the rigged readers'
+# skeleton helpers and last step, the mesh repairs) — on files it writes into the OS temp folder,
+# sound ones and damaged ones, each of which must be read right or REFUSED with a message; with
+# --digest <file>... it prints what real files import as, for a diff between two builds. It
+# compiles the readers themselves (they are the application's alone: no shared library holds
+# them), with the parsers they read through — tinyobjloader and cgltf (headers), ufbx (its one C
+# source), LightUSD (the static library the application links). No Qt, no Vulkan.
+posestudio_check_tool(PoseStudioImportCheck import-check
+    SOURCES
+        tools/importcheck/check_import.cpp   # main: the checks, or --digest
+        tools/importcheck/checks.cpp         # the pass / fail counter, the run's temp folder, the file writers
+        tools/importcheck/checks.h
+        tools/importcheck/check_meshes.cpp   # the mesh repairs, the occlusion bake, the material helpers
+        tools/importcheck/check_obj.cpp      # the OBJ reader
+        tools/importcheck/check_gltf.cpp     # the glTF / GLB / VRM reader
+        tools/importcheck/check_splat.cpp    # the PLY / .splat / .spz readers
+        tools/importcheck/check_rigged.cpp   # what the rigged readers share, the texture finder, the USD and FBX readers
+        tools/importcheck/importdigest.cpp   # --digest
+        tools/importcheck/importdigest.h
+        src/viewport/import/meshrepair.cpp
+        src/viewport/import/aobaker.cpp
+        src/viewport/import/texturefinder.cpp
+        src/viewport/import/specgloss.cpp
+        src/viewport/import/obj/objimporter.cpp
+        src/viewport/import/rigged/riggedimport.cpp
+        src/viewport/import/rigged/riggedskeleton.cpp
+        src/viewport/import/fbx/fbxfigureimporter.cpp
+        src/viewport/import/fbx/fbxmaterial.cpp
+        src/viewport/import/gltf/gltffigureimporter.cpp
+        src/viewport/import/gltf/gltfaccess.cpp
+        src/viewport/import/gltf/gltfimages.cpp
+        src/viewport/import/gltf/gltfmaterial.cpp
+        src/viewport/import/gltf/vrmhumanoid.cpp
+        src/viewport/import/gltf/cgltf_impl.cpp
+        src/viewport/import/usd/usdfigureimporter.cpp
+        src/viewport/import/usd/usdmaterial.cpp
+        src/viewport/import/splat/splatimporter.cpp
+        src/viewport/import/splat/gzipinflate.cpp
+        ${ufbx_SOURCE_DIR}/ufbx.c
+    INCLUDES
+        tools/importcheck
+        src/viewport/import
+        src/viewport/import/obj
+        src/viewport/import/rigged
+        src/viewport/import/fbx
+        src/viewport/import/gltf
+        src/viewport/import/usd
+        src/viewport/import/splat
+        src/viewport/util
+        ${ufbx_SOURCE_DIR}
+        ${cgltf_SOURCE_DIR}
+        ${lightusd_SOURCE_DIR}/src
+        ${tinyobjloader_SOURCE_DIR}
+        ${nlohmann_json_SOURCE_DIR}/single_include
+    LIBRARIES
+        posestudio_miniz            # an .spz is one gzip stream (import/splat/gzipinflate); the check writes its own
+        posestudio_glm
+        lightusd_static
+)

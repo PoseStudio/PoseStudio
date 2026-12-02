@@ -3,26 +3,55 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file roundtrip.cpp
- * @brief Round-trip and rejection checks for the `.pss` project codec.
+ * @brief Round-trip and rejection checks for the two scene files the application writes: the
+ *        `.pss` project (scene/projectfile.h) and the `.pose` file (scene/posefile.h).
  *
- * A standalone guard for the file-format contract: it writes a fully-populated
- * ProjectDocument, reads it back and compares every field bit-for-bit, then
- * feeds the reader the failure cases (bad JSON, wrong marker, higher version,
- * missing file) and a forward-compatibility document with unknown fields. It
- * links only the codec — `scene/projectfile.cpp` with the material's own
- * (`materialjson.cpp`, `materialparams.cpp`) — no Qt, no Vulkan — so it runs
- * anywhere the app builds, and is registered with CTest
- * (`ctest -R project-file-check`).
+ * A standalone guard for the file-format contracts. THE PROJECT: it writes a fully-populated
+ * ProjectDocument — two figures with a pose, pins, a transform and a zone's material with its
+ * overlays; an environment with every lighting dial off its default; four light objects; the
+ * cartoon renderer's settings; a camera — reads it back and compares it value for value, then
+ * feeds the reader the failure cases (bad JSON, wrong marker, higher version, missing file,
+ * malformed and out-of-range values) and forward-compatibility documents with unknown fields;
+ * and THE VIEW — the shade mode a scene was saved in, stored by its picker row's name.
+ * THE POSE FILE: a round trip that must come back bit for bit, and the reader's line rules.
+ * BOTH WRITERS: a save replaces the file in one step or leaves it as it was, a path is UTF-8
+ * whatever the system's code page, and a value that is no finite number is not written.
  *
- * Exit code = number of failed checks (0 = green).
+ * It compiles only the codecs — `scene/projectfile.cpp` and `scene/posefile.cpp` with what the
+ * project's document is made of: the material's own codec and name tables (`materialjson.cpp`,
+ * `materialparams.cpp`) and the cartoon settings (`toonsettings.cpp`) — no Qt, no Vulkan — so it
+ * runs anywhere the app builds, and is registered with CTest (`ctest -R project-file-check`).
+ *
+ *     PoseStudioProjectFileCheck                  run the checks
+ *     PoseStudioProjectFileCheck --keep <folder>  ... and leave every file they write in <folder>
+ *                                                 (to look at what the writers write)
+ *
+ * The scratch files otherwise go to a folder of this run's own under the OS temp directory,
+ * removed when the run ends. Nothing in a DOCUMENT is a path of this machine: the sources a
+ * project names are data to the codec, never opened, and are fixed strings here.
+ *
+ * Exit code = number of failed checks (0 = green; never 0 for a run in which no check ran).
  */
 
+#include "posefile.h"
 #include "projectfile.h"
+#include "shademode.h" // kShadeModeCount: the view's checks walk the shading picker's rows
 
+#include "checktool.h"
+#include "materialvalues.h" // a material with every value set: shared with the material file's check
+
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <glm/glm.hpp>
+#include <iterator>
+#include <limits>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <system_error>
 
 using pose::ProjectCamera;
 using pose::ProjectDocument;
@@ -31,24 +60,50 @@ using pose::ProjectFigure;
 
 namespace {
 
-int failures = 0;
+using checktool::check;
 
-/// One scratch directory for every file this check writes: the OS temp dir
-/// (the platform's — no hardcoded /tmp), created up front.
-const std::string kDir =
-    (std::filesystem::temp_directory_path() / "pss-rt").string();
+/// The folder every file of this run is written into: one of the run's own under the OS temp
+/// directory (the platform's — no hardcoded /tmp), made in main() and removed when the run ends;
+/// or the folder `--keep` names, which is left as it is (checktool::TempDir). A folder per RUN:
+/// two runs at once (two build trees' test suites) never read each other's files, and no check
+/// can pass on a file an earlier run left behind.
+std::filesystem::path g_dir;
 
-std::string path(const char* name) { return kDir + "/" + name; }
+/// A scratch file's path as the codecs take one: UTF-8 (textfile.h), whatever the code page of
+/// the system this runs on.
+std::string path(const char* name) { return (g_dir / name).u8string(); }
 
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
+/// The sources a project's document names. DATA to the codec — written and read back, never
+/// opened — so they are fixed strings: the checks do not depend on where this machine keeps its
+/// temp folder, or on what the account is called.
+constexpr const char* kFigureSource = "C:/figures/hero.duf";
+constexpr const char* kModelSource = "C:/props/model.obj";
+constexpr const char* kHdriSource = "C:/hdri/studio.hdr";
 
 bool vec3Equal(const glm::vec3& a, const glm::vec3& b) { return glm::all(glm::equal(a, b)); }
 bool vec4Equal(const glm::vec4& a, const glm::vec4& b) { return glm::all(glm::equal(a, b)); }
+
+/// Whether two floats are the same float, bit for bit (so that -0 is not 0, and a value that
+/// came back a digit off is caught).
+bool sameBits(float a, float b) {
+    std::uint32_t x = 0, y = 0;
+    std::memcpy(&x, &a, sizeof(x));
+    std::memcpy(&y, &b, sizeof(y));
+    return x == y;
+}
+
+bool sameRows(const pose::PoseRows& a, const pose::PoseRows& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].first != b[i].first || !sameBits(a[i].second.x, b[i].second.x) || !sameBits(a[i].second.y, b[i].second.y) ||
+            !sameBits(a[i].second.z, b[i].second.z)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /// A fully-populated document: two figures (one rich, one at defaults), a
 /// non-default environment and camera.
@@ -56,7 +111,7 @@ ProjectDocument makeDoc() {
     ProjectDocument doc;
 
     ProjectFigure f1;
-    f1.source = path("hero.duf");
+    f1.source = kFigureSource;
     f1.pose.emplace_back("lShldrBend", glm::vec3(-40.0f, 0.0f, 3.2f));
     f1.pose.emplace_back("rShldrBend", glm::vec3(-40.0f, 0.0f, -3.2f));
     f1.pins.push_back("lHand");
@@ -140,17 +195,36 @@ ProjectDocument makeDoc() {
     doc.figures.push_back(f1);
 
     ProjectFigure f2; // minimal: every field at its default
-    f2.source = path("model.obj");
+    f2.source = kModelSource;
     doc.figures.push_back(f2);
 
-    doc.environment.hdri = path("studio.hdr");
-    doc.environment.settings.exposure = 0.9f;
-    doc.environment.settings.keyIntensity = 1.4f;
-    doc.environment.settings.tonemap = false;
-    doc.environment.settings.shadowsEnabled = true;
+    // The environment: EVERY lighting dial off its default (checkRoundTrip compares the struct
+    // whole: a dial added to LightingSettings and forgotten in the codec fails here once it is
+    // moved off its default below — add the new dial's line with it).
+    doc.environment.hdri = kHdriSource;
+    pose::LightingSettings& ls = doc.environment.settings;
+    ls.exposure = 0.9f;
+    ls.diffuseIntensity = 0.875f;
+    ls.specularIntensity = 0.625f;
+    ls.ambientFill = 0.3125f;
+    ls.keyIntensity = 1.4f;
+    ls.environmentRotationDeg = -112.5f;
+    ls.keyAzimuthDeg = 201.25f;
+    ls.keyElevationDeg = 37.75f;
+    ls.subsurface = 0.8125f;
+    ls.rimIntensity = 0.4375f;
+    ls.tonemap = false;
+    ls.backdropMode = 2;
+    ls.backdropBlur = 3.5f;
+    ls.backdropBrightness = 0.375f;
+    ls.domeRadius = 18.5f;
+    ls.shadowsEnabled = false;
+    ls.shadowIntensity = 0.5625f;
+    ls.shadowSoftness = 0.6875f;
+    ls.shadowReach = 7.25f;
 
-    // Three light objects: a spotlight with every field off its default, an area light switched
-    // off that casts no shadow, and one left as it is made.
+    // Four light objects: a spotlight with every field off its default, an area light switched
+    // off that casts no shadow, a sun, and one left as it is made.
     pose::SceneLight spot;
     spot.name = "Key, camera left";
     spot.kind = pose::LightKind::Spot;
@@ -196,9 +270,34 @@ ProjectDocument makeDoc() {
     return doc;
 }
 
+/// Writes a check's input file. A file that could not be written is a FAIL of its own: the check
+/// that reads it must not pass, or fail, on what is not there.
 void writeText(const std::string& path, const std::string& text) {
-    std::ofstream out(path);
+    std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
     out << text;
+    out.close();
+    if (out.fail()) {
+        check(false, ("could not write the check's own input file " + path).c_str());
+    }
+}
+
+/// The whole of a file as it lies on disk (no newline translation); "" where it cannot be read.
+std::string fileBytes(const std::string& path) {
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+/// How many files a save left behind in the run's folder (and one level below): the temporary
+/// file a save writes beside its target is `<name>.saving-<hex>` (textfile.h).
+int leftoverTemporaries() {
+    int             count = 0;
+    std::error_code ec;
+    for (std::filesystem::recursive_directory_iterator it(g_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().filename().u8string().find(".saving-") != std::string::npos) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 void checkRoundTrip() {
@@ -252,20 +351,35 @@ void checkRoundTrip() {
     check(b.materials.size() == 1 && b.materials[0].names("smoothByAngle") && b.materials[0].names("smoothAngle") &&
               b.materials[0].params.smoothByAngle && b.materials[0].params.smoothAngle == 42.5f,
           "f1 smoothing (by angle, 42.5 degrees — and the file SAYS so)");
-    check(b.materials.size() == 1 && b.materials[0].params.flipNormal && !pose::MaterialParams().flipNormal,
-          "f1 Flip Normal rides the round trip (and is off where a file does not say)");
+    check(b.materials.size() == 1 && b.materials[0].params.flipNormal && b.materials[0].names("flipNormal"),
+          "f1 Flip Normal rides the round trip (and the file SAYS so)");
 
     const ProjectFigure& c = out.figures[1];
-    check(c.source == path("model.obj") && c.pose.empty() && c.pins.empty() && c.materials.empty() &&
+    check(c.source == kModelSource && c.pose.empty() && c.pins.empty() && c.materials.empty() &&
               c.rootBone.empty() && vec3Equal(c.translation, glm::vec3(0.0f)) &&
               vec3Equal(c.scale, glm::vec3(1.0f)) &&
               vec4Equal(c.rotation, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)),
           "f2 defaults");
 
-    check(out.environment.hdri == path("studio.hdr"), "environment hdri");
+    check(out.environment.hdri == kHdriSource, "environment hdri");
     const pose::LightingSettings& ls = out.environment.settings;
-    check(ls.exposure == 0.9f && ls.keyIntensity == 1.4f && !ls.tonemap && ls.shadowsEnabled,
-          "environment settings (incl. the bool dials)");
+    check(ls.exposure == 0.9f && ls.keyIntensity == 1.4f && !ls.tonemap && !ls.shadowsEnabled && ls.backdropMode == 2,
+          "environment settings (incl. the bool dials and the backdrop's mode)");
+    check(ls == in.environment.settings && ls != pose::LightingSettings(),
+          "... every lighting dial, compared whole");
+    {
+        // (… which compares a dial only if the document moved it: every one of the settings' own
+        // tables must be off its default there.)
+        const pose::LightingSettings fresh;
+        bool                         allMoved = in.environment.settings.backdropMode != fresh.backdropMode;
+        for (const pose::LightingFloat& dial : pose::kLightingFloats) {
+            allMoved = allMoved && in.environment.settings.*dial.member != fresh.*dial.member;
+        }
+        for (const pose::LightingSwitch& dial : pose::kLightingSwitches) {
+            allMoved = allMoved && in.environment.settings.*dial.member != fresh.*dial.member;
+        }
+        check(allMoved, "... and the document moves every dial of the settings' tables off its default");
+    }
 
     check(out.toon == in.toon && out.toon != pose::ToonSettings() && out.toon.pattern == 2 && out.toon.paperBackground &&
               !out.toon.lines && out.toon.steps == 3.0f && out.toon.lineWidth == 2.5f,
@@ -358,6 +472,144 @@ void checkRejections() {
     check(!pose::readProjectFile(path("cartoonbad.json"), d, error) && !error.empty(), "a malformed cartoon entry rejects the file");
 }
 
+/// A REJECTED FILE'S ERROR SAYS WHERE: which entry, by its number and its name, and which value
+/// — a project of twenty figures edited by hand used to answer "malformed figure entry".
+void checkErrorsSayWhere() {
+    ProjectDocument d;
+    std::string     error;
+    const auto      has = [&](const char* part) { return error.find(part) != std::string::npos; };
+    const auto      rejected = [&](const char* name, const char* body) {
+        writeText(path(name), std::string(R"({"format":"posestudio.project","version":1,)") + body + "}");
+        error.clear();
+        return !pose::readProjectFile(path(name), d, error);
+    };
+    check(rejected("where1.json", R"("figures":[{"source":"/a.duf"},{"source":"/b.duf","pose":[["hip",1,2,3],["chest",1,"two",3]]}])") &&
+              has("figure entry 2 of 2") && has("/b.duf") && has("pose row 2"),
+          "error: a bad pose row names its figure's number, its source and the row");
+    check(rejected("where2.json", R"("figures":[{"pose":[]}])") && has("figure entry 1 of 1") && has("source"),
+          "error: a figure with no source says so");
+    check(rejected("where3.json", R"("figures":[{"source":"/a.duf","materials":[{"zone":"Torso"},{"zone":"Face","roughness":"matte"}]}])") &&
+              has("material entry 2") && has("\"Face\"") && has("\"roughness\""),
+          "error: a bad material value names its entry, its zone and the value");
+    check(rejected("where3b.json", R"("figures":[{"source":"/a.duf","materials":[{"zone":"Arms","overlays":[{},{"opacity":"half"}]}]}])") &&
+              has("material entry 1") && has("\"Arms\"") && has("overlays[1].opacity"),
+          "error: ... and an overlay's by its place in the stack");
+    check(rejected("where4.json", R"("figures":[{"source":"/a.duf","transform":{"scale":[1,1]}}])") && has("\"scale\""),
+          "error: a bad transform names the part");
+    check(rejected("where5.json", R"("lights":[{"name":"Key"},{"name":"Rim","coneDeg":"wide"}])") && has("light entry 2 of 2") &&
+              has("\"Rim\"") && has("\"coneDeg\""),
+          "error: a bad light value names the light's number, its name and the value");
+    check(rejected("where6.json", R"("environment":{"settings":{"exposure":"bright"}})") && has("environment") && has("\"exposure\""),
+          "error: a bad lighting dial is named");
+    check(rejected("where7.json", R"("environment":{"settings":{"tonemap":1}})") && has("\"tonemap\""),
+          "error: ... a switch that is no true or false too");
+    check(rejected("where8.json", R"("camera":{"distance":"far"})") && has("camera") && has("\"distance\""),
+          "error: a bad camera value is named");
+    check(rejected("where9.json", R"("cartoon":{"lineWidth":"thick"})") && has("cartoon") && has("\"lineWidth\""),
+          "error: a bad cartoon setting is named");
+    error.clear();
+    check(!pose::readProjectFile(path("nosuchfile.pss"), d, error) && error.rfind("file not found: ", 0) == 0,
+          "error: a file that is not there is \"file not found\"");
+}
+
+/// THE WRITERS (textfile.h): a save replaces the file in ONE step by the whole new text, or
+/// leaves what was there — a stream opened on the file itself emptied it before a word was
+/// written, and reported a save to a full disk as a success.
+void checkSaving() {
+    std::string error;
+
+    // Over a file that is there: the new document, whole, and nothing left beside it.
+    ProjectDocument first = makeDoc();
+    ProjectDocument second;
+    second.camera.distance = 9.5f;
+    ProjectDocument back;
+    check(pose::writeProjectFile(path("over.pss"), first) && pose::writeProjectFile(path("over.pss"), second) &&
+              pose::readProjectFile(path("over.pss"), back, error) && back.figures.empty() && back.camera.distance == 9.5f,
+          "save: a project saved over another replaces it");
+    pose::PoseRows rows = {{"lShin", glm::vec3(60.0f, 0.0f, 0.0f)}};
+    pose::PoseRows other = {{"rShin", glm::vec3(30.0f, 0.0f, 0.0f)}, {"hip", glm::vec3(1.0f, 2.0f, 3.0f)}};
+    pose::PoseRows poseBack;
+    check(pose::writePoseFile(path("over.pose"), other) && pose::writePoseFile(path("over.pose"), rows) &&
+              pose::readPoseFile(path("over.pose"), poseBack) && sameRows(poseBack, rows),
+          "save: a pose saved over another replaces it");
+    check(leftoverTemporaries() == 0, "save: no temporary file is left beside a saved file");
+
+    // A save that cannot be made says so, and makes nothing: a folder that is not there ...
+    std::error_code ec;
+    check(!pose::writeProjectFile(path("nosuchfolder/scene.pss"), first) && !pose::writePoseFile(path("nosuchfolder/a.pose"), rows) &&
+              !std::filesystem::exists(g_dir / "nosuchfolder", ec),
+          "save: into a folder that is not there fails, and makes nothing");
+    // ... and a FOLDER of the target's own name: the text is written beside it, cannot take its
+    // place, and is removed again.
+    std::filesystem::create_directory(g_dir / "taken.pss", ec);
+    std::filesystem::create_directory(g_dir / "taken.pose", ec);
+    check(!pose::writeProjectFile(path("taken.pss"), first) && std::filesystem::is_directory(g_dir / "taken.pss", ec) &&
+              std::filesystem::is_empty(g_dir / "taken.pss", ec) && !pose::writePoseFile(path("taken.pose"), rows) &&
+              std::filesystem::is_directory(g_dir / "taken.pose", ec) && leftoverTemporaries() == 0,
+          "save: where the target cannot be replaced the save fails, the target stays, and no temporary file is left");
+
+    // A NUMBER THAT IS NOT FINITE is not written: the serializer would write `null` (the pose
+    // writer "nan"), the reader refuses that with the whole file — and the file that was there
+    // is left, byte for byte.
+    check(pose::writeProjectFile(path("kept.pss"), first), "save: (a project to keep)");
+    const std::string kept = fileBytes(path("kept.pss"));
+    const float       notANumber = std::numeric_limits<float>::quiet_NaN();
+    const float       infinite = std::numeric_limits<float>::infinity();
+    ProjectDocument   badCamera = first;
+    badCamera.camera.yaw = notANumber;
+    ProjectDocument badPose = first;
+    badPose.figures[0].pose[0].second.y = infinite;
+    ProjectDocument badMaterial = first;
+    badMaterial.figures[0].materials[0].params.roughness = notANumber;
+    ProjectDocument badScale = first;
+    badScale.figures[1].scale.z = -infinite;
+    ProjectDocument badLight = first;
+    badLight.lights[0].intensity = notANumber;
+    check(!kept.empty() && !pose::writeProjectFile(path("kept.pss"), badCamera) && !pose::writeProjectFile(path("kept.pss"), badPose) &&
+              !pose::writeProjectFile(path("kept.pss"), badMaterial) && !pose::writeProjectFile(path("kept.pss"), badScale) &&
+              !pose::writeProjectFile(path("kept.pss"), badLight) && fileBytes(path("kept.pss")) == kept,
+          "save: a project with a value that is no finite number is not written, and the file that was there is left");
+    // ... and the writer says WHY, and where, for the Save box (a refusal of the DOCUMENT); a
+    // file that cannot be written leaves the reason empty (the caller knows the path).
+    std::string whyCamera = "stale";
+    std::string whyPose;
+    std::string whyFolder = "stale";
+    std::string whySaved = "stale";
+    check(!pose::writeProjectFile(path("kept.pss"), badCamera, &whyCamera) && whyCamera.find("/camera/yaw") != std::string::npos &&
+              whyCamera.find("finite") != std::string::npos && !pose::writeProjectFile(path("kept.pss"), badPose, &whyPose) &&
+              whyPose.find("/figures/0/pose/0") != std::string::npos,
+          "save: the refusal's reason names the value that is not finite (the camera's yaw, a pose row)");
+    check(!pose::writeProjectFile(path("nosuchfolder/scene.pss"), first, &whyFolder) && whyFolder.empty() &&
+              pose::writeProjectFile(path("kept.pss"), first, &whySaved) && whySaved.empty() && fileBytes(path("kept.pss")) == kept,
+          "save: a file that cannot be written gives no reason (it is the path's), and neither does a save that is made");
+    check(pose::writeProjectFile(path("kept.pss"), first) && fileBytes(path("kept.pss")) == kept,
+          "save: ... and the same document writes the same bytes again");
+    check(pose::writePoseFile(path("kept.pose"), other), "save: (a pose to keep)");
+    const std::string keptPose = fileBytes(path("kept.pose"));
+    pose::PoseRows    badRows = {{"lShin", glm::vec3(60.0f, notANumber, 0.0f)}};
+    pose::PoseRows    badRows2 = {{"lShin", glm::vec3(60.0f, 0.0f, 0.0f)}, {"@trans:hip", glm::vec3(infinite, 0.0f, 0.0f)}};
+    check(!keptPose.empty() && !pose::writePoseFile(path("kept.pose"), badRows) && !pose::writePoseFile(path("kept.pose"), badRows2) &&
+              fileBytes(path("kept.pose")) == keptPose,
+          "save: a pose with a value that is no finite number is not written, and the file that was there is left");
+
+    // A PATH IS UTF-8, whatever the system's code page: a folder named in two scripts at once
+    // (no single code page spells both). The codecs are given the path as UTF-8 bytes; the folder
+    // is looked for by its native name.
+    const std::string           folderName = "caf\xC3\xA9 \xE6\x97\xA5\xE6\x9C\xAC \xCE\xB1"; // (café, two CJK characters, a Greek alpha)
+    const std::filesystem::path folder = g_dir / std::filesystem::u8path(folderName);
+    std::filesystem::create_directory(folder, ec);
+    const std::string project = (folder / "scene.pss").u8string();
+    const std::string poseFile = (folder / "stand.pose").u8string();
+    const bool        wroteProject = pose::writeProjectFile(project, first);
+    const bool        wrotePose = pose::writePoseFile(poseFile, rows);
+    check(wroteProject && std::filesystem::is_regular_file(folder / "scene.pss", ec) && pose::readProjectFile(project, back, error) &&
+              back.figures.size() == 2 && back.lights == first.lights,
+          "path: a project in a folder no single code page can name is written there and read back");
+    check(wrotePose && std::filesystem::is_regular_file(folder / "stand.pose", ec) && pose::readPoseFile(poseFile, poseBack) &&
+              sameRows(poseBack, rows),
+          "path: ... and a pose file likewise");
+}
+
 void checkForwardCompatibility() {
     writeText(path("future.json"),
               R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf",
@@ -383,6 +635,10 @@ void checkForwardCompatibility() {
               d.figures[0].materials[0].params.metalness == 0.0f && // absent: the default
               d.figures[0].materials[0].textures.size() == 1 && d.figures[0].materials[0].textures[0].slot == "normal", // an unknown slot left out
           "a partial material entry reads with defaults");
+    // (Flip Normal: a zone that does not say reads as an OpenGL-style map, and is marked as not
+    // saying — an opened project then leaves the zone the convention its import gave it.)
+    check(d.figures[0].materials.size() == 1 && !d.figures[0].materials[0].params.flipNormal && !d.figures[0].materials[0].names("flipNormal"),
+          "Flip Normal is off, and not named, where a file does not say");
 
     // Overlays from a later version: an unknown key is ignored, an unknown blend keeps the
     // default (Multiply), absent controls keep theirs; a malformed one rejects the file.
@@ -411,8 +667,9 @@ void checkForwardCompatibility() {
 
     // Lights: absent = none (a project from before them); a kind this build does not know and an
     // unknown key are read past, every absent field is the default; a malformed one rejects the file.
+    writeText(path("nolights.json"), R"({"format":"posestudio.project","version":1})");
     d = ProjectDocument();
-    check(pose::readProjectFile(path("bare.json"), d, error) && d.lights.empty(), "a project without lights has none");
+    check(pose::readProjectFile(path("nolights.json"), d, error) && d.lights.empty(), "a project without lights has none");
     writeText(path("lights.json"),
               R"({"format":"posestudio.project","version":1,
                   "lights":[{"kind":"laser","intensity":9.0,"gobo":"leaves.png"},{"kind":"sun","tiltDeg":60.0}]})");
@@ -435,7 +692,7 @@ void checkForwardCompatibility() {
 void checkForeignNames() {
     ProjectDocument doc;
     ProjectFigure   fig;
-    fig.source = path("model.obj");
+    fig.source = kModelSource;
     fig.pose.emplace_back("Os\xE9", glm::vec3(1.0f, 2.0f, 3.0f)); // (Latin-1: not valid UTF-8)
     pose::ProjectMaterial metal;
     metal.zone = "M\xE9tal";
@@ -461,11 +718,13 @@ void checkForeignNames() {
 /// material (materialWithNamedValues), so a value the file predates stays the import's instead
 /// of becoming the struct's default.
 void checkNamedValues() {
-    // The file of the round trip names every value of the zone.
+    // A file the writer wrote names every value of the zone (written here: no check reads a
+    // file another one made).
     ProjectDocument full;
     std::string     error;
-    const bool      read = pose::readProjectFile(path("roundtrip.pss"), full, error) && !full.figures.empty() && full.figures[0].materials.size() == 1;
-    check(read, "the round-trip file reads again");
+    const bool      read = pose::writeProjectFile(path("named.pss"), makeDoc()) && pose::readProjectFile(path("named.pss"), full, error) &&
+                           !full.figures.empty() && full.figures[0].materials.size() == 1;
+    check(read, "a written project reads again");
     if (!read) {
         return;
     }
@@ -497,6 +756,18 @@ void checkNamedValues() {
     check(readOlder && older.figures[0].materials[0].named.size() == 5 && older.figures[0].materials[0].names("roughness") &&
               !older.figures[0].materials[0].names("transmissionRoughness"),
           "the reader records the keys a zone's object names, and no others");
+    // A `null` is a value the file does not have: read as absent (the default stays in `params`)
+    // and NOT among the named — so the re-imported zone keeps its own value for it.
+    writeText(path("nullvalue.json"),
+              R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf",
+                  "materials":[{"zone":"Cornea","roughness":0.4,"ior":null,"opacity":null}]}]})");
+    ProjectDocument withNull;
+    const bool      readNull = pose::readProjectFile(path("nullvalue.json"), withNull, error) && withNull.figures.size() == 1 &&
+                               withNull.figures[0].materials.size() == 1;
+    check(readNull && withNull.figures[0].materials[0].names("roughness") && !withNull.figures[0].materials[0].names("ior") &&
+              !withNull.figures[0].materials[0].names("opacity") && withNull.figures[0].materials[0].named.size() == 2 &&
+              pose::materialWithNamedValues(imported, withNull.figures[0].materials[0].params, withNull.figures[0].materials[0].named).ior == 1.38f,
+          "a value written as null is not named: the zone keeps its own (an index of 1.38) where the default would have replaced it");
     if (!readOlder) {
         return;
     }
@@ -554,16 +825,331 @@ void checkValueRanges() {
     }
 }
 
+/// THE POSE FILE (posefile.h): one row a line, a row its line's last three parts as numbers and
+/// everything before them as its name.
+void checkPoseFile() {
+    // A round trip: a rotation row, a name with blanks in it (a rig in another naming convention),
+    // the snapshot's @trans: and @pin: rows, and values that need all nine digits to come back.
+    pose::PoseRows rows;
+    rows.emplace_back("lShin", glm::vec3(60.0f, 0.0f, -0.0f));
+    rows.emplace_back("Bip001 L UpperArm", glm::vec3(0.1f, -33.3333321f, 179.999985f));
+    rows.emplace_back("@trans:hip", glm::vec3(0.0123456789f, -0.31f, 1.0e-7f));
+    rows.emplace_back("@pin:lHand", glm::vec3(1.0f, 0.0f, 0.0f));
+    rows.emplace_back("neck", glm::vec3(-359.999969f, 12.3456783f, 1.17549435e-38f));
+    pose::PoseRows back;
+    check(pose::writePoseFile(path("roundtrip.pose"), rows) && pose::readPoseFile(path("roundtrip.pose"), back) && sameRows(rows, back),
+          "pose file: a round trip comes back bit for bit (a name with blanks, @trans: and @pin: rows, nine digits)");
+
+    // What the format cannot hold is left out by the writer: a row with no name, one of blanks
+    // alone, one with a line break in it.
+    pose::PoseRows odd = {{"", glm::vec3(1.0f)}, {"  \t", glm::vec3(2.0f)}, {"two\nlines", glm::vec3(3.0f)}, {"hip", glm::vec3(4.0f, 5.0f, 6.0f)}};
+    check(pose::writePoseFile(path("odd.pose"), odd) && pose::readPoseFile(path("odd.pose"), back) && back.size() == 1 && back[0].first == "hip" &&
+              back[0].second == glm::vec3(4.0f, 5.0f, 6.0f),
+          "pose file: a row whose name the format cannot hold is left out, the rest written");
+
+    // The reader's line rules.
+    const auto reads = [&](const char* name, const std::string& text, pose::PoseRows& out) {
+        writeText(path(name), text);
+        return pose::readPoseFile(path(name), out);
+    };
+    check(reads("crlf.pose", "lShin 60 0 0\r\n\r\n   \r\n@pin:lHand 1 0 0\r\n", back) && back.size() == 2 && back[0].first == "lShin" &&
+              back[1].first == "@pin:lHand" && back[0].second == glm::vec3(60.0f, 0.0f, 0.0f),
+          "pose file: Windows line ends and blank lines are read past");
+    check(reads("ends.pose", "  \tlShin \t 10   20\t30  \n", back) && back.size() == 1 && back[0].first == "lShin" &&
+              back[0].second == glm::vec3(10.0f, 20.0f, 30.0f),
+          "pose file: blanks at a line's two ends and between its parts are not the name's");
+    check(reads("nonewline.pose", "lShin 1 2 3\nrShin 4 5 6", back) && back.size() == 2 && back[1].second == glm::vec3(4.0f, 5.0f, 6.0f),
+          "pose file: a last line without a line end is a row");
+    check(reads("wrap.pose", "lShin 400 -725 360\n@trans:hip 400 -725 360\n", back) && back.size() == 2 &&
+              back[0].second == glm::vec3(40.0f, -5.0f, 0.0f) && back[1].second == glm::vec3(400.0f, -725.0f, 360.0f),
+          "pose file: a rotation is wrapped by whole turns, an @-row's numbers are kept as written");
+    check(reads("empty.pose", "", back) && back.empty(), "pose file: an empty file is an empty pose");
+
+    // The rejections: every line that is not blank must be a name and three numbers.
+    back = rows;
+    check(!reads("cut.pose", "lShin 60 0 0\nrShin 60 0", back) && back.empty(),
+          "pose file: a last row cut short rejects the file, and no row of it is handed over");
+    check(!reads("noname.pose", "lShin 60 0 0\n 1 2 3\n", back), "pose file: three numbers and no name reject the file");
+    check(!reads("nan.pose", "lShin nan 0 0\n", back) && !reads("inf.pose", "lShin 0 inf 0\n", back),
+          "pose file: a value that is no finite number rejects the file");
+    check(!reads("huge.pose", "lShin 1e39 0 0\n", back), "pose file: a number past a float's range rejects the file");
+    check(!reads("word.pose", "lShin 60 abc 0\n", back) && !reads("junk.pose", "lShin 60 12abc 0\n", back),
+          "pose file: a part that is no number, or a number with something after it, rejects the file");
+    check(!pose::readPoseFile(path("nosuchfile.pose"), back) && back.empty(), "pose file: a missing file is no pose");
+}
+
+/// EVERY VALUE OF A MATERIAL, THROUGH A PROJECT. The material codec is walked value by value in
+/// material-file-check; this is the project's half: the same every-value material as ONE ZONE of
+/// a figure, through writeProjectFile / readProjectFile, asked back value by value through the
+/// material's own tables — and through ProjectMaterial::named, which is what decides, per value,
+/// whether a re-imported zone gets the file's value or keeps its own (materialWithNamedValues). A
+/// value forgotten on the way in or out reads back as its default, and a key the reader does not
+/// record as named is a value an opened project silently drops.
+void checkEveryMaterialValue() {
+    using namespace pose;
+    const MaterialParams fresh;
+    ProjectMaterial      zone;
+    zone.zone = "Every Value";
+    zone.params = checkmaterial::everyValueSet();
+    zone.textures = checkmaterial::everySlotMapped();
+    ProjectFigure figure;
+    figure.source = kFigureSource;
+    figure.materials.push_back(zone);
+    ProjectDocument doc;
+    doc.figures.push_back(figure);
+
+    ProjectDocument back;
+    std::string     error;
+    const bool      read = writeProjectFile(path("everyvalue.pss"), doc) && readProjectFile(path("everyvalue.pss"), back, error) &&
+                           back.figures.size() == 1 && back.figures[0].materials.size() == 1;
+    check(read, "every value: a project whose zone has every value of a material set is written and read");
+    if (!read) {
+        return;
+    }
+    const ProjectMaterial& got = back.figures[0].materials[0];
+    check(checkmaterial::sameAsWritten(zone.params, got.params, true) && got.params.sameValues(zone.params) && got.zone == zone.zone,
+          "every value: each field, color, layer switch and tableless value comes back as written (the object's smoothing with them)");
+    check(checkmaterial::sameTextures(zone.textures, got.textures) && static_cast<int>(got.textures.size()) == kMaterialMapCount,
+          "every value: every slot's map comes back, channel and inversion marks and all");
+
+    // NAMED: every key the codec writes for the zone is recorded as named by the reader ...
+    const nlohmann::json written = materialToJson(zone.params, zone.textures);
+    bool                 everyKeyNamed = !written.empty();
+    for (auto it = written.begin(); it != written.end(); ++it) {
+        if (!got.names(it.key().c_str())) {
+            checktool::note("the key \"%s\" is written and not recorded as named", it.key().c_str());
+            everyKeyNamed = false;
+        }
+    }
+    check(everyKeyNamed && got.names("zone") && got.named.size() == written.size() + 1,
+          "every value: the reader records every key of the zone's object as named, and no other");
+    // ... so the zone, laid over ANOTHER material by its named values, is the zone as saved.
+    MaterialParams imported;
+    imported.roughness = 0.91f;
+    imported.transmissionRoughness = 0.05f;
+    imported.smoothByAngle = !zone.params.smoothByAngle;
+    const MaterialParams whole = materialWithNamedValues(imported, got.params, got.named);
+    check(checkmaterial::sameAsWritten(zone.params, whole, true) && whole.sameValues(zone.params),
+          "every value: laid over a re-imported zone by the names the file gave, the zone is the zone as saved");
+
+    // EACH VALUE ON ITS OWN: a project whose zone names ONE key changes that value of a zone and
+    // no other — for every key the codec writes. (One file: a zone for each key.)
+    nlohmann::json zones = nlohmann::json::array();
+    std::vector<std::string> keys;
+    for (auto it = written.begin(); it != written.end(); ++it) {
+        if (it.key() == "textures" || it.key() == "overlays") {
+            continue; // (not values: a zone's maps and overlays are applied apart)
+        }
+        nlohmann::json one = nlohmann::json::object();
+        one["zone"] = it.key();
+        one[it.key()] = it.value();
+        zones.push_back(one);
+        keys.push_back(it.key());
+    }
+    const nlohmann::json file = {{"format", "posestudio.project"},
+                                 {"version", 1},
+                                 {"figures", nlohmann::json::array({{{"source", "/x.duf"}, {"materials", zones}}})}};
+    writeText(path("onevalue.json"), file.dump(1));
+    ProjectDocument each;
+    const bool      readEach = readProjectFile(path("onevalue.json"), each, error) && each.figures.size() == 1 &&
+                               each.figures[0].materials.size() == keys.size() && !keys.empty();
+    bool eachAlone = readEach;
+    for (std::size_t i = 0; readEach && i < keys.size(); ++i) {
+        const ProjectMaterial& one = each.figures[0].materials[i];
+        const MaterialParams   over = materialWithNamedValues(fresh, one.params, one.named);
+        const bool named = one.named.size() == 2 && one.names("zone") && one.names(keys[i].c_str());
+        // The one value is the zone's (the same as naming that key alone from the whole material),
+        // it is a change at all, and over the whole material it changes nothing.
+        const bool right = over.sameValues(materialWithNamedValues(fresh, zone.params, {keys[i]})) && !over.sameValues(fresh) &&
+                           materialWithNamedValues(zone.params, one.params, one.named).sameValues(zone.params);
+        if (!named || !right) {
+            checktool::note("the key \"%s\" alone: %s", keys[i].c_str(), !named ? "not recorded as the one named value" : "not the one value changed");
+            eachAlone = false;
+        }
+    }
+    check(eachAlone, "every value: a zone that names one key changes that one value of a zone, for every key there is");
+}
+
+/// EVERY CARTOON STYLE, AND THE GREY PICTURE. The checks above read two styles back; the Style
+/// picker shows a scene's style by finding the settings among ALL of them (toonPresetOf), so two
+/// styles that came out equal, or one a range of the table cuts, would read as *Custom* — or as
+/// another style — after a save.
+void checkCartoonStyles() {
+    bool itself = true;
+    bool inRange = true;
+    bool survives = true;
+    for (int i = 0; i < pose::kToonPresetCount; ++i) {
+        const pose::ToonSettings style = pose::toonPreset(i);
+        if (pose::toonPresetOf(style) != i) {
+            checktool::note("style %d (%s) is found as style %d", i, pose::kToonPresetNames[i], pose::toonPresetOf(style));
+            itself = false;
+        }
+        if (pose::clampedToonSettings(style) != style) {
+            checktool::note("style %d (%s) has a value outside its range", i, pose::kToonPresetNames[i]);
+            inRange = false;
+        }
+        ProjectDocument doc;
+        doc.toon = style;
+        ProjectDocument back;
+        std::string     error;
+        if (!(pose::writeProjectFile(path("style.pss"), doc) && pose::readProjectFile(path("style.pss"), back, error) && back.toon == style &&
+              pose::toonPresetOf(back.toon) == i)) {
+            checktool::note("style %d (%s) does not come back from a file as itself", i, pose::kToonPresetNames[i]);
+            survives = false;
+        }
+    }
+    check(itself, "cartoon styles: every style is found as itself, and as no other");
+    check(inRange, "... every one lies inside the ranges the settings are kept in");
+    check(survives, "... and every one comes back from a project file as that style");
+
+    // Saturation 0 is a GREY PICTURE: the ink and the paper lose their color with the surfaces
+    // (a blue ink over grey surfaces is no greyscale drawing); from 100 % up they are as chosen.
+    pose::ToonSettings colored;
+    colored.lineColor = glm::vec3(0.05f, 0.10f, 0.60f);
+    colored.paper = glm::vec3(0.90f, 0.80f, 0.50f);
+    colored.saturation = 0.0f;
+    const glm::vec3 ink = pose::toonInk(colored);
+    const glm::vec3 paper = pose::toonPaper(colored);
+    const auto      grey = [](const glm::vec3& c) { return std::abs(c.r - c.g) < 1.0e-5f && std::abs(c.g - c.b) < 1.0e-5f; };
+    colored.saturation = 0.5f;
+    const glm::vec3 half = pose::toonInk(colored);
+    const auto      chosen = [](const pose::ToonSettings& t) {
+        return glm::length(pose::toonInk(t) - t.lineColor) < 1.0e-6f && glm::length(pose::toonPaper(t) - t.paper) < 1.0e-6f;
+    };
+    colored.saturation = 1.0f;
+    const bool atFull = chosen(colored);
+    colored.saturation = 1.6f;
+    check(grey(ink) && grey(paper) && paper.r > ink.r + 0.3f && !grey(half) && half.b - half.r < colored.lineColor.b - colored.lineColor.r && atFull &&
+              chosen(colored),
+          "cartoon: at Saturation 0 the ink and the paper are grey, half way between at 50, and as chosen from 100 up");
+}
+
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioProjectFileCheck                  the checks of the .pss project codec and the .pose file codec\n"
+    "                                                   (CTest project-file-check)\n"
+    "       PoseStudioProjectFileCheck --keep <folder>  ... and every file they write is left in <folder>\n";
+
+/// THE VIEW (ProjectView): the shade mode the scene was saved in, stored BY THE NAME of its
+/// picker row — a row's index is not stable (rows have been inserted), its name is.
+void checkView() {
+    // The names are what a file holds: each row has one, no two rows share one, and a name
+    // finds its row again (whatever the case it is typed in).
+    bool everyRowNamed = pose::kShadeModeCount > 0;
+    for (int row = 0; row < pose::kShadeModeCount; ++row) {
+        const std::string name = pose::projectShadeModeName(row);
+        everyRowNamed = everyRowNamed && !name.empty() && pose::projectShadeModeRow(name) == row;
+    }
+    check(everyRowNamed, "view: every row of the shading picker has a name of its own that finds it again");
+    check(pose::projectShadeModeName(-1).empty() && pose::projectShadeModeName(pose::kShadeModeCount).empty(),
+          "view: a row there is none of has no name");
+    const int cartoon = pose::projectShadeModeRow("Cartoon Shaded");
+    check(cartoon >= 0 && pose::projectShadeModeRow("cartoon shaded") == cartoon && pose::projectShadeModeRow("CARTOON SHADED") == cartoon,
+          "view: a name is the same name in any case");
+    check(pose::projectShadeModeRow("") == -1 && pose::projectShadeModeRow("Cartoon") == -1 && pose::projectShadeModeRow("Cartoon Shaded 2") == -1 &&
+              pose::projectShadeModeRow("Hologram") == -1,
+          "view: no name, part of a name, a name with more after it and an unknown name are no row");
+
+    // A round trip, for every row: written by name, read back as that name, finding that row.
+    bool        everyRowComesBack = pose::kShadeModeCount > 0;
+    std::string error;
+    for (int row = 0; row < pose::kShadeModeCount; ++row) {
+        ProjectDocument in = makeDoc();
+        in.view.shadeMode = pose::projectShadeModeName(row);
+        ProjectDocument out;
+        everyRowComesBack = everyRowComesBack && pose::writeProjectFile(path("view.pss"), in) &&
+                            pose::readProjectFile(path("view.pss"), out, error) && out.view.shadeMode == in.view.shadeMode &&
+                            pose::projectShadeModeRow(out.view.shadeMode) == row && out.figures.size() == in.figures.size() &&
+                            out.lights == in.lights;
+    }
+    check(everyRowComesBack, "view: the shade mode comes back, for every row of the picker (and the rest of the document with it)");
+
+    // What the file holds is the NAME, under `view` — never the row's number.
+    ProjectDocument named = makeDoc();
+    named.view.shadeMode = "Cartoon Shaded";
+    check(pose::writeProjectFile(path("named.pss"), named), "view: a document that names a shade mode is written");
+    const std::string text = fileBytes(path("named.pss"));
+    check(text.find("\"view\"") != std::string::npos && text.find("\"shadeMode\": \"Cartoon Shaded\"") != std::string::npos,
+          "view: the file holds the mode's name, under \"view\"");
+    check(text.find("\"version\": 1") != std::string::npos, "view: ... and is still a version 1 document (an older build reads past the key)");
+
+    // No mode named: nothing is written, and that is what a file from before the key reads as —
+    // "", which whoever opens the document takes as "the default mode" (as every project opened
+    // before the key).
+    const ProjectDocument silent = makeDoc();
+    check(silent.view.shadeMode.empty() && pose::writeProjectFile(path("silent.pss"), silent) &&
+              fileBytes(path("silent.pss")).find("\"view\"") == std::string::npos,
+          "view: a document that names no shade mode writes no \"view\"");
+    ProjectDocument d = named; // (holds a mode: the read must take it away)
+    check(pose::readProjectFile(path("silent.pss"), d, error) && d.view.shadeMode.empty(),
+          "view: a file without it names no shade mode (the scene then opens in the default one)");
+    writeText(path("oldproject.json"),
+              R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf"}],
+                  "camera":{"target":[0,1,0],"yaw":0.1,"pitch":0.2,"distance":3.0}})");
+    d = named;
+    check(pose::readProjectFile(path("oldproject.json"), d, error) && d.view.shadeMode.empty() && d.figures.size() == 1,
+          "view: a project from before the key reads as one that names none");
+
+    // A LATER VERSION's file: a mode this build has no row for is no error — the name is kept as
+    // written and finds no row (the opener then shows the default mode, and says so) — and a key
+    // of the view this build does not know is read past.
+    writeText(path("futureview.json"),
+              R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf"}],
+                  "view":{"shadeMode":"Hologram","skeleton":true,"panels":{"left":1}}})");
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("futureview.json"), d, error) && d.view.shadeMode == "Hologram" &&
+              pose::projectShadeModeRow(d.view.shadeMode) == -1 && d.figures.size() == 1,
+          "view: an unknown shade mode's name does not reject the file, and is no row of this build");
+    writeText(path("emptyview.json"), R"({"format":"posestudio.project","version":1,"view":{}})");
+    d = named;
+    check(pose::readProjectFile(path("emptyview.json"), d, error) && d.view.shadeMode.empty(), "view: a view that says nothing names no shade mode");
+
+    // Malformed: a mode that is no name, or a view that is no object, rejects the WHOLE file —
+    // and the error says which value it was.
+    const auto rejected = [&](const char* name, const char* viewJson, const char* mustSay) {
+        writeText(path(name), std::string(R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf"}],"view":)") + viewJson + "}");
+        ProjectDocument bad = named;
+        std::string     why;
+        const bool      read = pose::readProjectFile(path(name), bad, why);
+        return !read && bad.figures.empty() && bad.view.shadeMode.empty() && why.find("view") != std::string::npos &&
+               why.find(mustSay) != std::string::npos;
+    };
+    check(rejected("viewnumber.json", R"({"shadeMode":4})", "shadeMode"), "view: a shade mode given as a row's number rejects the file (rows move: a name is asked for)");
+    check(rejected("viewnull.json", R"({"shadeMode":null})", "shadeMode") && rejected("viewlist.json", R"({"shadeMode":["Cartoon Shaded"]})", "shadeMode"),
+          "view: a shade mode that is no text rejects the file");
+    check(rejected("viewtext.json", R"("Cartoon Shaded")", "not an object") && rejected("viewarray.json", R"([])", "not an object"),
+          "view: a view that is no object rejects the file");
+}
+
 } // namespace
 
-int main() {
-    std::filesystem::create_directories(kDir);
-    checkRoundTrip();
-    checkRejections();
-    checkForwardCompatibility();
-    checkForeignNames();
-    checkNamedValues();
-    checkValueRanges();
-    std::printf("\n%d failure(s)\n", failures);
-    return failures;
+int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--keep", 1}}, kUsage); code >= 0) {
+        return code;
+    }
+    const char* keep = argc >= 3 ? argv[2] : nullptr; // (--keep <folder>: the one mode there is)
+    const checktool::TempDir run("project-file-check", keep); // (removed when main returns, unless kept)
+    if (!run.valid()) {
+        return checktool::exitCode();
+    }
+    g_dir = run.path();
+    try {
+        checkRoundTrip();
+        checkRejections();
+        checkErrorsSayWhere();
+        checkForwardCompatibility();
+        checkForeignNames();
+        checkNamedValues();
+        checkValueRanges();
+        checkPoseFile();
+        checkSaving();
+        checkEveryMaterialValue();
+        checkCartoonStyles();
+        checkView();
+    } catch (const std::exception& e) {
+        check(false, (std::string("the checks stopped: ") + e.what()).c_str());
+    }
+    // (Never 0 for a run in which nothing was checked; and a count past 255 must not wrap to 0
+    // where an exit status is eight bits: checktool.h.)
+    return checktool::finish();
 }

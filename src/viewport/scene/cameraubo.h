@@ -53,7 +53,8 @@ struct CameraUbo {
     glm::mat4 viewProj;
     glm::mat4 view;          // world -> view (fragment modes derive view-space normals for matcaps)
     glm::mat4 lightViewProj; // key light's ortho view-projection (shadow-map space; see ShadowPass)
-    glm::vec4 cameraPos;     // xyz world-space eye
+    glm::vec4 cameraPos;     // xyz world-space eye, w = 1; in an orthographic view the unit direction
+                             // TO the eye, w = 0 (the shaders' view vector reads both: camera_ubo.glsl)
     glm::vec4 lightDir;    // xyz = normalized direction TO the key light
     glm::vec4 lightColor;  // rgb
     glm::vec4 fillDir;     // fill light (dir TO light)
@@ -79,7 +80,7 @@ struct CameraUbo {
     glm::vec4 toonC;       // x = cast shadows, y = highlights, z = rim, w = saturation
     glm::vec4 toonD;       // x = fill, y = pattern, z = the pattern's cell (pixels), w = orthographic depth scale
     glm::vec4 toonE;       // rgb = paper, a = the scene pass's sample count
-    glm::vec4 toonF;       // rgb = line color
+    glm::vec4 toonF;       // rgb = line color (linear), a = the pattern's turn from 45 degrees, in radians
 };
 // The sizes camera_ubo.glsl's block has under std140 (every member is a mat4 or a vec4, so the
 // C++ layout is the same with no padding): a member added on one side alone fails here.

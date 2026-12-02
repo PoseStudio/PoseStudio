@@ -7,6 +7,7 @@
  */
 
 #include "preferencesmanager.h"
+#include "constants.h"
 #include "database.h"
 #include "runmode.h"
 #include <QDir>
@@ -17,9 +18,34 @@
 #include <QVariant>
 #include <QDebug>
 
+namespace {
+
 /**
- * @brief Replaces the in-memory cache with the full contents of the Preferences table.
- *        Called once during startup, after the database connection is established.
+ * @brief What an ISOLATED run (PreferencesManager::isolatedRun) still reads of the stored
+ *        preferences: the rows without which the run could not do its work at all.
+ *
+ * Everything else reads "absent = the default" there, by this one rule. Before it, an isolated
+ * run only kept its WRITES to itself and still read whatever the user had stored — and the
+ * settings a test's numbers and pictures depend on were patched back to their defaults one
+ * incident at a time (the selection marks; the soft body's dials, after a thigh Softness left
+ * at 60 ran every scripted jiggle at 60 %). The Render window's size / samples / device /
+ * engine, "count camera changes as unsaved", VR support and "copy textures on save" were still
+ * the user's: a test suite's result depended on the last thing its owner had clicked.
+ *
+ * A key belongs here only if a scripted run CANNOT run without the stored value:
+ *   - the figure content roots: a figure whose data folder is found only through a configured
+ *     root must still import.
+ */
+bool readInIsolatedRun(const QString& key) {
+    return key == QLatin1String(Constants::PREF_FIGURE_CONTENT_ROOTS);
+}
+
+} // namespace
+
+/**
+ * @brief Replaces the in-memory cache with the contents of the Preferences table — all of it,
+ *        or in an isolated run the rows readInIsolatedRun() names. Called once during startup,
+ *        after the database connection is established.
  */
 void PreferencesManager::loadFromDatabase() {
     m_preferences.clear();
@@ -33,8 +59,13 @@ void PreferencesManager::loadFromDatabase() {
         return;
     }
 
+    const bool isolated = isolatedRun();
     while (query.next()) {
-        m_preferences.insert(query.value("PreferenceName").toString(), query.value("PreferenceValue"));
+        const QString key = query.value("PreferenceName").toString();
+        if (isolated && !readInIsolatedRun(key)) {
+            continue; // (a scripted test runs on the defaults: see readInIsolatedRun)
+        }
+        m_preferences.insert(key, query.value("PreferenceValue"));
     }
 }
 
@@ -53,8 +84,7 @@ QString PreferencesManager::rememberedDirectoryOrDocuments(const QString& key) c
 }
 
 bool PreferencesManager::isolatedRun() {
-    static const bool isolated = RunMode::scripted() &&
-                                 qEnvironmentVariableIntValue("POSESTUDIO_IK_SCRIPT_PREFS") == 0;
+    static const bool isolated = RunMode::isolated(); // (the rule is RunMode's: core/runmode.h)
     return isolated;
 }
 
@@ -62,7 +92,7 @@ void PreferencesManager::setValue(const QString& key, const QVariant& value) {
     // Update the cache first so callers see the new value immediately, even if the write below fails
     m_preferences.insert(key, value);
     if (isolatedRun()) {
-        return; // a scripted test's settings are its own (see isolatedRun)
+        return; // a scripted test's — any probing run's — settings are its own (see isolatedRun)
     }
 
     QSqlDatabase db = appDatabase();

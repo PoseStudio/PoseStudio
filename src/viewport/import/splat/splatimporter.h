@@ -46,9 +46,9 @@ struct SplatData {
     /// wants turnOverYDown; an `.spz` is y-up already (RUB: x right, y up, z toward the viewer —
     /// the frame the turn-over puts a `.ply` in).
     bool                   yDown = true;
-    /// Trained with the antialiasing (mip) formulation (an `.spz` flag): the renderer then
-    /// compensates each splat's opacity for the low-pass dilation, as that formulation expects.
-    bool                   antialiased = false;
+    // (No "trained antialiased" flag: an `.spz` header carries one, but the renderer compensates
+    // EVERY scene's opacity for its low-pass dilation alike — scene/splatcloud.cpp — so nothing
+    // would read it.)
     /// How many splats the reader left out because a value of theirs was not a number (a NaN or
     /// an infinity from an unconverged training): one infinite position would stretch the depth
     /// sort's range until no splat is sorted at all, and a NaN color or opacity spoils every

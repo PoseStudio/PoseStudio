@@ -35,7 +35,8 @@ public:
     PreferencesManager(const PreferencesManager&) = delete;
     PreferencesManager& operator=(const PreferencesManager&) = delete;
 
-    /// Loads every row of the Preferences table into the in-memory cache. Call once at startup.
+    /// Loads the Preferences table into the in-memory cache: every row — or, in an isolated run
+    /// (below), only the few a run cannot do without. Call once at startup.
     void loadFromDatabase();
 
     /// Returns the cached value for `key`, or `defaultValue` if it isn't set.
@@ -45,13 +46,20 @@ public:
     /// isolated run (below), where the cache alone changes.
     void setValue(const QString& key, const QVariant& value);
 
-    /// A SCRIPTED TEST RUN (POSESTUDIO_IK_SCRIPT, tools/ikscripts) is ISOLATED from the stored
-    /// preferences: a script may drive a preferences page or a tab's switches, and what it sets
-    /// must serve that run and never become the user's own settings — so setValue() updates the
-    /// cache and writes nothing, and the appearance settings a run's pictures depend on
-    /// (Preferences → Selection) start at their defaults whatever is stored. With
-    /// POSESTUDIO_IK_SCRIPT_PREFS=1 a scripted run reads and writes the preferences as any
-    /// other run does (how the storing itself is checked).
+    /// A SCRIPTED TEST RUN (POSESTUDIO_IK_SCRIPT, tools/ikscripts) — and every other probing
+    /// run: the bench, a skeleton dump, a picture lever (RunMode::probing) — is ISOLATED from the
+    /// stored preferences, both ways:
+    ///  - it WRITES none: a script may drive a preferences page or a tab's switches, and what
+    ///    it sets must serve that run and never become the user's own settings — setValue()
+    ///    updates the cache alone;
+    ///  - it READS none but the few it cannot run without (the figure content roots; the list
+    ///    is readInIsolatedRun() in the .cpp): every setting starts at its default, so a run's
+    ///    numbers and pictures do not depend on what the person at this machine last chose.
+    /// With POSESTUDIO_IK_SCRIPT_PREFS=1 such a run reads and writes the preferences as any
+    /// other run does (how the storing itself is checked). The condition is RunMode::isolated()
+    /// (core/runmode.h), which the database reads too: an isolated run works on a private copy
+    /// of the whole database (initializeDatabase), so the other tables — the asset folders,
+    /// collections, favorites — are as far out of its reach as this one.
     static bool isolatedRun();
 
     /// The folder stored under `key` if it is set and still exists on disk, else `fallback`.

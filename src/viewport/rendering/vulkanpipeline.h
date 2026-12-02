@@ -11,11 +11,12 @@
  * object and could be reused outside the app.
  *
  * The fixed-function state every pipeline shares (dynamic viewport/scissor — so pipelines
- * survive resizes untouched) lives in the class; everything that differs between pipelines —
- * push constants, blending, depth, culling, topology, vertex input, descriptor set layouts,
- * sample count, color-attachment count and write masks — arrives via PipelineConfig. Add a
- * knob there only when a real use case needs it, or introduce a small PipelineBuilder if the
- * permutations grow.
+ * survive resizes untouched; no face culling — imported winding is inconsistent, so every
+ * pipeline draws both faces; lines one pixel wide) lives in the class; everything that differs
+ * between pipelines — push constants, blending, depth, topology, polygon mode, depth bias,
+ * vertex input, descriptor set layouts, sample count, color-attachment count and write masks —
+ * arrives via PipelineConfig. Add a knob there only when a real use case needs it, or introduce
+ * a small PipelineBuilder if the permutations grow.
  */
 
 #ifndef VULKANPIPELINE_H
@@ -43,8 +44,8 @@ class VulkanContext;
  * vertex+fragment push block, and the opaque one writes the second (specular) attachment; the
  * skeleton overlay is a LINE_LIST; the shadow pass is single-sample and depth-only with a static
  * depth bias; the outline mask and the post passes are depth-free; the post passes and the
- * composite are single-sample. The rest (dynamic viewport/scissor, front face) is shared and lives
- * in VulkanPipeline itself.
+ * composite are single-sample. The rest (dynamic viewport/scissor, front face, no culling) is
+ * shared and lives in VulkanPipeline itself.
  */
 struct PipelineConfig {
     uint32_t           pushConstantSize   = 0;                          // 0 = no push constants
@@ -52,10 +53,6 @@ struct PipelineConfig {
     bool               blendEnable        = false;                      // standard alpha blending
     bool               depthTestEnable    = true;
     bool               depthWriteEnable   = true;
-    VkCullModeFlags    cullMode           = VK_CULL_MODE_NONE;          // back/front/none (every
-                                                                        // scene pipeline: NONE —
-                                                                        // imported winding is
-                                                                        // inconsistent)
     VkPrimitiveTopology topology          = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; // e.g. LINE_LIST for overlays
 
     // Sample count + color presence. `singleSample` false = the context's MSAA count (the HDR

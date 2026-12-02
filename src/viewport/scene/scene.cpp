@@ -375,6 +375,15 @@ Model* Scene::modelAt(std::size_t index) {
 const Model* Scene::modelAt(std::size_t index) const {
     return index < m_models.size() ? m_models[index].get() : nullptr;
 }
+
+Model* Scene::modelOrNull(int index) {
+    return index >= 0 ? modelAt(static_cast<std::size_t>(index)) : nullptr;
+}
+
+const Model* Scene::modelOrNull(int index) const {
+    return index >= 0 ? modelAt(static_cast<std::size_t>(index)) : nullptr;
+}
+
 void Scene::recordShadowPass(VkCommandBuffer cmd, uint32_t frameIndex) {
     // This frame's key direction, shared with record()'s UBO fill (computed once per frame here,
     // since this pass always runs first).
@@ -398,6 +407,20 @@ bool Scene::recordOutlinePass(VkCommandBuffer cmd, const Camera& camera, uint32_
 
 void Scene::recordOverlays(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex) {
     writeCameraUbo(camera, frameIndex);
+    recordLineOverlay(cmd, camera, frameIndex);
+}
+
+void Scene::recordLineOverlay(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex) {
+    // --- Line overlays (skeleton, pins, light markers, the orthographic floor line), models or
+    // not. --- Their own draw, AFTER the floor grid in the rasterized modes (the renderer calls
+    // this once the grid is in: recordScenePasses), so the grid's lines and its contact shadow
+    // never blend over a marker.
+    if (m_cleanFrame) {
+        return; // a picture, not the viewport: no overlay
+    }
+    // The skeleton follows the ACTIVE figure (the posing target), not figureModel(): Show
+    // Skeleton is a view toggle, so selecting a plain model beside a figure must not blank the
+    // figure's bones — only the posing utilities go quiet in that state (see figureModel()).
     const int overlayFigure = activeFigureIndex();
     m_lineOverlay->record(cmd, camera, m_pipelines->cameraSet(frameIndex), m_models,
                           overlayFigure >= 0 ? m_models[static_cast<std::size_t>(overlayFigure)].get() : nullptr, m_lights,
@@ -489,19 +512,9 @@ void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameInde
             }
         }
     }
-
-    // --- Line overlays (skeleton, pins, the orthographic floor line), models or not. ---
-    // The skeleton follows the ACTIVE figure (the posing target), not figureModel(): Show
-    // Skeleton is a view toggle, so selecting a plain model beside a figure must not blank the
-    // figure's bones — only the posing utilities go quiet in that state (see figureModel()).
-    if (m_cleanFrame) {
-        return; // a picture, not the viewport: no overlay
-    }
-    const int overlayFigure = activeFigureIndex();
-    m_lineOverlay->record(cmd, camera, cameraSet, m_models,
-                          overlayFigure >= 0 ? m_models[static_cast<std::size_t>(overlayFigure)].get()
-                                             : nullptr,
-                          m_lights, selectedLight(), frameIndex);
+    // (The line overlays — skeleton, pins, light markers, the orthographic floor line — are NOT
+    // recorded here: the renderer draws the floor grid next and calls recordLineOverlay after
+    // it, so that the markers stand over the grid and its contact shadow.)
 }
 
 void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex, bool skipCutoutCards,

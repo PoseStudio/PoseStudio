@@ -13,6 +13,7 @@
 
 #include <QDebug>
 #include <QDesktopServices>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageBox>
@@ -74,6 +75,11 @@ QString skippedVersion() {
     return PreferencesManager::instance().getValue(Constants::PREF_UPDATE_SKIPPED_VERSION).toString();
 }
 
+/// The check Help → Check for Updates… has on its way, if any: a second click while it is
+/// out starts no second request (and no second box). The object deletes itself when its reply
+/// has been handled, which empties this.
+QPointer<UpdateCheck> g_interactiveCheck;
+
 } // namespace
 
 UpdateCheck::UpdateCheck(QWidget* window) : QObject(window), m_window(window) {}
@@ -84,8 +90,30 @@ void UpdateCheck::scheduleAtStartup(QWidget* window) {
 }
 
 void UpdateCheck::checkNow(QWidget* window) {
+    if (g_interactiveCheck) {
+        return; // one is on its way: its answer is the answer to this click too
+    }
     auto* check = new UpdateCheck(window);
+    g_interactiveCheck = check;
+    // The answer can take until the transfer timeout on a slow or dead connection, and until
+    // it comes nothing else says that the click was taken: the pointer shows it (the busy
+    // arrow — the application stays usable meanwhile).
+    QGuiApplication::setOverrideCursor(Qt::BusyCursor);
+    check->m_busyCursor = true;
     check->check(/*interactive=*/true);
+}
+
+UpdateCheck::~UpdateCheck() {
+    // (Should the check go before its reply came — its window closed — the pointer is not
+    // left busy.)
+    endBusyCursor();
+}
+
+void UpdateCheck::endBusyCursor() {
+    if (m_busyCursor) {
+        m_busyCursor = false;
+        QGuiApplication::restoreOverrideCursor();
+    }
 }
 
 bool UpdateCheck::isEnabled() {
@@ -145,6 +173,7 @@ void UpdateCheck::check(bool interactive) {
 
     QNetworkReply* reply = m_network->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, interactive]() {
+        endBusyCursor(); // (before the outcome's message box comes up)
         handleReply(reply, interactive);
         reply->deleteLater();
         deleteLater(); // one check per object

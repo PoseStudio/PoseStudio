@@ -13,8 +13,9 @@
 
 #include "assetscriptlink.h"
 
+#include "assetpaths.h"
 #include "hiddennames.h"
-#include "figureutils.h"   // figureFileKind — the figure importer's own "is this a character?"
+#include "figurescope.h"   // figureFileKind — the figure importer's own "is this a character?"
 #include "importformats.h"
 
 #include <QDir>
@@ -518,8 +519,9 @@ Link follow(const QString& scriptPath, const QStringList& contentRoots) {
 }
 
 QString loneFigureIn(const QString& folder) {
-    const QFileInfoList files =
-        QDir(folder).entryInfoList(QDir::Files | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name);
+    // (The module's one file filter — assetpaths.h: no symlinked files — so the folder's
+    // character is found among the files the grid shows for that folder, and no others.)
+    const QFileInfoList files = QDir(folder).entryInfoList(AssetScan::kFileFilter, QDir::Name);
     QString found;
     for (const QFileInfo& info : files) {
         if (HiddenNames::isHidden(info.fileName())) continue; // hidden from the browser: not the folder's character

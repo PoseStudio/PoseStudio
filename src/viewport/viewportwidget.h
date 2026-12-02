@@ -91,8 +91,9 @@ public:
     bool loadPose(const QString& path);
 
     /// Saves the whole scene to @p path as a .pss project file (File → Save / Save As). False on
-    /// failure (no renderer, or the file can't be written).
-    bool saveProjectFile(const QString& path);
+    /// failure (no renderer, the file can't be written, or the scene was refused as a document:
+    /// @p reason, optional, then says why — empty for the other two).
+    bool saveProjectFile(const QString& path, QString* reason = nullptr);
     /// Loads a .pss project (File → Open): atomic — the scene is only touched once the whole
     /// document has parsed and every figure's source exists. @p recovered maps a missing source
     /// to its re-pointed replacement (link recovery). Returns 0 on success, 1 when sources are
@@ -122,8 +123,9 @@ public:
     void deleteSelectedObject();
 
     /// Resets the scene to a fresh launch (File → New, and the base of Open): models, camera,
-    /// lighting / HDRI, shade mode, skeleton and history back to startup defaults. No-op if the
-    /// viewport degraded.
+    /// lighting / HDRI, light objects, cartoon settings, shade mode, skeleton and history back to
+    /// startup defaults — and the side tabs told (lightingRestored, environmentRestored,
+    /// toonRestored, lightsChanged). No-op if the viewport degraded.
     void resetToEmptyScene();
 
     /// Pose utilities (Edit menu), all undoable pose edits on the active figure; no-ops without
@@ -221,7 +223,8 @@ public:
     void frameSelected();
 
     /// Drops the posable figure onto the ground plane (the strip's Ground button): moves it so
-    /// the current pose's lowest point rests at y = 0. No-op if the viewport degraded.
+    /// the current pose's lowest point rests at y = 0 — or, with a static model selected (an OBJ,
+    /// a Gaussian splat scene), sets THAT on the floor. No-op if the viewport degraded.
     void groundFigure();
     /// The Soft Body Physics tab's settings changed: every figure re-posed with them.
     void applySoftBodySettings();
@@ -247,7 +250,8 @@ public:
     void setLightingSettings(const LightingSettings& settings);
 
     /// Undo/redo the last committed viewport edit — pose changes, the Environment tab's lighting
-    /// gestures, material edits and the light objects' edits share one chronological stack.
+    /// gestures, material edits, the light objects' edits and the Cartoon tab's settings share
+    /// one chronological stack.
     /// Driven by Edit → Undo/Redo (whose shortcuts make Ctrl+Z/Ctrl+Y work app-wide) and the
     /// viewport's own key handling. No-op if degraded.
     void undo();
@@ -302,8 +306,10 @@ signals:
     /// Re-emitted from the viewport with a user-readable message when VR Mode could not start or
     /// was ended by the runtime. The shell shows it.
     void vrError(const QString& message);
-    /// Re-emitted from the viewport when undo/redo restores a lighting state, so the Environment
-    /// panel can sync its widgets. The settings are already applied renderer-side.
+    /// Re-emitted from the viewport when the lighting dials were set by something other than the
+    /// Environment panel — undo / redo, a scene reset (File → New), a project opened, an HDRI
+    /// pick's auto-aim — so the panel can sync its widgets. The settings are already applied
+    /// renderer-side.
     void lightingRestored(const LightingSettings& settings);
     /// Re-emitted from the viewport when the cartoon renderer's settings were set by something
     /// other than the Cartoon tab (undo / redo, a project opened, File → New, a script).
@@ -328,8 +334,9 @@ signals:
     /// flag transitioned), so the main window can keep its title in sync. The window-title update
     /// listens to this; the state itself is read back through projectPath() / isProjectDirty().
     void documentChanged();
-    /// Re-emitted from the viewport when a loaded project put a panorama up (File → Open): the
-    /// environment now in use, for the Environment tab's HDRI caption (VulkanWindow::environmentRestored).
+    /// Re-emitted from the viewport when the window itself put a panorama up — a scene reset
+    /// (File → New) or a loaded project (File → Open): the environment now in use ("" = the
+    /// procedural studio), for the Environment tab's HDRI caption (VulkanWindow::environmentRestored).
     void environmentRestored(const QString& path);
 
 protected:

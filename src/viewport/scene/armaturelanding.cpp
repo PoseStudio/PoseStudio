@@ -129,13 +129,16 @@ bool Armature::beginLandingBounce(float impactSpeed) {
                      dip * 1000.0f, feet, other ? 1 : 0, feet > 0 && !other ? "bounce" : "no bounce");
     }
     if (feet == 0 || other) {
-        endIkDrag(); // (settles the soft body with the drag it closes, the kick above included ...)
+        // Not on her feet nothing dips, but the soft body (the breasts, the buttocks, the thighs)
+        // still bounces, and the fall's soft tail runs it to rest. The probe drag is CLOSED, not
+        // ended (closeIkDrag: endIkDrag would settle the soft body with it) — so the masses keep
+        // what the fall gave them, the weightless float, and the ONE kick given above, exactly as
+        // on the two early returns before it and as a landing on her feet does. (Ended and kicked
+        // a second time, as it was from 2026-11-07, the kick came back but the float did not: the
+        // masses were re-initialised at rest on the landing frame, and a kneeling or seated
+        // landing bounced from the sculpt where a landing on her feet bounces from the float.)
+        closeIkDrag();
         giveBack();
-        // ... so the landing's kick is given again: not on her feet nothing dips, but the breasts
-        // and the buttocks still bounce, and the fall's soft tail runs them to rest (left settled,
-        // a kneeling or seated figure's breasts floated up through the fall and snapped to rest on
-        // impact, 2026-11-07).
-        kickSoftBody(impactSpeed);
         return false;
     }
     m_landing.active = true;
@@ -145,22 +148,13 @@ bool Armature::beginLandingBounce(float impactSpeed) {
     m_landing.euler = m_ikStartEuler; // (the drag's own snapshot of the pose: beginIkDrag)
     // THE ARMS' BOUNCE: every arm that hangs swings forward over the dip and back, by
     // kLandingArmSwingDeg at the deepest dip the drop makes. The arms are FOUND HERE, as a press
-    // finds them at its first tick (hangIdleArms sizes the hang's memory and calls findHangArms):
-    // the bounce's own drag is a scoped one, which runs no post-step, and beginIkDrag has just
+    // finds them at its first tick (findHangArms, which sizes the hang's memory itself): the
+    // bounce's own drag is a scoped one, which runs no post-step, and beginIkDrag has just
     // emptied the list. (Read as it stood, this loop never had an arm to swing.)
     // POSESTUDIO_NO_LANDING_ARMS=1 is the A/B: the landing as every build before 2026-11-18 made
     // it — the legs' dip alone, the arms riding still.
     static const bool kNoArms = std::getenv("POSESTUDIO_NO_LANDING_ARMS") != nullptr;
     if (!kNoArms) {
-        const std::size_t n = m_bones.size();
-        if (m_hangSwingDeg.size() != n) {
-            m_hangSwingDeg.assign(n, 0.0f);
-            m_hangBaseValid.assign(n, 0);
-        }
-        if (m_hangElbowValid.size() != n) {
-            m_hangElbowDeg.assign(n, 0.0f);
-            m_hangElbowValid.assign(n, 0);
-        }
         findHangArms();
     }
     m_landing.arms.clear();
@@ -250,7 +244,7 @@ bool Armature::landingBounceTick(float seconds) {
         if (applyArms()) {
             computeSkinMatrices();
         }
-        const bool soft = tickSoftBody(dt); // (the breasts and the buttocks; at once when both are off)
+        const bool soft = tickSoftBody(dt); // (the breasts, the buttocks and the thighs; at once when every part is off)
         return armsSwinging || soft;
     }
     dragIkTo(m_landing.hipStart - glm::vec3(0.0f, m_landing.dip * landingShape(seconds, m_landing.seconds), 0.0f));

@@ -12,7 +12,20 @@
  * TINYEXR_USE_MINIZ (tinyexr's default) routes its ZIP inflate through <miniz.h> — satisfied by
  * the same miniz objects the figure importer inflates its files with (the build's
  * posestudio_miniz library, in CMakeLists.txt), so EXR support adds no zlib dependency.
+ *
+ * A third party's code keeps its own warning level: tinyexr's header is found through a SYSTEM
+ * include directory (cmake/CompilerSettings.cmake), and the compiler reports nothing from it.
+ * One diagnostic gets past that under MSVC, because it comes from the code generator, which no
+ * longer knows which header a line came from: C4702, unreachable code (a `return` after a switch
+ * whose every case returns). It is switched off around the include, for this header alone.
  */
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4702)
+#endif
 #define TINYEXR_IMPLEMENTATION
 #include <tinyexr.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif

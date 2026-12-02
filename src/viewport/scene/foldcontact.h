@@ -81,6 +81,11 @@
  * WHO CALLS IT: the Model at import (foldcontactfields.cpp), once per fold and sample angle, and
  * stores each answer as a delta field the GPU blends by the joint's angle; and measure(), for the
  * scripted tests' "how far are the two segments inside each other" (`foldoverlap.<bone>`).
+ *
+ * WHERE IT IS: foldcontact.cpp (the frame, the measure, and solve as an orchestrator over its
+ * steps), foldcontactlattice.cpp (the height fields and the 2D field operations),
+ * foldcontactshading.cpp (THE SHADING); foldcontact_detail.h is what the three share.
+ * PoseStudioFoldContactCheck (tools/foldcontact) is its guard, on a limb made in the tool.
  */
 
 #ifndef FOLDCONTACT_H
@@ -121,9 +126,14 @@ struct Input {
     float                           scale = 1.0f;        ///< The figure's size against the reference (every length below is times it).
 };
 
-/// The model's numbers (metres at scale 1 unless said otherwise).
+/// The model's numbers (metres at scale 1 unless said otherwise). The bake reads the ones that were
+/// tuned by looking through environment levers (foldcontactfields.cpp: bakeParams); a member that
+/// is 0 or 1 by default and seems to do nothing is a rejected variant kept behind its lever.
 struct Params {
     float cell = 0.004f;        ///< The height fields' cell.
+    int   mostCells = 320;      ///< ... which grows for a limb that would need more cells than this either way (the fields are not worth more).
+    float latticeMargin = 0.04f; ///< The lattice reaches this far beyond the limb's skin: room for the lips' reach and the fields' blurs beside it ...
+    float latticeBefore = 0.08f; ///< ... and begins no further than this before the joint (what lies further toward the front of the joint is its cap, never the fold).
     float gap = 0.0008f;        ///< The two skins rest this far apart: never one plane (no flicker), and a crease that reads as one.
     float facing = 0.15f;       ///< A triangle FACES the other segment when its normal's share along the fold's normal passes this.
     float minFlesh = 0.010f;    ///< A skin is read as at least this far from its bone.
@@ -131,6 +141,7 @@ struct Params {
     float rim = 0.012f;         ///< The press comes in over this distance INSIDE the contact's edge: nothing at the edge, whole from here ...
     float rimShare = 0.6f;      ///< ... and over no more than this share of the contact's own inradius (a narrow contact keeps a pressed middle).
     int   smoothPasses = 4;     ///< The press field is blurred this many times (3 x 3 binomial: about a cell and a half at 4).
+    int   holeReach = 2;        ///< A hole of the contact up to twice this many cells wide is closed before the rim is measured (a triangle left out of the height fields is no edge of the contact).
     float pressFrom = 0.10f;    ///< Across the segment's thickness (0 its pressed side, 1 its far side) the press is whole to here ...
     float pressTo = 0.65f;      ///< ... and nothing from here: the bone, and what lies beyond it, stays.
     float lip = 1.0f;           ///< THE LIP: beside the contact's edge each skin swells along its own normal by this share of the press there (smoothed over lipWide) ...
@@ -138,21 +149,29 @@ struct Params {
     float lipReach = 0.080f;    ///< ... within this distance of the edge (and no more than 1.5 of the contact's inradius) ...
     float lipPeak = 0.18f;      ///< ... nothing AT the edge, most at this share of the reach, nothing from the reach on: a quick rise into the cleft and a long, gentle way back to the limb's own shape (at 12 mm within 50, most at 15, the way back was steep enough to show as a second line beside the crease on an untextured figure — a welt, not a bulge).
     float lipWide = 0.016f;     ///< The distance the press is smoothed over for the lip's amount.
+    int   rimHeightBlur = 2;    ///< The height the two skins meet at along the contact's edge, carried outward for the lips, is blurred this many times (3 x 3 binomial).
+    float seenBeside = 2.0f;    ///< Only skin that is SEEN swells: skin beside the contact, in full from this many cells outside it ...
+    float seenUnder = 0.002f;   ///< ... or skin on its own side of the height the two meet at: nothing from this far (m) on the other side of it ...
+    float seenOver = 0.004f;    ///< ... in full from this far on its own.
     float lipTrustFrom = 0.50f; ///< No swell (lip or spread) from a contact cell where either facing skin's weight is under this (the region's skin running out is no edge of the contact) ...
     float lipTrustTo = 0.95f;   ///< ... the whole of it from here.
     float lipWedge = 0.40f;     ///< In the wedge beside the contact a lip takes at most this share of the room between the two skins (two lips: under 1, so they do not cross at the tab's Amount of 100).
+    float wedgeFacingFrom = 0.05f; ///< ... a bound that comes in as the point FACES the other segment (its normal's share toward it): nothing under this ...
+    float wedgeFacingTo = 0.25f;   ///< ... the whole of it from here ...
+    float wedgeShare = 0.5f;       ///< ... and as the lattice cells about the point have both skins facing each other: the whole of it from this share of them.
     int   lipSmooth = 2;        ///< The lips are smoothed over the skin this many times (each point half way to the mean of its neighbours): a lip is a few vertices wide.
     float swellFrom = 0.015f;   ///< Along the fold from the joint the swell (lip and spread) begins here ...
     float swellTo = 0.060f;     ///< ... and is whole from here: by the joint there is tendon, not flesh to squeeze out, and a rig whose weights end abruptly there ended the bulge in a step.
-    float shadeGain = 1.0f;     ///< The normals turn as the surface would under this many times the swell (1 = as it moved).
+    float shadeGain = 1.0f;     ///< The normals turn as the surface would under this many times the swell (1 = as it moved; 1.6 with smaller lips was tried and was no better than honest ones — the value stands for looking again: POSESTUDIO_FOLD_SHADE_GAIN).
     float spread = 0.50f;       ///< The share of a slice's lost cross-section that comes out at its sides (the rest goes along the limb; 0.85, then 0.70, until the user's first look: "too much squishing").
     float spreadHeight = 0.42f; ///< ... over this share of the slice's thickness on each side (the spread's effective height).
     float spreadMost = 0.22f;   ///< ... and never more than this share of the slice's half-width (0.30 until the user's first look: it is the cap that binds at a deep fold — 17 mm a side on the base figure's calf at the knee's limit — and from behind a kneel flared the thighs; 13 mm now, and the tab's Amount takes it further for whoever wants it).
-    float spreadAway = 0.0f;    ///< ... and, where set, comes in over this distance from the line the two skins meet along (0 = whole right up to it. Tried at 20 and 35 mm for a rounder roll under a thigh seen from behind: on a mesh of centimetre edges the turn back toward the line is one vertex, and the calf's edge came out more angular, not less).
+    float spreadAway = 0.0f;    ///< ... and, where set, comes in over this distance from the line the two skins meet along (0 = whole right up to it. Tried at 20 and 35 mm for a rounder roll under a thigh seen from behind: on a mesh of centimetre edges the turn back toward the line is one vertex, and the calf's edge came out more angular, not less — kept for looking again: POSESTUDIO_FOLD_SPREAD_AWAY, in mm).
     float spreadFrom = 0.30f;   ///< The spread is whole from the pressed side up to this share of the thickness ...
     float spreadTo = 0.85f;     ///< ... and nothing from here.
     float sideFrom = 0.20f;     ///< Across the slice (0 its middle, 1 its edge) the spread begins here ...
     float sideTo = 0.90f;       ///< ... and is whole from here.
+    float sliceSmooth = 0.012f; ///< The slices' profiles (and their spread) are smoothed along the fold over this distance each way, twice: a slice is a cell thick and the profiles are read at every vertex.
     float mostPush = 0.14f;     ///< No point moves further than this.
     float mostTurnDeg = 40.0f;  ///< No normal is turned further than this (degrees); 0 = the normals are left as posed (see THE SHADING).
     float occlusionReach = 0.012f; ///< A facing skin is occluded while the other segment's stands nearer than this; fully where they touch (0.030 until the user's first look: a dark band on both flanks).
@@ -163,7 +182,7 @@ struct Params {
 
 /// How the moved skin is to be LIT (see the file comment), per point of the input.
 struct Shading {
-    std::vector<glm::vec3> normal;    ///< The point's normal as pressed (unit, model space): the input's, turned with its surface.
+    std::vector<glm::vec3> normal;    ///< The point's normal as SWELLED (unit, model space): the input's, turned as its surface turned under the spread and the lips — never under the press.
     std::vector<float>     occlusion; ///< 0 = as open as it was .. 1: the share of the environment's light the other segment takes away.
 };
 

@@ -23,12 +23,234 @@ namespace pose {
 
 namespace {
 
-constexpr uint32_t kMaxSkeletonVerts = 8192; // 2 per bone segment + pin markers; far above any figure's
+// The overlay's vertex budget, per frame slot: everything record() emits — the floor line (2), the
+// skeleton (2 a bone), a pin or pointer marker (24 each), a pointer ray (2), a light's marker (up
+// to 120, and 24 more for the selected one's handle). Far above any real scene's need (a
+// 300-bone skeleton with a dozen pins and a few lights is about a thousand); what does not fit
+// is left out, shape by shape — see LineWriter and kSelectedLightReserve.
+constexpr uint32_t kMaxOverlayVerts = 8192;
 
-// Screen-roughly-constant overlay marker radius: a small fraction of the distance to the camera,
-// so a joint marker keeps a consistent on-screen size as you dolly in/out.
-float markerRadius(const glm::vec3& center, const glm::vec3& cameraPos) {
-    return 0.048f * glm::length(center - cameraPos);
+// Room kept free for the SELECTED light's marker until it has been emitted: the largest marker
+// (a point light's three rings, 120) with its handle (24). The lights come last in the buffer,
+// so in a scene that fills it — some fifty point lights beside a pinned, skeleton-shown figure —
+// the markers that drop out are the last lights', and without this the one just added and
+// selected was the first to go: the light the user is working on had no marker.
+constexpr uint32_t kSelectedLightReserve = 144;
+
+// The floor grid's line color (linear) — shaders/grid.frag's kLineColor, which draws every grid
+// line, major lines included (their boost is of COVERAGE, not of color). Change the two together.
+constexpr float kGridLineGrey = 0.16f;
+
+const glm::vec3 kUserPinColor(1.0f, 0.55f, 0.12f);    // a user pin's orange — and the selected light's
+const glm::vec3 kContactPinColor(0.25f, 0.9f, 0.95f); // a drag's ground-contact pins
+
+// Screen-roughly-constant overlay marker radius, so a joint or light marker keeps a consistent
+// on-screen size as you dolly in/out: a small fraction of its distance to the camera in a
+// perspective view — and of the CAMERA's own distance in an orthographic one, where nothing
+// shrinks with its depth (the picture's scale is the orbit distance's: Camera::rebuildProjection).
+// Sized by its own depth there, a marker a metre nearer than the target was drawn 40 % smaller
+// than one at the target, and one behind it larger.
+struct MarkerScale {
+    glm::vec3 cameraPos{0.0f};
+    bool      orthographic = false;
+    float     distance = 0.0f; // the orbit distance (an orthographic view's scale)
+
+    float radius(const glm::vec3& center) const {
+        return 0.048f * (orthographic ? distance : glm::length(center - cameraPos));
+    }
+};
+
+/// Writes line vertices into one frame slot's mapped buffer, never past its capacity: a shape
+/// that does not fit is left out WHOLE (a line its two vertices, a marker its twenty-four), so a
+/// full buffer truncates between shapes, never inside one.
+struct LineWriter {
+    LineVertex* verts = nullptr;
+    uint32_t    count = 0;
+    uint32_t    capacity = 0;
+
+    bool fits(uint32_t vertices) const { return count + vertices <= capacity; }
+
+    void line(const glm::vec3& a, const glm::vec3& b, const glm::vec3& col) {
+        if (fits(2)) {
+            verts[count++] = {a, col};
+            verts[count++] = {b, col};
+        }
+    }
+
+    /// A circle of radius @p r about @p c in the plane of @p u and @p w, as @p segments lines.
+    void ring(const glm::vec3& c, const glm::vec3& u, const glm::vec3& w, float r, const glm::vec3& col,
+              int segments = 20) {
+        glm::vec3 previous = c + u * r;
+        for (int i = 1; i <= segments; ++i) {
+            const float     a = 6.2831853f * static_cast<float>(i) / static_cast<float>(segments);
+            const glm::vec3 next = c + (u * std::cos(a) + w * std::sin(a)) * r;
+            line(previous, next, col);
+            previous = next;
+        }
+    }
+
+    /// A pin marker: a small wireframe octahedron of radius @p r about @p c. 12 edges = 24 line
+    /// vertices, all or none.
+    void octahedron(const glm::vec3& c, float r, const glm::vec3& col) {
+        if (!fits(24)) {
+            return;
+        }
+        const glm::vec3 ax[3] = {glm::vec3(r, 0.0f, 0.0f), glm::vec3(0.0f, r, 0.0f),
+                                 glm::vec3(0.0f, 0.0f, r)};
+        for (int i = 0; i < 3; ++i) {
+            const int j = (i + 1) % 3;
+            for (int si = -1; si <= 1; si += 2) {
+                const glm::vec3 a = c + ax[i] * static_cast<float>(si);
+                for (int sj = -1; sj <= 1; sj += 2) {
+                    verts[count++] = {a, col};
+                    verts[count++] = {c + ax[j] * static_cast<float>(sj), col};
+                }
+            }
+        }
+    }
+};
+
+/// Orthographic side views (the Front/Back/Left/Right hotkeys) see the floor plane exactly
+/// edge-on, where the grid shader's ray/plane intersection has nothing to hit — so the floor is
+/// drawn as the one line it is from there: the y = 0 trace of the view plane through the target,
+/// along the camera's right vector, in the grid's own line color (kGridLineGrey: the floor is
+/// no brighter seen from the side than from anywhere else). Pure elevation drawings get their
+/// ground line, as in any DCC's fixed side camera.
+void emitFloorLine(LineWriter& out, const Camera& camera) {
+    if (!camera.floorEdgeOn() || !out.fits(2)) {
+        return;
+    }
+    const glm::mat4 view = camera.view();
+    const glm::vec3 right(view[0][0], view[1][0], view[2][0]); // world-space screen right
+    const glm::vec3 base(camera.target().x, 0.0f, camera.target().z);
+    constexpr float kFloorLineHalfLength = 200.0f;
+    const glm::vec3 floorLineGrey(kGridLineGrey);
+    out.line(base - right * kFloorLineHalfLength, base + right * kFloorLineHalfLength, floorLineGrey);
+}
+
+/// The posing overlay of the active figure: (only when shown) the skeleton as line segments,
+/// joint -> parent, the selected joint's highlighted; and a small cyan marker on each
+/// ground-contact pin while an IK drag is live, so it is visible which feet the solve holds
+/// planted. The skeleton is hidden by default — joints are grabbed directly on the figure — and
+/// stays pickable regardless: picking (Scene::selectBoneAt) is independent of what is drawn here.
+void emitSkeleton(LineWriter& out, const Model& fig, bool showSkeleton, const MarkerScale& scale) {
+    if (fig.boneCount() == 0) {
+        return;
+    }
+    const int selected = fig.highlightBone();
+    if (showSkeleton) {
+        const glm::vec3 boneColor(0.25f, 0.85f, 1.0f); // cyan
+        const glm::vec3 selColor(1.0f, 0.8f, 0.1f);    // yellow highlight
+        for (std::size_t i = 0; i < fig.boneCount() && out.fits(2); ++i) {
+            const int parent = fig.boneParent(i);
+            if (parent < 0) {
+                continue;
+            }
+            const bool hot = (static_cast<int>(i) == selected || parent == selected);
+            const glm::vec3 c = hot ? selColor : boneColor;
+            out.line(fig.boneWorldPosition(static_cast<std::size_t>(parent)), fig.boneWorldPosition(i), c);
+        }
+    }
+    for (const int node : fig.activeContactPins()) {
+        if (node >= 0 && static_cast<std::size_t>(node) < fig.boneCount()) {
+            const glm::vec3 c = fig.boneWorldPosition(static_cast<std::size_t>(node));
+            out.octahedron(c, 0.3f * scale.radius(c), kContactPinColor);
+        }
+    }
+}
+
+/// An orange marker on every USER-pinned joint of every figure, always shown — a pin persists
+/// across drags, and the user must see where it is.
+void emitUserPins(LineWriter& out, const std::vector<std::unique_ptr<Model>>& models, const MarkerScale& scale) {
+    for (const std::unique_ptr<Model>& anyFig : models) {
+        if (!anyFig->hasSkeleton()) {
+            continue;
+        }
+        for (std::size_t i = 0; i < anyFig->boneCount(); ++i) {
+            if (anyFig->isBonePinned(i)) {
+                const glm::vec3 c = anyFig->boneWorldPosition(i);
+                out.octahedron(c, 0.45f * scale.radius(c), kUserPinColor);
+            }
+        }
+    }
+}
+
+/// The VR controllers' pointer rays (LineOverlay::setPointerLines): a segment each, and a marker
+/// where the ray ends on something (a joint, a model, the floor).
+void emitPointers(LineWriter& out, const std::vector<PointerLine>& pointers, const MarkerScale& scale) {
+    for (const PointerLine& pointer : pointers) {
+        if (!out.fits(2)) {
+            break;
+        }
+        out.line(pointer.from, pointer.to, pointer.color);
+        if (pointer.marker) {
+            out.octahedron(pointer.to, 0.25f * scale.radius(pointer.to), pointer.color);
+        }
+    }
+}
+
+/// ONE LIGHT OBJECT'S MARKER (scenelight.h): the light where it stands, drawn as what it is — a
+/// point light a small sphere of three rings; a spot the cone it lights; an area light its
+/// rectangle with the face it shines from; a sun a disc with its rays — in a light's own warm
+/// yellow, the selected one's in the pin orange, a switched-off one's grey. The marker's body
+/// keeps a screen-constant size (it is a handle); a cone's opening and a rectangle's size are the
+/// light's real numbers, in metres.
+void emitLightMarker(LineWriter& out, const SceneLight& light, bool selected, const MarkerScale& scale) {
+    const glm::vec3   col = selected ? kUserPinColor : (light.enabled ? glm::vec3(1.0f, 0.86f, 0.35f) : glm::vec3(0.45f));
+    const glm::vec3   c = light.position;
+    const float       r = 0.3f * scale.radius(c);
+    const glm::vec3   shines = lightDirection(light);
+    const LightFrame  frame = lightFrame(shines);
+    switch (light.kind) {
+    case LightKind::Point: {
+        out.ring(c, glm::vec3(1, 0, 0), glm::vec3(0, 1, 0), r, col);
+        out.ring(c, glm::vec3(0, 1, 0), glm::vec3(0, 0, 1), r, col);
+        out.ring(c, glm::vec3(1, 0, 0), glm::vec3(0, 0, 1), r, col);
+        break;
+    }
+    case LightKind::Spot: {
+        // The cone: its rim a marker's reach down the beam (three for the selected light, so
+        // where it points reads from across the scene), four spokes from the light.
+        const float half = glm::radians(std::clamp(light.coneDeg, 1.0f, 179.0f)) * 0.5f;
+        const float reach = (selected ? 6.0f : 2.5f) * r;
+        const float rim = std::min(reach * std::tan(std::min(half, 1.4f)), reach * 3.0f);
+        const glm::vec3 base = c + shines * reach;
+        out.ring(base, frame.across, frame.up, rim, col, 28);
+        for (int k = 0; k < 4; ++k) {
+            const float a = 1.5707963f * static_cast<float>(k);
+            out.line(c, base + (frame.across * std::cos(a) + frame.up * std::sin(a)) * rim, col);
+        }
+        out.ring(c, frame.across, frame.up, 0.35f * r, col, 12);
+        break;
+    }
+    case LightKind::Area: {
+        const glm::vec3 hu = frame.across * (0.5f * std::max(light.width, 0.01f));
+        const glm::vec3 hv = frame.up * (0.5f * std::max(light.height, 0.01f));
+        out.line(c - hu - hv, c + hu - hv, col);
+        out.line(c + hu - hv, c + hu + hv, col);
+        out.line(c + hu + hv, c - hu + hv, col);
+        out.line(c - hu + hv, c - hu - hv, col);
+        out.line(c - hu - hv, c + hu + hv, col * 0.6f); // (the face: its diagonals, dimmer)
+        out.line(c + hu - hv, c - hu + hv, col * 0.6f);
+        out.line(c, c + shines * ((selected ? 5.0f : 2.0f) * r), col); // the side it shines from
+        break;
+    }
+    default: { // a sun: a disc and its parallel rays
+        out.ring(c, frame.across, frame.up, r, col);
+        const float length = (selected ? 6.0f : 3.0f) * r;
+        out.line(c, c + shines * length, col);
+        for (int k = 0; k < 4; ++k) {
+            const float     a = 0.7853982f + 1.5707963f * static_cast<float>(k);
+            const glm::vec3 from = c + (frame.across * std::cos(a) + frame.up * std::sin(a)) * r;
+            out.line(from, from + shines * (0.6f * length), col);
+        }
+        break;
+    }
+    }
+    if (selected) {
+        // The selected light's handle, so the light under the cursor is the one that reads.
+        out.octahedron(c, 0.5f * r, col);
+    }
 }
 
 } // namespace
@@ -68,7 +290,7 @@ LineOverlay::LineOverlay(VulkanContext& context, VkRenderPass renderPass,
     // One overlay vertex buffer per frame-in-flight (see the member comment in the header).
     m_vertexBuffers.reserve(kMaxFramesInFlight);
     for (int i = 0; i < kMaxFramesInFlight; ++i) {
-        m_vertexBuffers.emplace_back(context, kMaxSkeletonVerts * sizeof(LineVertex),
+        m_vertexBuffers.emplace_back(context, kMaxOverlayVerts * sizeof(LineVertex),
                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
                                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                          VMA_ALLOCATION_CREATE_MAPPED_BIT);
@@ -82,188 +304,30 @@ void LineOverlay::record(VkCommandBuffer cmd, const Camera& camera, VkDescriptor
                          const Model* activeFigure, const std::vector<SceneLight>& lights,
                          int selectedLight, uint32_t frameIndex) {
     VulkanBuffer& lineBuffer = m_vertexBuffers[frameIndex];
-    auto* verts = static_cast<LineVertex*>(lineBuffer.mappedData());
-    uint32_t count = 0;
-    const glm::vec3 cameraPos = camera.position();
+    const MarkerScale scale{camera.position(), camera.projectionIsOrthographic(), camera.distance()};
+    const bool        lightSelected = selectedLight >= 0 && static_cast<std::size_t>(selectedLight) < lights.size();
 
-    // Orthographic side views (the Front/Back/Left/Right hotkeys) see the floor plane exactly
-    // edge-on, where the grid shader's ray/plane intersection has nothing to hit — so draw the
-    // floor as the one line it is from there: the y = 0 trace of the view plane through the
-    // target, along the camera's right vector, in the grid's own line grey. Pure elevation
-    // drawings get their ground line, as in any DCC's fixed side camera.
-    if (camera.orthographic() && std::abs(camera.pitch()) < 1e-3f && count + 2 <= kMaxSkeletonVerts) {
-        const glm::mat4 view = camera.view();
-        const glm::vec3 right(view[0][0], view[1][0], view[2][0]); // world-space screen right
-        const glm::vec3 base(camera.target().x, 0.0f, camera.target().z);
-        constexpr float kFloorLineHalfLength = 200.0f;
-        const glm::vec3 floorLineGrey(0.30f); // the grid's major-line brightness (grid.frag)
-        verts[count++] = {base - right * kFloorLineHalfLength, floorLineGrey};
-        verts[count++] = {base + right * kFloorLineHalfLength, floorLineGrey};
+    // The emission order is the DRAW order (one line list, depth test off: what is emitted later
+    // is drawn over what came before). Until the selected light's marker is in, the writer keeps
+    // room for it (kSelectedLightReserve).
+    LineWriter out;
+    out.verts = static_cast<LineVertex*>(lineBuffer.mappedData());
+    out.capacity = kMaxOverlayVerts - (lightSelected ? kSelectedLightReserve : 0u);
+
+    emitFloorLine(out, camera);
+    if (activeFigure != nullptr) {
+        emitSkeleton(out, *activeFigure, m_showSkeleton, scale);
     }
-
-    // Pin markers: a small wireframe octahedron. Screen-constant sizing (markerRadius). 12 edges
-    // = 24 line vertices each.
-    const auto emitPinMarker = [&](const glm::vec3& c, float r, const glm::vec3& col) {
-        if (count + 24 > kMaxSkeletonVerts) {
-            return;
-        }
-        const glm::vec3 ax[3] = {glm::vec3(r, 0.0f, 0.0f), glm::vec3(0.0f, r, 0.0f),
-                                 glm::vec3(0.0f, 0.0f, r)};
-        for (int i = 0; i < 3; ++i) {
-            const int j = (i + 1) % 3;
-            for (int si = -1; si <= 1; si += 2) {
-                const glm::vec3 a = c + ax[i] * static_cast<float>(si);
-                for (int sj = -1; sj <= 1; sj += 2) {
-                    verts[count++] = {a, col};
-                    verts[count++] = {c + ax[j] * static_cast<float>(sj), col};
-                }
-            }
-        }
-    };
-    const glm::vec3 userPinColor(1.0f, 0.55f, 0.12f);
-    const glm::vec3 contactPinColor(0.25f, 0.9f, 0.95f);
-
-    // Posing overlay: (only when enabled) the skeleton line list, plus the pin markers. The
-    // skeleton is hidden by default — joints are grabbed directly on the figure — but they stay
-    // pickable regardless, because picking (Scene::selectBoneAt) is independent of what's drawn
-    // here.
-    if (const Model* fig = activeFigure; fig && fig->boneCount() > 0) {
-        const int selected = fig->highlightBone();
-
-        // Skeleton as line segments (joint -> parent); the selected joint's segments are highlighted.
-        if (m_showSkeleton) {
-            const glm::vec3 boneColor(0.25f, 0.85f, 1.0f); // cyan
-            const glm::vec3 selColor(1.0f, 0.8f, 0.1f);    // yellow highlight
-            for (std::size_t i = 0; i < fig->boneCount() && count + 2 <= kMaxSkeletonVerts; ++i) {
-                const int parent = fig->boneParent(i);
-                if (parent < 0) {
-                    continue;
-                }
-                const bool hot = (static_cast<int>(i) == selected || parent == selected);
-                const glm::vec3 c = hot ? selColor : boneColor;
-                verts[count++] = {fig->boneWorldPosition(static_cast<std::size_t>(parent)), c};
-                verts[count++] = {fig->boneWorldPosition(i), c};
-            }
-        }
-
-        // A smaller cyan marker on each ground-contact pin while an IK drag is live, so it's
-        // visible which feet the solve is holding planted.
-        for (const int node : fig->activeContactPins()) {
-            if (node >= 0 && static_cast<std::size_t>(node) < fig->boneCount()) {
-                const glm::vec3 c = fig->boneWorldPosition(static_cast<std::size_t>(node));
-                emitPinMarker(c, 0.3f * markerRadius(c, cameraPos), contactPinColor);
-            }
-        }
-    }
-
-    // An orange marker on every USER-pinned joint of every figure, always shown — the pin
-    // persists across drags.
-    for (const std::unique_ptr<Model>& anyFig : models) {
-        if (!anyFig->hasSkeleton()) {
-            continue;
-        }
-        for (std::size_t i = 0; i < anyFig->boneCount(); ++i) {
-            if (anyFig->isBonePinned(i)) {
-                const glm::vec3 c = anyFig->boneWorldPosition(i);
-                emitPinMarker(c, 0.45f * markerRadius(c, cameraPos), userPinColor);
-            }
-        }
-    }
-
-    // The VR controllers' pointer rays (setPointerLines): a segment each, and a marker where the
-    // ray ends on something (a joint, a model, the floor).
-    for (const PointerLine& pointer : m_pointerLines) {
-        if (count + 2 > kMaxSkeletonVerts) {
-            break;
-        }
-        verts[count++] = {pointer.from, pointer.color};
-        verts[count++] = {pointer.to, pointer.color};
-        if (pointer.marker) {
-            emitPinMarker(pointer.to, 0.25f * markerRadius(pointer.to, cameraPos), pointer.color);
-        }
-    }
-
-    // THE LIGHT OBJECTS' MARKERS (scenelight.h): each light where it stands, drawn as what it
-    // is — a point light a small sphere of three rings; a spot the cone it lights; an area light
-    // its rectangle with the face it shines from; a sun a disc with its rays — a light's own
-    // warm yellow, the selected one's in the pin orange, a switched-off one's grey. The marker's
-    // body keeps a screen-constant size (it is a handle); a cone's opening and a rectangle's size
-    // are the light's real numbers, in metres.
-    const auto line = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& col) {
-        if (count + 2 <= kMaxSkeletonVerts) {
-            verts[count++] = {a, col};
-            verts[count++] = {b, col};
-        }
-    };
-    const auto ring = [&](const glm::vec3& c, const glm::vec3& u, const glm::vec3& w, float r, const glm::vec3& col,
-                          int segments = 20) {
-        glm::vec3 previous = c + u * r;
-        for (int i = 1; i <= segments; ++i) {
-            const float     a = 6.2831853f * static_cast<float>(i) / static_cast<float>(segments);
-            const glm::vec3 next = c + (u * std::cos(a) + w * std::sin(a)) * r;
-            line(previous, next, col);
-            previous = next;
-        }
-    };
+    emitUserPins(out, models, scale);
+    emitPointers(out, m_pointerLines, scale);
     for (std::size_t i = 0; i < lights.size(); ++i) {
-        const SceneLight& light = lights[i];
-        const bool        selected = static_cast<int>(i) == selectedLight;
-        const glm::vec3   col = selected ? userPinColor : (light.enabled ? glm::vec3(1.0f, 0.86f, 0.35f) : glm::vec3(0.45f));
-        const glm::vec3   c = light.position;
-        const float       r = 0.3f * markerRadius(c, cameraPos);
-        const glm::vec3   shines = lightDirection(light);
-        const LightFrame  frame = lightFrame(shines);
-        switch (light.kind) {
-        case LightKind::Point: {
-            ring(c, glm::vec3(1, 0, 0), glm::vec3(0, 1, 0), r, col);
-            ring(c, glm::vec3(0, 1, 0), glm::vec3(0, 0, 1), r, col);
-            ring(c, glm::vec3(1, 0, 0), glm::vec3(0, 0, 1), r, col);
-            break;
-        }
-        case LightKind::Spot: {
-            // The cone: its rim a marker's reach down the beam (three for the selected light, so
-            // where it points reads from across the scene), four spokes from the light.
-            const float half = glm::radians(std::clamp(light.coneDeg, 1.0f, 179.0f)) * 0.5f;
-            const float reach = (selected ? 6.0f : 2.5f) * r;
-            const float rim = std::min(reach * std::tan(std::min(half, 1.4f)), reach * 3.0f);
-            const glm::vec3 base = c + shines * reach;
-            ring(base, frame.across, frame.up, rim, col, 28);
-            for (int k = 0; k < 4; ++k) {
-                const float a = 1.5707963f * static_cast<float>(k);
-                line(c, base + (frame.across * std::cos(a) + frame.up * std::sin(a)) * rim, col);
-            }
-            ring(c, frame.across, frame.up, 0.35f * r, col, 12);
-            break;
-        }
-        case LightKind::Area: {
-            const glm::vec3 hu = frame.across * (0.5f * std::max(light.width, 0.01f));
-            const glm::vec3 hv = frame.up * (0.5f * std::max(light.height, 0.01f));
-            line(c - hu - hv, c + hu - hv, col);
-            line(c + hu - hv, c + hu + hv, col);
-            line(c + hu + hv, c - hu + hv, col);
-            line(c - hu + hv, c - hu - hv, col);
-            line(c - hu - hv, c + hu + hv, col * 0.6f); // (the face: its diagonals, dimmer)
-            line(c + hu - hv, c - hu + hv, col * 0.6f);
-            line(c, c + shines * ((selected ? 5.0f : 2.0f) * r), col); // the side it shines from
-            break;
-        }
-        default: { // a sun: a disc and its parallel rays
-            ring(c, frame.across, frame.up, r, col);
-            const float length = (selected ? 6.0f : 3.0f) * r;
-            line(c, c + shines * length, col);
-            for (int k = 0; k < 4; ++k) {
-                const float     a = 0.7853982f + 1.5707963f * static_cast<float>(k);
-                const glm::vec3 from = c + (frame.across * std::cos(a) + frame.up * std::sin(a)) * r;
-                line(from, from + shines * (0.6f * length), col);
-            }
-            break;
-        }
-        }
+        const bool selected = static_cast<int>(i) == selectedLight;
         if (selected) {
-            // The selected light's handle, so the light under the cursor is the one that reads.
-            emitPinMarker(c, 0.5f * r, col);
+            out.capacity = kMaxOverlayVerts; // its reserved room, and whatever is left after it
         }
+        emitLightMarker(out, lights[i], selected, scale);
     }
+    const uint32_t count = out.count;
 
     if (count > 0) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->handle());

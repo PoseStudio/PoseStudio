@@ -22,6 +22,12 @@
 
 namespace AssetStore {
 
+/// The characters no file name may hold (a Windows rule, kept on every system: a library is
+/// carried between machines). One list for validAssetName and for whoever offers a name.
+inline QString forbiddenNameCharacters() {
+    return QStringLiteral("\\/:*?\"<>|");
+}
+
 /// True when @p name can be an asset's name: not empty, none of \ / : * ? " < > |, no trailing
 /// dot or space, no leading dot (a hidden name: the asset would vanish from the browser it was
 /// renamed in, with no way to bring it back there). @p why says what is wrong when it cannot.
@@ -31,6 +37,11 @@ bool validAssetName(const QString& name, QString* why = nullptr);
 // beside it, and one left without its picture half-way would be shown by no browser. When a
 // step fails (Result::ok false, the reason in Result::error) what was done before it is undone,
 // and the asset, its icons and its textures are as they were.
+//
+// For the same reason the three REFUSE an asset that has no icon of its own (iconsOf) where the
+// result would be listed by no browser: one shown only with a texture it samples that carries
+// its name, or with a neighbour's icon, which stay where they are. (Saving it again from the
+// Materials tab gives it an icon.)
 
 /// The asset under another name, in its folder: the file, its icons, and the name it carries
 /// inside. Its textures stay where they are (it names them by path, not by its own name).

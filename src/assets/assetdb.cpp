@@ -198,18 +198,31 @@ bool reparentCollection(int collectionId, int newParentId) {
     return q.exec() || fail("reparent collection", q);
 }
 
-bool collectionIsEmpty(int collectionId) {
-    // Deletable only when both asset items and sub-collections are absent.
-    QSqlQuery chk(appDatabase());
-    chk.prepare("SELECT COUNT(*) FROM AssetCollectionItems WHERE AssetCollectionItemCol = :id");
-    chk.bindValue(":id", collectionId);
-    if (chk.exec() && chk.next() && chk.value(0).toInt() > 0) return false;
+int collectionItemCount(int collectionId) {
+    QSqlQuery q(appDatabase());
+    q.prepare("SELECT COUNT(*) FROM AssetCollectionItems WHERE AssetCollectionItemCol = :id");
+    q.bindValue(":id", collectionId);
+    if (!q.exec() || !q.next()) {
+        fail("count collection items", q);
+        return -1;
+    }
+    return q.value(0).toInt();
+}
 
-    QSqlQuery chk2(appDatabase());
-    chk2.prepare("SELECT COUNT(*) FROM AssetCollections WHERE AssetCollectionParentID = :id");
-    chk2.bindValue(":id", collectionId);
-    if (chk2.exec() && chk2.next() && chk2.value(0).toInt() > 0) return false;
-    return true;
+int subCollectionCount(int collectionId) {
+    QSqlQuery q(appDatabase());
+    q.prepare("SELECT COUNT(*) FROM AssetCollections WHERE AssetCollectionParentID = :id");
+    q.bindValue(":id", collectionId);
+    if (!q.exec() || !q.next()) {
+        fail("count sub-collections", q);
+        return -1;
+    }
+    return q.value(0).toInt();
+}
+
+bool collectionIsEmpty(int collectionId) {
+    // (== 0, never <= 0: a count that could not be read is not "none".)
+    return collectionItemCount(collectionId) == 0 && subCollectionCount(collectionId) == 0;
 }
 
 QHash<int, QStringList> collectionItemPathsByCollection() {
@@ -270,12 +283,11 @@ bool removeFavorite(const QString& path) {
 
 bool addCollectionItems(int collectionId, const QStringList& paths) {
     return inTransaction([&]() {
-        QSqlQuery q(appDatabase());
-        q.prepare("INSERT INTO AssetCollectionItems (AssetCollectionItemPath, AssetCollectionItemCol) VALUES (:path, :id)");
+        // Each item AFTER the collection's last, in the order given — as addCollectionItem files
+        // one. (Filed at the column's default order, 0, a batch landed among the items a
+        // collection already held: after the first of them and before the rest.)
         for (const QString& path : paths) {
-            q.bindValue(":path", path);
-            q.bindValue(":id", collectionId);
-            if (!q.exec()) return fail("add folder assets to collection", q);
+            if (!insertCollectionItem(path, collectionId)) return false;
         }
         return true;
     });

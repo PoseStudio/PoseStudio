@@ -36,8 +36,8 @@ body:
     id: version
     attributes:
       label: PoseStudio version
-      description: Shown in Help → About, or the installer file name.
-      placeholder: "0.3.13"
+      description: Shown in the window's title and in Help → About PoseStudio, or the installer file name.
+      placeholder: "0.4.4"
     validations:
       required: false
   - type: input

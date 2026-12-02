@@ -20,16 +20,12 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QScrollArea>
-#include <QScrollBar>
 #include <QShowEvent>
 #include <QSignalBlocker>
-#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <string>
 
@@ -53,6 +49,16 @@ const char* const kStyleNoops[] = {
 };
 static_assert(sizeof(kStyleNoops) / sizeof(kStyleNoops[0]) == kToonPresetCount,
               "a style of kToonPresetNames is missing from kStyleNoops (or the other way round)");
+
+/// The last of the COLORED styles in kToonPresetNames (Comic Book): the style picker draws a
+/// separator after it, before the drawing styles (Ink Drawing … Pencil Drawing).
+constexpr int kLastColoredStyle = 4;
+static_assert(kLastColoredStyle < kToonPresetCount - 1, "the style picker's separator stands between two styles");
+
+/// The Shadow Pattern picker lists one entry a ToonPattern, in the enum's order (buildShadingGroup).
+constexpr int kPatternEntries = 4;
+static_assert(static_cast<int>(ToonPattern::Count) == kPatternEntries,
+              "a ToonPattern was added or removed: the Shadow Pattern picker's entries must follow");
 
 /// A field's value as its row shows it, and a row's value back in the field's own units.
 double shown(const ToonSettings& settings, const ToonField& field) {
@@ -89,26 +95,33 @@ void ToonPanel::addRow(QFormLayout* form, const char* key, const QString& label,
         field->step, field->decimals);
     Row& row = m_rows[index];
     row.field = field;
-    row.label = built.label;
-    row.box = built.box;
-    row.restore = built.restore;
-    if (std::string(key) == "steps") {
-        row.box->setFineStep(0.0); // a whole count
+    row.ui = built;
+    row.ui.form = form;
+    m_labelColumn.add(row.ui.label);
+    DragNumberBox* const box = row.ui.box;
+    // THE STEP GRID STANDS ON ROUND NUMBERS. A scrub lands on origin + n × step, and a box's
+    // origin is its minimum until set: the two line widths (from 0.25 px, in steps of 0.1) walked
+    // 0.25, 0.35, 0.45 … and could never land on 1.8 — the default their restore button names —
+    // nor on 1 or 2. Anchored at 0 they walk 0.3, 0.4 … 1.8. (0 is at or below every row's
+    // minimum, so the bar's fill and the origin's mark are what they were.)
+    box->setOrigin(0.0);
+    if (field->wholeCount) {
+        box->setFineStep(0.0); // a whole count (the tones)
     }
-    row.box->setProperty("testId", QStringLiteral("toon.field")); // (the scripted `ui`: kToonFields' order)
+    box->setProperty("testId", QStringLiteral("toon.field")); // (the scripted `ui`: kToonFields' order, which is the build order)
     const double rest = shown(ToonSettings(), *field);
-    row.restore->setToolTip(tr("Back to %1").arg(rest, 0, 'f', field->decimals));
+    row.ui.restore->setToolTip(tr("Back to %1").arg(rest, 0, 'f', field->decimals));
     // One undo entry per completed gesture (a scrub or a type-in): the box brackets the user's
     // changes with these two signals around its valueChanged stream.
-    connect(row.box, &DragNumberBox::editingStarted, this, &ToonPanel::beginEdit);
-    connect(row.box, &DragNumberBox::editingFinished, this, [this]() {
+    connect(box, &DragNumberBox::editingStarted, this, &ToonPanel::beginEdit);
+    connect(box, &DragNumberBox::editingFinished, this, [this]() {
         commitEdit();
         refresh(); // (the style picker's caption follows what the scrub made)
     });
-    connect(row.box, &DragNumberBox::valueChanged, this, [this, field](double value) {
+    connect(box, &DragNumberBox::valueChanged, this, [this, field](double value) {
         // (A value set outside the box's own bracket — the scripted test's `ui set` — is a
         // whole gesture of its own.)
-        const bool bracketed = m_editDepth > 0;
+        const bool bracketed = m_edit.open();
         if (!bracketed) {
             beginEdit();
         }
@@ -119,13 +132,14 @@ void ToonPanel::addRow(QFormLayout* form, const char* key, const QString& label,
             refresh();
         }
     });
-    connect(row.restore, &QToolButton::clicked, this, [this, field]() {
+    connect(row.ui.restore, &QToolButton::clicked, this, [this, field]() {
         edit([field](ToonSettings& s) { s.*field->member = ToonSettings().*field->member; });
     });
-    form->addRow(row.label, built.field);
+    form->addRow(row.ui.label, row.ui.field);
 }
 
-void ToonPanel::addColorRow(QFormLayout* form, const char* key, const QString& label, const QString& tip) {
+void ToonPanel::addColorRow(QFormLayout* form, const char* key, const QString& label, const QString& tip,
+                            const QString& dialogTitle) {
     const ToonColor* color = toonColor(key);
     if (color == nullptr) {
         return;
@@ -133,19 +147,23 @@ void ToonPanel::addColorRow(QFormLayout* form, const char* key, const QString& l
     const int index = static_cast<int>(color - kToonColors);
     ColorRow& row = m_colors[static_cast<std::size_t>(index)];
     row.color = color;
-    row.title = label;
+    row.title = dialogTitle.isEmpty() ? label : dialogTitle;
     row.label = new QLabel(label);
     row.label->setToolTip(tip);
+    m_labelColumn.add(row.label);
     row.swatch = colorswatch::makeSwatch();
     row.swatch->setToolTip(tip);
+    // (The scripted `ui click toon.color <n>` counts the swatches in the order they are BUILT —
+    // shadow, line, iris, paper — which is not kToonColors' order: see m_colors.)
     row.swatch->setProperty("testId", QStringLiteral("toon.color"));
     connect(row.swatch, &QPushButton::clicked, this, [this, index]() { pickColor(index); });
-    auto* restore = propertyrows::makeRestoreButton();
-    restore->setToolTip(tr("Back to the default color"));
-    connect(restore, &QToolButton::clicked, this, [this, color]() {
+    row.restore = propertyrows::makeRestoreButton();
+    row.restore->setToolTip(tr("Back to the default color"));
+    row.restore->setProperty("testId", QStringLiteral("toon.colorrestore")); // (in the swatches' build order)
+    connect(row.restore, &QToolButton::clicked, this, [this, color]() {
         edit([color](ToonSettings& s) { s.*color->member = ToonSettings().*color->member; });
     });
-    form->addRow(row.label, propertyrows::rowWithRestore(row.swatch, restore));
+    form->addRow(row.label, propertyrows::rowWithRestore(row.swatch, row.restore));
 }
 
 QCheckBox* ToonPanel::addSwitch(QFormLayout* form, const QString& label, const QString& tip, bool ToonSettings::*member,
@@ -160,19 +178,35 @@ QCheckBox* ToonPanel::addSwitch(QFormLayout* form, const QString& label, const Q
 
 void ToonPanel::buildUi() {
     const propertyrows::ScrollColumn tab = propertyrows::makeScrollColumn(this, QStringLiteral("ToonContent"), 12);
-    QVBoxLayout*                     col = tab.column;
+    m_scroll = tab.scroll;
+    QVBoxLayout* col = tab.column;
 
+    // Top to bottom, as the tab shows them. (The scalar rows must be BUILT in kToonFields' order:
+    // the scripted `ui set toon.field <n>` counts them as built.)
+    buildStyleGroup(col);
+    buildShadingGroup(col);
+    buildLinesGroup(col);
+    buildEyesGroup(col);
+    buildPaperGroup(col);
+    buildFooter(col);
+
+    col->addStretch(1);
+    tab.finish();
+}
+
+void ToonPanel::buildStyleGroup(QVBoxLayout* col) {
     // --- Style: a starting point for everything below, and the two things one does with it ---
     QFormLayout* style = propertyrows::addGroup(col, tr("Cartoon"));
     m_style = new MenuPickerButton;
     propertyrows::stylePickerField(m_style);
-    m_style->setToolTip(tr("A style sets every value of this tab at once: a starting point. Change anything below "
-                           "and the style reads Custom."));
+    m_style->setToolTip(tr("A style sets the values of this tab at once: a starting point. Change one of them and "
+                           "the style reads Custom. The Eyes group alone is left as it is and is no part of a style: "
+                           "the color of a character's eyes is the character's."));
     m_style->setProperty("testId", QStringLiteral("toon.style"));
     QList<MenuPickerButton::Item> styles;
     for (int i = 0; i < kToonPresetCount; ++i) {
         // (colored styles first, then the drawing styles: a separator between the two groups)
-        styles.push_back({QCoreApplication::translate("ToonPanel", kToonPresetNames[i]), i == 4, QString()});
+        styles.push_back({QCoreApplication::translate("ToonPanel", kToonPresetNames[i]), i == kLastColoredStyle, QString()});
     }
     m_style->setItems(styles);
     connect(m_style, &MenuPickerButton::currentChanged, this, [this](int index) {
@@ -183,7 +217,7 @@ void ToonPanel::buildUi() {
     connect(styleRestore, &QToolButton::clicked, this, [this]() { edit([](ToonSettings& s) { s = toonStyle(0, s); }); });
     QWidget* styleField = propertyrows::rowWithRestore(m_style, styleRestore);
     style->addRow(tr("Style"), styleField);
-    m_plainLabels.push_back(qobject_cast<QLabel*>(style->labelForField(styleField)));
+    m_labelColumn.add(qobject_cast<QLabel*>(style->labelForField(styleField)));
 
     auto* actions = new QWidget;
     auto* actionRow = new QHBoxLayout(actions);
@@ -207,7 +241,9 @@ void ToonPanel::buildUi() {
     actionRow->addWidget(render);
     actionRow->addStretch(1);
     style->addRow(actions);
+}
 
+void ToonPanel::buildShadingGroup(QVBoxLayout* col) {
     // --- Shading ---
     QFormLayout* shading = propertyrows::addGroup(col, tr("Shading"));
     addRow(shading, "cartoon", tr("Cartoon Level (%)"),
@@ -247,7 +283,7 @@ void ToonPanel::buildUi() {
     m_pattern->setToolTip(tr("How the shadow tone is drawn: as a flat tone, as printed dots, or as pen strokes — or the "
                              "whole picture in pencil: every tone as graphite strokes on the paper"));
     m_pattern->setProperty("testId", QStringLiteral("toon.pattern"));
-    m_pattern->setItems({{tr("Solid")}, {tr("Halftone Dots")}, {tr("Hatching")}, {tr("Pencil")}});
+    m_pattern->setItems({{tr("Solid")}, {tr("Halftone Dots")}, {tr("Hatching")}, {tr("Pencil")}}); // (kPatternEntries of them)
     connect(m_pattern, &MenuPickerButton::currentChanged, this, [this](int index) {
         edit([index](ToonSettings& s) { s.pattern = std::clamp(index, 0, static_cast<int>(ToonPattern::Count) - 1); });
     });
@@ -257,11 +293,13 @@ void ToonPanel::buildUi() {
             [this]() { edit([](ToonSettings& s) { s.pattern = ToonSettings().pattern; }); });
     QWidget* patternField = propertyrows::rowWithRestore(m_pattern, patternRestore);
     shading->addRow(tr("Shadow Pattern"), patternField);
-    m_plainLabels.push_back(qobject_cast<QLabel*>(shading->labelForField(patternField)));
+    m_labelColumn.add(qobject_cast<QLabel*>(shading->labelForField(patternField)));
     addRow(shading, "patternScale", tr("Pattern Size (%)"), tr("How large the dots or the strokes are"));
     addRow(shading, "patternAngle", tr("Pattern Angle (°)"),
            tr("The way the strokes run (or a dot screen's rows), in degrees up from the horizontal"));
+}
 
+void ToonPanel::buildLinesGroup(QVBoxLayout* col) {
     // --- Lines ---
     QFormLayout* lines = propertyrows::addGroup(col, tr("Lines"));
     m_lines = addSwitch(lines, tr("Draw lines"), tr("Ink lines over the picture: outlines, creases and painted features"),
@@ -269,7 +307,7 @@ void ToonPanel::buildUi() {
     addRow(lines, "lineWidth", tr("Width (px)"),
            tr("How wide the lines are, in pixels of a picture 1080 pixels high: a render at any size keeps the "
               "viewport's proportions"));
-    addColorRow(lines, "lineColor", tr("Color"), tr("The lines' ink"));
+    addColorRow(lines, "lineColor", tr("Color"), tr("The lines' ink"), tr("Line Color"));
     addRow(lines, "lineTint", tr("Surface Tint (%)"),
            tr("How far a line takes the color of the surface it outlines, darkened: 0 is the ink color everywhere, "
               "100 gives skin a brown line and a red dress a dark red one"));
@@ -287,7 +325,9 @@ void ToonPanel::buildUi() {
     addRow(lines, "featureWidth", tr("Feature Width (px)"),
            tr("How wide the feature lines are, in pixels of a picture 1080 pixels high — their own width, apart from "
               "the outline's"));
+}
 
+void ToonPanel::buildEyesGroup(QVBoxLayout* col) {
     // --- Eyes: the character's, not a style's (a style leaves them as they are) ---
     QFormLayout* eyes = propertyrows::addGroup(col, tr("Eyes"));
     m_iris = addSwitch(eyes, tr("Custom iris color"),
@@ -296,7 +336,9 @@ void ToonPanel::buildUi() {
                           "Every character in the scene takes it."),
                        &ToonSettings::irisCustom, "toon.iris");
     addColorRow(eyes, "irisColor", tr("Iris Color"), tr("The color the irises are drawn in while Custom iris color is on"));
+}
 
+void ToonPanel::buildPaperGroup(QVBoxLayout* col) {
     // --- Paper & Glow ---
     QFormLayout* paper = propertyrows::addGroup(col, tr("Paper && Glow")); // && — a lone & becomes an accelerator underline
     addRow(paper, "fill", tr("Color Fill (%)"),
@@ -308,7 +350,9 @@ void ToonPanel::buildUi() {
                            "transparent where the Render window asks for that)."),
                         &ToonSettings::paperBackground, "toon.paper");
     addRow(paper, "glow", tr("Glow (%)"), tr("A soft bloom around the brightest areas"));
+}
 
+void ToonPanel::buildFooter(QVBoxLayout* col) {
     auto* reset = new QPushButton(tr("Restore Defaults"));
     reset->setObjectName(QStringLiteral("PropertyResetButton"));
     reset->setProperty("testId", QStringLiteral("toon.reset"));
@@ -318,30 +362,16 @@ void ToonPanel::buildUi() {
     auto* hint = new QLabel(tr("The viewport's Cartoon Shaded mode shows these settings live, and a Cartoon render "
                                "draws the same picture at any size. The light is the Environment tab's key light "
                                "and the Lights tab's lights."));
-    hint->setObjectName(QStringLiteral("TransformHint"));
+    propertyrows::styleHint(hint);
     hint->setWordWrap(true);
     col->addWidget(hint);
-
-    col->addStretch(1);
-    tab.finish();
 }
 
 void ToonPanel::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
-    if (!m_labelsAligned) {
-        m_labelsAligned = true;
-        // One label column over the tab's forms (propertyrows::alignLabelColumn says why at the
-        // first show).
-        std::vector<QLabel*> labels;
-        for (const Row& row : m_rows) {
-            labels.push_back(row.label);
-        }
-        for (const ColorRow& row : m_colors) {
-            labels.push_back(row.label);
-        }
-        labels.insert(labels.end(), m_plainLabels.begin(), m_plainLabels.end());
-        propertyrows::alignLabelColumn(labels);
-    }
+    // One label column over the tab's forms (propertyrows::alignLabelColumn says why at the first
+    // show).
+    m_labelColumn.alignOnce();
     applyScrollLever();
 }
 
@@ -354,12 +384,7 @@ void ToonPanel::applyScrollLever() {
     if (fraction < 0.0f) {
         return;
     }
-    if (auto* scroll = findChild<QScrollArea*>()) {
-        QTimer::singleShot(0, scroll, [scroll]() {
-            QScrollBar* bar = scroll->verticalScrollBar();
-            bar->setValue(static_cast<int>(std::lround(std::clamp(fraction, 0.0f, 1.0f) * static_cast<float>(bar->maximum()))));
-        });
-    }
+    propertyrows::scrollToFraction(m_scroll, fraction);
 }
 
 void ToonPanel::refresh() {
@@ -380,35 +405,27 @@ void ToonPanel::refresh() {
         m_iris->setChecked(m_settings.irisCustom);
     }
     for (Row& row : m_rows) {
-        if (row.box == nullptr) {
+        if (row.ui.box == nullptr) {
             continue;
         }
         // What a switch above turns off is greyed, its value kept: the lines' rows with the
-        // lines, the pattern's size with a solid shadow.
-        const std::string key = row.field->key;
-        bool live = true;
-        if (key == "lineWidth" || key == "lineTint" || key == "outline" || key == "crease" || key == "textureLines" ||
-            key == "featureLines" || key == "featureWidth") {
-            live = m_settings.lines;
-        } else if (key == "patternScale" || key == "patternAngle") {
-            live = m_settings.pattern != static_cast<int>(ToonPattern::Solid);
-        }
-        row.label->setEnabled(live);
-        row.box->setEnabled(live);
-        row.restore->setEnabled(live);
-        const QSignalBlocker blocker(row.box);
-        row.box->setValue(shown(m_settings, *row.field));
+        // lines, the pattern's size with a solid shadow (ToonField::gate says which).
+        propertyrows::setRowEnabled(row.ui, toonGateOpen(m_settings, row.field->gate));
+        const QSignalBlocker blocker(row.ui.box);
+        row.ui.box->setValue(shown(m_settings, *row.field));
     }
     for (int i = 0; i < kToonColorCount; ++i) {
         ColorRow& row = m_colors[static_cast<std::size_t>(i)];
         if (row.swatch == nullptr) {
             continue;
         }
-        const std::string colorKey = row.color->key;
-        const bool        live = colorKey == "lineColor" ? m_settings.lines : (colorKey == "irisColor" ? m_settings.irisCustom : true);
+        const bool live = toonGateOpen(m_settings, row.color->gate); // (the line color with the lines, the iris color with its switch)
         row.label->setEnabled(live);
         colorswatch::setSwatchColor(row.swatch, displayColor(m_settings.*row.color->member), live);
         row.swatch->setEnabled(live);
+        // (The restore arrow with them: live on a greyed row, a click changed a value nobody
+        // could see, registered an undo entry and marked the project changed.)
+        row.restore->setEnabled(live);
     }
     applyScrollLever();
 }
@@ -420,23 +437,48 @@ void ToonPanel::pushSettings() {
 }
 
 void ToonPanel::beginEdit() {
-    if (m_editDepth++ == 0) {
-        m_preEdit = m_settings;
-    }
+    m_edit.begin(m_settings);
 }
 
 void ToonPanel::commitEdit() {
-    if (m_editDepth == 0) {
-        return; // an unbalanced commit never underflows the depth
-    }
-    if (--m_editDepth == 0 && m_viewport && m_settings != m_preEdit) {
-        m_viewport->registerToonUndo(m_preEdit);
-    }
+    // (An unbalanced commit never underflows the depth: EditBracket.)
+    m_edit.commit(m_settings, [this](const ToonSettings& preEdit) {
+        if (m_viewport) {
+            m_viewport->registerToonUndo(preEdit);
+        }
+    });
 }
 
 void ToonPanel::applyRestored(const ToonSettings& settings) {
     if (m_colorPick.isOpen()) {
         m_colorPick.abandon(); // what the dialog was opened on is no longer what the tab shows
+    }
+    // A restore under an open gesture (Ctrl+Z pressed in the middle of a scrub) is no part of
+    // the gesture: what it changed goes into the gesture's snapshot, so that the scrub's own undo
+    // entry does not take the restore back with it (the Environment tab's rule: editbracket.h).
+    if (ToonSettings* preEdit = m_edit.openSnapshot()) {
+        for (const ToonField& field : kToonFields) {
+            if (settings.*field.member != m_settings.*field.member) {
+                preEdit->*field.member = settings.*field.member;
+            }
+        }
+        for (const ToonColor& color : kToonColors) {
+            if (settings.*color.member != m_settings.*color.member) {
+                preEdit->*color.member = settings.*color.member;
+            }
+        }
+        if (settings.pattern != m_settings.pattern) {
+            preEdit->pattern = settings.pattern;
+        }
+        if (settings.lines != m_settings.lines) {
+            preEdit->lines = settings.lines;
+        }
+        if (settings.paperBackground != m_settings.paperBackground) {
+            preEdit->paperBackground = settings.paperBackground;
+        }
+        if (settings.irisCustom != m_settings.irisCustom) {
+            preEdit->irisCustom = settings.irisCustom;
+        }
     }
     m_settings = settings;
     refresh();
@@ -452,9 +494,13 @@ void ToonPanel::pickColor(int index) {
     }
     const ColorRow& row = m_colors[static_cast<std::size_t>(index)];
     const ToonColor* color = row.color;
-    m_colorRow = index;
     beginEdit();
-    const QColor atOpen = displayColor(m_settings.*color->member);
+    // CANCEL PUTS BACK EXACTLY WHAT WAS THERE: the linear color itself, not the display color the
+    // dialog was opened on taken back to linear — linear → sRGB → the dialog's 16 bits a channel
+    // → linear is not the identity, the settings compare exactly, and a Cancel then registered an
+    // undo entry, marked the project changed and turned the Style picker to "Custom".
+    const glm::vec3 linearAtOpen = m_settings.*color->member;
+    const QColor    atOpen = displayColor(linearAtOpen);
     // The color is judged on the scene, behind the dialog, while it changes (colorswatch.h).
     const auto apply = [this, color](const QColor& c) {
         if (!c.isValid()) {
@@ -464,18 +510,18 @@ void ToonPanel::pickColor(int index) {
         pushSettings();
         refresh();
     };
-    m_colorPick.open(this, row.title, atOpen, apply, [this, apply, atOpen](colorswatch::ColorPick::Outcome outcome) {
+    m_colorPick.open(this, row.title, atOpen, apply, [this, color, linearAtOpen](colorswatch::ColorPick::Outcome outcome) {
         if (outcome == colorswatch::ColorPick::Outcome::Cancelled) {
-            apply(atOpen); // Cancel: the color as it was when the dialog opened
+            m_settings.*color->member = linearAtOpen; // Cancel: the color as it was when the dialog opened
+            pushSettings();
         }
         // One undo entry for the whole pick. (An abandoned pick — an undo or a project landed
         // under it — registers nothing: m_settings was replaced, and its bracket is dropped.)
         if (outcome == colorswatch::ColorPick::Outcome::Abandoned) {
-            m_editDepth = 0;
+            m_edit.drop();
         } else {
             commitEdit();
         }
-        m_colorRow = -1;
         refresh();
     });
 }

@@ -81,7 +81,9 @@ public:
     ~RenderSession() override;
 
     /// The process's shared render engine, loaded on first call. Null — with @p error saying
-    /// why — in a build without one or when it will not load. For what an engine can be ASKED
+    /// why — in a build without one, when it will not load, and once the application is about to
+    /// quit (the engine is destroyed then, every session's render ended first: see
+    /// rendersession.cpp's shutDownEngine — never hold the pointer). For what an engine can be ASKED
     /// (its name, its devices): a render is started through a session, which knows whether this
     /// instance is free (see the file comment).
     static renderapi::Engine* engine(QString* error = nullptr);
@@ -105,19 +107,26 @@ public:
 
     /// Starts rendering @p scene (held until the render has ended). False with @p error when
     /// there is no engine or it refuses. A render THIS session is running is stopped first;
-    /// another session's goes on, and this one renders beside it.
+    /// another session's goes on, and this one renders beside it. The size asked for is bounded
+    /// (rendersession.cpp: clampRenderSize) — options() says the size the render has.
     bool start(std::shared_ptr<RenderSceneHolder> scene, const RenderOptions& options, QString* error = nullptr);
     /// Stops the render (the image so far stays).
     void stop();
+    /// Waits for the render this session is running to END, in a LOCAL EVENT LOOP — the
+    /// application's timers and events go on meanwhile, so never from the middle of a gesture —
+    /// and, given a @p timeoutMs above 0, stops it once that has passed. True when the render
+    /// finished with an image (status() says what happened otherwise). For a render made on the
+    /// spot and waited for: a material's icon, the scripted test's `render`.
+    bool waitUntilEnded(int timeoutMs = 0);
     /// Shows a picture that was made WITHOUT an engine — a Cartoon render, drawn by the viewport's
     /// own renderer (renderscene.h: CartoonPicture) — as a finished render: the image, the status
     /// (Finished, the picture's seconds), ended(). A render this session is running is stopped
     /// first. The picture's colors are display-referred: shown through the sRGB curve alone.
-    void showPicture(CartoonPicture picture);
+    /// False — and what the session held stays as it was, but for that stop — when @p picture
+    /// is not a picture (an empty size, fewer pixels than its size says).
+    bool showPicture(CartoonPicture picture);
     /// Whether the picture shown is a Cartoon render's (showPicture), not an engine's.
     bool cartoon() const { return m_cartoon; }
-    /// … and the factor it was drawn at and averaged down from.
-    int cartoonSupersample() const { return m_cartoonSupersample; }
 
     bool                     running() const { return m_running; }
     const renderapi::Status& status() const { return m_status; }
@@ -127,7 +136,7 @@ public:
     /// Null before the first pixels.
     const QImage& image() const { return m_image; }
     /// Whether this render's picture has the scene's Gaussian splats composited into it.
-    bool compositesSplats() const { return m_composite != nullptr; }
+    bool compositesSplats() const { return m_composited; }
     bool          hasImage() const { return !m_image.isNull(); }
 
     /// Saves the image: `.exr` the engine's LINEAR pixels (32-bit float, before the tonemap —
@@ -137,7 +146,8 @@ public:
 signals:
     /// The status changed (progress, the engine's text, the state).
     void statusChanged();
-    /// The image changed.
+    /// The image changed — also to NO image: a render that starts has none until its first
+    /// pixels (image() is null then).
     void imageChanged();
     /// The render ended: finished, cancelled or failed (status().state says which).
     void ended();
@@ -145,6 +155,9 @@ signals:
 private:
     void poll();
     void refreshImage();
+    /// m_linear (premultiplied RGBA floats) as the 8-bit picture m_image, already of its size:
+    /// through the display transform (@p tonemap: the ACES fit first), alpha kept or opaque.
+    void makeDisplayPicture(bool tonemap, bool keepAlpha);
     void finishRun();
 
     QTimer                             m_timer;
@@ -159,11 +172,11 @@ private:
     bool                               m_running = false;
     bool                               m_tonemap = true;
     bool                               m_cartoon = false; // the picture is showPicture's
-    int                                m_cartoonSupersample = 1;
     quint64                            m_shownVersion = 0;
     std::vector<float>                 m_linear; // the picture's linear pixels: RGBA, row 0 = top
     QImage                             m_image;
-    std::unique_ptr<SplatComposite>    m_composite; // set for a scene with Gaussian splats (splatcomposite.h)
+    std::unique_ptr<SplatComposite>    m_composite; // a scene with Gaussian splats, while its render runs (splatcomposite.h)
+    bool                               m_composited = false; // … and whether the picture has them composited in (kept after it)
 };
 
 } // namespace pose

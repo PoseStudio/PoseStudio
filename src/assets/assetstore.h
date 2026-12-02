@@ -112,10 +112,9 @@ public:
     /// as the bytes of an image file and the name to store them under.
     QString addBytes(const QByteArray& bytes, const QString& fileName, Placed* how = nullptr);
 
+private:
     /// The folder new files go into: `<assetFolder>/.textures/<asset name>`.
     QString ownFolder() const;
-
-private:
     void    indexStore();
     QString findSame(qint64 size, const QString& sourcePath, const QByteArray* bytes) const;
     QString freeName(const QString& fileName) const;
@@ -177,7 +176,10 @@ QStringList materialSources(const QString& materialPath, bool* readable = nullpt
 /// copy).
 QStringList materialOwnFiles(const QString& materialPath, bool* readable = nullptr);
 
-/// The asset's icons: the image files beside it that carry its name.
+/// The asset's icons: the image files beside it that carry its name — less any of them the asset
+/// itself samples (materialOwnFiles): a texture called like its material is still a texture. It
+/// stays where it is when the asset is renamed, moved or deleted, as every file beside an asset
+/// does.
 QStringList iconsOf(const QString& assetPath);
 
 /// What a file operation or a package operation did (assetfileops.h, assetpackage.h).

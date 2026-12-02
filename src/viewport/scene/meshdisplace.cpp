@@ -22,6 +22,7 @@
 #include "meshdisplace.h"
 
 #include "parallelfor.h"
+#include "uvtransform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -169,29 +170,6 @@ private:
     std::vector<float> m_data;
 };
 
-/// The material's UV transform, as mesh.vert applies it: scale, rotate about the origin, translate.
-struct UvTransform {
-    glm::vec2 tiling{1.0f};
-    glm::vec2 offset{0.0f};
-    float     c = 1.0f;
-    float     s = 0.0f;
-    bool      rotated = false;
-
-    explicit UvTransform(const DisplaceSettings& settings) : tiling(settings.uvTiling), offset(settings.uvOffset) {
-        if (settings.uvRotation != 0.0f) {
-            c = std::cos(settings.uvRotation);
-            s = std::sin(settings.uvRotation);
-            rotated = true;
-        }
-    }
-    /// The linear part (what a DIFFERENCE of two UVs goes through).
-    glm::vec2 linear(const glm::vec2& uv) const {
-        const glm::vec2 t = uv * tiling;
-        return rotated ? glm::vec2(c * t.x + s * t.y, -s * t.x + c * t.y) : t;
-    }
-    glm::vec2 apply(const glm::vec2& uv) const { return linear(uv) + offset; }
-};
-
 } // namespace
 
 // ------------------------------------------------------------------------------------------------
@@ -231,37 +209,106 @@ bool SharedPositions::shared(const glm::vec3& position) const {
 // displaceMesh
 // ------------------------------------------------------------------------------------------------
 
-DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const DisplaceSettings& settings, const SharedPositions* neighbours) {
-    DisplaceReport report;
-    std::vector<glm::vec3>& positions = mesh.positions;
-    std::vector<glm::vec3>& normals = mesh.normals;
-    std::vector<glm::vec2>& uvs = mesh.uvs;
-    std::vector<glm::vec4>& tangents = mesh.tangents;
-    std::vector<uint32_t>&  indices = mesh.indices;
+namespace {
 
-    const std::size_t sourceVertices = positions.size();
-    const std::size_t sourceTriangles = indices.size() / 3;
+/// displaceMesh's WORKING STATE and its STEPS: one mesh being subdivided and displaced. The
+/// members are what the steps hand each other (named as the steps' comments name them); a method
+/// is one step of meshdisplace.h's list, and run() takes them in the one order that works — the
+/// points before the edges, the shared borders before the subdivision (it carries them along),
+/// the clusters once the vertices are final, then heights, offsets, normals, and the move last.
+struct Displacer {
+    Displacer(PosedMesh& mesh, const HeightMap& heightMap, const DisplaceSettings& displaceSettings, const SharedPositions* shared)
+        : positions(mesh.positions), normals(mesh.normals), uvs(mesh.uvs), tangents(mesh.tangents), indices(mesh.indices),
+          map(heightMap), settings(displaceSettings), neighbours(shared),
+          transform(displaceSettings.uvTiling, displaceSettings.uvRotation, displaceSettings.uvOffset) {}
+
+    DisplaceReport run();
+
+    bool prepare();           ///< The mesh checked and the levels the budget allows; false = leave it alone.
+    void weld();              ///< Step 2: the points — vertices welded by position.
+    void buildEdges();        ///< Every triangle edge, sorted by its welded ends (a run = one edge of the surface).
+    void findSharedBorders(); ///< Step 5: the borders shared with another mesh, pinned.
+    void subdivideOnce(int level); ///< Step 1, one level: every triangle into four.
+    void buildClusters();     ///< Each point's vertices by the side of the surface their normals are on.
+    void pickMip();           ///< Step 3: how far the map is reduced — to the mesh's own fineness.
+    void sampleHeights();     ///< … and the height at every vertex, as an amount to move.
+    void meanClusters();      ///< Each cluster's mean normal and mean amount.
+    void solveOffsets();      ///< Step 4: where each point goes.
+    void turnNormals();       ///< Step 6: the normals and tangents turned by what the displacement did.
+    void movePoints();        ///< The positions, last (the normals' step reads them unmoved).
+
+    // The mesh, in place.
+    std::vector<glm::vec3>& positions;
+    std::vector<glm::vec3>& normals;
+    std::vector<glm::vec2>& uvs;
+    std::vector<glm::vec4>& tangents;
+    std::vector<uint32_t>&  indices;
+    // What it is displaced by.
+    const HeightMap&        map;
+    const DisplaceSettings& settings;
+    const SharedPositions*  neighbours;
+    const UvTransform       transform; // the material's UV transform (uvtransform.h)
+
+    // The mesh as it came.
+    std::size_t sourceVertices = 0;
+    std::size_t sourceTriangles = 0;
+    bool        hasTangents = false;
+    int         levels = 0; // the subdivision levels applied
+
+    // The points (see the file comment's bookkeeping): per vertex its point, per point a vertex
+    // of it (its position) and whether it is held on a shared border.
+    std::vector<uint32_t>        group;
+    std::vector<uint32_t>        groupVertex;
+    std::vector<uint8_t>         pinned;
+    std::vector<Edge>            edges;       // buildEdges's, for the level in hand
+    std::unordered_set<uint64_t> pinnedEdges; // the welded edges on a shared border, for the level in hand
+
+    // The mesh once subdivided.
+    std::size_t vertexCount = 0;
+    std::size_t pointCount = 0;
+    std::size_t triangleCount = 0;
+
+    // The clusters: per vertex its cluster; a point's clusters are clusterStart[g] .. clusterStart[g + 1].
+    std::vector<uint32_t>  clusterOf;
+    std::vector<uint32_t>  clusterStart;
+    std::vector<glm::vec3> clusterNormal;
+    std::size_t            clusterCount = 0;
+    std::vector<float>     clusterAmount;
+
+    int                    mip = 0;        // how many times the map is halved before it is sampled
+    std::vector<float>     amount;         // (height - mid level) × scale, per vertex
+    std::vector<glm::vec3> offset;         // where each point goes, per point
+    float                  farthest = 0.0f; // the farthest a point moves
+    std::size_t            held = 0;       // points held on a shared border
+};
+
+bool Displacer::prepare() {
+    sourceVertices = positions.size();
+    sourceTriangles = indices.size() / 3;
     if (map.pixels == nullptr || map.width < 1 || map.height < 1 || settings.scale == 0.0f || sourceTriangles == 0 || sourceVertices == 0 ||
         normals.size() != sourceVertices || uvs.size() != sourceVertices || sourceVertices > 0x7FFFFFFFu) {
-        return report;
+        return false;
     }
     for (const uint32_t index : indices) {
         if (index >= sourceVertices) {
-            return report; // (a mesh that names a vertex it has not: left alone)
+            return false; // (a mesh that names a vertex it has not: left alone)
         }
     }
     indices.resize(sourceTriangles * 3);
-    const bool hasTangents = tangents.size() == sourceVertices;
+    hasTangents = tangents.size() == sourceVertices;
 
     // The levels the budget allows.
-    int levels = std::clamp(settings.levels, 0, kDisplaceMaxLevels);
+    levels = std::clamp(settings.levels, 0, kDisplaceMaxLevels);
     while (levels > 0 && (sourceTriangles << (2 * levels)) > settings.maxTriangles) {
         --levels;
     }
+    return true;
+}
 
+void Displacer::weld() {
     // --- 2 (first, on the mesh as it came): the points — vertices welded by position ---
-    std::vector<uint32_t> group(sourceVertices);
-    std::vector<uint32_t> groupVertex; // a vertex of each point (its position)
+    group.assign(sourceVertices, 0);
+    groupVertex.clear();
     {
         std::unordered_map<PosKey, uint32_t, PosHash> seen;
         seen.reserve(sourceVertices);
@@ -273,26 +320,27 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
             group[v] = it->second;
         }
     }
-    std::vector<uint8_t> pinned(groupVertex.size(), 0);
+    pinned.assign(groupVertex.size(), 0);
+}
 
-    std::vector<Edge> edges;
-    const auto        buildEdges = [&]() {
-        edges.resize(indices.size());
-        for (std::size_t i = 0; i < indices.size(); ++i) {
-            const std::size_t triangle = i / 3;
-            const uint32_t    a = indices[i];
-            const uint32_t    b = indices[triangle * 3 + (i - triangle * 3 + 1) % 3];
-            edges[i] = {pairKey(group[a], group[b]), pairKey(a, b), static_cast<uint32_t>(i)};
-        }
-        std::sort(edges.begin(), edges.end(), [](const Edge& x, const Edge& y) {
-            return x.welded != y.welded ? x.welded < y.welded : x.render < y.render;
-        });
-    };
+void Displacer::buildEdges() {
+    edges.resize(indices.size());
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        const std::size_t triangle = i / 3;
+        const uint32_t    a = indices[i];
+        const uint32_t    b = indices[triangle * 3 + (i - triangle * 3 + 1) % 3];
+        edges[i] = {pairKey(group[a], group[b]), pairKey(a, b), static_cast<uint32_t>(i)};
+    }
+    std::sort(edges.begin(), edges.end(), [](const Edge& x, const Edge& y) {
+        return x.welded != y.welded ? x.welded < y.welded : x.render < y.render;
+    });
+}
 
+void Displacer::findSharedBorders() {
     // --- 5 (found now, kept through the subdivision): the borders shared with another mesh ---
     // An edge one triangle uses is a border; with both its ends at places another mesh of the
     // object has vertices too, it is that mesh's border as well and must stay where it is.
-    std::unordered_set<uint64_t> pinnedEdges;
+    pinnedEdges.clear();
     const bool                   wantEdges = levels > 0 || neighbours != nullptr;
     if (wantEdges) {
         buildEdges();
@@ -313,93 +361,89 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
             i = j;
         }
     }
+}
 
-    // --- 1: subdivide — every triangle into four at its edges' midpoints ---
-    for (int level = 0; level < levels; ++level) {
-        if (level > 0) {
-            buildEdges();
-        }
-        std::vector<uint32_t>        middle(indices.size());
-        std::unordered_set<uint64_t> nextPinned;
-        // (Upper bounds: a midpoint per edge slot at most.)
-        const std::size_t grown = positions.size() + edges.size() / 2 + 16;
-        positions.reserve(grown);
-        normals.reserve(grown);
-        uvs.reserve(grown);
-        group.reserve(grown);
-        if (hasTangents) {
-            tangents.reserve(grown);
-        }
-        for (std::size_t i = 0; i < edges.size();) {
-            std::size_t j = i + 1;
-            while (j < edges.size() && edges[j].welded == edges[i].welded) {
-                ++j;
-            }
-            // One welded edge = one new point (an edge between two vertices of ONE point has its
-            // midpoint at that point).
-            const uint32_t lo = static_cast<uint32_t>(edges[i].welded >> 32);
-            const uint32_t hi = static_cast<uint32_t>(edges[i].welded);
-            uint32_t       point = lo;
-            if (lo != hi) {
-                point = static_cast<uint32_t>(groupVertex.size());
-                const bool pin = pinnedEdges.count(edges[i].welded) != 0;
-                pinned.push_back(pin ? 1 : 0);
-                groupVertex.push_back(static_cast<uint32_t>(positions.size()));
-                if (pin) {
-                    nextPinned.insert(pairKey(lo, point));
-                    nextPinned.insert(pairKey(point, hi));
-                }
-            }
-            // … and one new vertex per pair of vertices that names it (each side of a seam its own).
-            for (std::size_t k = i; k < j;) {
-                std::size_t l = k + 1;
-                while (l < j && edges[l].render == edges[k].render) {
-                    ++l;
-                }
-                const uint32_t  a = static_cast<uint32_t>(edges[k].render >> 32);
-                const uint32_t  b = static_cast<uint32_t>(edges[k].render);
-                const uint32_t  vertex = static_cast<uint32_t>(positions.size());
-                const glm::vec3 position = 0.5f * (positions[a] + positions[b]); // (a + b = b + a: one place from either side)
-                const glm::vec3 sum = normals[a] + normals[b];
-                const float     length = glm::length(sum);
-                const glm::vec3 normal = length > 1.0e-12f ? sum / length : normals[a];
-                const glm::vec2 uv = 0.5f * (uvs[a] + uvs[b]);
-                positions.push_back(position);
-                normals.push_back(normal);
-                uvs.push_back(uv);
-                group.push_back(point);
-                if (hasTangents) {
-                    const glm::vec4 tangent(0.5f * (glm::vec3(tangents[a]) + glm::vec3(tangents[b])), tangents[a].w);
-                    tangents.push_back(tangent);
-                }
-                for (std::size_t m = k; m < l; ++m) {
-                    middle[edges[m].slot] = vertex;
-                }
-                k = l;
-            }
-            i = j;
-        }
-        std::vector<uint32_t> next;
-        next.reserve(indices.size() * 4);
-        for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
-            const uint32_t a = indices[t];
-            const uint32_t b = indices[t + 1];
-            const uint32_t c = indices[t + 2];
-            const uint32_t ab = middle[t];
-            const uint32_t bc = middle[t + 1];
-            const uint32_t ca = middle[t + 2];
-            const uint32_t four[12] = {a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca};
-            next.insert(next.end(), four, four + 12);
-        }
-        indices.swap(next);
-        pinnedEdges.swap(nextPinned);
+void Displacer::subdivideOnce(int level) {
+    if (level > 0) {
+        buildEdges();
     }
-    edges = std::vector<Edge>();
+    std::vector<uint32_t>        middle(indices.size());
+    std::unordered_set<uint64_t> nextPinned;
+    // (Upper bounds: a midpoint per edge slot at most.)
+    const std::size_t grown = positions.size() + edges.size() / 2 + 16;
+    positions.reserve(grown);
+    normals.reserve(grown);
+    uvs.reserve(grown);
+    group.reserve(grown);
+    if (hasTangents) {
+        tangents.reserve(grown);
+    }
+    for (std::size_t i = 0; i < edges.size();) {
+        std::size_t j = i + 1;
+        while (j < edges.size() && edges[j].welded == edges[i].welded) {
+            ++j;
+        }
+        // One welded edge = one new point (an edge between two vertices of ONE point has its
+        // midpoint at that point).
+        const uint32_t lo = static_cast<uint32_t>(edges[i].welded >> 32);
+        const uint32_t hi = static_cast<uint32_t>(edges[i].welded);
+        uint32_t       point = lo;
+        if (lo != hi) {
+            point = static_cast<uint32_t>(groupVertex.size());
+            const bool pin = pinnedEdges.count(edges[i].welded) != 0;
+            pinned.push_back(pin ? 1 : 0);
+            groupVertex.push_back(static_cast<uint32_t>(positions.size()));
+            if (pin) {
+                nextPinned.insert(pairKey(lo, point));
+                nextPinned.insert(pairKey(point, hi));
+            }
+        }
+        // … and one new vertex per pair of vertices that names it (each side of a seam its own).
+        for (std::size_t k = i; k < j;) {
+            std::size_t l = k + 1;
+            while (l < j && edges[l].render == edges[k].render) {
+                ++l;
+            }
+            const uint32_t  a = static_cast<uint32_t>(edges[k].render >> 32);
+            const uint32_t  b = static_cast<uint32_t>(edges[k].render);
+            const uint32_t  vertex = static_cast<uint32_t>(positions.size());
+            const glm::vec3 position = 0.5f * (positions[a] + positions[b]); // (a + b = b + a: one place from either side)
+            const glm::vec3 sum = normals[a] + normals[b];
+            const float     length = glm::length(sum);
+            const glm::vec3 normal = length > 1.0e-12f ? sum / length : normals[a];
+            const glm::vec2 uv = 0.5f * (uvs[a] + uvs[b]);
+            positions.push_back(position);
+            normals.push_back(normal);
+            uvs.push_back(uv);
+            group.push_back(point);
+            if (hasTangents) {
+                const glm::vec4 tangent(0.5f * (glm::vec3(tangents[a]) + glm::vec3(tangents[b])), tangents[a].w);
+                tangents.push_back(tangent);
+            }
+            for (std::size_t m = k; m < l; ++m) {
+                middle[edges[m].slot] = vertex;
+            }
+            k = l;
+        }
+        i = j;
+    }
+    std::vector<uint32_t> next;
+    next.reserve(indices.size() * 4);
+    for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
+        const uint32_t a = indices[t];
+        const uint32_t b = indices[t + 1];
+        const uint32_t c = indices[t + 2];
+        const uint32_t ab = middle[t];
+        const uint32_t bc = middle[t + 1];
+        const uint32_t ca = middle[t + 2];
+        const uint32_t four[12] = {a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca};
+        next.insert(next.end(), four, four + 12);
+    }
+    indices.swap(next);
+    pinnedEdges.swap(nextPinned);
+}
 
-    const std::size_t vertexCount = positions.size();
-    const std::size_t pointCount = groupVertex.size();
-    const std::size_t triangleCount = indices.size() / 3;
-
+void Displacer::buildClusters() {
     // --- the clusters: each point's vertices by the side of the surface their normals are on ---
     // (The vertices of a point, listed point by point.)
     std::vector<uint32_t> memberStart(pointCount + 1, 0);
@@ -416,9 +460,9 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
             members[fill[group[v]]++] = static_cast<uint32_t>(v);
         }
     }
-    std::vector<uint32_t>  clusterOf(vertexCount);
-    std::vector<uint32_t>  clusterStart(pointCount + 1, 0);
-    std::vector<glm::vec3> clusterNormal; // the first member's normal, then (below) the mean
+    clusterOf.assign(vertexCount, 0);
+    clusterStart.assign(pointCount + 1, 0);
+    clusterNormal.clear(); // (the first member's normal here; the mean from meanClusters on)
     clusterNormal.reserve(pointCount + pointCount / 8);
     for (std::size_t g = 0; g < pointCount; ++g) {
         const uint32_t first = static_cast<uint32_t>(clusterNormal.size());
@@ -443,11 +487,12 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
         }
     }
     clusterStart[pointCount] = static_cast<uint32_t>(clusterNormal.size());
-    const std::size_t clusterCount = clusterNormal.size();
+    clusterCount = clusterNormal.size();
+}
 
+void Displacer::pickMip() {
     // --- 3: the height at every vertex, from the map reduced to the mesh's own fineness ---
-    const UvTransform transform(settings);
-    int               mip = 0;
+    mip = 0;
     {
         // The mean length of a triangle's edge, in the map's texels (a sample of the triangles is
         // enough for a mean).
@@ -470,8 +515,11 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
             --mip;
         }
     }
+}
+
+void Displacer::sampleHeights() {
     const HeightField  field(map, mip);
-    std::vector<float> amount(vertexCount); // (height - mid level) × scale, per vertex
+    amount.assign(vertexCount, 0.0f);
     {
         constexpr std::size_t kChunk = 8192;
         const int             chunks = static_cast<int>((vertexCount + kChunk - 1) / kChunk);
@@ -485,10 +533,12 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
             }
         });
     }
+}
 
+void Displacer::meanClusters() {
     // Each cluster's mean normal and mean amount.
     std::vector<glm::vec3> clusterSum(clusterCount, glm::vec3(0.0f));
-    std::vector<float>     clusterAmount(clusterCount, 0.0f);
+    clusterAmount.assign(clusterCount, 0.0f);
     std::vector<uint32_t>  clusterSize(clusterCount, 0);
     for (std::size_t v = 0; v < vertexCount; ++v) {
         const uint32_t c = clusterOf[v];
@@ -506,11 +556,13 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
         }
     }
     clusterSum = std::vector<glm::vec3>();
+}
 
+void Displacer::solveOffsets() {
     // --- 4: where each point goes ---
-    std::vector<glm::vec3> offset(pointCount, glm::vec3(0.0f));
-    float                  farthest = 0.0f;
-    std::size_t            held = 0;
+    offset.assign(pointCount, glm::vec3(0.0f));
+    farthest = 0.0f;
+    held = 0;
     for (std::size_t g = 0; g < pointCount; ++g) {
         if (pinned[g] != 0) {
             ++held;
@@ -559,7 +611,9 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
         offset[g] = moved;
         farthest = std::max(farthest, glm::length(moved));
     }
+}
 
+void Displacer::turnNormals() {
     // --- 6: the normals and tangents turned by what the displacement did to the surface ---
     // Per cluster, the surface's own normal before and after: the area-weighted sum of its
     // triangles' normals, each taken on the side its vertices' shading normals are on (a mesh's
@@ -616,9 +670,38 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
             }
         });
     }
+}
+
+void Displacer::movePoints() {
     for (std::size_t v = 0; v < vertexCount; ++v) {
         positions[v] += offset[group[v]];
     }
+}
+
+DisplaceReport Displacer::run() {
+    DisplaceReport report;
+    if (!prepare()) {
+        return report;
+    }
+    weld();
+    findSharedBorders();
+    // --- 1: subdivide — every triangle into four at its edges' midpoints ---
+    for (int level = 0; level < levels; ++level) {
+        subdivideOnce(level);
+    }
+    edges = std::vector<Edge>();
+
+    vertexCount = positions.size();
+    pointCount = groupVertex.size();
+    triangleCount = indices.size() / 3;
+
+    buildClusters();
+    pickMip();
+    sampleHeights();
+    meanClusters();
+    solveOffsets();
+    turnNormals();
+    movePoints();
 
     report.displaced = true;
     report.levels = levels;
@@ -629,6 +712,12 @@ DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const Displac
     report.mipLevel = mip;
     report.maxOffset = farthest;
     return report;
+}
+
+} // namespace
+
+DisplaceReport displaceMesh(PosedMesh& mesh, const HeightMap& map, const DisplaceSettings& settings, const SharedPositions* neighbours) {
+    return Displacer(mesh, map, settings, neighbours).run();
 }
 
 } // namespace pose

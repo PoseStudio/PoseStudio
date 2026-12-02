@@ -42,12 +42,12 @@ press hip
 dragv 0.22 -0.45 70 40
 release
 pin hip
-# (Along the chest's own arc about the pinned hips — 30 degrees of a 22cm lever: a target off the
+# (Along the chest's own arc about the pinned hips â€” 30 degrees of a 22cm lever: a target off the
 # arc is a geometric miss, a pinned seat going nowhere.)
 press chest@0.6
 dragv -0.11 -0.03 50 40
 shot 15_side_seated_pinned_lean_fwd
-# (16mm today — the harness's seated phases, on the exact arc, read 0.6-5.6mm.)
+# (16mm today â€” the harness's seated phases, on the exact arc, read 0.6-5.6mm.)
 expect grab < 25
 expect hips < 1
 expect gaze > -30

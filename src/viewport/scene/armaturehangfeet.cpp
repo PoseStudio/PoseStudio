@@ -155,6 +155,30 @@ void Armature::recordHangFeet() {
     }
 }
 
+void Armature::mirrorHangFeetMemory(const std::vector<int>& bones) {
+    static const bool kStays = std::getenv("POSESTUDIO_HANG_FEET_MIRROR_STAYS") != nullptr; // A/B probe: the memory left on the side it was recorded on, as before 2026-12-01
+    const std::size_t n = m_bones.size();
+    if (kStays || m_hangFootKind.size() != n || m_hangFootEuler.size() != n || m_hangFootFlat.size() != n || m_mirrorBone.size() != n) {
+        return; // (no lift has been remembered yet)
+    }
+    // Read the whole memory first: a left / right pair writes each other's slot (as mirrorPose reads
+    // the whole pose first). The rotations by the pose's mirror rule — armature.cpp's mirrorEuler.
+    const auto                       mirrored = [](const glm::vec3& e) { return glm::vec3(e.x, -e.y, -e.z); };
+    const std::vector<unsigned char> kind = m_hangFootKind;
+    const std::vector<glm::vec3>     hang = m_hangFootEuler;
+    const std::vector<glm::vec3>     flat = m_hangFootFlat;
+    for (const int b : bones) {
+        if (b < 0 || static_cast<std::size_t>(b) >= n) {
+            continue;
+        }
+        const auto i = static_cast<std::size_t>(b);
+        const auto j = static_cast<std::size_t>(m_mirrorBone[i]);
+        m_hangFootKind[j] = kind[i];
+        m_hangFootEuler[j] = mirrored(hang[i]);
+        m_hangFootFlat[j] = mirrored(flat[i]);
+    }
+}
+
 bool Armature::levelFootEuler(int ankle, glm::vec3& euler) const {
     if (ankle < 0 || static_cast<std::size_t>(ankle) >= m_bones.size() || m_poseGlobal.size() != m_bones.size()) {
         return false;
@@ -167,9 +191,8 @@ bool Armature::levelFootEuler(int ankle, glm::vec3& euler) const {
     // the foot points where its knee points. NOT the foot's own lateral axis: that turns a little
     // as the foot is posed between hanging and flat, so "flat" moved under the pose it was read
     // from — and a foot let go of half way down was no longer on the line from hanging to flat it
-    // is recognised by (4 degrees off: left pointed, and healed onto its toes). With W = T * P * OR
-    // * R * OR^-1 (T the model transform's rotation, P the parent's), R' = OR^-1 * P^-1 * T^-1 * W'
-    // * OR, read back on the branch the ankle is on.
+    // is recognised by (4 degrees off: left pointed, and healed onto its toes). The ankle's local
+    // rotation for that world rotation (localRotationFor) is read back on the branch the ankle is on.
     const glm::mat3 model(m_transform);
     glm::mat3       parentRot(1.0f);
     if (bone.parent >= 0) {
@@ -183,7 +206,7 @@ bool Armature::levelFootEuler(int ankle, glm::vec3& euler) const {
     lateral = glm::normalize(lateral);
     const glm::vec3 up(0.0f, 1.0f, 0.0f);
     const glm::mat3 level(lateral, up, glm::cross(lateral, up));
-    const glm::mat3 local = glm::mat3(bone.invOrient) * glm::transpose(parentRot) * glm::inverse(model) * level * glm::mat3(bone.orient);
+    const glm::mat3 local = localRotationFor(ankle, level);
     euler = eulerFromMatrixNear(local, bone.rotationOrder, m_boneEuler[a]);
     for (int c = 0; c < 3; ++c) {
         if (bone.rotLimited[c]) {
@@ -295,23 +318,26 @@ bool Armature::beginHangFeetLanding() {
     return !m_hangFeet.empty();
 }
 
-void Armature::hangFootEulers(const HangFoot& foot, float hang, std::vector<glm::vec3>& out) const {
+glm::vec3 Armature::hangFootLevel(const HangFoot& foot) const {
+    glm::vec3 flat = foot.flat[0]; // (the ankle is the foot's first bone)
+    levelFootEuler(foot.ankle, flat); // (level under the shin as it stands NOW; the found value's on failure)
+    return flat;
+}
+
+void Armature::hangFootEulers(const HangFoot& foot, float hang, const glm::vec3& level, std::vector<glm::vec3>& out) const {
     out.resize(foot.bones.size());
     for (std::size_t i = 0; i < foot.bones.size(); ++i) {
-        glm::vec3 flat = foot.flat[i];
-        if (i == 0) {
-            levelFootEuler(foot.ankle, flat); // (level under the shin as it stands NOW; the found value's on failure)
-        }
+        const glm::vec3 flat = i == 0 ? level : foot.flat[i];
         out[i] = flat + (foot.found[i] - flat) * hang;
     }
 }
 
-float Armature::hangFootFloorGap(const HangFoot& foot, float hang) const {
-    std::vector<glm::vec3> eulers;
-    hangFootEulers(foot, hang, eulers);
-    const float            floorModel = -m_transform[3][1]; // the floor's height in model space
-    std::vector<glm::mat4> world(foot.subtree.size());
-    float                  gap = 1.0e9f;
+float Armature::hangFootFloorGap(const HangFoot& foot, float hang, const glm::vec3& level, std::vector<glm::vec3>& eulers,
+                                 std::vector<glm::mat4>& world) const {
+    hangFootEulers(foot, hang, level, eulers);
+    const float floorModel = -m_transform[3][1]; // the floor's height in model space
+    world.resize(foot.subtree.size());
+    float       gap = 1.0e9f;
     for (std::size_t k = 0; k < foot.subtree.size(); ++k) {
         const std::size_t b = static_cast<std::size_t>(foot.subtree[k]);
         const Bone&       bone = m_bones[b];
@@ -335,21 +361,25 @@ bool Armature::poseHangFeet(float hang, float floorMargin) {
         return false;
     }
     bool                   moved = false;
-    std::vector<glm::vec3> eulers;
+    std::vector<glm::vec3> eulers; // (the probes' scratch, shared by every foot and probe of this call)
+    std::vector<glm::mat4> world;
     for (const HangFoot& foot : m_hangFeet) {
         float share = glm::clamp(hang, 0.0f, 1.0f);
+        // (The ankle's LEVEL rotation is read once a foot: the shin does not move between the
+        // probes below — up to fifteen of them — and each re-read it, an Euler extraction.)
+        const glm::vec3 level = hangFootLevel(foot);
         // No more hanging than the FLOOR allows: the largest share whose lowest part still clears
         // it by the margin (the gap falls as the foot points; a flat foot that does not clear it
         // either is simply flat).
-        if (floorMargin > -1.0e8f && share > 0.0f && hangFootFloorGap(foot, share) < floorMargin) {
+        if (floorMargin > -1.0e8f && share > 0.0f && hangFootFloorGap(foot, share, level, eulers, world) < floorMargin) {
             float lo = 0.0f, hi = share;
             for (int i = 0; i < 14; ++i) {
                 const float mid = 0.5f * (lo + hi);
-                (hangFootFloorGap(foot, mid) >= floorMargin ? lo : hi) = mid;
+                (hangFootFloorGap(foot, mid, level, eulers, world) >= floorMargin ? lo : hi) = mid;
             }
             share = lo;
         }
-        hangFootEulers(foot, share, eulers);
+        hangFootEulers(foot, share, level, eulers);
         for (std::size_t i = 0; i < foot.bones.size(); ++i) {
             const std::size_t b = static_cast<std::size_t>(foot.bones[i]);
             if (largest(m_boneEuler[b] - eulers[i]) < 1.0e-4f) {

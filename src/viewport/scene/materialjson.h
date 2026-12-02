@@ -45,8 +45,10 @@ nlohmann::json materialToJson(const MaterialParams& params, const std::vector<Pr
 
 /// Reads such an object into @p params (over whatever it holds: an absent value keeps what is
 /// there) and @p textures (appended), then holds every value to its range. False on a
-/// malformed entry.
-bool materialFromJson(const nlohmann::json& entry, MaterialParams& params, std::vector<ProjectTexture>& textures);
+/// malformed entry — and @p badKey, where given, is then the key the reading stopped at
+/// ("roughness", "textures", "overlays[1].opacity"; empty where the entry is no object at all):
+/// what a message can name, so that a hand-edited file says which value to look at.
+bool materialFromJson(const nlohmann::json& entry, MaterialParams& params, std::vector<ProjectTexture>& textures, std::string* badKey = nullptr);
 
 // (materialWithNamedValues — a file's named values over a zone's own — is declared in
 // materialparams.h, where the scene's Model can see it, and defined beside the codec.)

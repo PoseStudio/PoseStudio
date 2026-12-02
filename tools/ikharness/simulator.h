@@ -92,6 +92,11 @@ struct Scenario {
     /// the same pose must end in the same pose, to the last bit.
     bool                  resetAfterBefore = false;
     std::vector<std::pair<std::string, glm::vec3>> prePose; // FK pre-pose (bone, euler)
+    /// FK rotations set AFTER the preludes (bone, euler degrees, as prePose): a joint the user turns
+    /// with a dial BETWEEN two drags - "kneel her, fold one shin up behind its knee, then pull the
+    /// hips up". No drag is made for it: what the engine remembers of the prelude (a foot's flat
+    /// share, a contact) is what the measured drag finds beside a pose that no longer matches it.
+    std::vector<std::pair<std::string, glm::vec3>> fkAfterBefore;
     float                 hover = 0.0f;         // root pose translation Y before the drag (a hovering figure)
     float                 scale = 1.0f;         // skeleton scale (0.54 = a child)
     float                 cursorNoise = 0.0f;   // +-metres of per-tick cursor noise
@@ -185,12 +190,18 @@ struct RunResult {
     double                   kneesEndY = 1e9;
     // Stepping / suspension.
     int                      stepsTaken = 0;
+    /// The rig's STANCE BOOKKEEPING over the measured drag: the worst distance, in x/z, between
+    /// IkRig::referenceRoot() less IkRig::stanceShift() and where that stood at the drag's first
+    /// tick (m). The two are moved together by every landed step and by a landing, so it reads 0;
+    /// a landing that dropped the steps' walk from the shift (2026-12-01: plantContacts, which a
+    /// landing shares with a drag's start, zeroed it) shows here as that walk.
+    double                   stanceBookErrMax = 0.0;
     bool                     suspended = false;       // every pin released while contacts existed
                                                       // (misses a lift a user pin survives)
     double                   feetMinY = 1e9;          // both feet at the end (world)
     double                   feetBindMinY = 1e9;      // ... and the lower ankle's STANDING (bind) height
     // User pins.
-    double                   userPinStepMax = 0.0;    // worst per-tick displacement of a pinned joint
+    double                   userPinStepMax = 0.0;    // worst per-tick displacement of a pinned joint THROUGH THE SETTLE (0 when the settle has no tick)
     double                   userPinDistMax = 0.0;    // worst distance from its pin position
     double                   userPinRotMaxDeg = 0.0;  // worst world-rotation deviation
     // Everything, for ad-hoc checks: at drag start, at mouse-up (before the settle), after it.
@@ -237,8 +248,8 @@ struct RunResult {
     /// direction is the socket-to-socket line): how far the knees splay in a kneel or crouch.
     double                   kneeSplayEnd = 0.0;
     /// The worse knee's position OUTBOARD of its own foot at the end (m, along the socket-to-
-    /// socket line; negative = inside the foot): the quantity the knee seed caps (the kneel
-    /// round) — a kneel's knees over the feet, not 15cm outside them.
+    /// socket line; negative = inside the foot): the kneel round's quantity — a kneel's knees
+    /// over the feet, not 15cm outside them.
     double                   kneeOverFootEnd = 0.0;
     double                   kneeOscMax = 0.0;
     double                   kneeStepMax = 0.0;
@@ -254,10 +265,6 @@ struct IdleMetrics {
     double oscMax = 0.0;   // worst accumulated reversal overlap over the idle joints
     double stepMax = 0.0;  // worst single-tick step of an idle joint
 };
-
-/// The bone list with every local bind translation scaled by @p scale (a 0.54 child).
-std::vector<pose::ArmatureBone> scaledBones(const std::vector<pose::ArmatureBone>& bones,
-                                            float scale);
 
 /// The index of the bone the phases call @p canonical — a reference-generation name (`lHand`,
 /// `chest_2`, `lThighTwist`) — on THIS rig, or -1. Every figure generation names the same
@@ -276,6 +283,20 @@ std::string resolveBoneName(const pose::Armature& arm, const std::string& canoni
 
 /// The angle (degrees) between two rotation matrices.
 double rotationAngleDeg(const glm::mat3& a, const glm::mat3& b);
+
+/// Bone @p i's distance (m) from its left/right twin reflected across the sagittal plane through
+/// bone @p hip (x = 0 without one); a centre bone: its distance from that plane. The measure of
+/// RunResult::asymmetryStart / asymmetryEnd, in the armature's current pose.
+double mirrorAsymmetry(const pose::Armature& of, std::size_t i, int hip);
+/// What a RIG is lopsided by AT REST (m): the worst mirrorAsymmetry over the bones below the hips
+/// (the figure's and a follower's scene nodes stand at the origin whatever the body does), on an
+/// armature standing at its BIND. Build its rig first (prepareIkRig): the bones whose sides pair
+/// by ROLE only (Armature::pairMirrorsByRole) pair when the rig is built, and read without it each
+/// reports its whole distance from the plane - centimetres - on a rig that is symmetric.
+double restAsymmetry(const pose::Armature& atBind);
+/// A rig lopsided at rest by less than this (m) is SYMMETRIC: the left/right gate applies to its
+/// symmetric gestures (RunResult::symmetricGesture). Every reference rig is, to 0.0002 mm.
+constexpr double kSymmetricRig = 1.0e-5;
 
 /// Runs @p sc on a fresh Armature built from @p baseBones and returns every measurement; with
 /// @p verbose the per-phase motion profile is printed as it goes.

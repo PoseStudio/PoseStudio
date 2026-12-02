@@ -13,13 +13,24 @@
  * pins, and full-body IK of a skinned figure — whose skinning dual quaternions it uploads per
  * frame in flight, next to the pose correctives' weights (CorrectiveSet), the zones' packed
  * materials, and the CPU copy of its surface that grounding and picking read (GroundSampler).
- * A splat scene has a SplatCloud (splatcloud.h) in place of meshes. The class is two
- * translation units: model.cpp (construction, the record paths, bounds and picking, the
- * zones' materials and smoothing) and modelbake.cpp (bakePosedMesh: the vertex stage on the CPU
- * for a render engine). Every posing call here is a thin forwarder into the
- * armature (the ones that change the pose also refresh this model's correctives, which the
- * armature can't know about); new posing behaviour belongs in the armature, never here — the
- * split is what lets the IK harness drive the real drag loop without Vulkan. Qt-free.
+ * A splat scene has a SplatCloud (splatcloud.h) in place of meshes.
+ *
+ * THE CLASS IS FOUR TRANSLATION UNITS:
+ *   - model.cpp           construction, the per-frame pose and material uploads, the record
+ *                         paths, bounds and picking;
+ *   - modelmaterials.cpp  the Materials tab's side: the zones' materials, texture slots, overlays
+ *                         and smoothing, the opaque / see-through partition, the project's
+ *                         overrides, and the cartoon maps' binding;
+ *   - modelbake.cpp       bakePosedMesh: the vertex stage on the CPU, for a render engine;
+ *   - foldcontactfields.cpp  foldOverlap (beside the fold contacts' bake, whose regions it reads).
+ * and the constructor's helpers are free functions beside it: zoneclass.h (what each zone is to
+ * the cartoon renderer), softbodyfields.h (the body mesh sample, the soft-body delta fields),
+ * foldcontactfields.h (the fold contacts' bake).
+ *
+ * Every posing call here is a thin forwarder into the armature (the ones that change the pose
+ * also refresh this model's correctives, which the armature can't know about); new posing
+ * behaviour belongs in the armature, never here — the split is what lets the IK harness drive
+ * the real drag loop without Vulkan. Qt-free.
  */
 
 #ifndef MODEL_H
@@ -240,11 +251,6 @@ public:
     const std::string& sourcePath() const { return m_sourcePath; }
     void setSourcePath(std::string path) { m_sourcePath = std::move(path); }
 
-    /// Poses the joint @p boneName by an Euler rotation (degrees) applied in its local frame, then
-    /// recomputes the skin data and refreshes the correctives. No-op if the model has no such
-    /// bone. This is the primitive a posing UI drives; @p eulerDegrees of 0 restores the rest pose.
-    void setBoneRotation(const std::string& boneName, const glm::vec3& eulerDegrees);
-
     /// Whether this model has a skeleton (i.e. is a posable figure rather than a static mesh).
     bool hasSkeleton() const { return m_armature.hasSkeleton(); }
 
@@ -361,7 +367,7 @@ public:
     void setStaticRotationShown(const glm::vec3& turnTipTilt) const { m_staticRotationShown = turnTipTilt; }
     /// Re-evaluates the pose correctives' weights against the current pose now and, with
     /// POSESTUDIO_DUMP_CORRECTIVES set, prints the active ones (CorrectiveSet::refresh). The
-    /// explicit "pose settled" hook (Scene::finalizePose, setBoneRotation, applyPose); every
+    /// explicit "pose settled" hook (Scene::finalizePose, applyPose, the figure's place); every
     /// recorded frame re-evaluates them from the live pose anyway, so a drag tracks without it.
     void refreshCorrectives() { m_correctives.refresh(m_armature); }
 

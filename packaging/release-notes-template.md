@@ -16,13 +16,13 @@
 > - `SHA256SUMS.txt` (in the Assets list) lets you verify your download matches that build, byte for byte.
 > - The installer needs **no administrator rights** and installs only into your own user account.
 >
-> 📖 [Screenshots of the warning and exactly what to click →](https://github.com/PoseStudio/PoseStudio/blob/main/docs/INSTALL.md#windows-protected-your-pc)
+> 📖 [What the warning says and exactly what to click →](https://github.com/PoseStudio/PoseStudio/blob/main/docs/INSTALL.md#windows-protected-your-pc)
 
 1. **Download** `PoseStudio-{{VERSION}}-Windows-Setup.exe` (from the **Assets** list below).
 2. **Run it** and click through the blue warning as above (**More info → Run anyway**).
 3. **Click through the installer** (no administrator password needed) and launch PoseStudio from the Start Menu.
 
-Full step-by-step instructions, including screenshots of the SmartScreen warning and troubleshooting help: **[Installation Guide](https://github.com/PoseStudio/PoseStudio/blob/main/docs/INSTALL.md)**.
+Full step-by-step instructions, including what the SmartScreen warning says and troubleshooting help: **[Installation Guide](https://github.com/PoseStudio/PoseStudio/blob/main/docs/INSTALL.md)**.
 
 | You want… | Download |
 |---|---|
@@ -46,6 +46,7 @@ Full step-by-step instructions, including screenshots of the SmartScreen warning
 - ⬇️ **Ground button** — drops a floating figure onto the floor. In actual free fall.
 - 💾 **Poses** — File → Save Pose / Load Pose. **Ctrl+Z / Ctrl+Y** undo and redo — poses, lighting, material and light edits alike.
 - 🌅 **Lighting** — Environment tab (right side) → click the environment name for the thumbnail picker: the stock environments come with the app. Drop your own `.hdr`/`.exr` files into `Documents\My PoseStudio Library\HDRIs` — subfolders become categories. And any number field: drag left/right to scrub, click to type.
+- 🖍️ **Cartoon** — pick *Cartoon Shaded* in the shading picker and press **F12**: the scene as a cartoon or a line drawing, rendered at any size in a moment, with nothing to install. The **Cartoon** tab sets the style.
 - 🎨 **Shade modes** — the picker at the viewport's top-right: photoreal PBR, textured, cartoon, matcap, clay, lighting-only, silhouette, wireframes (including a hidden-line one), and data views for albedo, ambient occlusion, roughness, specular, normals, and UVs. View → Show Skeleton overlays the bone cage.
 
 ## 💬 We want your feedback!

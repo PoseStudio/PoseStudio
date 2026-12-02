@@ -27,13 +27,13 @@ Three seconds after it starts, PoseStudio asks GitHub for the project's latest r
 
 The message does not block you; keep working and answer it when you like. Turn the startup check off with **Edit → Preferences → General → Check for updates at startup**.
 
-**Help → Check for Updates…** runs the same check whenever you want and always reports — a newer release, *"You are running the latest release"*, or why the check failed. It ignores the skip setting.
+**Help → Check for Updates…** runs the same check whenever you want and always reports — a newer release, *"You are running the latest release"*, or why the check failed. It ignores the skip setting. The answer can take a few seconds on a slow connection: the pointer shows the busy arrow meanwhile, PoseStudio stays usable, and choosing the entry again before the answer has come starts no second check.
 
 Updating is manual: download the new installer or zip from the release page and run it. The installer upgrades in place and keeps your library and settings.
 
 ## What's New after an update
 
-The first time a new version starts, PoseStudio opens **What's New in PoseStudio x.y.z** as soon as you have clicked the splash screen away: the release notes of the version you are now running — what was added, changed and fixed — in a scrollable window of its own, followed, under *Also new in …*, by the notes of the release before it, so a version that came out soon after a big one does not hide it. It appears once per version (a fresh install shows it too, for the version installed). **Release Notes** in the window opens the full history in this manual; **Close** (or `Enter` / `Esc`) puts it away.
+The first time a new version starts, PoseStudio opens **What's New in PoseStudio x.y.z** as soon as you have clicked the splash screen away: the release notes of the version you are now running — what was added, changed and fixed — in a scrollable window of its own. When the release before it came out no more than a week earlier, its notes follow under *Also new in …*, so a version that comes out soon after a big one does not hide it. It appears once per version (a fresh install shows it too, for the version installed). **Release Notes** in the window opens the full history in this manual; **Close** (or `Enter` / `Esc`) puts it away.
 
 **Help → What's New…** opens the same window whenever you like. To stop it opening by itself, untick **Show this window after an update** in the window, or **Edit → Preferences → General → Show What's New after an update**.
 

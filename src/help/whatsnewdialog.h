@@ -23,9 +23,10 @@
  *
  * Developer levers: POSESTUDIO_WHATS_NEW=1 opens it at startup whatever is remembered, without
  * waiting for the splash; POSESTUDIO_NO_WHATS_NEW=1 never opens it at startup; and a scripted or
- * probing run (POSESTUDIO_IK_SCRIPT, POSESTUDIO_IK_BENCH, POSESTUDIO_MANUAL_SHOT,
- * POSESTUDIO_DUMP_SKELETON) never sees it. POSESTUDIO_WHATS_NEW_SHOT=<png> (with
- * POSESTUDIO_WHATS_NEW=1) saves a picture of the window and exits — the way to LOOK at it.
+ * probing run (core/runmode.h: a script, the bench, a skeleton dump, a picture lever) never
+ * sees it of its own accord. POSESTUDIO_WHATS_NEW_SHOT=<png> (with POSESTUDIO_WHATS_NEW=1)
+ * opens the window, saves a picture of it and exits — the way to LOOK at it
+ * (shell/devlevers.h).
  */
 
 #ifndef WHATS_NEW_DIALOG_H
@@ -64,9 +65,6 @@ public:
     /// The CHANGELOG section for @p version as Markdown (its heading line left out), or an empty
     /// string when the embedded changelog has none. @p dateOut receives the heading's date, if any.
     static QString notesFor(const QString& version, QString* dateOut = nullptr);
-    /// The release the changelog lists right after @p version's section (the one before it in
-    /// time), or "" when @p version is the oldest or absent — the "Also new in" section's source.
-    static QString releaseBefore(const QString& version);
 
 private:
     void onAnchorClicked(const QUrl& url);

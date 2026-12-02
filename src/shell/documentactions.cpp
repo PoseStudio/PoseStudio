@@ -12,11 +12,10 @@
 
 #include "constants.h"
 #include "database.h"
-#include "environmentpanel.h"
+#include "filedialogs.h"
 #include "importformats.h"
 #include "preferencesmanager.h"
 #include "runmode.h"
-#include "scene/shademode.h" // kDefaultShadeMode (File → New's picker reset)
 #include "viewport/viewportwidget.h"
 
 #include <QAbstractButton>
@@ -72,7 +71,69 @@ QString windowTitleFor(const QString& path, bool dirty) {
     return (dirty ? QStringLiteral("*") : QString()) + name + QStringLiteral(" — ") + title;
 }
 
+/**
+ * @brief Where the "Locate File" picker for a project's missing source starts.
+ *
+ * Files go missing together — a library moved to another drive, a project opened on another
+ * machine — so the folder the PREVIOUS replacement was found in (@p lastFolder) is the likeliest
+ * place for the next one; before any was found, the missing file's own folder while that still
+ * exists (the file was renamed or deleted, its neighbours are there); else where the last
+ * import came from.
+ */
+QString locateStartFolder(const QString& missingFile, const QString& lastFolder) {
+    if (!lastFolder.isEmpty()) {
+        return lastFolder;
+    }
+    const QString own = QFileInfo(missingFile).absolutePath();
+    if (QFileInfo(missingFile).isAbsolute() && QDir(own).exists()) {
+        return own;
+    }
+    return PreferencesManager::instance().rememberedDirectoryOrDocuments(Constants::PREF_LAST_IMPORT_DIR);
+}
+
+/**
+ * @brief The "Locate File" picker's filters: files of the missing one's own kind first (the
+ *        replacement for a moved .fbx is, nearly always, an .fbx), then whatever a project can
+ *        refer to — every format an import route takes.
+ */
+QString locateFilter(const QString& missingFile) {
+    namespace Formats = pose::ImportFormats;
+    const QStringList importable = Formats::nativeFigureExtensions() + Formats::riggedExtensions() +
+                                   Formats::modelExtensions() + Formats::splatExtensions();
+    const QString all = Formats::dialogFilter(QObject::tr("Importable Files"), importable);
+    // (The lists carry their extensions with the dot: ".fbx".)
+    const QString suffix = QFileInfo(missingFile).suffix().toLower();
+    const QString extension = QLatin1Char('.') + suffix;
+    if (suffix.isEmpty() || !importable.contains(extension, Qt::CaseInsensitive)) {
+        return all;
+    }
+    return Formats::dialogFilter(QObject::tr("%1 Files").arg(suffix.toUpper()), {extension}) +
+           QStringLiteral(";;") + all;
+}
+
 } // namespace
+
+void DocumentActions::warnNotWritten(const QString &path, const QString &reason) {
+    // THE SCENE ITSELF WAS REFUSED (the writer's reason: a value that is no finite number, and
+    // where it is): no folder to check — said as it is, since "check that the folder exists"
+    // sent the user looking in the wrong place while the reason went to the log alone. The file
+    // that was there is untouched, which is the other thing they need to know.
+    if (!reason.isEmpty()) {
+        QMessageBox::warning(m_window, tr("Save Project"),
+                             tr("The project was not saved:\n%1\n\n"
+                                "The scene holds something a project file cannot store (%2). "
+                                "The file that was there has not been changed. "
+                                "Undoing the last edits, or resetting the pose or the material it names, may make the scene savable again.")
+                                 .arg(QDir::toNativeSeparators(path), reason));
+        return;
+    }
+    // (Which file, and what to check: the write fails for a folder that has gone, a read-only
+    // one, a full or removed drive — the user can only act on it knowing where it was going.)
+    QMessageBox::warning(m_window, tr("Save Project"),
+                         tr("Could not write the project file:\n%1\n\n"
+                            "Check that the folder exists and that you may write to it.")
+                             .arg(QDir::toNativeSeparators(path)));
+}
 
 DocumentActions::DocumentActions(QMainWindow *window) : QObject(window), m_window(window) {
     // The title tracks the current document (file name, a * for unsaved changes); at startup
@@ -88,10 +149,6 @@ void DocumentActions::setViewportWidget(pose::ViewportWidget *viewport) {
     // Document state changes (save/open/new, dirty transitions) re-title the window — the
     // facade's signal is the only wiring point, per its contract.
     connect(m_viewport, &pose::ViewportWidget::documentChanged, this, &DocumentActions::updateWindowTitle);
-}
-
-void DocumentActions::setEnvironmentPanel(pose::EnvironmentPanel *panel) {
-    m_environmentPanel = panel;
 }
 
 void DocumentActions::updateWindowTitle() {
@@ -112,38 +169,30 @@ void DocumentActions::newScene() {
     if (!confirmDiscardChanges()) {
         return; // the user cancelled: the dirty scene stays as it was
     }
-    // 1. The two picker mirrors first — the panel's restore gesture below does not touch them, and
-    //    these go through the sync signals (pss-shade-mode-sync), so the shader picker and the
-    //    View → Show Skeleton check mark land on their defaults too.
-    m_viewport->setShowSkeleton(false);
-    m_viewport->setShadeMode(pose::kDefaultShadeMode);
-    // 2. The Environment tab: dials / backdrop mode back to the startup values, and the HDRI
-    //    caption to the stock panorama (its environmentChosen re-bakes it; resetToEmptyScene's own
-    //    bake supersedes it if it lands later — the request id discards the stale one).
-    if (m_environmentPanel) {
-        m_environmentPanel->resetToStartupDefaults();
-    }
-    // 3. The scene itself: models, camera home, deferred state to startup defaults, history cleared.
+    // The scene itself: models, camera home, every scene setting back at its startup default,
+    // history cleared — AND EVERYTHING THAT MIRRORS THEM TOLD BY THE RESET ITSELF
+    // (VulkanWindow::resetScene announces what changed: the strip's shading picker, its Skeleton
+    // button and View → Show Skeleton through shadeModeChanged / skeletonVisibilityChanged, the
+    // Environment tab's dials and HDRI caption through lightingRestored / environmentRestored,
+    // the Cartoon tab through toonRestored). This function used to reset the pickers and the
+    // Environment tab itself, before the reset: a reset that did not come through here — a
+    // project opened, the scripted `new` — then left them on the previous scene's state, and
+    // here the panel's own reset cost a second, discarded bake of the panorama.
     m_viewport->resetToEmptyScene();
 }
 
 void DocumentActions::saveProjectAs() {
     if (!m_viewport) return;
 
-    QString path = QFileDialog::getSaveFileName(
-        m_window, tr("Save Project"),
-        PreferencesManager::instance().rememberedDirectoryOrDocuments(Constants::PREF_LAST_PROJECT_DIR),
-        tr("PoseStudio Projects (*.pss)"));
+    // (The name comes back with its .pss extension, a file of that name is never replaced without
+    // a question, and the project folder is remembered for the next save / open:
+    // core/filedialogs.h.)
+    const QString path = FileDialogs::saveFileName(m_window, tr("Save Project"), Constants::PREF_LAST_PROJECT_DIR,
+                                                   tr("PoseStudio Projects (*.pss)"), QStringLiteral("pss"));
     if (path.isEmpty()) return; // user cancelled
-    if (!path.endsWith(QStringLiteral(".pss"), Qt::CaseInsensitive)) {
-        path += QStringLiteral(".pss");
-    }
-    // Remember the project folder for the next save/open, like Import remembers its folder.
-    PreferencesManager::instance().setValue(Constants::PREF_LAST_PROJECT_DIR,
-                                            QFileInfo(path).absolutePath());
-    if (!m_viewport->saveProjectFile(path)) {
-        QMessageBox::warning(m_window, tr("Save Project"),
-                             tr("Could not write the project file."));
+    QString reason;
+    if (!m_viewport->saveProjectFile(path, &reason)) {
+        warnNotWritten(path, reason);
         return;
     }
     m_viewport->setProjectPath(path); // Save As adopts the document path: plain Save now writes here
@@ -159,9 +208,9 @@ void DocumentActions::saveProject() {
     }
     PreferencesManager::instance().setValue(Constants::PREF_LAST_PROJECT_DIR,
                                             QFileInfo(path).absolutePath());
-    if (!m_viewport->saveProjectFile(path)) {
-        QMessageBox::warning(m_window, tr("Save Project"),
-                             tr("Could not write the project file."));
+    QString reason;
+    if (!m_viewport->saveProjectFile(path, &reason)) {
+        warnNotWritten(path, reason);
         return;
     }
     m_viewport->setProjectClean();
@@ -171,6 +220,9 @@ bool DocumentActions::confirmDiscardChanges() {
     if (!m_viewport || !m_viewport->isProjectDirty()) {
         return true; // nothing to lose
     }
+    if (RunMode::probing()) {
+        return true; // a run nobody sits at: nothing waits for an answer (core/runmode.h)
+    }
     // Explicit button labels: the platform theme's stock text for Discard is a long sentence
     // that the message box truncates ("lose without..."). Custom buttons keep the wording ours.
     QMessageBox box(m_window);
@@ -178,11 +230,10 @@ bool DocumentActions::confirmDiscardChanges() {
     box.setWindowTitle(tr("Unsaved Changes"));
     box.setText(tr("The current scene has unsaved changes."));
     QAbstractButton *save = box.addButton(tr("Save"), QMessageBox::AcceptRole);
+    // (The box sizes itself to its text line, which is narrower than the button row needs:
+    // AppTheme's DialogButtonFilter keeps every dialog's buttons as wide as their labels.)
     QAbstractButton *discard = box.addButton(tr("Discard Changes"),
                                             QMessageBox::DestructiveRole);
-    // The box sizes itself to the text line, which is narrower than the button row needs;
-    // guarantee the full label stays visible.
-    discard->setMinimumWidth(150);
     box.addButton(tr("Cancel"), QMessageBox::RejectRole);
     box.exec();
     if (box.clickedButton() == save) {
@@ -195,17 +246,20 @@ bool DocumentActions::confirmDiscardChanges() {
 void DocumentActions::openProjectWithDialog() {
     if (!m_viewport) return;
 
-    const QString path = QFileDialog::getOpenFileName(
-        m_window, tr("Open Project"),
-        PreferencesManager::instance().rememberedDirectoryOrDocuments(Constants::PREF_LAST_PROJECT_DIR),
-        tr("PoseStudio Projects (*.pss)"));
+    const QString path = FileDialogs::openFileName(m_window, tr("Open Project"), Constants::PREF_LAST_PROJECT_DIR,
+                                                   tr("PoseStudio Projects (*.pss)"));
     if (path.isEmpty()) return; // user cancelled
+    openProjectFile(path);
+}
+
+void DocumentActions::openProjectFile(const QString &path) {
+    if (!m_viewport || path.isEmpty()) return;
     if (!confirmDiscardChanges()) {
         return;
     }
-
-    PreferencesManager::instance().setValue(Constants::PREF_LAST_PROJECT_DIR,
-                                            QFileInfo(path).absolutePath());
+    // (The dialog has remembered the folder already; a project opened from a library tab is
+    // remembered here, so the next Open / Save starts beside it.)
+    PreferencesManager::instance().setValue(Constants::PREF_LAST_PROJECT_DIR, QFileInfo(path).absolutePath());
     openProject(path);
 }
 
@@ -233,39 +287,37 @@ DocumentActions::Opened DocumentActions::finishOpen(const QString &path, int sta
     // it. The skipped ones are named in one warning afterwards.
     std::map<std::string, std::string> recovered;
     QStringList skipped;
+    QString     lastFolder; // where the previous replacement was found ("" = none yet)
     for (const std::string& src : missing) {
         const QString original = QString::fromStdString(src);
-        QMessageBox box(m_window);
-        box.setWindowTitle(tr("Missing File"));
-        box.setText(tr("A file this project refers to is missing:"));
-        box.setInformativeText(original);
-        QAbstractButton *pickButton = box.addButton(tr("Choose File..."),
-                                                 QMessageBox::ActionRole);
-        QAbstractButton *skipButton = box.addButton(tr("Skip"), QMessageBox::ActionRole);
-        box.addButton(QMessageBox::Cancel);
-        box.exec();
-        if (box.clickedButton() == pickButton) {
-            // Whatever a project can refer to — every format an import route takes — is offered,
-            // so the replacement for a moved FBX, glTF, USD or splat file is listed too.
-            namespace Formats = pose::ImportFormats;
-            const QString replacement = QFileDialog::getOpenFileName(
-                m_window, tr("Locate File"),
-                PreferencesManager::instance().rememberedDirectoryOrDocuments(Constants::PREF_LAST_IMPORT_DIR),
-                Formats::dialogFilter(tr("Importable Files"),
-                                      Formats::nativeFigureExtensions() + Formats::riggedExtensions() +
-                                          Formats::modelExtensions() + Formats::splatExtensions()));
-            if (replacement.isEmpty()) {
-                skipped << original;
-                recovered[src] = std::string(); // "" = leave this figure out of the load
-                continue;
+        // The question is asked until it is ANSWERED: a file chosen, Skip, or Cancel. Backing out
+        // of the file picker is none of the three — it used to count as Skip, so a mis-click
+        // left the model out of the scene with no way to try again — and returns here.
+        for (bool answered = false; !answered;) {
+            QMessageBox box(m_window);
+            box.setWindowTitle(tr("Missing File"));
+            box.setText(tr("A file this project refers to is missing:"));
+            box.setInformativeText(QDir::toNativeSeparators(original));
+            QAbstractButton *pickButton = box.addButton(tr("Choose File..."), QMessageBox::ActionRole);
+            QAbstractButton *skipButton = box.addButton(tr("Skip"), QMessageBox::ActionRole);
+            box.addButton(QMessageBox::Cancel);
+            box.exec();
+            if (box.clickedButton() == pickButton) {
+                const QString replacement = QFileDialog::getOpenFileName(
+                    m_window, tr("Locate File"), locateStartFolder(original, lastFolder), locateFilter(original));
+                if (replacement.isEmpty()) {
+                    continue; // the picker was cancelled: back to the question
+                }
+                recovered[src] = replacement.toStdString();
+                lastFolder = QFileInfo(replacement).absolutePath();
+                answered = true;
+            } else if (box.clickedButton() == skipButton) {
+                skipped << QDir::toNativeSeparators(original); // the row is skipped, the rest of the project still loads
+                recovered[src] = std::string(); // "" = leave this model out (the pre-flight no longer reports it)
+                answered = true;
+            } else {
+                return Opened::No; // Cancel, Esc or the box closed: the whole open is aborted, the scene stays as it was
             }
-            recovered[src] = replacement.toStdString();
-        } else if (box.clickedButton() == skipButton) {
-            skipped << original; // the row is skipped, the rest of the project still loads
-            recovered[src] = std::string(); // (the load's pre-flight no longer reports it missing)
-        } else if (box.clickedButton() &&
-                   box.buttonRole(box.clickedButton()) == QMessageBox::RejectRole) {
-            return Opened::No; // Cancel: the whole open is aborted, the scene stays as it was
         }
     }
     if (!skipped.isEmpty()) {
@@ -355,6 +407,13 @@ bool DocumentActions::startNewInstance(const QStringList &arguments) {
 }
 
 QStringList DocumentActions::takeLaunchArguments(const QStringList &arguments) {
+    // A FILE NAMED ON THE COMMAND LINE IS MADE ABSOLUTE HERE, once, where the arguments are read.
+    // A shell hands over what was typed (`PoseStudio figure.duf`, from the figure's folder), and
+    // the path a file is opened by is the path the scene keeps for it: a model's source in a
+    // saved project, the document's own path in the title and under Save. Kept relative, both
+    // meant something else the next time PoseStudio started in another folder — a project saved
+    // from such a scene asked for a "missing" file that had never moved.
+    const auto absolute = [](const QString& file) { return QFileInfo(file).absoluteFilePath(); };
     QStringList others;
     for (int i = 1; i < arguments.size(); ++i) {
         const QString& arg = arguments.at(i);
@@ -364,10 +423,11 @@ QStringList DocumentActions::takeLaunchArguments(const QStringList &arguments) {
             m_restoreProject = arguments.at(++i);
         } else if (arg == kRestoreCleanFlag) {
             m_restoreClean = true;
-        } else if (arg.endsWith(QStringLiteral(".pss"), Qt::CaseInsensitive)) {
-            m_launchProject = arg;
+        } else if (pose::ImportFormats::isProjectFile(arg)) {
+            m_launchProject = absolute(arg);
         } else {
-            others << arg;
+            // (Only what IS a file: an argument that names none passes through as it was typed.)
+            others << (QFileInfo::exists(arg) ? absolute(arg) : arg);
         }
     }
     return others;

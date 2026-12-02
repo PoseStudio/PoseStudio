@@ -12,6 +12,7 @@
 #include "openxrsystem.h"
 #include "renderpassbuilder.h" // RenderPassBuilder, createFramebuffer
 #include "vrmath.h"
+#include "vulkancommon.h"      // VulkanError
 
 #include <algorithm>
 #include <cmath>
@@ -71,11 +72,28 @@ std::unique_ptr<OpenXrSession> OpenXrSession::create(const OpenXrSystem& system,
         failReason = "The headset session has no usable reference space.";
         return nullptr;
     }
-    if (!session->createSwapchains(system, renderScale, failReason)) {
+    // The Vulkan objects built over the runtime's images (the render passes, an image view and a
+    // framebuffer per swapchain image) report a failure by THROWING — and this function's
+    // contract, which its caller relies on (it is reached from a menu action with no handler
+    // above it), is "null and a reason". A failure of the color side fails the session; the
+    // half-built session frees what exists (its destructor).
+    try {
+        if (!session->createSwapchains(system, renderScale, failReason)) {
+            return nullptr;
+        }
+    } catch (const VulkanError& error) {
+        failReason = std::string("The headset's images could not be prepared (") + error.what() + ").";
         return nullptr;
     }
     if (wantDepth && system.depthLayerSupported()) {
-        session->m_depth = session->createDepthSwapchains();
+        // ... and of the depth side only costs the depth layer: the session is fine without it
+        // (what a depth swapchain left half built holds is unused, and freed with the session).
+        try {
+            session->m_depth = session->createDepthSwapchains();
+        } catch (const VulkanError& error) {
+            std::fprintf(stderr, "[vr] depth swapchains failed: %s\n", error.what());
+            session->m_depth = false;
+        }
     }
     std::fprintf(stderr, "[vr] depth layer: %s\n",
                  session->m_depth ? "on" : (wantDepth ? "off (no depth format / extension)" : "off"));
@@ -272,8 +290,8 @@ bool OpenXrSession::createSwapchains(const OpenXrSystem& system, float renderSca
         for (const XrSwapchainImageVulkanKHR& image : m_images[eye]) {
             m_imageViews[eye].push_back(createImageView(m_device, image.image, VK_IMAGE_VIEW_TYPE_2D, m_format,
                                                         VK_IMAGE_ASPECT_COLOR_BIT));
-            const VkImageView view = m_imageViews[eye].back().get();
-            m_framebuffers[eye].push_back(createFramebuffer(m_device, m_renderPass.get(), &view, 1, m_extent));
+            const VkImageView imageView = m_imageViews[eye].back().get();
+            m_framebuffers[eye].push_back(createFramebuffer(m_device, m_renderPass.get(), &imageView, 1, m_extent));
         }
     }
     std::fprintf(stderr, "[vr] per-eye target %ux%u (recommended %ux%u, scale %.2f), %s, %zu images per eye\n",

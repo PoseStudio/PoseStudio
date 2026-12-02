@@ -19,6 +19,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -44,19 +45,13 @@ QString onOff(bool on) {
     return on ? QStringLiteral("1") : QStringLiteral("0");
 }
 
-QString percent(double value) {
-    return QString::number(static_cast<int>(value + 0.5));
+/// A dial's value as the whole percent it is stored as, and that as the preference's text.
+int wholePercent(double value) {
+    return static_cast<int>(value + 0.5);
 }
 
-DragNumberBox* makePercentBox(const QString& tip) {
-    auto* box = new DragNumberBox;
-    box->setRange(0.0, 200.0);
-    box->setSingleStep(5.0);
-    box->setFineStep(1.0); // Shift: whole percent (the dials are stored as whole numbers)
-    box->setDecimals(0);
-    box->setOrigin(100.0); // the calibrated amount: the bar fills from it, either way
-    box->setToolTip(tip);
-    return box;
+QString percent(double value) {
+    return QString::number(wholePercent(value));
 }
 
 } // namespace
@@ -72,6 +67,44 @@ void SoftBodyPanel::applyStoredSettings() {
                              static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_THIGH_STRENGTH)) / 100.0f);
     softbody::setFoldContact(storedOn(Constants::PREF_SOFTBODY_FOLDS),
                              static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_FOLD_STRENGTH)) / 100.0f);
+}
+
+SoftBodyPanel::Row SoftBodyPanel::addPercentRow(QFormLayout* form, const char* key, const QString& label, const QString& tip,
+                                                const char* testId) {
+    Row row = propertyrows::makeScrubRow(label, tip, 0.0, 200.0, 5.0, 0);
+    row.form = form;
+    m_labelColumn.add(row.label);
+    row.box->setFineStep(1.0); // Shift: whole percent (the dials are stored as whole numbers)
+    row.box->setOrigin(100.0); // the calibrated amount: the bar fills from it, either way
+    row.box->setProperty("testId", QString::fromLatin1(testId)); // (the scripts' `ui set`)
+    // LIVE WHILE THE GESTURE LASTS, STORED WHEN IT ENDS. A stored preference is a database write
+    // (PreferencesManager::setValue: an autocommitted statement, a journal sync), and written at
+    // every value a scrub passes through that was up to forty a sweep — two hundred with Shift.
+    // Inside the box's own bracket (a scrub, a type-in) a value only sets the engine from the
+    // widgets; the bracket's end stores what the dial then reads, once. A value that arrives
+    // outside a gesture — the restore arrow, a scripted `ui set` — is a whole gesture and is
+    // stored at once.
+    DragNumberBox* const box = row.box;
+    connect(box, &DragNumberBox::editingStarted, this, [this]() { ++m_gestureDepth; });
+    connect(box, &DragNumberBox::editingFinished, this, [this, key, box]() {
+        if (m_gestureDepth > 0) {
+            --m_gestureDepth;
+        }
+        if (storedPercent(key) != wholePercent(box->value())) {
+            store(key, percent(box->value()));
+        }
+    });
+    connect(box, &DragNumberBox::valueChanged, this, [this, key](double v) {
+        if (m_gestureDepth > 0) {
+            applyFromWidgets();
+        } else {
+            store(key, percent(v));
+        }
+    });
+    row.restore->setToolTip(tr("Back to 100: the calibrated amount"));
+    connect(row.restore, &QToolButton::clicked, this, [box]() { box->setValue(100.0); });
+    form->addRow(row.label, row.field);
+    return row;
 }
 
 SoftBodyPanel::SoftBodyPanel(ViewportWidget* viewport, QWidget* parent)
@@ -101,45 +134,35 @@ void SoftBodyPanel::buildUi() {
     m_breasts->setToolTip(tr("The breasts hang and swing with the chest's orientation against gravity — bending forward, "
                              "lying down, hanging from a hand — and bounce when the chest moves quickly or she lands, "
                              "by the size the figure has: a flat chest does not move."));
+    m_breasts->setProperty("testId", QStringLiteral("softbody.breasts")); // (the scripts' `ui check`)
     breasts->addRow(m_breasts);
     connect(m_breasts, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_BREASTS, onOff(on)); });
 
-    m_breastSoftness = makePercentBox(tr("How far the breasts move — the hang in a pose and the bounce alike. 100 is the "
-                                         "calibrated amount for the figure's own bust, 0 holds them as sculpted, 200 "
-                                         "doubles it."));
-    connect(m_breastSoftness, &DragNumberBox::valueChanged, this,
-            [this](double v) { store(Constants::PREF_SOFTBODY_BREAST_STRENGTH, percent(v)); });
-    auto* softnessRestore = propertyrows::makeRestoreButton();
-    softnessRestore->setToolTip(tr("Back to 100: the calibrated amount"));
-    connect(softnessRestore, &QToolButton::clicked, this, [this]() { m_breastSoftness->setValue(100.0); });
-    breasts->addRow(tr("Softness (%)"), propertyrows::rowWithRestore(m_breastSoftness, softnessRestore));
+    m_breastSoftness = addPercentRow(breasts, Constants::PREF_SOFTBODY_BREAST_STRENGTH, tr("Softness (%)"),
+                                     tr("How far the breasts move — the hang in a pose and the bounce alike. 100 is the "
+                                        "calibrated amount for the figure's own bust, 0 holds them as sculpted, 200 "
+                                        "doubles it."),
+                                     "softbody.breastsoftness");
 
-    m_breastBounce = makePercentBox(tr("How much a quick move or a landing sets the breasts bouncing, on top of the "
-                                       "softness. 100 is the calibrated amount, 0 leaves only the hang of the pose, 200 "
-                                       "doubles the bounce."));
-    connect(m_breastBounce, &DragNumberBox::valueChanged, this,
-            [this](double v) { store(Constants::PREF_SOFTBODY_BREAST_BOUNCE, percent(v)); });
-    auto* bounceRestore = propertyrows::makeRestoreButton();
-    bounceRestore->setToolTip(tr("Back to 100: the calibrated amount"));
-    connect(bounceRestore, &QToolButton::clicked, this, [this]() { m_breastBounce->setValue(100.0); });
-    breasts->addRow(tr("Bounce (%)"), propertyrows::rowWithRestore(m_breastBounce, bounceRestore));
+    m_breastBounce = addPercentRow(breasts, Constants::PREF_SOFTBODY_BREAST_BOUNCE, tr("Bounce (%)"),
+                                     tr("How much a quick move or a landing sets the breasts bouncing, on top of the "
+                                        "softness. 100 is the calibrated amount, 0 leaves only the hang of the pose, 200 "
+                                        "doubles the bounce."),
+                                     "softbody.breastbounce");
 
     // --- Buttocks ---
     QFormLayout* buttocks = propertyrows::addGroup(col, tr("Buttocks"));
     m_buttocks = new QCheckBox(tr("Buttocks jiggle with movement"));
     m_buttocks->setToolTip(tr("The buttocks jiggle with the hips' movement — a quick drag, a landing — and never hang: a "
                               "pose by itself leaves them as sculpted."));
+    m_buttocks->setProperty("testId", QStringLiteral("softbody.buttocks"));
     buttocks->addRow(m_buttocks);
     connect(m_buttocks, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_BUTTOCKS, onOff(on)); });
 
-    m_buttockSoftness = makePercentBox(tr("How far the buttocks jiggle. 100 is the calibrated amount, 0 holds them still, "
-                                          "200 doubles it."));
-    connect(m_buttockSoftness, &DragNumberBox::valueChanged, this,
-            [this](double v) { store(Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH, percent(v)); });
-    auto* buttockRestore = propertyrows::makeRestoreButton();
-    buttockRestore->setToolTip(tr("Back to 100: the calibrated amount"));
-    connect(buttockRestore, &QToolButton::clicked, this, [this]() { m_buttockSoftness->setValue(100.0); });
-    buttocks->addRow(tr("Softness (%)"), propertyrows::rowWithRestore(m_buttockSoftness, buttockRestore));
+    m_buttockSoftness = addPercentRow(buttocks, Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH, tr("Softness (%)"),
+                                     tr("How far the buttocks jiggle. 100 is the calibrated amount, 0 holds them still, "
+                                        "200 doubles it."),
+                                     "softbody.buttocksoftness");
 
     // --- Thighs ---
     QFormLayout* thighs = propertyrows::addGroup(col, tr("Thighs"));
@@ -151,15 +174,10 @@ void SoftBodyPanel::buildUi() {
     thighs->addRow(m_thighs);
     connect(m_thighs, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_THIGHS, onOff(on)); });
 
-    m_thighSoftness = makePercentBox(tr("How far the thighs jiggle. 100 is the calibrated amount, 0 holds them still, "
-                                        "200 doubles it."));
-    m_thighSoftness->setProperty("testId", QStringLiteral("softbody.thighsoftness"));
-    connect(m_thighSoftness, &DragNumberBox::valueChanged, this,
-            [this](double v) { store(Constants::PREF_SOFTBODY_THIGH_STRENGTH, percent(v)); });
-    auto* thighRestore = propertyrows::makeRestoreButton();
-    thighRestore->setToolTip(tr("Back to 100: the calibrated amount"));
-    connect(thighRestore, &QToolButton::clicked, this, [this]() { m_thighSoftness->setValue(100.0); });
-    thighs->addRow(tr("Softness (%)"), propertyrows::rowWithRestore(m_thighSoftness, thighRestore));
+    m_thighSoftness = addPercentRow(thighs, Constants::PREF_SOFTBODY_THIGH_STRENGTH, tr("Softness (%)"),
+                                     tr("How far the thighs jiggle. 100 is the calibrated amount, 0 holds them still, "
+                                        "200 doubles it."),
+                                     "softbody.thighsoftness");
 
     // --- Knees and elbows ---
     QFormLayout* folds = propertyrows::addGroup(col, tr("Knees and Elbows"));
@@ -171,21 +189,18 @@ void SoftBodyPanel::buildUi() {
     folds->addRow(m_folds);
     connect(m_folds, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_FOLDS, onOff(on)); });
 
-    m_foldAmount = makePercentBox(tr("How far the flesh presses and spreads where a knee or an elbow folds. 100 is the "
-                                     "calibrated amount for the figure's own shape, 0 leaves the two passing through "
-                                     "each other, 200 doubles it: a figure with more flesh may want more, a lean one "
-                                     "less."));
-    m_foldAmount->setProperty("testId", QStringLiteral("softbody.foldamount")); // (the scripts' `ui set`)
-    connect(m_foldAmount, &DragNumberBox::valueChanged, this,
-            [this](double v) { store(Constants::PREF_SOFTBODY_FOLD_STRENGTH, percent(v)); });
-    auto* foldRestore = propertyrows::makeRestoreButton();
-    foldRestore->setToolTip(tr("Back to 100: the calibrated amount"));
-    connect(foldRestore, &QToolButton::clicked, this, [this]() { m_foldAmount->setValue(100.0); });
-    folds->addRow(tr("Amount (%)"), propertyrows::rowWithRestore(m_foldAmount, foldRestore));
+    m_foldAmount = addPercentRow(folds, Constants::PREF_SOFTBODY_FOLD_STRENGTH, tr("Amount (%)"),
+                                     tr("How far the flesh presses and swells where a knee or an elbow folds. 100 is the "
+                                        "calibrated amount for the figure's own shape; lower, the two give way less, and "
+                                        "at 0 they pass through each other. Above 100 the press stays as it is and the "
+                                        "flesh beside the crease swells further, up to one and a half times at 200: "
+                                        "rounder lips, more at the sides. A figure with more flesh may want more, a lean "
+                                        "one less."),
+                                     "softbody.foldamount");
 
     auto* hint = new QLabel(tr("Every change applies to the figures in the scene at once and is remembered between "
                                "sessions. Nothing here is written into the pose or a pose file."));
-    hint->setObjectName(QStringLiteral("SoftBodyHint"));
+    propertyrows::styleHint(hint);
     hint->setWordWrap(true);
     col->addWidget(hint);
 
@@ -193,6 +208,7 @@ void SoftBodyPanel::buildUi() {
     m_reset = new QPushButton(tr("Restore Defaults"));
     m_reset->setObjectName(QStringLiteral("PropertyResetButton"));
     m_reset->setToolTip(tr("Everything back to the calibrated amounts, all on"));
+    m_reset->setProperty("testId", QStringLiteral("softbody.reset"));
     col->addWidget(m_reset, 0, Qt::AlignLeft);
     connect(m_reset, &QPushButton::clicked, this, &SoftBodyPanel::restoreDefaults);
 
@@ -200,30 +216,52 @@ void SoftBodyPanel::buildUi() {
     tab.finish();
 }
 
+void SoftBodyPanel::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    // (One label column over the groups' forms: propertyrows::alignLabelColumn says why at the first show.)
+    m_labelColumn.alignOnce();
+}
+
 void SoftBodyPanel::refresh() {
-    const QSignalBlocker b1(m_enabled), b2(m_breasts), b3(m_breastSoftness), b4(m_breastBounce), b5(m_buttocks),
-        b6(m_buttockSoftness), b7(m_folds), b8(m_thighs), b9(m_thighSoftness), b10(m_foldAmount);
+    const QSignalBlocker b1(m_enabled), b2(m_breasts), b3(m_breastSoftness.box), b4(m_breastBounce.box), b5(m_buttocks),
+        b6(m_buttockSoftness.box), b7(m_folds), b8(m_thighs), b9(m_thighSoftness.box), b10(m_foldAmount.box);
     m_enabled->setChecked(storedOn(Constants::PREF_SOFTBODY_ENABLED));
     m_breasts->setChecked(storedOn(Constants::PREF_SOFTBODY_BREASTS));
-    m_breastSoftness->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_STRENGTH));
-    m_breastBounce->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_BOUNCE));
+    m_breastSoftness.box->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_STRENGTH));
+    m_breastBounce.box->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_BOUNCE));
     m_buttocks->setChecked(storedOn(Constants::PREF_SOFTBODY_BUTTOCKS));
-    m_buttockSoftness->setValue(storedPercent(Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH));
+    m_buttockSoftness.box->setValue(storedPercent(Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH));
     m_thighs->setChecked(storedOn(Constants::PREF_SOFTBODY_THIGHS));
-    m_thighSoftness->setValue(storedPercent(Constants::PREF_SOFTBODY_THIGH_STRENGTH));
+    m_thighSoftness.box->setValue(storedPercent(Constants::PREF_SOFTBODY_THIGH_STRENGTH));
     m_folds->setChecked(storedOn(Constants::PREF_SOFTBODY_FOLDS));
-    m_foldAmount->setValue(storedPercent(Constants::PREF_SOFTBODY_FOLD_STRENGTH));
+    m_foldAmount.box->setValue(storedPercent(Constants::PREF_SOFTBODY_FOLD_STRENGTH));
     // The parts' rows read as off while the master is: what the figure does is the master's say.
+    // A dial greys WHOLE — its label and its restore arrow with the box: the arrow of a greyed
+    // dial used to stay live, and wrote the preference of a part that was switched off.
     const bool on = m_enabled->isChecked();
     m_breasts->setEnabled(on);
-    m_breastSoftness->setEnabled(on && m_breasts->isChecked());
-    m_breastBounce->setEnabled(on && m_breasts->isChecked());
+    propertyrows::setRowEnabled(m_breastSoftness, on && m_breasts->isChecked());
+    propertyrows::setRowEnabled(m_breastBounce, on && m_breasts->isChecked());
     m_buttocks->setEnabled(on);
-    m_buttockSoftness->setEnabled(on && m_buttocks->isChecked());
+    propertyrows::setRowEnabled(m_buttockSoftness, on && m_buttocks->isChecked());
     m_thighs->setEnabled(on);
-    m_thighSoftness->setEnabled(on && m_thighs->isChecked());
+    propertyrows::setRowEnabled(m_thighSoftness, on && m_thighs->isChecked());
     m_folds->setEnabled(on);
-    m_foldAmount->setEnabled(on && m_folds->isChecked());
+    propertyrows::setRowEnabled(m_foldAmount, on && m_folds->isChecked());
+}
+
+void SoftBodyPanel::applyFromWidgets() {
+    // (The whole percent each dial would be stored as: what a scrub shows live is exactly what
+    // its end stores — applyStoredSettings' arithmetic on the widgets' values.)
+    const auto share = [](const Row& row) { return static_cast<float>(wholePercent(row.box->value())) / 100.0f; };
+    softbody::setEnabled(m_enabled->isChecked());
+    softbody::setBreastMotion(m_breasts->isChecked(), share(m_breastSoftness), share(m_breastBounce));
+    softbody::setButtockMotion(m_buttocks->isChecked(), share(m_buttockSoftness));
+    softbody::setThighMotion(m_thighs->isChecked(), share(m_thighSoftness));
+    softbody::setFoldContact(m_folds->isChecked(), share(m_foldAmount));
+    if (m_viewport) {
+        m_viewport->applySoftBodySettings();
+    }
 }
 
 void SoftBodyPanel::store(const char* key, const QString& value) {

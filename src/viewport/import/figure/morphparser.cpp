@@ -14,32 +14,24 @@
 
 namespace pose {
 
-std::vector<MorphDelta> parseMorphDeltas(const nlohmann::json& morphDoc,
-                                         const std::string& fragment, std::size_t* outVertexCount) {
+std::size_t morphVertexCount(const nlohmann::json& morph) {
+    if (const auto vc = morph.find("vertex_count"); vc != morph.end() && vc->is_number_integer()) {
+        const long long count = vc->get<long long>();
+        return count > 0 ? static_cast<std::size_t>(count) : 0;
+    }
+    return 0;
+}
+
+std::vector<MorphDelta> readMorphDeltas(const nlohmann::json& morph) {
     std::vector<MorphDelta> out;
-    if (outVertexCount) {
-        *outVertexCount = 0;
-    }
-
-    // The modifier the fragment names, if it has a morph (see findMorphModifier).
-    const nlohmann::json* mod = findMorphModifier(morphDoc, fragment);
-    if (!mod) {
-        return out; // no shape here (a formula-only driver modifier; an id this file does not define)
-    }
-
-    const nlohmann::json& morph = (*mod)["morph"];
-    if (outVertexCount) {
-        if (const auto vc = morph.find("vertex_count"); vc != morph.end() && vc->is_number_integer()) {
-            const long long count = vc->get<long long>();
-            *outVertexCount = count > 0 ? static_cast<std::size_t>(count) : 0;
-        }
-    }
     const auto deltas = morph.find("deltas");
     if (deltas == morph.end()) {
         return out;
     }
-
     const nlohmann::json& values = valuesArray(*deltas);
+    if (!values.is_array()) {
+        return out;
+    }
     out.reserve(values.size());
     for (const auto& entry : values) {
         if (entry.is_array() && entry.size() >= 4) {
@@ -49,6 +41,25 @@ std::vector<MorphDelta> parseMorphDeltas(const nlohmann::json& morphDoc,
         }
     }
     return out;
+}
+
+std::vector<MorphDelta> parseMorphDeltas(const nlohmann::json& morphDoc,
+                                         const std::string& fragment, std::size_t* outVertexCount) {
+    if (outVertexCount) {
+        *outVertexCount = 0;
+    }
+
+    // The modifier the fragment names, if it has a morph (see findMorphModifier).
+    const nlohmann::json* mod = findMorphModifier(morphDoc, fragment);
+    if (!mod) {
+        return {}; // no shape here (a formula-only driver modifier; an id this file does not define)
+    }
+
+    const nlohmann::json& morph = (*mod)["morph"];
+    if (outVertexCount) {
+        *outVertexCount = morphVertexCount(morph);
+    }
+    return readMorphDeltas(morph);
 }
 
 } // namespace pose

@@ -16,7 +16,8 @@
 
 namespace pose::softbody {
 
-/// The master switch (the tab's "Enable soft body physics"): off, neither part moves.
+/// The master switch (the tab's "Enable soft body physics"): off, no part moves — the breasts,
+/// the buttocks, the thighs, the fold contact.
 inline bool  g_enabled = true;
 /// The breasts hang and swing with the chest's orientation against gravity, by their size.
 inline bool  g_breastMotion = false;

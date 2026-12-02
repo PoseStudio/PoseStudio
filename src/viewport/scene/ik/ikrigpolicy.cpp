@@ -140,10 +140,10 @@ void IkRig::updateSuspension(const glm::vec3& target, const std::vector<glm::vec
             legsTaut = false;
         }
     }
-    // (The test measures the ROOT against the pin target although the leash itself is centered
-    // at (target - leashOffset) on the socket — see IkEffector::leashOffset. The suspension and
-    // arm-raise gates are calibrated on it as written: correcting it moves the lift-off
-    // boundary, so it wants those two phases re-gated, not a silent fix.)
+    // (The leash is the SOCKET's — its radius is the socket-to-pin distance, socketLeash — and
+    // this test reads it from the ROOT: it measures the root against the pin target. The
+    // suspension and arm-raise gates are calibrated on it as written: correcting it moves the
+    // lift-off boundary, so it wants those two phases re-gated, not a silent fix.)
     for (const IkEffector& pin : m_pins) {
         if (pin.leashRadius > 0.0f &&
             glm::length(rootPos - pin.target) > 0.96f * pin.leashRadius) {

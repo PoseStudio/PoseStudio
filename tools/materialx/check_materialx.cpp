@@ -19,17 +19,24 @@
  *     PoseStudioMaterialXCheck                  the checks; exit code = failures
  *     PoseStudioMaterialXCheck --report <file>  what that file's materials read as (includes
  *                                               are read relative to it)
+ *     PoseStudioMaterialXCheck --report-all <file>…  the same, and under each material EVERY
+ *                                               value at full precision: what two builds of
+ *                                               the reader are compared by
  *
  * No Qt, no device.
  */
 
 #include "materialxfile.h"
 
+#include "checktool.h"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -37,14 +44,7 @@ using pose::MaterialMap;
 using pose::MaterialXDocument;
 using pose::MaterialXMaterial;
 
-int failures = 0;
-
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
+using checktool::check;
 
 bool about(float a, float b, float tolerance = 1e-4f) {
     return std::fabs(a - b) <= tolerance;
@@ -96,7 +96,7 @@ std::string wrap(const std::string& body, const std::string& attributes = "versi
 }
 
 void checkValues() {
-    std::printf("-- standard_surface: values\n");
+    checktool::section("standard_surface: values");
     bool              ok = false;
     const MaterialXDocument doc = read(wrap(R"(
   <!-- a comment with a <tag> in it -->
@@ -175,7 +175,7 @@ void checkValues() {
 }
 
 void checkTextures() {
-    std::printf("-- images: slots, channels, factors, placement\n");
+    checktool::section("images: slots, channels, factors, placement");
     bool              ok = false;
     const MaterialXDocument doc = read(wrap(R"(
   <nodegraph name="NG" fileprefix="maps/">
@@ -345,8 +345,217 @@ void checkTextures() {
     }
 }
 
+/// An INPUT's own choice of a channel (1.38's `channels` attribute), and an image whose file is
+/// an input of its nodegraph.
+void checkInputChannels() {
+    checktool::section("an input's channels attribute, and a file by interfacename");
+    bool                    ok = false;
+    const MaterialXDocument doc = read(wrap(R"(
+  <image name="orm" type="color3">
+    <input name="file" type="filename" value="packed_orm.png" />
+  </image>
+  <image name="rgba" type="color4">
+    <input name="file" type="filename" value="leaf_rgba.png" />
+  </image>
+  <nodegraph name="NG">
+    <image name="inner" type="color3">
+      <input name="file" type="filename" value="inner_orm.png" />
+    </image>
+    <output name="out_coat" type="float" nodename="inner" channels="b" />
+  </nodegraph>
+  <standard_surface name="Packed" type="surfaceshader">
+    <input name="specular_roughness" type="float" nodename="orm" channels="g" />
+    <input name="metalness" type="float" nodename="orm" channels="b" />
+    <input name="base_color" type="color3" nodename="rgba" channels="rgb" />
+    <input name="opacity" type="color3" nodename="rgba" channels="a" />
+    <input name="coat" type="float" nodegraph="NG" output="out_coat" />
+    <input name="sheen_color" type="color3" nodename="orm" channels="bgr" />
+    <input name="specular" type="float" value="0.2, 0.5, 0.8" channels="y" />
+  </standard_surface>
+)"), &ok);
+    check(ok && doc.materials.size() == 1, "a 1.38 document that picks channels on its inputs is read");
+    if (!doc.materials.empty()) {
+        const MaterialXMaterial& m = doc.materials[0];
+        check(hasMap(m, MaterialMap::Roughness, "packed_orm.png", 1) && hasMap(m, MaterialMap::Metalness, "packed_orm.png", 2),
+              "channels=\"g\" and channels=\"b\" on two inputs of one packed image: its green and its blue (both read its red)");
+        check(hasMap(m, MaterialMap::BaseColor, "leaf_rgba.png", 0) && hasMap(m, MaterialMap::Opacity, "leaf_rgba.png", 3) && !noted(m, "\"rgb\""),
+              "channels=\"rgb\" is the image as it is (nothing is said), channels=\"a\" its alpha");
+        check(hasMap(m, MaterialMap::CoatWeight, "inner_orm.png", 2), "a nodegraph's output may pick the channel too");
+        check(hasMap(m, MaterialMap::SheenColor, "packed_orm.png", 0) && noted(m, "reorders an image's channels (\"bgr\")"),
+              "channels in another order are not carried, and that is said");
+        check(about(m.params.specular, 0.5f), "of a constant the attribute picks the component");
+    }
+
+    // The file of an image node as an input of the enclosing nodegraph.
+    const MaterialXDocument graph = read(wrap(R"(
+  <nodegraph name="NG" fileprefix="library/">
+    <input name="color_file" type="filename" value="oak_color.png" />
+    <input name="unset_file" type="filename" />
+    <image name="color" type="color3">
+      <input name="file" type="filename" interfacename="color_file" />
+    </image>
+    <image name="rough" type="float">
+      <input name="file" type="filename" interfacename="unset_file" />
+    </image>
+    <image name="empty" type="float" />
+    <output name="out_color" type="color3" nodename="color" />
+    <output name="out_rough" type="float" nodename="rough" />
+    <output name="out_metal" type="float" nodename="empty" />
+  </nodegraph>
+  <standard_surface name="Oak" type="surfaceshader">
+    <input name="base_color" type="color3" nodegraph="NG" output="out_color" />
+    <input name="specular_roughness" type="float" nodegraph="NG" output="out_rough" />
+    <input name="metalness" type="float" nodegraph="NG" output="out_metal" />
+  </standard_surface>
+)"), &ok);
+    check(ok && graph.materials.size() == 1 && hasMap(graph.materials[0], MaterialMap::BaseColor, "library/oak_color.png"),
+          "an image whose file is an input of its nodegraph (interfacename): that input's file, under the graph's prefix");
+    check(ok && graph.materials.size() == 1 && map(graph.materials[0], MaterialMap::Roughness) == nullptr && about(graph.materials[0].params.roughness, 0.2f) &&
+              noted(graph.materials[0], "names no file (\"rough\")") && noted(graph.materials[0], "names no file (\"empty\")"),
+          "an image node that names no file is said (it was passed over in silence), and its input keeps the default");
+}
+
+/// An image the document INVERTS: read inverted where that is all that is done to it.
+void checkInvertedImages() {
+    checktool::section("an inverted image");
+    bool                    ok = false;
+    const MaterialXDocument doc = read(wrap(R"(
+  <image name="gloss" type="float"><input name="file" type="filename" value="wood_gloss.png" /></image>
+  <invert name="rough" type="float"><input name="in" type="float" nodename="gloss" /></invert>
+  <invert name="back" type="float"><input name="in" type="float" nodename="rough" /></invert>
+  <image name="packed" type="color3"><input name="file" type="filename" value="packed.png" /></image>
+  <extract name="green" type="float"><input name="in" type="color3" nodename="packed" /><input name="index" type="integer" value="1" /></extract>
+  <invert name="notgreen" type="float"><input name="in" type="float" nodename="green" /><input name="amount" type="float" value="1" /></invert>
+  <multiply name="scaled" type="float"><input name="in1" type="float" nodename="notgreen" /><input name="in2" type="float" value="0.5" /></multiply>
+  <image name="other" type="float"><input name="file" type="filename" value="other_gloss.png" /></image>
+  <invert name="partly" type="float"><input name="in" type="float" nodename="other" /><input name="amount" type="float" value="0.8" /></invert>
+  <multiply name="dim" type="float"><input name="in1" type="float" nodename="other" /><input name="in2" type="float" value="0.5" /></multiply>
+  <invert name="dimmed" type="float"><input name="in" type="float" nodename="dim" /></invert>
+  <standard_surface name="Inverted" type="surfaceshader">
+    <input name="specular_roughness" type="float" nodename="rough" />
+    <input name="coat_roughness" type="float" nodename="back" />
+    <input name="metalness" type="float" nodename="scaled" />
+    <input name="sheen_roughness" type="float" nodename="partly" />
+    <input name="coat" type="float" nodename="dimmed" />
+  </standard_surface>
+)"), &ok);
+    check(ok && doc.materials.size() == 1, "a document that inverts its images is read");
+    if (doc.materials.empty()) {
+        return;
+    }
+    const MaterialXMaterial& m = doc.materials[0];
+    const auto               inverted = [&m](MaterialMap slot) { return map(m, slot) != nullptr && map(m, slot)->inverted; };
+    check(hasMap(m, MaterialMap::Roughness, "wood_gloss.png") && inverted(MaterialMap::Roughness) && about(m.params.roughness, 1.0f) && !noted(m, "wood_gloss.png\")"),
+          "an image inverted whole (a glossiness map as the roughness) is that image, read inverted — and nothing is said");
+    check(hasMap(m, MaterialMap::CoatRoughness, "wood_gloss.png") && !inverted(MaterialMap::CoatRoughness), "inverted twice it is the image again");
+    check(hasMap(m, MaterialMap::Metalness, "packed.png", 1) && inverted(MaterialMap::Metalness) && about(m.params.metalness, 0.5f),
+          "one channel of a packed image inverted, then halved: that channel, read inverted, at half");
+    check(hasMap(m, MaterialMap::SheenRoughness, "other_gloss.png") && !inverted(MaterialMap::SheenRoughness) && noted(m, "(\"other_gloss.png\") in a way that is not carried"),
+          "an inversion from another amount than 1 is not carried, and that is said");
+    check(hasMap(m, MaterialMap::CoatWeight, "other_gloss.png") && !inverted(MaterialMap::CoatWeight), "... nor one of an image the document scaled first");
+}
+
+void checkNodes() {
+    checktool::section("placement nodes, and the nodes that pick, compute and pass on");
+    bool ok = false;
+    // place2d DIVIDES the coordinates by its scale and SUBTRACTS its offset: half the scale is
+    // twice the tiling. (uv' = rotate((uv - pivot) / scale) + pivot - offset.)
+    const MaterialXDocument placed = read(wrap(R"(
+  <texcoord name="uv" type="vector2" />
+  <place2d name="where" type="vector2">
+    <input name="texcoord" type="vector2" nodename="uv" />
+    <input name="scale" type="vector2" value="0.5, 0.25" />
+    <input name="offset" type="vector2" value="0.1, 0" />
+    <input name="rotate" type="float" value="90" />
+  </place2d>
+  <image name="c" type="color3">
+    <input name="file" type="filename" value="tiles.png" />
+    <input name="texcoord" type="vector2" nodename="where" />
+  </image>
+  <standard_surface name="SR" type="surfaceshader"><input name="base_color" type="color3" nodename="c" /></standard_surface>
+)"), &ok);
+    check(ok && placed.materials.size() == 1 && hasMap(placed.materials[0], MaterialMap::BaseColor, "tiles.png") &&
+              about(placed.materials[0].params.uvTiling.x, 2.0f) && about(placed.materials[0].params.uvTiling.y, 4.0f) &&
+              about(placed.materials[0].params.uvOffset.x, -0.1f) && about(placed.materials[0].params.uvOffset.y, 0.0f) &&
+              about(placed.materials[0].params.uvRotation, 90.0f),
+          "a place2d node: one over its scale is the tiling, its offset is taken off, its rotation carried");
+    // The USD node MULTIPLIES by its scale and ADDS its translation.
+    const MaterialXDocument usd = read(wrap(R"(
+  <UsdTransform2d name="xf" type="vector2">
+    <input name="scale" type="vector2" value="0.5, 0.25" />
+    <input name="translation" type="vector2" value="0.1, 0" />
+    <input name="rotation" type="float" value="90" />
+  </UsdTransform2d>
+  <UsdUVTexture name="tex" type="multioutput">
+    <input name="file" type="filename" value="brass.jpg" />
+    <input name="st" type="vector2" nodename="xf" />
+  </UsdUVTexture>
+  <UsdPreviewSurface name="SR" type="surfaceshader"><input name="diffuseColor" type="color3" nodename="tex" output="rgb" /></UsdPreviewSurface>
+)"), &ok);
+    check(ok && usd.materials.size() == 1 && about(usd.materials[0].params.uvTiling.x, 0.5f) && about(usd.materials[0].params.uvTiling.y, 0.25f) &&
+              about(usd.materials[0].params.uvOffset.x, 0.1f) && about(usd.materials[0].params.uvRotation, 90.0f),
+          "a UsdTransform2d node: its scale is the tiling, its translation is added, its rotation carried");
+
+    // glTF: the alpha is the cutout only when the alpha mode is not opaque.
+    const MaterialXDocument leaf = read(wrap(R"(
+  <gltf_colorimage name="albedo" type="multioutput"><input name="file" type="filename" value="leaf.png" /></gltf_colorimage>
+  <gltf_pbr name="SR" type="surfaceshader">
+    <input name="base_color" type="color3" nodename="albedo" output="outcolor" />
+    <input name="alpha" type="float" nodename="albedo" output="outa" />
+    <input name="alpha_mode" type="integer" value="1" />
+  </gltf_pbr>
+)"), &ok);
+    check(ok && leaf.materials.size() == 1 && hasMap(leaf.materials[0], MaterialMap::BaseColor, "leaf.png") &&
+              hasMap(leaf.materials[0], MaterialMap::Opacity, "leaf.png", 3),
+          "a glTF material whose alpha mode is not opaque: the color image's alpha is the cutout");
+
+    // The nodes that pick a channel, turn a height into relief, compute and pass a value on.
+    const MaterialXDocument nodes = read(wrap(R"(
+  <image name="orm" type="color3"><input name="file" type="filename" value="orm.png" /></image>
+  <swizzle name="blue" type="float">
+    <input name="in" type="color3" nodename="orm" />
+    <input name="channels" type="string" value="b" />
+  </swizzle>
+  <image name="h" type="float"><input name="file" type="filename" value="height.png" /></image>
+  <heighttonormal name="relief" type="vector3">
+    <input name="in" type="float" nodename="h" />
+    <input name="scale" type="float" value="2" />
+  </heighttonormal>
+  <mix name="blend" type="color3">
+    <input name="fg" type="color3" value="1, 0, 0" />
+    <input name="bg" type="color3" value="0, 0, 1" />
+    <input name="mix" type="float" value="0.25" />
+  </mix>
+  <invert name="rough" type="float"><input name="in" type="float" value="0.25" /></invert>
+  <nodegraph name="NG">
+    <input name="amount" type="float" value="0.35" />
+    <constant name="c" type="float"><input name="value" type="float" interfacename="amount" /></constant>
+    <output name="out" type="float" nodename="c" />
+  </nodegraph>
+  <standard_surface name="SR" type="surfaceshader">
+    <input name="base" type="float" value="1" />
+    <input name="base_color" type="color3" nodename="blend" />
+    <input name="metalness" type="float" nodename="blue" />
+    <input name="normal" type="vector3" nodename="relief" />
+    <input name="specular_roughness" type="float" nodename="rough" />
+    <input name="coat" type="float" nodegraph="NG" output="out" />
+  </standard_surface>
+)"), &ok);
+    check(ok && nodes.materials.size() == 1, "a material of picking, computing and passing nodes reads");
+    if (!nodes.materials.empty()) {
+        const MaterialXMaterial& m = nodes.materials[0];
+        check(hasMap(m, MaterialMap::Metalness, "orm.png", 2), "a swizzle of one letter picks that channel of an image");
+        check(hasMap(m, MaterialMap::Bump, "height.png") && about(m.params.bumpStrength, 2.0f) && map(m, MaterialMap::Normal) == nullptr,
+              "a height turned into a normal is the bump map, at the node's scale");
+        check(about(m.params.baseColor, 0.25f, 0.0f, 0.75f), "a mix of two constants is computed");
+        check(about(m.params.roughness, 0.75f), "a constant inverted is one less it");
+        check(about(m.params.topCoat, 0.35f), "a nodegraph's own input, named by interfacename inside it, is found");
+        check(m.notes.empty(), "... and nothing of that had to be said");
+    }
+}
+
 void checkModels() {
-    std::printf("-- the other shading models, and the older form\n");
+    checktool::section("the other shading models, and the older form");
     bool              ok = false;
     const MaterialXDocument open = read(wrap(R"(
   <open_pbr_surface name="SR" type="surfaceshader">
@@ -457,7 +666,7 @@ void checkModels() {
 }
 
 void checkDocuments() {
-    std::printf("-- includes, and what is not a material file\n");
+    checktool::section("includes, and what is not a material file");
     bool        ok = false;
     std::string error;
     // An include: the shading node lives in another document.
@@ -504,6 +713,45 @@ void checkDocuments() {
                                      : "... whatever the including document says for its own");
     }
 
+    // A NESTED include is written relative to the document it stands in: the reader hands it
+    // over relative to the document being read, whose folder is the one the caller knows.
+    std::vector<std::string>     asked;
+    const pose::MaterialXInclude nested = [&asked](const std::string& href, std::string& text) {
+        asked.push_back(href);
+        if (href == "lib/b.mtlx") {
+            text = wrap(R"(
+  <xi:include href="shared.mtlx" />
+  <xi:include href="../common/base.mtlx" />
+  <xi:include href="/abs/elsewhere.mtlx" />
+  <xi:include href="deeper/c.mtlx" />
+)");
+            return true;
+        }
+        if (href == "lib/shared.mtlx") {
+            text = wrap(R"(
+  <standard_surface name="Deep" type="surfaceshader"><input name="specular_roughness" type="float" value="0.35" /></standard_surface>
+)");
+            return true;
+        }
+        if (href == "lib/deeper/c.mtlx") {
+            text = wrap(R"(
+  <xi:include href="d.mtlx" />
+)");
+            return true;
+        }
+        return false;
+    };
+    const MaterialXDocument viaTwo = read(wrap(R"(
+  <xi:include href="lib/b.mtlx" />
+  <surfacematerial name="Nested" type="material"><input name="surfaceshader" type="surfaceshader" nodename="Deep" /></surfacematerial>
+)"), &ok, &error, nested);
+    check(ok && viaTwo.materials.size() == 1 && viaTwo.materials[0].name == "Nested" && about(viaTwo.materials[0].params.roughness, 0.35f),
+          "a shading node two includes away is found: the nested include is looked for beside the document that names it");
+    const auto wasAsked = [&asked](const char* href) { return std::find(asked.begin(), asked.end(), href) != asked.end(); };
+    check(wasAsked("lib/b.mtlx") && wasAsked("lib/shared.mtlx") && !wasAsked("shared.mtlx"), "... asked for as \"lib/shared.mtlx\", not as written (beside the first document)");
+    check(wasAsked("lib/../common/base.mtlx") && wasAsked("/abs/elsewhere.mtlx") && wasAsked("lib/deeper/c.mtlx") && wasAsked("lib/deeper/d.mtlx"),
+          "... a path up and over keeps its folder in front, an absolute one is as written, and a third level adds its own folder");
+
     read("<materialx version=\"1.38\"><standard_surface name=\"A\" type=\"surfaceshader\">", &ok, &error);
     check(!ok && error.find("not valid XML") != std::string::npos, "markup that is not closed is refused, with the reason");
 
@@ -546,6 +794,53 @@ void checkDocuments() {
               about(numbers.materials[0].params.metalness, 0.0f) && about(numbers.materials[0].params.topCoat, 0.0f) &&
               about(numbers.materials[0].params.ior, 1.4f),
           "a value that is no finite number (nan, inf, 1e40) is no value: the input keeps its default");
+    // A value that only BEGINS like a number is none either, and a number no int can hold is
+    // no channel and no mode (converting it is undefined).
+    const MaterialXDocument tokens = read(wrap(R"(
+  <image name="orm" type="color3"><input name="file" type="filename" value="orm.png" /></image>
+  <extract name="far" type="float"><input name="in" type="color3" nodename="orm" /><input name="index" type="integer" value="1e30" /></extract>
+  <extract name="near" type="float"><input name="in" type="color3" nodename="orm" /><input name="index" type="integer" value="2" /></extract>
+  <standard_surface name="Tokens" type="surfaceshader">
+    <input name="specular_roughness" type="float" value="0.5x" />
+    <input name="metalness" type="float" value="2k_wood.png" />
+    <input name="coat" type="float" value="0.25" />
+    <input name="base_color" type="color3" value="0.1, 0.2, 0.3" />
+    <input name="specular_IOR" type="float" value=" 1.4 " />
+    <input name="sheen" type="float" nodename="far" />
+    <input name="coat_roughness" type="float" nodename="near" />
+  </standard_surface>
+)"), &ok);
+    check(ok && tokens.materials.size() == 1 && about(tokens.materials[0].params.roughness, 0.2f) && about(tokens.materials[0].params.metalness, 0.0f),
+          "a value that only begins like a number (\"0.5x\", \"2k_wood.png\") is no value: the input keeps its default");
+    check(ok && tokens.materials.size() == 1 && about(tokens.materials[0].params.topCoat, 0.25f) && about(tokens.materials[0].params.ior, 1.4f) &&
+              about(tokens.materials[0].params.baseColor, 0.08f, 0.16f, 0.24f),
+          "... while numbers, lists of them and a number between spaces read as before");
+    check(ok && tokens.materials.size() == 1 && hasMap(tokens.materials[0], MaterialMap::SheenWeight, "orm.png", 0) &&
+              hasMap(tokens.materials[0], MaterialMap::CoatRoughness, "orm.png", 2),
+          "an extract index no int can hold picks no channel (the image as it is); a small one picks its own");
+    // An attribute of two million ampersands and no semicolon: read at once (each was once
+    // searched for its ';' to the end of the value — the square of that many comparisons).
+    const std::string       ampersands(std::size_t(2) << 20, '&');
+    const MaterialXDocument flood = read(wrap("  <standard_surface name=\"" + ampersands + "\" type=\"surfaceshader\" />\n"), &ok);
+    check(ok && flood.materials.size() == 1 && flood.materials[0].name == ampersands, "megabytes of ampersands in a value are read at once, as written");
+    // … and the longest reference there is still resolves, one a character longer does not.
+    const MaterialXDocument longest = read(wrap(R"(
+  <standard_surface name="A&#x10FFFF;B&#x0010FFFF;C&amp;D&unknown;E" type="surfaceshader" />
+)"), &ok);
+    check(ok && longest.materials.size() == 1 && longest.materials[0].name == "A\xF4\x8F\xBF\xBF" "B&#x0010FFFF;C&D&unknown;E",
+          "the longest character reference resolves; a longer run, and a name XML does not define, stay as written");
+    // A document that includes itself: taken in until the budget of includes is used up, no further.
+    const pose::MaterialXInclude itself = [](const std::string&, std::string& text) {
+        text = wrap(R"(
+  <xi:include href="self.mtlx" />
+  <standard_surface name="Again" type="surfaceshader" />
+)");
+        return true;
+    };
+    const MaterialXDocument circular = read(wrap(R"(
+  <xi:include href="self.mtlx" />
+)"), &ok, &error, itself);
+    check(ok && circular.materials.size() == 1 && circular.materials[0].name == "Again", "a document that includes itself is read (the includes are bounded)");
     const MaterialXDocument entities = read(wrap(R"(
   <standard_surface name="A&#0;B&#xD800;C&#x110000;D&#233;" type="surfaceshader" />
 )"), &ok);
@@ -576,7 +871,29 @@ void checkDocuments() {
           "single quotes and entities in a file name are read (as UTF-8)");
 }
 
-int report(const std::string& path) {
+/// EVERY value of @p m at full precision, and each map's channel and inversion as numbers: the
+/// line two builds of the reader are compared by (`--report-all`). The lines above it round, and
+/// show fourteen values of some eighty.
+void printEveryValue(const MaterialXMaterial& m) {
+    const pose::MaterialParams& p = m.params;
+    std::printf("    =");
+    for (int i = 0; i < static_cast<int>(pose::MaterialField::Count); ++i) {
+        const auto field = static_cast<pose::MaterialField>(i);
+        if (field == pose::MaterialField::DoubleSided) {
+            continue; // (printed at the line's end, where it stood before it was a field: two builds' reports compare byte for byte)
+        }
+        std::printf(" %s=%.9g", pose::materialFieldName(field), static_cast<double>(pose::materialFieldValue(p, field)));
+    }
+    for (int i = 0; i < static_cast<int>(pose::MaterialColor::Count); ++i) {
+        const auto      which = static_cast<pose::MaterialColor>(i);
+        const glm::vec3 c = pose::materialColorValue(p, which);
+        std::printf(" %s=%.9g,%.9g,%.9g", pose::materialColorName(which), static_cast<double>(c.x), static_cast<double>(c.y), static_cast<double>(c.z));
+    }
+    // (The value no field stands for, and Double Sided.)
+    std::printf(" transmissionroughness=%.9g doublesided=%d\n", static_cast<double>(p.transmissionRoughness), p.doubleSided ? 1 : 0);
+}
+
+int report(const std::string& path, bool everyValue) {
     const auto slurp = [](const std::string& file, std::string& text) {
         std::ifstream in(file, std::ios::binary);
         if (!in) {
@@ -612,30 +929,45 @@ int report(const std::string& path) {
             std::printf("    tiling %.3f %.3f  offset %.3f %.3f\n", p.uvTiling.x, p.uvTiling.y, p.uvOffset.x, p.uvOffset.y);
         }
         for (const pose::MaterialXTexture& t : m.textures) {
-            std::printf("    map %-18s %s%s\n", pose::materialMapName(t.slot), t.file.c_str(),
-                        t.channel == 0 ? "" : t.channel == 1 ? "  (green)" : t.channel == 2 ? "  (blue)" : "  (alpha)");
+            std::printf("    map %-18s %s%s%s\n", pose::materialMapName(t.slot), t.file.c_str(),
+                        t.channel == 0 ? "" : t.channel == 1 ? "  (green)" : t.channel == 2 ? "  (blue)" : "  (alpha)", t.inverted ? "  (inverted)" : "");
         }
         for (const std::string& note : m.notes) {
             std::printf("    note: %s\n", note.c_str());
+        }
+        if (everyValue) {
+            printEveryValue(m);
         }
     }
     return 0;
 }
 
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioMaterialXCheck                       the checks of the MaterialX reader (CTest materialx-check)\n"
+    "       PoseStudioMaterialXCheck --report <file>...      what each file's materials read as\n"
+    "       PoseStudioMaterialXCheck --report-all <file>...  the same, with every value at full precision: two\n"
+    "                                                        builds of the reader are compared by it\n";
+
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc >= 3 && std::string(argv[1]) == "--report") {
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--report", 1}, {"--report-all", 1}}, kUsage); code >= 0) {
+        return code;
+    }
+    if (argc >= 3 && (std::string(argv[1]) == "--report" || std::string(argv[1]) == "--report-all")) {
         int failed = 0;
         for (int i = 2; i < argc; ++i) {
-            failed += report(argv[i]);
+            failed += report(argv[i], std::string(argv[1]) == "--report-all");
         }
         return failed;
     }
     checkValues();
     checkTextures();
+    checkInputChannels();
+    checkInvertedImages();
+    checkNodes();
     checkModels();
     checkDocuments();
-    std::printf("%d failed\n", failures);
-    return failures;
+    return checktool::finish();
 }

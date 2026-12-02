@@ -28,6 +28,7 @@
 #include "scene.h"
 #include "scenelight.h"
 #include "vulkanrenderer.h"
+#include "vulkanwindow_script_detail.h" // say: the scripted test's log line
 
 #include <QPointF>
 #include <QString>
@@ -82,6 +83,14 @@ glm::vec3 VulkanWindow::lightAimPoint() const {
 }
 
 int VulkanWindow::addLight(LightKind kind) {
+    if (dragInFlight()) {
+        // A posing drag owns the selection until its release, as for selectLight / removeLight /
+        // beginLightEdit: the new light is SELECTED, which deselects the model and its joint —
+        // under a held drag (the mouse's, or a VR controller's while Add Light is clicked at the
+        // desktop) the drag lost its effector and settled and committed with the selection gone.
+        return -1;
+    }
+    endLightGesture(); // (a marker's drag ends first, as in removeLight: its entry before this one)
     closeSettlingEdits();
     std::vector<SceneLight> list = m_deferred.lights;
     SceneLight              light;
@@ -354,10 +363,7 @@ LightKind lampKind(const QString& word) {
 } // namespace
 
 void VulkanWindow::scriptLamp(const QStringList& w) {
-    const auto note = [](const QString& text) {
-        std::fprintf(stderr, "[ikscript]   lamp: %s\n", qPrintable(text));
-        std::fflush(stderr);
-    };
+    const auto note = [](const QString& text) { scriptdetail::say("[ikscript]   lamp: %s\n", qPrintable(text)); };
     const QString verb = w[1].toLower();
     if (verb == QLatin1String("add")) {
         addLight(lampKind(w.value(2)));

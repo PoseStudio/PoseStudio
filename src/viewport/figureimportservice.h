@@ -7,7 +7,7 @@
  *
  * The figure analogue of ModelImportService. It resolves the content roots for the file
  * (auto-detected, unioned with the user-configured roots, with a "Locate Content Folder" recovery
- * prompt), runs the Qt-free FigureImporter (import/figure/) to assemble a FigureData — materials,
+ * prompt whose answer is remembered once the import has succeeded with it), runs the Qt-free FigureImporter (import/figure/) to assemble a FigureData — materials,
  * skeleton, rotation limits, correctives, subdivision, follower addons — converts it to the
  * renderer's ModelData (applying the cm->world unit scale × the figure's driven scale), and
  * hands that to the post-parse pipeline every import shares (ModelImportService::uploadModelData:
@@ -31,8 +31,11 @@ class VulkanRenderer;
 class FigureImportService {
 public:
     /// Loads @p path (a figure preset `.duf` or base `.dsf`) into @p renderer's scene. The content
-    /// roots are auto-detected by walking up to the folder that contains `data/`. Logs and returns
-    /// false on failure. @p showProgress drives a modal staged dialog (false for the startup drain).
+    /// roots are the folder above the file that contains `data/` (auto-detected) and then the
+    /// folders the user has located before (FigureContentRoots). Logs and returns false on
+    /// failure. @p showProgress marks an INTERACTIVE import: it drives a modal staged dialog and
+    /// lets a failure be answered — "Locate Content Folder…" where the figure's data was not
+    /// found, a message otherwise; false for the startup / command-line drain, which shows nothing.
     static bool importInto(VulkanRenderer& renderer, const QString& path, bool showProgress);
 };
 

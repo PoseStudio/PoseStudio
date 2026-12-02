@@ -12,7 +12,7 @@
 
 #include "mesh.h"
 #include "model.h"
-#include "modeldata.h" // DecodedImage
+#include "decodedimage.h" // DecodedImage
 #include "ray.h"
 #include "vulkancontext.h"
 
@@ -37,7 +37,7 @@ const Mesh* meshAt(const Scene& scene, int model, int mesh) {
 MaterialView Scene::materialView() const {
     MaterialView view;
     const int    sel = selectedModelIndex();
-    const Model* model = sel >= 0 ? modelAt(static_cast<std::size_t>(sel)) : nullptr;
+    const Model* model = modelOrNull(sel);
     if (model == nullptr || model->meshCount() == 0) {
         return view; // nothing selected, or a splat scene (no materials to edit)
     }
@@ -74,7 +74,7 @@ MaterialViewKey Scene::materialViewKey() const {
     // (The same selection, zone and revision materialView() reports: keep the two in step.)
     MaterialViewKey key;
     const int       sel = selectedModelIndex();
-    const Model*    model = sel >= 0 ? modelAt(static_cast<std::size_t>(sel)) : nullptr;
+    const Model*    model = modelOrNull(sel);
     if (model == nullptr || model->meshCount() == 0) {
         return key;
     }
@@ -89,7 +89,7 @@ MaterialViewKey Scene::materialViewKey() const {
 
 void Scene::setSelectedZone(int index) {
     const int    sel = selectedModelIndex();
-    const Model* model = sel >= 0 ? modelAt(static_cast<std::size_t>(sel)) : nullptr;
+    const Model* model = modelOrNull(sel);
     if (model == nullptr || index < 0 || static_cast<std::size_t>(index) >= model->meshCount()) {
         m_selectedZone = -1;
         return;
@@ -99,7 +99,7 @@ void Scene::setSelectedZone(int index) {
 
 bool Scene::selectZoneAt(const Ray& ray) {
     const int    sel = selectedModelIndex();
-    const Model* model = sel >= 0 ? modelAt(static_cast<std::size_t>(sel)) : nullptr;
+    const Model* model = modelOrNull(sel);
     if (model == nullptr || model->meshCount() == 0) {
         return false;
     }
@@ -116,7 +116,7 @@ bool Scene::selectZoneAt(const Ray& ray) {
 
 bool Scene::setSelectedZoneMaterial(const MaterialParams& params, bool linked) {
     const int sel = selectedModelIndex();
-    Model*    model = sel >= 0 ? modelAt(static_cast<std::size_t>(sel)) : nullptr;
+    Model*    model = modelOrNull(sel);
     if (model == nullptr || model->meshCount() == 0) {
         return false;
     }
@@ -159,7 +159,7 @@ bool Scene::setSelectedZoneMaterial(const MaterialParams& params, bool linked) {
 }
 
 bool Scene::syncSmoothing(int model) {
-    Model* m = model >= 0 ? modelAt(static_cast<std::size_t>(model)) : nullptr;
+    Model* m = modelOrNull(model);
     if (m == nullptr || !m->smoothingPending()) {
         return false;
     }
@@ -169,12 +169,12 @@ bool Scene::syncSmoothing(int model) {
 }
 
 std::vector<MaterialParams> Scene::captureMaterials(int model) const {
-    const Model* m = model >= 0 ? modelAt(static_cast<std::size_t>(model)) : nullptr;
+    const Model* m = modelOrNull(model);
     return m != nullptr ? m->captureMaterials() : std::vector<MaterialParams>();
 }
 
 void Scene::applyMaterials(int model, const std::vector<MaterialParams>& materials) {
-    if (Model* m = model >= 0 ? modelAt(static_cast<std::size_t>(model)) : nullptr) {
+    if (Model* m = modelOrNull(model)) {
         m->applyMaterials(materials);
         syncSmoothing(model);
     }
@@ -182,7 +182,7 @@ void Scene::applyMaterials(int model, const std::vector<MaterialParams>& materia
 
 int Scene::selectedZoneIndex() const {
     const int    sel = selectedModelIndex();
-    const Model* model = sel >= 0 ? modelAt(static_cast<std::size_t>(sel)) : nullptr;
+    const Model* model = modelOrNull(sel);
     if (model == nullptr || model->meshCount() == 0) {
         return -1;
     }
@@ -202,7 +202,7 @@ std::shared_ptr<const DecodedImage> Scene::meshSlotImage(int model, int mesh, Ma
 
 bool Scene::setMeshTexture(int model, int mesh, MaterialMap map, const std::shared_ptr<const DecodedImage>& plain, int channel,
                            const std::shared_ptr<const DecodedImage>& gpuImage, const std::string& source) {
-    Model* m = model >= 0 ? modelAt(static_cast<std::size_t>(model)) : nullptr;
+    Model* m = modelOrNull(model);
     if (m == nullptr || mesh < 0 || static_cast<std::size_t>(mesh) >= m->meshCount()) {
         return false;
     }
@@ -284,14 +284,14 @@ float Scene::meshMetalBaked(int model, int mesh) const {
 }
 
 void Scene::setMeshMetalBaked(int model, int mesh, float scalar) {
-    Model* m = model >= 0 ? modelAt(static_cast<std::size_t>(model)) : nullptr;
+    Model* m = modelOrNull(model);
     if (m != nullptr && mesh >= 0) {
         m->setMeshMetalBaked(static_cast<std::size_t>(mesh), scalar);
     }
 }
 
 bool Scene::setMeshOverlays(int model, int mesh, const std::vector<MaterialOverlay>& overlays) {
-    Model* m = model >= 0 ? modelAt(static_cast<std::size_t>(model)) : nullptr;
+    Model* m = modelOrNull(model);
     return m != nullptr && mesh >= 0 && m->setMeshOverlays(static_cast<std::size_t>(mesh), overlays);
 }
 
@@ -301,7 +301,7 @@ std::string Scene::meshSlotSource(int model, int mesh, MaterialMap map) const {
 }
 
 std::vector<int> Scene::overlayZones(int model, int mesh) const {
-    const Model* m = model >= 0 ? modelAt(static_cast<std::size_t>(model)) : nullptr;
+    const Model* m = modelOrNull(model);
     if (m == nullptr || mesh < 0) {
         return {};
     }
@@ -310,7 +310,7 @@ std::vector<int> Scene::overlayZones(int model, int mesh) const {
 
 bool Scene::resetZoneMaterials(bool allZones, bool linked) {
     const int sel = selectedModelIndex();
-    Model*    model = sel >= 0 ? modelAt(static_cast<std::size_t>(sel)) : nullptr;
+    Model*    model = modelOrNull(sel);
     if (model == nullptr || model->meshCount() == 0) {
         return false;
     }
@@ -326,6 +326,10 @@ bool Scene::resetZoneMaterials(bool allZones, bool linked) {
     const std::size_t    zone = static_cast<std::size_t>(selectedZoneIndex());
     const MaterialParams imported = model->mesh(zone).importedMaterial();
     const MaterialParams before = model->mesh(zone).material();
+    // (The setter's own gate: the zones smoothed alike follow only when the reset MOVES this
+    // zone's smoothing. Ungated, a reset of a zone's color sent every zone smoothed like it —
+    // one the user had smoothed apart — back to that zone's imported smoothing.)
+    const bool smoothingReset = before.smoothByAngle != imported.smoothByAngle || before.smoothAngle != imported.smoothAngle;
     changed = model->setMeshMaterial(zone, imported);
     if (linked) {
         for (std::size_t i = 0; i < count; ++i) {
@@ -336,7 +340,7 @@ bool Scene::resetZoneMaterials(bool allZones, bool linked) {
             const MaterialParams& ownImported = model->mesh(i).importedMaterial();
             if (ownImported.nearlyEqual(imported)) {
                 changed = model->setMeshMaterial(i, ownImported) || changed;
-            } else if (own.smoothByAngle == before.smoothByAngle && own.smoothAngle == before.smoothAngle) {
+            } else if (smoothingReset && own.smoothByAngle == before.smoothByAngle && own.smoothAngle == before.smoothAngle) {
                 // THE SMOOTHING's rule (setSelectedZoneMaterial): the zones smoothed alike move
                 // together — a smoothing set on this zone went to them, and goes back with it,
                 // each to its own imported one. Their materials are not this zone's and stay.

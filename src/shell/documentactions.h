@@ -39,7 +39,6 @@ class QEvent;
 class QMainWindow;
 
 namespace pose {
-class EnvironmentPanel;
 class ViewportWidget;
 }
 
@@ -60,17 +59,19 @@ public:
     /// documentChanged. Every action is a no-op until this has been called.
     void setViewportWidget(pose::ViewportWidget *viewport);
 
-    /// The live Environment tab, which File → New resets to the startup defaults (dials + HDRI
-    /// caption) alongside the scene.
-    void setEnvironmentPanel(pose::EnvironmentPanel *panel);
-
-    /// File → New: the unsaved-changes prompt, then a fresh launch — picker mirrors synced via
-    /// signals, the Environment tab reset, then the scene itself (models / camera / lighting /
-    /// HDRI / history) to startup defaults.
+    /// File → New: the unsaved-changes prompt, then a fresh launch — the scene itself (models /
+    /// camera / lighting / HDRI / history) back at its startup defaults
+    /// (ViewportWidget::resetToEmptyScene, which tells the pickers and the side tabs).
     void newScene();
 
-    /// File → Open: asks for a .pss project, then the unsaved-changes prompt, then openProject().
+    /// File → Open: asks for a .pss project, then openProjectFile().
     void openProjectWithDialog();
+
+    /// Opens the project at @p path as File → Open opens the one its dialog returned: the
+    /// unsaved-changes prompt first, then openProject() with its messages and its questions about
+    /// missing sources; the project's folder is remembered for the next Open / Save. What a
+    /// library tab asks for a `.pss` opened in it (AssetManagerWidget::openProjectRequested).
+    void openProjectFile(const QString &path);
 
     /// File → Save / Save As: writes the whole scene (figures + poses, transforms, environment,
     /// camera) as a .pss project. Save reuses the document's path — falling back to Save As when
@@ -97,7 +98,10 @@ public:
     /// Reads the launch arguments that are the document's own — a .pss to open, and the flags
     /// relaunchApplication() hands the process it starts — and returns the others in order (the
     /// "open with" files main.cpp imports). @p arguments is QCoreApplication::arguments(): its
-    /// first entry, the program, is skipped.
+    /// first entry, the program, is skipped. Every file among them — the project, and each
+    /// returned argument that names an existing file — is made ABSOLUTE (against the folder the
+    /// program was started in), so that no relative path is ever kept as a model's source or
+    /// as the document's path.
     QStringList takeLaunchArguments(const QStringList &arguments);
 
     /// Opens what takeLaunchArguments() found: the project named on the command line — as File →
@@ -131,11 +135,14 @@ private:
     /// Starts another instance of the application with @p arguments; false if it did not start.
     bool startNewInstance(const QStringList &arguments);
 
+    /// The message for a project that could not be written to @p path (Save and Save As):
+    /// the file's, or — with a @p reason from the writer — that the scene itself was refused.
+    void warnNotWritten(const QString &path, const QString &reason);
+
     void updateWindowTitle();
 
     QMainWindow *m_window;
     pose::ViewportWidget *m_viewport = nullptr;
-    pose::EnvironmentPanel *m_environmentPanel = nullptr;
 
     // What takeLaunchArguments() found, for openAtStartup().
     QString m_launchProject;        ///< A .pss on the command line ("open with" a project file)

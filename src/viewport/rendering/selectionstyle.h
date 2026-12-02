@@ -29,6 +29,8 @@
 #ifndef SELECTIONSTYLE_H
 #define SELECTIONSTYLE_H
 
+#include "colorcurves.h" // srgbToLinear, luminance709
+
 #include <glm/glm.hpp>
 
 #include <algorithm>
@@ -66,10 +68,7 @@ inline glm::vec3 selectionColorFromSrgb8(int r, int g, int b) {
     if (r == kSelectionAccentSrgb8[0] && g == kSelectionAccentSrgb8[1] && b == kSelectionAccentSrgb8[2]) {
         return {kSelectionAccentLinear[0], kSelectionAccentLinear[1], kSelectionAccentLinear[2]};
     }
-    const auto decode = [](int byte) {
-        const float c = static_cast<float>(std::clamp(byte, 0, 255)) / 255.0f;
-        return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-    };
+    const auto decode = [](int byte) { return colorcurves::srgbToLinear(static_cast<float>(std::clamp(byte, 0, 255)) / 255.0f); };
     return {decode(r), decode(g), decode(b)};
 }
 
@@ -81,7 +80,7 @@ inline float jointTintLuminance(const glm::vec3& colorLinear) {
         colorLinear.z == kSelectionAccentLinear[2]) {
         return kSelectionAccentLuminance;
     }
-    return std::max(glm::dot(colorLinear, glm::vec3(0.2126f, 0.7152f, 0.0722f)), kJointTintLuminanceFloor);
+    return std::max(colorcurves::luminance709(colorLinear), kJointTintLuminanceFloor);
 }
 
 } // namespace pose

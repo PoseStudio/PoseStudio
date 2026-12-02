@@ -117,9 +117,12 @@ HdriSelector::HdriSelector(QWidget* parent) : QPushButton(parent) {
     // Rebuild on every open so .hdr files added/removed while the app runs show up immediately.
     connect(m_menu, &QMenu::aboutToShow, this, &HdriSelector::rebuildMenu);
 
-    // The one startup-time guarantee that "drop files here" always has a target: create the
-    // user's HDRIs/ folder now (a plain path lookup afterwards — see LibraryPaths::ensureHdriDirectory).
-    LibraryPaths::ensureHdriDirectory();
+    // The one startup-time guarantee that "drop files here" has a target: create the user's
+    // HDRIs/ folder now (a plain path lookup afterwards — see LibraryPaths::ensureHdriDirectory).
+    // A STARTUP COURTESY, so only inside a user library whose folder is there
+    // (Create::IfLibraryExists): a library the user removed or renamed is not made again at every
+    // launch — "Open HDRI Folder…", which the user asks for, creates it whatever is missing.
+    LibraryPaths::ensureHdriDirectory(LibraryPaths::Create::IfLibraryExists);
 
     // Initial selection mirrors the viewport's startup default without firing a redundant re-load —
     // the viewport already loads it itself. Both sides ask LibraryPaths::defaultHdri() (which also
@@ -292,7 +295,6 @@ void HdriSelector::rebuildMenu() {
     } else {
         m_iconCache.clear(); // nothing listed: nothing worth remembering
         auto* none = new QLabel(tr("No .hdr or .exr files found"), container);
-        none->setObjectName(QStringLiteral("HdriEmptyLabel"));
         none->setContentsMargins(8, 4, 8, 4);
         column->addWidget(none);
     }

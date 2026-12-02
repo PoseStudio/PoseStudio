@@ -5,8 +5,8 @@
  * @file importprogress.h
  * @brief One import's modal staged progress dialog and its phase clock — what the four import
  *        services (model, figure, rigged character, Gaussian splats) show while a file is read,
- *        decoded and uploaded on the GUI thread — and the one report of an import that failed
- *        (reportImportFailure).
+ *        decoded and uploaded on the GUI thread — the window their message boxes go over
+ *        (importDialogParent) and the one report of an import that failed (reportImportFailure).
  */
 
 #ifndef IMPORTPROGRESS_H
@@ -18,6 +18,7 @@
 #include <memory>
 
 class QProgressDialog;
+class QWidget;
 
 namespace pose {
 
@@ -65,6 +66,14 @@ private:
     qint64                           m_parseMs = 0;
     int                              m_step = 0;
 };
+
+/// THE WINDOW AN IMPORT'S MESSAGE BOX GOES OVER: the active window, or — an import's own
+/// ImportProgress has usually just closed, it was the active window until then, and nothing is
+/// active again before the event loop turns — the application's visible main window. Every box
+/// an import service raises after its progress dialog has gone takes its parent from here (a
+/// parentless box is centred on the screen instead of the application, gets a taskbar entry of
+/// its own on Windows and can open behind the main window). Null only before any window is shown.
+QWidget* importDialogParent();
 
 /// THE REPORT OF AN IMPORT THAT FAILED, one for the import services: a warning box titled
 /// @p title over the application's window — `Could not import "<path>".` and, under it,

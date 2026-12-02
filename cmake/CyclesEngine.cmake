@@ -9,9 +9,11 @@
 # NOT linked into PoseStudio: it is a plugin — the shared library PoseStudioCycles, built from
 # engines/cycles/ and loaded at run time from <app folder>/engines/cycles (src/render/
 # renderenginelibrary.cpp) behind the plain interface of src/render/renderengineapi.h. An
-# application built without it is whole: Render → Render Image says that this build has no
-# engine, and nothing else changes. That is why the option is OFF by default — a fresh clone
-# still needs only Qt + the Vulkan SDK.
+# application built without it is whole: the Render window opens all the same and its Cartoon
+# engine renders (the viewport's own renderer), a CYCLES render and the Rendered shading mode say
+# that this copy has no engine, a saved material's icon is drawn by the built-in ball shader, and
+# nothing else changes. That is why the option is OFF by default — a fresh clone still needs only
+# Qt + the Vulkan SDK.
 #
 # With the option ON, configuring fetches (into the FetchContent folder, build/_deps):
 #   cycles-src        Cycles at the pinned tag (projects.blender.org/blender/cycles), and under
@@ -83,8 +85,79 @@ function(_cycles_run what)
     endif()
 endfunction()
 
+# --- WHAT IS ALREADY FETCHED: a stamp in each folder ---------------------------------------------
+# A folder that EXISTS is not a folder that was fetched whole, nor one that holds what is asked
+# for now: a download that stopped half way leaves the folder (and the first file a test looked
+# for), and a changed tag or version leaves the old tree in place — the engine was then built
+# from the old sources under the new name, or failed minutes later, far from the cause. So each
+# fetched folder carries a file, written LAST, that names what it was fetched as — a tag, a
+# version — and a fetch is skipped only on its word:
+#
+#   the stamp says what is asked for, and the folder is complete   -> FETCHED: nothing to do
+#   no stamp, or the folder is incomplete                          -> NOT FETCHED: the caller fetches
+#                                                                     (or says what to delete)
+#   the stamp — or the folder itself, where it can say — names
+#   something else                                                 -> the configuration STOPS and
+#                                                                     names the folder to delete
+#                                                                     (0.6 GB is never deleted here)
+#   no stamp, a complete folder that cannot be shown to be
+#   something else                                                 -> ADOPTED: a tree fetched before
+#                                                                     there were stamps is taken as
+#                                                                     what is asked for, and stamped
+#
+# _cycles_fetched(<result> <folder> <what is asked for> <whether the folder is complete>
+#                 [<what the folder itself says it is, or "">])
+set(_cycles_stamp ".posestudio-fetched")
+function(_cycles_fetched result folder wanted complete)
+    set(_actual "${ARGN}")
+    set(_stamp "${folder}/${_cycles_stamp}")
+    set(_have "")
+    if(EXISTS "${_stamp}")
+        file(READ "${_stamp}" _have)
+        string(STRIP "${_have}" _have)
+    elseif(complete AND NOT _actual STREQUAL "")
+        set(_have "${_actual}") # (no stamp: the folder speaks for itself)
+    endif()
+    if(NOT _have STREQUAL "" AND NOT _have STREQUAL "${wanted}")
+        message(FATAL_ERROR "Cycles engine: ${folder} holds ${_have}, and ${wanted} is asked for.\n"
+                            "Delete that folder and configure again (it is fetched anew), or put the setting back.")
+    endif()
+    if(complete)
+        if(NOT EXISTS "${_stamp}")
+            file(WRITE "${_stamp}" "${wanted}\n") # (adopted)
+        endif()
+        set(${result} TRUE PARENT_SCOPE)
+    else()
+        set(${result} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+
+# The tag a git checkout is at, or "" when it is at none (or is no checkout).
+function(_cycles_git_tag result folder)
+    set(_tag "")
+    if(EXISTS "${folder}/.git")
+        execute_process(COMMAND ${GIT_EXECUTABLE} -C "${folder}" describe --tags --exact-match
+                        RESULT_VARIABLE _code OUTPUT_VARIABLE _out ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(_code EQUAL 0)
+            set(_tag "${_out}")
+        endif()
+    endif()
+    set(${result} "${_tag}" PARENT_SCOPE)
+endfunction()
+
 # --- 1. Cycles's source at the pinned tag --------------------------------------------------
-if(NOT EXISTS "${_cycles_src}/.git")
+set(_cycles_src_complete FALSE)
+if(EXISTS "${_cycles_src}/.git" AND EXISTS "${_cycles_src}/src/CMakeLists.txt")
+    set(_cycles_src_complete TRUE)
+endif()
+_cycles_git_tag(_cycles_src_tag "${_cycles_src}")
+_cycles_fetched(_cycles_src_fetched "${_cycles_src}" "${POSESTUDIO_CYCLES_TAG}" ${_cycles_src_complete} "${_cycles_src_tag}")
+if(NOT _cycles_src_fetched)
+    if(EXISTS "${_cycles_src}")
+        # (A clone that was interrupted: git cannot clone into what is left of it.)
+        message(FATAL_ERROR "Cycles engine: ${_cycles_src} is not a complete checkout of Cycles (a fetch that was interrupted?).\n"
+                            "Delete that folder and configure again.")
+    endif()
     message(STATUS "Cycles engine: fetching Cycles ${POSESTUDIO_CYCLES_TAG} ...")
     file(MAKE_DIRECTORY "${_cycles_deps}")
     # (GIT_LFS_SKIP_SMUDGE: the source repository's own LFS files are test data.)
@@ -92,6 +165,7 @@ if(NOT EXISTS "${_cycles_src}/.git")
         ${CMAKE_COMMAND} -E env GIT_LFS_SKIP_SMUDGE=1
         ${GIT_EXECUTABLE} clone --depth 1 --branch ${POSESTUDIO_CYCLES_TAG}
         https://projects.blender.org/blender/cycles.git "${_cycles_src}")
+    file(WRITE "${_cycles_src}/${_cycles_stamp}" "${POSESTUDIO_CYCLES_TAG}\n")
 endif()
 
 # --- 2. The precompiled libraries, sparse ----------------------------------------------------
@@ -117,7 +191,18 @@ foreach(_folder IN LISTS _cycles_lib_folders)
     string(APPEND _cycles_sparse "/${_folder}/\n")
 endforeach()
 string(APPEND _cycles_sparse "/dpcpp/bin/sycl*.dll\n/dpcpp/bin/ur_*.dll\n/dpcpp/bin/pi_*.dll\n/dpcpp/lib/libsycl.so*\n")
-if(NOT EXISTS "${_cycles_lib}/OpenImageIO")
+# COMPLETE = every folder of the list is there (an LFS checkout interrupted half way leaves the
+# first ones and not the rest; a folder added to the list above is not there yet either). The
+# fetch below is safe to run AGAIN on an incomplete tree: git fetches only what is missing.
+set(_cycles_lib_complete TRUE)
+foreach(_folder IN LISTS _cycles_lib_folders)
+    if(NOT EXISTS "${_cycles_lib}/${_folder}")
+        set(_cycles_lib_complete FALSE)
+    endif()
+endforeach()
+_cycles_git_tag(_cycles_lib_tag "${_cycles_lib}")
+_cycles_fetched(_cycles_lib_fetched "${_cycles_lib}" "${POSESTUDIO_CYCLES_TAG}" ${_cycles_lib_complete} "${_cycles_lib_tag}")
+if(NOT _cycles_lib_fetched)
     message(STATUS "Cycles engine: fetching the precompiled libraries (${_cycles_platform}, sparse; about 0.55 GB) ...")
     execute_process(COMMAND ${GIT_EXECUTABLE} lfs version RESULT_VARIABLE _lfs OUTPUT_QUIET ERROR_QUIET)
     if(NOT _lfs EQUAL 0)
@@ -138,7 +223,16 @@ if(NOT EXISTS "${_cycles_lib}/OpenImageIO")
     file(WRITE "${_cycles_lib}/.git/info/sparse-checkout" "${_cycles_sparse}")
     _cycles_run("fetching the library tree" ${GIT_EXECUTABLE} -C "${_cycles_lib}" fetch --depth 1 --filter=blob:none origin
                 "refs/tags/${POSESTUDIO_CYCLES_TAG}:refs/tags/${POSESTUDIO_CYCLES_TAG}")
-    _cycles_run("downloading the libraries" ${GIT_EXECUTABLE} -C "${_cycles_lib}" checkout -q ${POSESTUDIO_CYCLES_TAG})
+    # (-f: a checkout that was interrupted is completed — the files it had not written yet are
+    # written, which a plain checkout of the tag it is already at would not do.)
+    _cycles_run("downloading the libraries" ${GIT_EXECUTABLE} -C "${_cycles_lib}" checkout -f -q ${POSESTUDIO_CYCLES_TAG})
+    foreach(_folder IN LISTS _cycles_lib_folders)
+        if(NOT EXISTS "${_cycles_lib}/${_folder}")
+            message(FATAL_ERROR "Cycles engine: the library checkout has no ${_folder} folder (${_cycles_lib}) — "
+                                "not a folder of ${POSESTUDIO_CYCLES_TAG}'s libraries for ${_cycles_platform}? See _cycles_lib_folders in cmake/CyclesEngine.cmake.")
+        endif()
+    endforeach()
+    file(WRITE "${_cycles_lib}/${_cycles_stamp}" "${POSESTUDIO_CYCLES_TAG}\n")
 endif()
 
 # --- 3. The hook: engines/cycles as a subdirectory of Cycles's own src/ ----------------------
@@ -174,12 +268,36 @@ if(POSESTUDIO_CYCLES_CUDA)
         set(_cuda_platform "linux-x86_64")
         set(_cuda_nvcc "${_cycles_cuda}/bin/nvcc")
     endif()
-    if(NOT EXISTS "${_cuda_nvcc}")
+    # COMPLETE = the compiler, its NVVM back end and the headers: the three places the four
+    # archives unpack to (a fetch that failed on its second archive left the compiler alone, and
+    # the kernels then failed to compile for want of libnvvm). A toolkit folder from before there
+    # were stamps may say its version in posestudio_cuda_version.txt.
+    set(_cuda_complete FALSE)
+    if(EXISTS "${_cuda_nvcc}" AND EXISTS "${_cycles_cuda}/nvvm" AND EXISTS "${_cycles_cuda}/include")
+        set(_cuda_complete TRUE)
+    endif()
+    set(_cuda_says "")
+    if(EXISTS "${_cycles_cuda}/posestudio_cuda_version.txt")
+        file(READ "${_cycles_cuda}/posestudio_cuda_version.txt" _cuda_says)
+        string(STRIP "${_cuda_says}" _cuda_says)
+    endif()
+    _cycles_fetched(_cuda_fetched "${_cycles_cuda}" "${POSESTUDIO_CYCLES_CUDA_VERSION}" ${_cuda_complete} "${_cuda_says}")
+    if(NOT _cuda_fetched)
         message(STATUS "Cycles engine: fetching the CUDA ${POSESTUDIO_CYCLES_CUDA_VERSION} compiler (redistributable archives) ...")
         set(_cuda_base "https://developer.download.nvidia.com/compute/cuda/redist/")
         set(_cuda_tmp "${_cycles_deps}/cuda-download")
+        # The toolkit is put together in a folder of ANOTHER name and renamed when it is whole, so
+        # that the folder Cycles is pointed at is either complete or not there. (What an earlier,
+        # interrupted fetch left under either name goes first: redistributable archives, fetched
+        # again in a minute.)
+        set(_cuda_partial "${_cycles_cuda}.partial")
+        file(REMOVE_RECURSE "${_cuda_partial}" "${_cycles_cuda}" "${_cuda_tmp}")
         file(MAKE_DIRECTORY "${_cuda_tmp}")
-        file(DOWNLOAD "${_cuda_base}redistrib_${POSESTUDIO_CYCLES_CUDA_VERSION}.json" "${_cuda_tmp}/manifest.json" STATUS _status)
+        # (TLS_VERIFY ON, said outright: CMake verifies a server's certificate by default only from
+        # 3.31, and the archives' hashes below are read from this very manifest — fetched over an
+        # unverified connection they would prove nothing about the compiler the build then runs.)
+        file(DOWNLOAD "${_cuda_base}redistrib_${POSESTUDIO_CYCLES_CUDA_VERSION}.json" "${_cuda_tmp}/manifest.json"
+             TLS_VERIFY ON STATUS _status)
         list(GET _status 0 _code)
         if(NOT _code EQUAL 0)
             message(FATAL_ERROR "Cycles engine: could not read NVIDIA's manifest for CUDA ${POSESTUDIO_CYCLES_CUDA_VERSION} (${_status}). "
@@ -196,7 +314,8 @@ if(POSESTUDIO_CYCLES_CUDA)
             string(JSON _sha GET "${_manifest}" ${_package} ${_cuda_platform} sha256)
             get_filename_component(_archive "${_path}" NAME)
             message(STATUS "Cycles engine:   ${_archive}")
-            file(DOWNLOAD "${_cuda_base}${_path}" "${_cuda_tmp}/${_archive}" EXPECTED_HASH SHA256=${_sha} STATUS _status)
+            file(DOWNLOAD "${_cuda_base}${_path}" "${_cuda_tmp}/${_archive}" EXPECTED_HASH SHA256=${_sha}
+                 TLS_VERIFY ON STATUS _status)
             list(GET _status 0 _code)
             if(NOT _code EQUAL 0)
                 message(FATAL_ERROR "Cycles engine: downloading ${_archive} failed (${_status}).")
@@ -207,13 +326,15 @@ if(POSESTUDIO_CYCLES_CUDA)
             file(GLOB _top LIST_DIRECTORIES true "${_cuda_tmp}/unpacked/*")
             foreach(_folder IN LISTS _top)
                 if(IS_DIRECTORY "${_folder}")
-                    file(COPY "${_folder}/" DESTINATION "${_cycles_cuda}")
+                    file(COPY "${_folder}/" DESTINATION "${_cuda_partial}")
                 endif()
             endforeach()
         endforeach()
         file(REMOVE_RECURSE "${_cuda_tmp}")
-        if(NOT EXISTS "${_cuda_nvcc}")
-            message(FATAL_ERROR "Cycles engine: the CUDA archives did not yield ${_cuda_nvcc}.")
+        file(WRITE "${_cuda_partial}/${_cycles_stamp}" "${POSESTUDIO_CYCLES_CUDA_VERSION}\n")
+        file(RENAME "${_cuda_partial}" "${_cycles_cuda}")
+        if(NOT EXISTS "${_cuda_nvcc}" OR NOT EXISTS "${_cycles_cuda}/nvvm")
+            message(FATAL_ERROR "Cycles engine: the CUDA archives did not yield ${_cuda_nvcc} and its nvvm folder.")
         endif()
     endif()
     _cycles_option(WITH_CYCLES_DEVICE_CUDA ON)
@@ -231,10 +352,19 @@ if(POSESTUDIO_CYCLES_OPTIX)
         message(FATAL_ERROR "Cycles engine: the OptiX device is built with the CUDA compiler — turn POSESTUDIO_CYCLES_CUDA on, or POSESTUDIO_CYCLES_OPTIX off.")
     endif()
     set(_cycles_optix "${_cycles_deps}/optix")
-    if(NOT EXISTS "${_cycles_optix}/include/optix.h")
+    set(_optix_complete FALSE)
+    if(EXISTS "${_cycles_optix}/include/optix.h")
+        set(_optix_complete TRUE)
+    endif()
+    _cycles_git_tag(_optix_tag "${_cycles_optix}")
+    _cycles_fetched(_optix_fetched "${_cycles_optix}" "${POSESTUDIO_CYCLES_OPTIX_TAG}" ${_optix_complete} "${_optix_tag}")
+    if(NOT _optix_fetched)
+        # (A few headers: what an interrupted clone left is simply replaced.)
+        file(REMOVE_RECURSE "${_cycles_optix}")
         message(STATUS "Cycles engine: fetching the OptiX ${POSESTUDIO_CYCLES_OPTIX_TAG} headers ...")
         _cycles_run("fetching the OptiX headers" ${GIT_EXECUTABLE} clone --depth 1 --branch ${POSESTUDIO_CYCLES_OPTIX_TAG}
                     https://github.com/NVIDIA/optix-dev.git "${_cycles_optix}")
+        file(WRITE "${_cycles_optix}/${_cycles_stamp}" "${POSESTUDIO_CYCLES_OPTIX_TAG}\n")
     endif()
     _cycles_option(WITH_CYCLES_DEVICE_OPTIX ON)
     _cycles_option(OPTIX_ROOT_DIR "${_cycles_optix}")

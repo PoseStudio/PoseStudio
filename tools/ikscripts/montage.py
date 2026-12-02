@@ -30,7 +30,11 @@ for f in files:
     thumbs.append(im)
 if not thumbs:
     sys.exit('no shots')
-tw, th = thumbs[0].size
+# (A cell is as large as the LARGEST thumbnail: shots of different shapes — a script that resizes
+# the window, a render beside viewport shots — are scaled to one height but not to one width, and
+# sized by the first of them a wider one was pasted over its neighbour.)
+tw = max(im.size[0] for im in thumbs)
+th = max(im.size[1] for im in thumbs)
 rows = (len(thumbs) + cols - 1) // cols
 sheetim = Image.new('RGB', (tw * cols, th * rows), (30, 30, 30))
 for i, im in enumerate(thumbs):

@@ -67,7 +67,7 @@ VulkanPipeline::VulkanPipeline(VulkanContext& context, VkRenderPass renderPass,
     VkPipelineRasterizationStateCreateInfo raster{};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     raster.polygonMode = config.polygonMode; // FILL, or LINE for the wireframe shade modes
-    raster.cullMode = config.cullMode; // default NONE; mesh/grid both opt out of culling
+    raster.cullMode = VK_CULL_MODE_NONE; // imported winding is inconsistent: every pipeline draws both faces
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     raster.lineWidth = 1.0f; // any other width needs the wideLines feature, which isn't enabled
     // Static depth bias (the shadow pass): pushes stored depth away from the light to kill acne.
@@ -173,8 +173,10 @@ VulkanPipeline::VulkanPipeline(VulkanContext& context, VkRenderPass renderPass,
     pipelineInfo.renderPass = renderPass;
     pipelineInfo.subpass = 0;
 
+    // Through the device's pipeline cache (VulkanContext::pipelineCache): the offscreen renders
+    // and VR Mode build pipelines identical to ones that already exist.
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline));
+    VK_CHECK(vkCreateGraphicsPipelines(device, m_context.pipelineCache(), 1, &pipelineInfo, nullptr, &pipeline));
     m_pipeline.reset(device, pipeline);
 }
 

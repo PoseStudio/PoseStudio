@@ -13,13 +13,16 @@
  * NOT here, each in the one file that reads it: the landing's arm swing and tail (kLandingArm*,
  * kLandingTailSeconds: armaturelanding.cpp), how a hanging foot is recognised (kHangFoot*:
  * armaturehangfeet.cpp), the dials' thresholds (kDial*: armaturedials.cpp) and everything of the
- * soft body (armaturebreasts.cpp, armaturebreastfield.cpp, armaturebuttocks.cpp).
+ * soft body (armaturebreasts.cpp, armaturebreastfield.cpp, armaturebuttocks.cpp, armaturethighs.cpp,
+ * armaturefoldcontact.cpp).
  *
  * The numbers are the model: weights per m^2 / rad^2, stiffness classes, the shares and ranges
  * every gesture is gated by. Each is annotated with what it was measured against (the IK harness
  * on the eight reference rigs, the character sweep, the in-app galleries) — change one, and the
  * comment says which phases will tell you what it cost. Private to the IK: only
- * armatureik.cpp, armatureiksolve*.cpp, armatureikpost.cpp, armatureboneclass.cpp, armatureikdigit.cpp,
+ * armatureik.cpp, armatureiksolve*.cpp (the stages, and armatureiksolvegeometry.h — through which
+ * armaturestructure.cpp has it), the post-steps (armatureikpost.cpp, armatureikhang.cpp,
+ * armatureikhangrelax.cpp, armatureikhead.cpp), armatureboneclass.cpp, armatureikdigit.cpp,
  * armatureikfigure.cpp, armaturehangfeet.cpp and armaturelanding.cpp include it.
  * Qt-free (std + GLM).
  */
@@ -28,8 +31,7 @@
 #define ARMATURE_IK_SOLVE_TUNING_H
 
 #include "armature.h"
-
-#include <cstdlib>
+#include "envlever.h" // envOr, envSet: how a lever is read (util/)
 
 namespace pose {
 
@@ -183,6 +185,13 @@ constexpr double kStrideYawStiffness = 1000.0;     ///< the heading channel's pr
 /// cursor's pull (200), two decades over the foot's own posture term — the sole stays on the floor
 /// as the leg swings out under it, and gives way before the cursor does.
 constexpr double kSlideSolePitchWeight = 20.0;
+/// THE SLIDE's band (ikFootDrag): how much a dragged FOOT is on the floor — 1 with its target at the
+/// ankle's standing height plus the first of these (m, figure-scaled), 0 from the second; a function
+/// of the target alone. The same band says how much a dragged HAND is on the floor (the hand slide and
+/// the hand lay's floor share, ikHandSlideRows / ikHandLayRows) and whether a dragged foot BEGAN on it
+/// (ikCursorRows): one band, four readers.
+constexpr float  kSlideBandFrom = 0.03f;
+constexpr float  kSlideBandGone = 0.12f;
 /// ... and the sole's flat target is approached at this many degrees a tick from the rotation the
 /// slide found the foot at (ikCursorRows): a foot set down from a tilted carry rolls flat over its
 /// descent rather than flipping in two ticks. The landing hand's palm turns at kPalmTurnStepDeg.
@@ -223,9 +232,9 @@ constexpr float  kKneeUnderReachTo = 0.90f;   ///< ... and the floor's reach poi
 constexpr float  kKneeGoalRaiseShare = 0.30f; ///< The knee's goal rises to where a vertical shin stands on the floor, by at most this share of the shin (ramped by the reach).
 constexpr float  kTwistAlongFrom = 0.8f; ///< A channel whose axis lies this far along its bone (cosine) begins to carry the twist price ...
 constexpr float  kTwistAlongFull = 0.95f; ///< ... and carries it in full from this.
-constexpr double kKneeTrailLevelShare = 0.05;
+constexpr double kKneeTrailLevelShare = 0.05;  ///< The share of the foot's orientation holds kept once its trail is complete (the toes' 4e4 -> 2000).
 constexpr float  kKneelSeatUprightDeg = 30.0f; ///< A kneel-up's hips are home at the seat height once the trunk's target stands within this of straight up about it ...
-constexpr float  kKneelSeatLevelDeg = 80.0f;   ///< ... and where they were found while it lies within this of level (blended between).  ///< The share of the foot's orientation holds kept once its trail is complete (the toes' 4e4 -> 2000).
+constexpr float  kKneelSeatLevelDeg = 80.0f;   ///< ... and where they were found while it lies within this of level (blended between).
 /// ... pulling this much harder than the standing hang for a shin found lying flat (a kneel's).
 constexpr float  kKneeSwingHangScale = 3.0f;
 constexpr float  kKneeLiftEase = 0.15f; ///< a knee coming off a planted foot: its height eases in over this much lift
@@ -278,6 +287,9 @@ constexpr double kRootSquareness = 5.0;
 /// The spine's neighbours are held to the same SHARE of their ranges (see the couplings in
 /// ikSpineCoupling), per unit of share^2 — the order of a spine channel's own posture price in those
 /// units (40), so an S-curve of half a range each way costs as much as the bends themselves.
+constexpr double kSpineCoupling = 80.0;
+/// ... and the NECK's links to it (see ikSpineCoupling): the neck is the spine's top.
+constexpr double kNeckCoupling = 80.0;
 /// A knee coming down over its planted foot holds its PLACE this softly (per m^2) until it has
 /// landed (ikPinRows' landing knee); its height is held in full.
 constexpr double kKneeLandingHold = 1.0e4;
@@ -374,9 +386,6 @@ constexpr float kKneeUnrollExtra = 0.25f;
 /// spine stored its strain and released it the tick the hands let go: 302mm at a finger, 152 at the
 /// brow, standing up off all fours by the hips. IK_JS_NO_RISE_TRUNK_HOME is the A/B.
 constexpr float kTrunkHomeStep = 0.03f;
-constexpr double kSpineCoupling = 80.0;
-/// ... and the NECK's links to it (see ikSpineCoupling): the neck is the spine's top.
-constexpr double kNeckCoupling = 80.0;
 /// The pelvis's horizontal price under a trunk drag whose stance cannot walk and whose lean has
 /// run out of balance room (see m_jsTrunkCounter in ikTrunkPolicy): low enough that the balance row
 /// and the cursor place the hips between them.
@@ -400,6 +409,7 @@ constexpr double kTrunkHingeRangeDeg = 90.0;
 /// 50 degrees, the head tucked under between her arms - where a body folds 90 degrees at the hips
 /// under a back that stays all but flat, its thighs upright over its knees.
 constexpr double kKneelFoldStiffness = 5.0;
+constexpr double kKneelFoldRangeDeg = 300.0;
 /// A HAND ON THE FLOOR lies on its PALM (see ikPinRowLiveContact): the soft pulls, per
 /// rad^2, that roll it flat about its fingertip (pitch, and level about the fingers' line) and
 /// keep the fingers' heading. Soft beside everything that places the arm: a wrist a hand's length
@@ -473,10 +483,12 @@ constexpr float kHandLayEngage = 0.05f;
 /// off the sacrum was laid palm-in by the forearm twisted to its -90 limit — and the forearm's neutral
 /// palm is the same coin (the wrist is unturned at entry). IK_JS_HANDLAYBACKMARGIN.
 constexpr double kHandLayBackMarginDeg = 15.0;
-/// AKIMBO: a hand laid on the HIP (the laid surface's normal lateral, the hand at the hips' height) asks
-/// its ELBOW out — to where the upper arm stands kHandLayElbowOutDeg from straight down, out to the
-/// side, at its own length from the socket — at kHandLayElbowWeight (per m^2) x the lay. A hand pressed
-/// to the hip's side with the arm hanging straight is what the lay made before; nobody stands so.
+/// AKIMBO: a hand laid on the HIP (the laid surface's normal lateral, the hand at the hips' height) takes
+/// its ELBOW out — a REFERENCE on the shoulder's abduction channel (its Side-Side dial) at the value that
+/// stands the upper arm kHandLayElbowOutDeg from straight down, out to the side, at
+/// kHandLayElbowStiffness (per rad^2) x the lay. A hand pressed to the hip's side with the arm hanging
+/// straight is what the lay made before; nobody stands so. (A soft POSITION row on the elbow was the
+/// first cut and rejected: the trunk answered it as readily as the shoulder.)
 constexpr double kHandLayElbowStiffness = 20.0; ///< per rad^2 x the lay, on the shoulder's abduction channel (a REFERENCE: a position row on the elbow leaned the trunk 9-18cm)
 constexpr float  kHandLayElbowOutDeg = 45.0f;
 constexpr float  kHandLayHipBand = 0.15f; ///< the laid hand within this of the hips' height (m, figure-scaled)
@@ -497,6 +509,12 @@ constexpr float  kHandLayElbowEaseStep = 0.05f;
 /// Before it she kept her STANDING pose in the air: the legs apart in the stance, the free arm out at
 /// the A-pose angle, the feet level — a mannequin on a hook (`28_side_lifted_by_hand` from the front).
 constexpr float  kDangleStep = 0.03f;
+/// THE TRUNK'S SHARE OF THE LIFT-OFF'S RE-BASE IS PAID BACK (Armature::ikLiftOffRebase, 2026-12-01) at
+/// the dangle's own pace: what the re-base gave the root's rotation, the pelvis bone and the spine
+/// over the drag's references — the hip sway's roll and the spine's counter-bend at that tick —
+/// leaves them over the half second the legs take to hang. Taken back at once it was the whole
+/// roll in one tick: the legs swung 12-17cm.
+constexpr float  kLiftOffTrunkPayStep = kDangleStep;
 constexpr double kDangleStiffness = 20.0;
 constexpr float  kDangleThighForwardDeg = 5.0f;
 constexpr float  kDangleKneeDeg = 10.0f;
@@ -521,13 +539,14 @@ constexpr float  kHangFeetFallSpan = 0.35f;
 /// the hand touched at, not the height it lies at: see the settle in IkRig::updateContacts and
 /// m_jsContactRise. Soft, it let the hands slide and cross under a body coming down: the male
 /// rig's landed 20cm lopsided, the chest 16cm off its cursor.)
+constexpr double kFingertipHold = 1.0e8;
 /// A hand contact's arm is SLACK — the hand held down, a ceiling on it — while the wrist's reach from
 /// its limb junction is under this share of the arm's span; above it the rise unloads the hand. Kept
 /// ABOVE the rig's lift-off test (kLiveContactTaut 0.95), so a hand hanging from its straight arm
 /// reads taut there every tick and lifts off (ikPinRowLiveContact).
 constexpr float kHandSlackShare = 0.97f;
 /// ... and the hold FADES over the arm's last few percent of straightening, never at once (2026-10-27;
-/// handTautShare in armatureiksolvepins.cpp): by the limb's own stretch from kHandSlackShare to dead
+/// handTautShare in armatureiksolvepinscontact.cpp): by the limb's own stretch from kHandSlackShare to dead
 /// straight (1.0), and by the junction's reach over this band below kHandSlackShare. "Slack" had been
 /// a switch, and thrown with the body's rise already complete it took a hand's hold from 1e8 to
 /// nothing in ONE solve — the arm the pin had stretched to its limits snapped back toward the fold the
@@ -563,6 +582,7 @@ constexpr float kHandTrailFull = 0.75f;
 /// neck's length — the body on its face, its knees and its toes, the hips 19-22cm up on three rigs —
 /// since nothing in the solve could turn the neck. Freed, the neck extends as the chest comes down:
 /// the chin up, the chest on the floor. IK_JS_NO_FACE_LIFT is the A/B.
+constexpr float kFaceLiftFloor = 0.02f; ///< the least share the neck's price is taken over (the trunk's price / max(share, this): frozen below it)
 /// A TRAILING hand's hold under a pelvis descent is a FRICTION contact: its pull is bounded at this
 /// (per metre of miss over the Huber knee, the cursor's units; a pelvis drag pulls at 1000) while
 /// its weight fades. Released by weight alone the leash let go geometrically — the third
@@ -578,7 +598,6 @@ constexpr double kHandTrailPull = 300.0;
 /// pose unchanged (0.1-0.5 and 0.15-0.45 measure alike: the `ahead` share saturates first).
 constexpr float kProneLieFrom = 0.20f;
 constexpr float kProneLieFull = 0.50f;
-constexpr float kFaceLiftFloor = 0.02f;
 /// ... and a hand the RISE has unloaded (its arm not slack) is TAUT to the rig's lift-off once the rise
 /// term has faded its hold this far along the six-decade fade (0.9: 1e8 x 10^-5.4 = 400/m^2, under the
 /// pelvis's own price — a spring that holds nothing; m_jsContactRiseUnloaded, IK_LIFT_TAUT_ONLY). At
@@ -591,8 +610,7 @@ constexpr float kRiseUnloadedShare = 0.9f;
 constexpr float kRiseUnloadedOutrightShare = 0.95f;
 /// A kneel-start trunk drag unloads its HAND contacts over this much upward travel of the target
 /// (metres, figure-scaled): the trunk leaving its hands, which come off the floor at once.
-constexpr float kKneelUpUnloadCm = 0.015f;
-constexpr double kFingertipHold = 1.0e8;
+constexpr float kKneelUpUnloadRise = 0.015f;
 /// A HANGING arm's elbow SOFTENS as its hand nears the floor (hangIdleArms): this much flexion,
 /// eased in over the fingertip's last kArmLandSoftenFrom of height, at kArmLandSoftenStepDeg a
 /// tick. An arm that lands dead straight with its hand straight below it is a fully extended
@@ -603,7 +621,6 @@ constexpr double kFingertipHold = 1.0e8;
 constexpr float kArmLandSoftenDeg = 10.0f;
 constexpr float kArmLandSoftenFrom = 0.15f;
 constexpr float kArmLandSoftenStepDeg = 1.5f;
-constexpr double kKneelFoldRangeDeg = 300.0;
 /// THE SEAT ROLLS (ikPosturePolicy): the share of the target's swept angle about the seat that the
 /// pelvis's pitch reference takes, and the most it takes either way (degrees).
 constexpr double kSeatRollShare = 1.0;
@@ -772,6 +789,13 @@ constexpr float kPinEaseStep = 0.025f;
 /// A limb asks the BODY up only by what lies beyond this share of its reach (see the rise in
 /// dragIkTick): a straight arm is not a comfortable one, so a little short of the whole.
 constexpr float kLimbReachShare = 0.95f;
+/// A trunk the drag FOUND within the first of these of upright (degrees off the vertical, the line from
+/// the seat to the grab) is upright, one beyond the second is lying or folded, blended between: a floor
+/// sit's and a kneel's trunk drag stand her up only from an upright start (the rise in ikTickPolicy —
+/// "found more than 45 degrees from upright she is sat up, or kneeled up, first"), and the seat's roll
+/// stands down for an upright sit taken up (ikPosturePolicy). One rule, three readers.
+constexpr float kTrunkUprightFromDeg = 25.0f;
+constexpr float kTrunkUprightGoneDeg = 45.0f;
 // THE TIPTOE (dragIkTick, ikPostureModel, ikPinRows; 2026-09-25): a hand pulled UP beyond the
 // arm's reach lifts the HEELS — the body rises onto the balls of the feet before the lift-off
 // takes her off the floor. The root's home rises by what the limb cannot give upward (the
@@ -835,28 +859,29 @@ constexpr float kLandingDownShare = 0.32f;
 constexpr float kLandingBlendFrom = 0.85f;
 /// ... and the pace a LIFTED body comes up to its cursor at (see dragIkTick): per tick.
 constexpr float kLiftRiseStep = 0.025f;
-inline const bool kNoLiftEase = std::getenv("IK_JS_NO_LIFT_EASE") != nullptr; // A/B probe
-inline const bool kNoRiseTrunkHome = std::getenv("IK_JS_NO_RISE_TRUNK_HOME") != nullptr;   // A/B probe: the trunk keeps its fold through a rise (ikPostureModel, ikSpineCoupling, rightIdleHead)
-inline const bool kHandUnloadSwitch = std::getenv("IK_JS_HAND_UNLOAD_SWITCH") != nullptr;  // A/B probe: a hand's hold let go of at once, as before 2026-10-27 (ikPinRows)
-inline const bool kKneeLandingHeld = std::getenv("IK_JS_KNEE_LANDING_HELD") != nullptr;    // A/B probe: a landing knee nailed to the spot it hovered over (ikPinRows, dragIkTick)
+inline const bool kNoLiftEase = envSet("IK_JS_NO_LIFT_EASE"); // A/B probe
+inline const bool kNoRiseTrunkHome = envSet("IK_JS_NO_RISE_TRUNK_HOME");   // A/B probe: the trunk keeps its fold through a rise (ikPostureModel, ikSpineCoupling, rightIdleHead)
+inline const bool kHandUnloadSwitch = envSet("IK_JS_HAND_UNLOAD_SWITCH");  // A/B probe: a hand's hold let go of at once, as before 2026-10-27 (ikPinRows)
+inline const bool kKneeLandingHeld = envSet("IK_JS_KNEE_LANDING_HELD");    // A/B probe: a landing knee nailed to the spot it hovered over (ikPinRows, dragIkTick)
 /// A cursor jump is solved through intermediate targets this far apart (continuation keeps
 /// the solve on its branch; it costs iterations, never lag).
 constexpr float kTargetSubstep = 0.04f;
 
-template <typename T> T envOr(const char* name, T fallback) {
-    const char* env = std::getenv(name);
-    return env != nullptr ? static_cast<T>(std::atof(env)) : fallback;
-}
-
 // Env probes read by more than one stage of the solve (a stage-local static would be one stage's).
 inline const double kRootRot = envOr("IK_JS_ROOTROT", kRootRotationStiffness);
-inline const bool kHangAsFound = std::getenv("IK_JS_KNEE_HANG_AS_FOUND") != nullptr;   // A/B probe: the knee hang's found offset
-inline const bool kNoUnderEase = std::getenv("IK_JS_KNEE_UNDER_NO_EASE") != nullptr;  // A/B probe: the hanging foot's target unEASED
+inline const bool kHangAsFound = envSet("IK_JS_KNEE_HANG_AS_FOUND");   // A/B probe: the knee hang's found offset
+inline const bool kNoUnderEase = envSet("IK_JS_KNEE_UNDER_NO_EASE");  // A/B probe: the hanging foot's target unEASED
+// (... the flat foot's unroll, read by the flat-foot part and the standing foot's rows:
+// armatureiksolvepinsflatfoot.cpp, armatureiksolvepinsfoot.cpp)
+inline const bool  kUnrollBallDown = envSet("IK_JS_UNROLL_BALL_DOWN"); // the unrolling ball held down (rejected)
+inline const float kUnrollBallLift = static_cast<float>(envOr("IK_JS_UNROLL_BALL_LIFT", static_cast<double>(kKneelUnrollBallLift)));
+inline const bool  kUnrollBallLifted = kUnrollBallLift > 0.0f;
 // ... and the traces more than one TU prints under (one definition each: a probe is one switch).
-inline const bool kIkTrace = std::getenv("POSESTUDIO_IK_TRACE") != nullptr;      // the drag's begin lines (beginIkDrag) and the [js] row per solve (ikSolveTraces)
-inline const bool kArmHangTrace = std::getenv("IK_ARM_HANG_TRACE") != nullptr;   // the idle arms' hang: each arm's find, swing, turn and stop, and what balance weighs of it
-inline const bool kKneeTrace = std::getenv("IK_JS_KNEE_TRACE") != nullptr;       // a dragged knee's goal after its projections, and the letting-go foot's spring, hang and targets
-inline const bool kWeightTrace = std::getenv("IK_JS_WEIGHT_TRACE") != nullptr;   // the weight shift: what the press found, and the hips' home per tick
+inline const bool kIkTrace = envSet("POSESTUDIO_IK_TRACE");      // the drag's begin lines (beginIkDrag) and the [js] row per solve (ikSolveTraces)
+inline const bool kArmHangTrace = envSet("IK_ARM_HANG_TRACE");   // the idle arms' hang: each arm's find, swing, turn and stop, and what balance weighs of it
+inline const bool kKneeTrace = envSet("IK_JS_KNEE_TRACE");       // a dragged knee's goal after its projections, and the letting-go foot's spring, hang and targets
+inline const bool kWeightTrace = envSet("IK_JS_WEIGHT_TRACE");   // the weight shift: what the press found, and the hips' home per tick
+inline const bool kKneelFlatTrace = envSet("IK_JS_KNEEL_FLAT_TRACE"); // A KNEELING FOOT LIES FLAT: each lying foot's share, references and offsets per tick
 
 /// Per damping level: the posture easing kappa (each tick the redundant posture covers
 /// 1 / (1 + kappa) of what separates it from its solution: 95% in 0 / 4 / 7 / 13 ticks) and the

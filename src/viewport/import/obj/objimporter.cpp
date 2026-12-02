@@ -18,9 +18,11 @@
 #include "objimporter.h"
 
 #include "meshrepair.h"
+#include "texturefinder.h"
 
 #include <glm/glm.hpp>
 
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <stdexcept>
@@ -48,11 +50,10 @@ struct IndexKeyHash {
     }
 };
 
-// Resolves a (possibly relative) MTL texture name against the .obj's directory. Returns an empty
-// string for an empty name. Absolute paths (drive-letter or leading slash) are kept as-is.
-std::string resolveTexturePath(const std::string& baseDir, const std::string& texName) {
-    // Trim surrounding whitespace and a single pair of quotes. Some exporters quote map_Kd paths
-    // that contain spaces, and tinyobjloader passes the quotes through verbatim.
+// An MTL texture name as the reader takes it: surrounding whitespace and a single pair of quotes
+// off (some exporters quote map_Kd paths that contain spaces, and tinyobjloader passes the quotes
+// through verbatim). Empty for an empty name.
+std::string cleanTextureName(const std::string& texName) {
     std::string name = texName;
     const std::size_t first = name.find_first_not_of(" \t");
     if (first == std::string::npos) {
@@ -63,76 +64,7 @@ std::string resolveTexturePath(const std::string& baseDir, const std::string& te
                              (name.front() == '\'' && name.back() == '\''))) {
         name = name.substr(1, name.size() - 2);
     }
-    if (name.empty()) {
-        return std::string();
-    }
-
-    const bool absolute = (name.size() > 1 && name[1] == ':') || // C:\... or C:/...
-                          name[0] == '/' || name[0] == '\\';
-    if (absolute || baseDir.empty()) {
-        return name;
-    }
-    return baseDir + "/" + name;
-}
-
-// Recomputes smooth per-vertex normals by accumulating triangle face normals (used when the OBJ
-// carries no normals of its own). Leaves degenerate triangles out of the average.
-void generateSmoothNormals(MeshData& mesh) {
-    for (Vertex& vert : mesh.vertices) {
-        vert.normal = glm::vec3(0.0f);
-    }
-    for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-        const uint32_t i0 = mesh.indices[i];
-        const uint32_t i1 = mesh.indices[i + 1];
-        const uint32_t i2 = mesh.indices[i + 2];
-        const glm::vec3& p0 = mesh.vertices[i0].pos;
-        const glm::vec3& p1 = mesh.vertices[i1].pos;
-        const glm::vec3& p2 = mesh.vertices[i2].pos;
-        const glm::vec3 faceNormal = glm::cross(p1 - p0, p2 - p0);
-        mesh.vertices[i0].normal += faceNormal;
-        mesh.vertices[i1].normal += faceNormal;
-        mesh.vertices[i2].normal += faceNormal;
-    }
-    for (Vertex& vert : mesh.vertices) {
-        const float len = glm::length(vert.normal);
-        vert.normal = (len > 1e-8f) ? vert.normal / len : glm::vec3(0.0f, 1.0f, 0.0f);
-    }
-}
-
-// Fills normals ONLY for vertices that didn't get one from the file, keeping authored normals
-// untouched. A legal OBJ can mix `f v//n` and plain `f v` faces (common when exports are
-// concatenated); the plain faces' vertices would otherwise stay zero-initialized, and
-// normalize(0) is NaN in the shader. (Not meshrepair.h's fillMissingNormals, which also flags a
-// mesh whose vertices ALL lacked a normal for the import's smoothing by angle: this reader
-// decides that per FILE — see the end of load().)
-void fillUnsetNormals(MeshData& mesh) {
-    std::vector<bool> missing(mesh.vertices.size());
-    bool any = false;
-    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-        missing[i] = glm::dot(mesh.vertices[i].normal, mesh.vertices[i].normal) < 1e-12f;
-        any = any || missing[i];
-    }
-    if (!any) {
-        return;
-    }
-    std::vector<glm::vec3> accum(mesh.vertices.size(), glm::vec3(0.0f));
-    for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-        const uint32_t i0 = mesh.indices[i];
-        const uint32_t i1 = mesh.indices[i + 1];
-        const uint32_t i2 = mesh.indices[i + 2];
-        const glm::vec3 faceNormal = glm::cross(mesh.vertices[i1].pos - mesh.vertices[i0].pos,
-                                                mesh.vertices[i2].pos - mesh.vertices[i0].pos);
-        accum[i0] += faceNormal;
-        accum[i1] += faceNormal;
-        accum[i2] += faceNormal;
-    }
-    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-        if (!missing[i]) {
-            continue;
-        }
-        const float len = glm::length(accum[i]);
-        mesh.vertices[i].normal = (len > 1e-8f) ? accum[i] / len : glm::vec3(0.0f, 1.0f, 0.0f);
-    }
+    return name;
 }
 
 /// Whether the file begins with a gzip header: a compressed download saved under an .obj name,
@@ -167,6 +99,19 @@ ModelData ObjImporter::load(const std::string& path) const {
     const std::vector<tinyobj::material_t>& materials = reader.GetMaterials();
     const bool fileHasNormals = !attrib.normals.empty();
 
+    // THE TEXTURES an MTL names are FOUND, not just joined to the .obj's folder: as written,
+    // relative to the .obj, to the folder above it, then by file NAME beside the .obj and under
+    // it (import/texturefinder.h — the search the FBX, glTF and USD readers make). An MTL from
+    // another machine names its maps by that machine's paths, or by a folder layout that was
+    // flattened when the files were packed; the dead path used to go to the decoder as it was,
+    // and the model came in grey. A map that is nowhere leaves its slot EMPTY and is noted.
+    TextureFinder       textures(std::filesystem::path(path).parent_path());
+    TextureSearchReport textureReport;
+    const auto          texturePath = [&](const std::string& texName) -> std::string {
+        const std::string name = cleanTextureName(texName);
+        return name.empty() ? std::string() : textures.resolve({name}, &textureReport, name).path;
+    };
+
     // Group faces by material id across all shapes, de-indexing as we go. A material id of -1
     // (faces with no material) collapses into one default group.
     std::unordered_map<int, std::size_t> materialToMesh; // material id -> index into result.meshes
@@ -184,8 +129,14 @@ ModelData ObjImporter::load(const std::string& path) const {
         if (materialId >= 0 && materialId < static_cast<int>(materials.size())) {
             const tinyobj::material_t& mat = materials[materialId];
             mesh.name = mat.name; // the Materials tab's zone name
-            mesh.baseColor = glm::vec3(mat.diffuse[0], mat.diffuse[1], mat.diffuse[2]);
-            mesh.diffuse.path = resolveTexturePath(config.mtl_search_path, mat.diffuse_texname);
+            mesh.diffuse.path = texturePath(mat.diffuse_texname);
+            // UNDER A BASE COLOR MAP THE BASE COLOR IS WHITE: the map carries the color (the base
+            // color multiplies it in the shader). Kd beside map_Kd is what an exporter writes by
+            // default (0.8 grey), and where an MTL gives map_Kd WITHOUT Kd the parser fills in a
+            // placeholder of 0.6 — either way the texture was drawn dimmed, where the same model
+            // as glTF, FBX or USD comes in at full brightness (their readers' rule). A map that
+            // was not found leaves Kd: the surface then at least has its authored color.
+            mesh.baseColor = mesh.diffuse.path.empty() ? glm::vec3(mat.diffuse[0], mat.diffuse[1], mat.diffuse[2]) : glm::vec3(1.0f);
             // THE PBR EXTENSION of the MTL format (Pr / Pm / map_Pr / map_Pm / norm — what Blender
             // and most current exporters write), and the classic channels read into the one
             // material model (specgloss.h): Ks is a PHONG specular, whose grey level is the
@@ -195,51 +146,56 @@ ModelData ObjImporter::load(const std::string& path) const {
             // most common source of an MTL today; 3ds Max's default 96 lands at 0.69, the old
             // default) where no Pr is given, d / map_d the opacity, map_bump / bump a height map
             // with its -bm multiplier.
-            const bool hasPr = mat.roughness > 0.0f || !mat.roughness_texname.empty();
+            //
+            // A FACTOR THAT STANDS IN FOR ITS MAP NEEDS THE MAP: map_Pr, map_Pm or map_Ke without
+            // a value beside it means "the map says it all", read as a factor of one over the
+            // map — and with the map NOWHERE that factor of one was the whole surface: fully
+            // rough, fully metal, glowing white. A map that was not found is as if not named.
+            mesh.roughnessMap.path = texturePath(mat.roughness_texname);
+            const bool hasPr = mat.roughness > 0.0f || !mesh.roughnessMap.path.empty();
             if (hasPr) {
                 mesh.roughness = std::clamp(mat.roughness > 0.0f ? mat.roughness : 1.0f, 0.05f, 1.0f);
-                mesh.roughnessMap.path = resolveTexturePath(config.mtl_search_path, mat.roughness_texname);
             } else if (mat.shininess > 1.0f) { // (the parser's default for an absent Ns is 1: no authored value reads as the old default roughness)
                 mesh.roughness = std::clamp(1.0f - std::sqrt(std::clamp(mat.shininess / 1000.0f, 0.0f, 1.0f)), 0.05f, 1.0f);
             }
             mesh.lobe1Roughness = mesh.roughness;
             mesh.lobe2Roughness = mesh.roughness;
-            if (mat.metallic > 0.0f || !mat.metallic_texname.empty()) {
+            mesh.metalnessMap.path = texturePath(mat.metallic_texname);
+            if (mat.metallic > 0.0f || !mesh.metalnessMap.path.empty()) {
                 mesh.metalness = std::clamp(mat.metallic > 0.0f ? mat.metallic : 1.0f, 0.0f, 1.0f);
-                mesh.metalnessMap.path = resolveTexturePath(config.mtl_search_path, mat.metallic_texname);
             }
             const glm::vec3 ks(mat.specular[0], mat.specular[1], mat.specular[2]);
             if (ks.r + ks.g + ks.b > 0.0f) {
                 mesh.specularWeight = phongSpecularWeight(ks);
                 mesh.specularWeightWithMap = mesh.specularWeight;
             }
-            mesh.specMask.path = resolveTexturePath(config.mtl_search_path, mat.specular_texname);
+            mesh.specMask.path = texturePath(mat.specular_texname);
             if (!mat.normal_texname.empty()) {
-                mesh.normal.path = resolveTexturePath(config.mtl_search_path, mat.normal_texname);
+                mesh.normal.path = texturePath(mat.normal_texname);
                 mesh.normalMode = mesh.normal.path.empty() ? 0 : 1;
             } else if (!mat.bump_texname.empty()) {
                 // (a height map, read as one — mode 2 — at its -bm multiplier)
-                mesh.normal.path = resolveTexturePath(config.mtl_search_path, mat.bump_texname);
+                mesh.normal.path = texturePath(mat.bump_texname);
                 mesh.normalMode = mesh.normal.path.empty() ? 0 : 2;
                 mesh.normalStrength = std::clamp(mat.bump_texopt.bump_multiplier, 0.1f, 8.0f);
             }
             if (!mat.displacement_texname.empty()) {
-                mesh.displacementMap.path = resolveTexturePath(config.mtl_search_path, mat.displacement_texname); // disp (a render displaces by it)
+                mesh.displacementMap.path = texturePath(mat.displacement_texname); // disp (a render displaces by it)
             }
             if (mat.dissolve > 0.0f && mat.dissolve < 1.0f) {
                 mesh.opacity = mat.dissolve;
             }
-            mesh.opacityMask.path = resolveTexturePath(config.mtl_search_path, mat.alpha_texname);
+            mesh.opacityMask.path = texturePath(mat.alpha_texname);
             // THE CANONICAL MATERIAL's further channels: Ke / map_Ke the emission, Ni the index of
             // refraction, Pc / Pcr the clearcoat, Ps the sheen, aniso / anisor the anisotropy, Tf the
             // transmission filter (a tint; the MTL has no weight to go with it).
             {
                 const glm::vec3 ke(mat.emission[0], mat.emission[1], mat.emission[2]);
                 const float     peak = std::max(ke.r, std::max(ke.g, ke.b));
-                if (peak > 0.0f || !mat.emissive_texname.empty()) {
+                mesh.emissionMap.path = texturePath(mat.emissive_texname);
+                if (peak > 0.0f || !mesh.emissionMap.path.empty()) {
                     mesh.emissionColor = peak > 0.0f ? ke / peak : glm::vec3(1.0f);
                     mesh.emission = peak > 0.0f ? peak : 1.0f;
-                    mesh.emissionMap.path = resolveTexturePath(config.mtl_search_path, mat.emissive_texname);
                 }
             }
             if (mat.ior > 1.0f) {
@@ -353,17 +309,19 @@ ModelData ObjImporter::load(const std::string& path) const {
         result.notes.push_back(std::to_string(removed) + " vertices whose position is not a number (NaN or infinity) were left out with their triangles");
     }
 
-    if (!fileHasNormals) {
-        for (MeshData& mesh : result.meshes) {
-            generateSmoothNormals(mesh);
-            mesh.normalsGenerated = true; // (the import smooths it by angle instead: smoothnormals.h)
-        }
-    } else {
-        // The file has SOME normals, but individual faces may still omit them (mixed `v//n` and
-        // plain `v` faces are legal) — fill in just the vertices that got none.
-        for (MeshData& mesh : result.meshes) {
-            fillUnsetNormals(mesh);
-        }
+    // (the maps that were not found: "texture not found: <name>", the first few)
+    result.notes.insert(result.notes.end(), textureReport.notes.begin(), textureReport.notes.end());
+
+    // NORMALS for the vertices that came without one (meshrepair.h, every reader's): all of them
+    // in a file that has none, and in a file that has SOME the vertices of the faces that omit
+    // theirs (mixed `f v//n` and plain `f v` faces are legal, common where exports were joined;
+    // left at zero, normalize(0) is NaN in the shader) — or whose normal is not a number. Whether
+    // the import then smooths the mesh by angle (smoothnormals.h) is decided here per FILE, not
+    // per mesh as the shared step would: one zone of a file with normals whose faces all happen
+    // to omit theirs is still a mesh of a file that authored its shading.
+    for (MeshData& mesh : result.meshes) {
+        fillMissingNormals(mesh);
+        mesh.normalsGenerated = !fileHasNormals;
     }
 
     return result;

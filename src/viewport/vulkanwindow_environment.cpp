@@ -4,10 +4,11 @@
 /**
  * @file vulkanwindow_environment.cpp
  * @brief VulkanWindow's lighting environment: the default HDRI, the off-thread IBL bake, and the
- *        live lighting dials.
+ *        live lighting dials with their undo entry.
  *
- * One of the translation units of VulkanWindow — see vulkanwindow.h for the map. This is
- * the only QtConcurrent user in the viewport: decoding + prefiltering a panorama costs hundreds
+ * One of the translation units of VulkanWindow — see vulkanwindow.h for the map. One of the
+ * viewport's two QtConcurrent users (the cartoon maps of vulkanwindow_toon.cpp are the other):
+ * decoding + prefiltering a panorama costs hundreds
  * of milliseconds of CPU, so it runs on a worker and the result is uploaded on the GUI thread,
  * guarded by a request id (a slower earlier bake must never clobber a newer pick) and by a catch
  * boundary (a worker exception is rethrown by QFuture::result() INSIDE the finished slot, and an
@@ -26,6 +27,7 @@
 #include <QDebug>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QScopeGuard>
 #include <QtConcurrent>
 
 #include <algorithm>
@@ -42,13 +44,23 @@ QString VulkanWindow::defaultEnvironmentPath() const {
     // backing the Environment panel's menu, so a collection categorized into subfolders resolves
     // identically here. (The <appDir>/environment.{hdr,exr} developer override lives in
     // LibraryPaths::defaultHdri() too, so every consumer of "the default" agrees.) An empty
-    // return leaves the procedural studio environment (beginEnvironmentBake no-ops on it).
+    // return means the procedural studio: at startup the Scene's constructor has baked it and
+    // beginEnvironmentBake leaves it (it no-ops on an empty path); a scene RESET puts it back
+    // itself (resetScene), since by then another panorama may be the one applied.
     return LibraryPaths::defaultHdri();
 }
 
 void VulkanWindow::beginEnvironmentBake(const QString& hdrPath, bool autoAimKey) {
     if (!m_renderer || hdrPath.isEmpty() || !QFileInfo::exists(hdrPath)) {
-        return; // no renderer yet, or nothing to load — the procedural default stays
+        // No renderer yet, or nothing to load — what lights the scene stays. A panorama whose
+        // FILE HAS GONE (picked from a menu filled before it was deleted or moved, a folder on a
+        // drive that is no longer there) is said back to the Environment tab, whose HDRI caption
+        // took the name it was given at the pick: it shows what is really lit again (PROPS-12).
+        if (m_renderer && !hdrPath.isEmpty()) {
+            qWarning() << "[viewport] Environment panorama not found:" << hdrPath;
+            emit environmentRestored(m_appliedEnvironmentPath);
+        }
+        return;
     }
     // Decode + bake the HDRI off the UI thread: the CPU prefilter is hundreds of ms and would freeze the
     // app on every switch. The viewport keeps rendering the current environment until the result lands.
@@ -57,6 +69,9 @@ void VulkanWindow::beginEnvironmentBake(const QString& hdrPath, bool autoAimKey)
     auto* watcher = new QFutureWatcher<std::shared_ptr<BakedEnvironment>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, requestId, autoAimKey, hdrPath]() {
         watcher->deleteLater();
+        // (However this slot ends — applied, superseded, failed — this bake is no longer in flight
+        // once it has: counted down at the END, so that "none in flight" also means "applied".)
+        const auto landed = qScopeGuard([this]() { --m_environmentBakesInFlight; });
         std::shared_ptr<BakedEnvironment> baked;
         try {
             baked = watcher->result();
@@ -65,14 +80,28 @@ void VulkanWindow::beginEnvironmentBake(const QString& hdrPath, bool autoAimKey)
             // file whose header declares an absurd size ends in bad_alloc. A bad panorama drops
             // only itself — the current environment stays.
             qWarning() << "[viewport] Environment bake failed:" << hdrPath << "-" << e.what();
+            if (requestId == m_environmentRequestId) {
+                emit environmentRestored(m_appliedEnvironmentPath); // (the caption: what is still lit)
+            }
             return;
         } catch (...) {
             qWarning() << "[viewport] Environment bake failed:" << hdrPath;
+            if (requestId == m_environmentRequestId) {
+                emit environmentRestored(m_appliedEnvironmentPath);
+            }
             return;
         }
         // The GPU upload runs here on the GUI thread; apply only the newest request that still has a
-        // live renderer and a successful bake.
-        if (requestId != m_environmentRequestId || !m_renderer || !baked) {
+        // live renderer and a successful bake. (A request a newer one has superseded says nothing:
+        // the newer one's own end does.)
+        if (requestId != m_environmentRequestId || !m_renderer) {
+            return;
+        }
+        if (!baked) {
+            // The file could not be decoded (the worker has logged it): the environment that was
+            // lit stays lit, and the tab's caption — set to this file's name at the pick — is
+            // told so. It used to go on naming a panorama that lit nothing.
+            emit environmentRestored(m_appliedEnvironmentPath);
             return;
         }
         try {
@@ -86,6 +115,18 @@ void VulkanWindow::beginEnvironmentBake(const QString& hdrPath, bool autoAimKey)
         }
         m_appliedEnvironmentPath = hdrPath;
         m_appliedEnvironmentScale = baked->luminanceScale;
+        if (baked->sanitizedTexels > 0) {
+            // A panorama written by a renderer may carry texels that are no light at all (a
+            // clipped sun, a division by nothing): the bake reads them as black
+            // (sanitizeEnvironment) — the picture is lit by the rest — and the log says so, since
+            // a file with many of them is worth re-exporting.
+            qWarning().noquote() << "[environment]" << baked->sanitizedTexels
+                                 << "texels of the panorama held no light (NaN, infinite or negative) and were read as black:"
+                                 << hdrPath;
+        }
+        // (… and the caption follows what has LANDED too: a pick that failed while this bake was
+        // still in flight put the caption back on the environment before it.)
+        emit environmentRestored(m_appliedEnvironmentPath);
         // Auto-aim the key light at the environment's dominant light (its "sun"): in the PBR
         // mode the figure is visibly lit by the HDRI, so a key/shadow pointing anywhere else
         // reads as broken — the ground shadow must fall away from where the light comes from.
@@ -115,6 +156,7 @@ void VulkanWindow::beginEnvironmentBake(const QString& hdrPath, bool autoAimKey)
     });
     // The task captures only the path (by value); it touches no window/renderer state, so it stays safe
     // even if the window is torn down before it finishes (the watcher, a child of `this`, won't fire).
+    ++m_environmentBakesInFlight; // (… and down again in the finished slot above, whatever its outcome)
     watcher->setFuture(QtConcurrent::run([hdrPath]() -> std::shared_ptr<BakedEnvironment> {
         std::optional<EnvironmentImage> env = loadEnvironmentImage(hdrPath.toStdString());
         if (!env) {
@@ -134,6 +176,15 @@ void VulkanWindow::setEnvironmentFile(const QString& hdrPath) {
 void VulkanWindow::setLightingSettings(const LightingSettings& settings) {
     m_deferred.lighting = settings; // remembered so it applies before first expose / after a device loss
     withRenderer([&settings](VulkanRenderer& r) { r.scene().setLightingSettings(settings); });
+}
+
+void VulkanWindow::registerLightingUndo(const LightingSettings& preEdit) {
+    UndoEntry entry;
+    entry.kind = UndoEntry::Kind::Lighting;
+    entry.lighting = preEdit;
+    m_undoStack.push_back(std::move(entry));
+    m_redoStack.clear(); // a fresh edit invalidates the redo branch, same as a pose edit
+    markProjectDirty(); // the environment settings are part of the document
 }
 
 } // namespace pose

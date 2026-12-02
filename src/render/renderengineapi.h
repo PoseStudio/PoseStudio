@@ -80,7 +80,9 @@ struct Image {
 /// value rides in.
 struct Texture {
     int32_t image = -1;   ///< index into Scene::images; -1 = no map
-    int32_t channel = -1; ///< 0..3 = that channel as a scalar; -1 = the image's color
+    /// 0..3 = that channel as a scalar; -1 = the image's color (an input that takes ONE value
+    /// and is given the color reads its luminance: MapSlot::Subsurface is handed over so).
+    int32_t channel = -1;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -160,17 +162,25 @@ struct Material {
     float thinFilmIor = 1.33f;
     // Emission
     float emissionColor[3] = {0.0f, 0.0f, 0.0f};
+    /// The emitted radiance is color × strength, in the scene's radiance units — the lights' own
+    /// (see Light): a strength of 1 is the viewport's emission at 1.
     float emissionStrength = 0.0f;
     // Geometry
     float opacity = 1.0f;
     float normalStrength = 1.0f;
+    /// The height map's strength: 1 = the viewport's bump at strength 1, and it may be NEGATIVE
+    /// (the height inverted). How deep a relief that is in metres is the engine's to choose (the
+    /// viewport's bump is a slope per texel: the Cycles bridge takes 0.2 mm, its kBumpDistance).
     float bumpStrength = 1.0f;
     // The Detail layer (the tiled micro-detail normal, MapSlot::DetailNormal): the application
     // fills these three, and no engine reads them yet — a render shows a zone without its detail.
     float detailWeight = 0.0f;
     float detailTiling[2] = {1.0f, 1.0f};
     float detailOffset[2] = {0.0f, 0.0f};
-    // The material's UV transform: scale, then rotate about the UV origin, then translate.
+    // The material's UV transform: scale, then rotate about the UV origin, then translate — as
+    // the viewport's vertex shader does it (shaders/mesh.vert; scene/uvtransform.h on the CPU):
+    //     t = uv × uvTiling,   uv' = (c·t.x + s·t.y, −s·t.x + c·t.y) + uvOffset,
+    // with c, s the cosine and sine of uvRotation.
     float uvTiling[2] = {1.0f, 1.0f};
     float uvOffset[2] = {0.0f, 0.0f};
     float uvRotation = 0.0f;
@@ -236,11 +246,20 @@ struct Light {
 
 /// The lighting environment and what the camera sees behind the scene. Of `image` and `file` an
 /// engine uses the IMAGE when both are given (the application gives one or the other).
+///
+/// THE PANORAMA'S MAPPING (the image's and the file's alike — the application's own,
+/// EnvironmentImage::sample): equirectangular, and the unit direction d = (x, y, z) is found at
+///     u = atan2(x, −z) / 2π   (wrapped into 0..1: u = 0 looks down −Z, u grows toward +X),
+///     v = acos(y) / π         (from the TOP: row 0 is the +Y pole).
+/// THE ROTATION turns the LOOKUP about +Y: with c, s the cosine and sine of `rotation`, the
+/// direction d is looked up along (c·x + s·z, y, −s·x + c·z) — the viewport's rotateY
+/// (shaders/include/camera_ubo.glsl), so a render's lighting and backdrop stand where the
+/// viewport's do.
 struct Environment {
     int32_t     image = -1;      ///< an equirectangular Image of the scene (row 0 = the +Y pole) …
     const char* file = nullptr;  ///< … or a panorama file the engine reads (.hdr / .exr); neither = `color`
     float       color[3] = {0.5f, 0.5f, 0.5f};
-    float       rotation = 0.0f; ///< about +Y
+    float       rotation = 0.0f; ///< about +Y, radians (its sense: above)
     /// The environment's radiance scale. (ONE scale: a path tracer cannot light diffuse and
     /// glossy bounces by different amounts and stay consistent — the viewport's Specular dial
     /// has no counterpart here.)
@@ -309,7 +328,10 @@ struct Settings {
 /// What Engine::update replaces in an interactive render.
 enum UpdateFlags : uint32_t {
     kUpdateCamera = 1u << 0, ///< Scene::camera and Settings::width / height (nothing else is read)
-    kUpdateScene = 1u << 1,  ///< everything: the scene is rebuilt from the description
+    /// Everything: the scene is rebuilt from the description, and the SETTINGS are read again —
+    /// the samples, the denoising, the bounces, the size, the exposure; never the device, the
+    /// threads or `interactive`, which are the render's for its life.
+    kUpdateScene = 1u << 1,
     /// The LIGHTING alone: Scene::lights, ::environment (with the images it names), ::floorShadows
     /// / ::floorHeight and Settings::exposure — the geometry and the materials stay as the last
     /// kUpdateScene (or start()) left them. What a light being moved needs, many times a second.
@@ -325,13 +347,16 @@ struct Status {
     int32_t  samples = 0;     ///< of
     double   seconds = 0.0;   ///< render time so far
     uint64_t imageVersion = 0; ///< bumped whenever copyImage() would return other pixels
-    int32_t  imageWidth = 0;   ///< the size of the image copyImage() hands over now …
-    int32_t  imageHeight = 0;  ///< … (an interactive render's follows its updates)
+    /// The size of the image copyImage() hands over now (an interactive render's follows its
+    /// updates) — and 0 × 0 until the first pixels OF THAT SIZE exist: at the start, and again
+    /// after an update changed the size. (The application waits on exactly that.)
+    int32_t  imageWidth = 0;
+    int32_t  imageHeight = 0;
     /// An interactive render: the number of the last description the engine has taken in
     /// (start()'s is 1, each update(kUpdateScene) and update(kUpdateLighting) the next). See
     /// Engine::update for what it says about the descriptions' memory.
     uint64_t sceneVersion = 0;
-    /// An interactive render: how many update() calls (of either kind, counted from 1 after each
+    /// An interactive render: how many update() calls (of any kind, counted from 1 after each
     /// start()) have been taken in AND shown — the image holds a picture made after the n-th
     /// call once this reaches n. (A caller that waits for it between camera updates lets every
     /// step of a navigation be seen.)
@@ -347,6 +372,13 @@ struct Status {
 /// render it is running (the application: RenderSession). A second instance — the entry function
 /// called again — renders beside the first: the viewport's interactive render and a final render
 /// each have their own.
+///
+/// THREADS: the application calls every method of one instance from ONE thread (its GUI thread).
+/// An engine guards its entry points against its OWN render threads only.
+///
+/// AN INTERACTIVE RENDER'S STATE stays Rendering when its samples are done (Status::sample ==
+/// samples says that): it never reports Finished — it is waiting for the next update — and ends
+/// by cancel() (Cancelled) or by failing.
 class Engine {
 public:
     /// The engine's name and version, for the interface ("Cycles", "5.3.0").
@@ -388,6 +420,9 @@ public:
     /// update), or 0 when no interactive render is running.
     virtual uint64_t update(const Scene& scene, const Settings& settings, uint32_t what) = 0;
     /// Pauses / resumes an interactive render (its device is left to another render meanwhile).
+    /// Callable at any time after start(): a pause asked for BEFORE the render is up — the device
+    /// still being created, the first scene still being built — must hold once it is (the engine
+    /// remembers it; start() begins unpaused). No effect on a final render.
     virtual void setPaused(int32_t paused) = 0;
 
     /// Ends any render and frees the engine.

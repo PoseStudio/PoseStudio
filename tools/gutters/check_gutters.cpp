@@ -16,6 +16,8 @@
 #include "texturegutters.h"
 #include "vertex.h"
 
+#include "checktool.h"
+
 #include <glm/glm.hpp>
 
 #include <cstdint>
@@ -27,23 +29,16 @@ using pose::Vertex;
 
 namespace {
 
-int failures = 0;
-
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
+using checktool::check;
 
 constexpr int kSize = 64;
 
-/// An image no fill could reproduce: every texel its own color.
-std::vector<uint8_t> pattern() {
-    std::vector<uint8_t> pixels(static_cast<std::size_t>(kSize) * kSize * 4);
-    for (int y = 0; y < kSize; ++y) {
-        for (int x = 0; x < kSize; ++x) {
-            uint8_t* t = pixels.data() + (static_cast<std::size_t>(y) * kSize + x) * 4;
+/// An image no fill could reproduce: every texel its own color. (@p w and @p h up to 64.)
+std::vector<uint8_t> pattern(int w = kSize, int h = kSize) {
+    std::vector<uint8_t> pixels(static_cast<std::size_t>(w) * h * 4);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint8_t* t = pixels.data() + (static_cast<std::size_t>(y) * w + x) * 4;
             t[0] = static_cast<uint8_t>(x * 4);
             t[1] = static_cast<uint8_t>(y * 4);
             t[2] = static_cast<uint8_t>((x * 7 + y * 13) & 0xff);
@@ -63,19 +58,20 @@ void addQuad(Layout& l, float u0, float v0, float u1, float v1) {
     const uint32_t  first = static_cast<uint32_t>(l.vertices.size());
     const glm::vec2 corners[4] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
     for (const glm::vec2& c : corners) {
-        Vertex v;
+        Vertex v{};
         v.uv = c;
         l.vertices.push_back(v);
     }
     l.indices.insert(l.indices.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
 }
 
-/// How many texels of the rectangle [x0, x1) x [y0, y1) differ between @p a and @p b.
-int changed(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int x0, int y0, int x1, int y1) {
+/// How many texels of the rectangle [x0, x1) x [y0, y1) differ between @p a and @p b, two images
+/// @p w texels wide.
+int changed(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int x0, int y0, int x1, int y1, int w = kSize) {
     int count = 0;
     for (int y = y0; y < y1; ++y) {
         for (int x = x0; x < x1; ++x) {
-            const std::size_t i = (static_cast<std::size_t>(y) * kSize + x) * 4;
+            const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 4;
             count += (a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2] || a[i + 3] != b[i + 3]) ? 1 : 0;
         }
     }
@@ -88,9 +84,16 @@ std::vector<uint8_t> filled(const Layout& l) {
     return pixels;
 }
 
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioGutterCheck    the checks of the import's gutter fill (CTest gutter-check); it takes no arguments\n";
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {}, kUsage); code >= 0) {
+        return code;
+    }
     const std::vector<uint8_t> original = pattern();
     const int                  all = kSize * kSize;
 
@@ -120,7 +123,7 @@ int main() {
     const std::vector<uint8_t> halfFilled = filled(half);
     check(changed(halfFilled, original, 0, 0, kSize / 2, kSize) == 0, "the left half as an island is left texel for texel");
     const int right = changed(halfFilled, original, kSize / 2, 0, kSize, kSize);
-    std::printf("     (%d of %d texels of the other half were filled)\n", right, all / 2);
+    checktool::note("(%d of %d texels of the other half were filled)", right, all / 2);
     check(right > all / 2 * 9 / 10, "... and the background beside it is filled");
 
     // Each triangle of the half-square quad by itself covers its own half of the island — the
@@ -158,6 +161,47 @@ int main() {
     addQuad(many, 0.0f, 0.0f, 8.0f, 0.4f);
     check(changed(filled(many), original, 0, 0, kSize, kSize) == 0, "a mesh that spans many tiles is not filled");
 
-    std::printf("%d failed\n", failures);
-    return failures;
+    // AN IMAGE THAT IS NOT SQUARE. Every image above is as wide as it is high, where a width
+    // taken for a height — in the raster, in the pyramid's levels — reads the same. Twice as wide
+    // as high, with an island over its left half and then over its top half.
+    {
+        constexpr int              w = 64;
+        constexpr int              h = 32;
+        const std::vector<uint8_t> wide = pattern(w, h);
+        std::vector<uint8_t>       leftIsland = wide;
+        pose::fillImageGutters(leftIsland, w, h, {UvMeshRef{&half.vertices, &half.indices}});
+        check(changed(leftIsland, wide, 0, 0, w / 2, h, w) == 0 && changed(leftIsland, wide, w / 2, 0, w, h, w) > w * h / 2 * 9 / 10,
+              "an image twice as wide as high: an island over its left half is left, and the right half filled");
+        Layout top;
+        addQuad(top, 0.0f, 0.0f, 1.0f, 0.5f);
+        std::vector<uint8_t> topIsland = wide;
+        pose::fillImageGutters(topIsland, w, h, {UvMeshRef{&top.vertices, &top.indices}});
+        check(changed(topIsland, wide, 0, 0, w, h / 2, w) == 0 && changed(topIsland, wide, 0, h / 2, w, h, w) > w * h / 2 * 9 / 10,
+              "... and an island over its top half: the top rows left, the bottom rows filled");
+    }
+
+    // THE ALPHA IS FILLED WITH THE COLOR. A cutout baked into the base color's alpha is what the
+    // fill is run for as much as the color (a card's shape must not meet an opaque background in
+    // the mip chain): beside an island whose alpha is 77 everywhere, the background reads 77.
+    {
+        std::vector<uint8_t> cutout = pattern();
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize / 2; ++x) {
+                cutout[(static_cast<std::size_t>(y) * kSize + x) * 4 + 3] = 77;
+            }
+        }
+        const std::vector<uint8_t> before = cutout;
+        pose::fillImageGutters(cutout, kSize, kSize, {UvMeshRef{&half.vertices, &half.indices}});
+        int alphaFilled = 0;
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = kSize / 2; x < kSize; ++x) {
+                alphaFilled += cutout[(static_cast<std::size_t>(y) * kSize + x) * 4 + 3] == 77 ? 1 : 0;
+            }
+        }
+        checktool::note("(%d of %d background texels took the island's alpha)", alphaFilled, all / 2);
+        check(changed(cutout, before, 0, 0, kSize / 2, kSize) == 0 && alphaFilled == all / 2,
+              "the alpha is filled with the color: the background beside an island of alpha 77 reads 77");
+    }
+
+    return checktool::finish();
 }

@@ -21,17 +21,23 @@
  *                                 [--root <content root>]  each, and a tally (with a content
  *                                                          root, maps are decoded for their
  *                                                          mean color, as the application does)
+ *     PoseStudioShaderPresetCheck --report-all <file|folder> [--root …]
+ *                                                          the same, and under each preset EVERY
+ *                                                          value at full precision, every map's
+ *                                                          file and every note: what two builds
+ *                                                          of the reader are compared by
  *
  * No Qt, no device.
  */
 
 #include "shaderpresetfile.h"
 
+#include "checktool.h"
+#include "checktool_gzip.h"
 #include "colorcurves.h"
 #include "figuredocument.h" // readFileBytes
 #include "figureutils.h"    // urlDecode
 
-#include <miniz.h>
 #include <nlohmann/json.hpp>
 #include <stb_image.h>
 
@@ -39,6 +45,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -51,14 +58,7 @@ using pose::MaterialMap;
 using pose::MaterialParams;
 using pose::ShaderPresetMaterial;
 
-int failures = 0;
-
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
+using checktool::check;
 
 bool about(float a, float b, float tolerance = 2e-3f) {
     return std::fabs(a - b) <= tolerance;
@@ -236,21 +236,9 @@ std::vector<std::uint8_t> bytesOf(const std::string& text) {
     return std::vector<std::uint8_t>(text.begin(), text.end());
 }
 
-/// @p text as a gzip stream (a preset is usually stored compressed).
+/// @p text as a gzip stream (a preset is usually stored compressed; checktool_gzip.h).
 std::vector<std::uint8_t> gzipped(const std::string& text) {
-    std::size_t deflatedSize = 0;
-    void*       deflated = tdefl_compress_mem_to_heap(text.data(), text.size(), &deflatedSize, 6);
-    std::vector<std::uint8_t> out = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff};
-    out.insert(out.end(), static_cast<std::uint8_t*>(deflated), static_cast<std::uint8_t*>(deflated) + deflatedSize);
-    mz_free(deflated);
-    const std::uint32_t crc = static_cast<std::uint32_t>(mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(text.data()), text.size()));
-    const std::uint32_t size = static_cast<std::uint32_t>(text.size());
-    for (const std::uint32_t word : {crc, size}) {
-        for (int i = 0; i < 4; ++i) {
-            out.push_back(static_cast<std::uint8_t>((word >> (8 * i)) & 0xff));
-        }
-    }
-    return out;
+    return checktool::gzip(text);
 }
 
 struct Read {
@@ -324,6 +312,150 @@ void checkDocument() {
     empty.full = false;
     r = read(empty);
     check(!r.ok, "a preset that sets nothing is refused");
+}
+
+/// A document whose parts are not what the format says they are: read or refused, with a
+/// reason where refused, and never thrown out of the reader. (Each was read through and found
+/// safe; these hold it.)
+void checkMalformed() {
+    const json whole = json::parse(presetText(Spec()));
+    const auto reads = [](const json& document, ShaderPresetMaterial& out, std::string& error) {
+        try {
+            return pose::readShaderPreset(bytesOf(document.dump()), MaterialParams(), out, error) ? 1 : 0;
+        } catch (...) {
+            return -1; // thrown: what must not happen
+        }
+    };
+    ShaderPresetMaterial plain, out;
+    std::string          error;
+    const bool           base = reads(whole, plain, error) == 1;
+
+    // The scene's materials as something that is no list; the scene itself as no object.
+    bool safe = base;
+    for (const json& odd : {json("sphere"), json(7), json::object(), json()}) {
+        json document = whole;
+        document["scene"]["materials"] = odd;
+        const int got = reads(document, out, error);
+        safe = safe && got == 1 && out.params.sameValues(plain.params); // (the tracks still say the whole surface)
+    }
+    json noScene = whole;
+    noScene["scene"] = json::array({1, 2, 3});
+    const int sceneless = reads(noScene, out, error);
+    check(safe && sceneless != -1 && (sceneless == 1 || !error.empty()),
+          "a scene's materials that are no list are passed over (the tracks say the surface); a scene that is no object is read or refused, not thrown");
+
+    // A map named by an index the image library does not have, or by none at all.
+    bool noMap = base;
+    for (const json& index : {json(99), json(-5), json(2147483647), json(std::int64_t(4294967296)), json(1.5), json(true)}) {
+        Spec spec;
+        spec.imageLibrary = json::array({json{{"id", "one"}, {"map", json::array({json{{"url", "/Runtime/Textures/T/one.jpg"}}})}}});
+        json document = json::parse(presetText(spec));
+        document["scene"]["animations"].push_back(track("diffuse", "image", index));
+        const int got = reads(document, out, error);
+        noMap = noMap && got == 1 && map(out, MaterialMap::BaseColor) == nullptr;
+    }
+    check(noMap, "a map named by an index the image library does not have (99, -5, two to the 32nd, a fraction, a switch) is no map");
+
+    // Tracks with no keys, with keys of the wrong shape, with no url: passed over.
+    json odd = whole;
+    odd["scene"]["animations"].push_back(json{{"url", "name://@selection#materials:?diffuse/value"}});
+    odd["scene"]["animations"].push_back(json{{"url", "name://@selection#materials:?diffuse/value"}, {"keys", json::array()}});
+    odd["scene"]["animations"].push_back(json{{"url", "name://@selection#materials:?diffuse/value"}, {"keys", json::array({7})}});
+    odd["scene"]["animations"].push_back(json{{"url", "name://@selection#materials:?diffuse/value"}, {"keys", json::array({json::array({0})})}});
+    odd["scene"]["animations"].push_back(json{{"url", "name://@selection#materials:?diffuse/value"}, {"keys", "none"}});
+    odd["scene"]["animations"].push_back(json{{"keys", json::array({json::array({0, 1.0})})}});
+    odd["scene"]["animations"].push_back(json("not a track"));
+    odd["scene"]["animations"].push_back(json{{"url", 12}, {"keys", json::array({json::array({0, 1.0})})}});
+    const int tracks = reads(odd, out, error);
+    check(base && tracks == 1 && out.params.sameValues(plain.params) && out.settings == plain.settings, "tracks with no keys, or keys of another shape, or no url are passed over");
+
+    // Values of the wrong kind where a number or a color is expected: the setting's default.
+    json wrong = whole;
+    wrong["scene"]["animations"].push_back(track("Glossy Roughness", "value", "rough"));
+    wrong["scene"]["animations"].push_back(track("diffuse", "value", json::array({0.5, "green"})));
+    wrong["scene"]["animations"].push_back(track("Metallic Weight", "value", json::object()));
+    const int kinds = reads(wrong, out, error);
+    check(kinds == 1 && std::isfinite(out.params.roughness) && std::isfinite(out.params.metalness) && std::isfinite(out.params.baseColor.x),
+          "a value of another kind than its setting's (text for a number, a short color) reads as no value");
+
+    // The libraries as something else than lists.
+    json libraries = whole;
+    libraries["material_library"] = "none";
+    libraries["image_library"] = 3;
+    const int lib = reads(libraries, out, error);
+    check(lib == 1 && out.params.sameValues(plain.params), "a material library and an image library that are no lists are passed over");
+}
+
+/// What a FILE is — the question a double-click in a library asks of every `.duf` before the
+/// figure importer gets it (isShaderPresetFile), answered from the head of the file alone.
+void checkSniff() {
+    namespace fs = std::filesystem;
+    const std::string text = presetText(Spec());
+    Spec              figure;
+    figure.type = "character";
+
+    // The first lines decide: a document that names the type only further on is not one …
+    const std::string late = std::string(5000, ' ') + text;
+    check(pose::isShaderPreset(bytesOf(text)) && !pose::isShaderPreset(bytesOf(late)) && !pose::isShaderPreset(gzipped(late)),
+          "the type is looked for in a document's first lines alone, plain or compressed");
+    // … and one that names it there is, whatever follows and however much of it.
+    const std::string large = text + std::string(std::size_t(24) << 20, ' ');
+    const std::vector<std::uint8_t> packed = gzipped(large);
+    check(pose::isShaderPreset(packed) && pose::isShaderPreset(bytesOf(large)), "a large document is told by its head (megabytes of it are not inflated to ask)");
+    // The head of a file's BYTES is enough to ask with.
+    std::vector<std::uint8_t> headOnly(packed.begin(), packed.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(packed.size(), 2048)));
+    const std::vector<std::uint8_t> small = gzipped(text);
+    check(pose::isShaderPreset(headOnly) && pose::isShaderPreset(std::vector<std::uint8_t>(small.begin(), small.begin() + static_cast<std::ptrdiff_t>(small.size() / 2))),
+          "... and so is the first part of a compressed file");
+
+    // A stream cut short, and one that is no stream: asked and read without anything thrown,
+    // and the read says what is wrong.
+    const std::vector<std::uint8_t> half(small.begin(), small.begin() + static_cast<std::ptrdiff_t>(small.size() / 2));
+    std::vector<std::uint8_t>       noise = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff};
+    for (int i = 0; i < 400; ++i) {
+        noise.push_back(static_cast<std::uint8_t>((i * 197 + 91) & 0xff));
+    }
+    bool                 threw = false;
+    bool                 noiseIsOne = true, halfRead = true, noiseRead = true;
+    std::string          halfError, noiseError;
+    ShaderPresetMaterial out;
+    try {
+        (void)pose::isShaderPreset(half);
+        noiseIsOne = pose::isShaderPreset(noise);
+        halfRead = pose::readShaderPreset(half, MaterialParams(), out, halfError);
+        noiseRead = pose::readShaderPreset(noise, MaterialParams(), out, noiseError);
+        (void)pose::isShaderPreset({});
+        (void)pose::isShaderPreset({0x1f, 0x8b});
+        (void)pose::isShaderPreset({0x1f, 0x8b, 8, 0x1c, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff}); // (an extra field that runs past the end)
+    } catch (...) {
+        threw = true;
+    }
+    check(!threw && !noiseIsOne && !halfRead && !halfError.empty() && !noiseRead && !noiseError.empty(),
+          "a compressed preset cut short, and noise behind a gzip header, are refused with a reason; nothing is thrown");
+
+    // On disk: in a folder of this run's own, removed when the function returns.
+    const checktool::TempDir run("shader-preset-check");
+    const fs::path&          folder = run.path();
+    const auto write = [&folder](const char* name, const std::vector<std::uint8_t>& bytes) {
+        const fs::path file = folder / name;
+        checktool::writeFile(file, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+        return checktool::utf8(file);
+    };
+    const std::string preset = write("Gold Leaf.duf", gzipped(text));
+    const std::string plain = write("plain.duf", bytesOf(text));
+    const std::string big = write("big.duf", packed);
+    const std::string character = write("character.duf", gzipped(presetText(figure)));
+    const std::string nothing = write("empty.duf", {});
+    bool onDisk = false, others = true;
+    try {
+        onDisk = pose::isShaderPresetFile(preset) && pose::isShaderPresetFile(plain) && pose::isShaderPresetFile(big);
+        others = pose::isShaderPresetFile(character) || pose::isShaderPresetFile(nothing) || pose::isShaderPresetFile(folder.u8string()) ||
+                 pose::isShaderPresetFile((folder / "no such file.duf").u8string());
+    } catch (...) {
+        threw = true;
+    }
+    check(onDisk, "a preset on disk is told as one: compressed, plain, and one far larger than what is read of it");
+    check(!others && !threw, "a character's file, an empty file, a folder and a file that is not there are not, and nothing is thrown");
 }
 
 void checkMetallicRoughness() {
@@ -558,6 +690,183 @@ void checkVolumeAndLight() {
     check(r.ok && map(r.material, MaterialMap::BaseColor) == nullptr, "an id the library does not have is no map");
 }
 
+/// What the reader holds itself to: the values within the material's ranges, and the text it
+/// inflates within a ceiling.
+void checkBounds() {
+    // The tiling and the offsets are the file's own numbers: held like every reader's values.
+    Spec wild;
+    wild.values = {{"Horizontal Tiles", 1.0e30}, {"Vertical Tiles", -1.0e30}, {"Horizontal Offset", 3.0e9}, {"Vertical Offset", 0.25}};
+    Read r = read(wild);
+    check(r.ok && r.material.params.uvTiling.x == 1.0e6f && r.material.params.uvTiling.y == -1.0e6f && r.material.params.uvOffset.x == 1.0e6f &&
+              r.material.params.uvOffset.y == 0.25f,
+          "a whole surface's tiling and offsets are held to what the material holds (they went in as the file had them)");
+    MaterialParams held = r.material.params;
+    pose::clampMaterialParams(held);
+    check(r.ok && held == r.material.params, "... and so is every other value: the hold changes nothing more");
+    wild.full = false;
+    wild.values = {{"Horizontal Tiles", 4.0e30}, {"Vertical Offset", -2.0e12}};
+    r = read(wild);
+    check(r.ok && r.material.partial && r.material.params.uvTiling.x == 1.0e6f && r.material.params.uvOffset.y == -1.0e6f, "a partial preset's likewise");
+    // A sane preset is not touched by the hold.
+    Spec sane;
+    sane.values = {{"Horizontal Tiles", 6.0}, {"Vertical Tiles", 3.0}, {"Horizontal Offset", -0.5}, {"Glossy Roughness", 0.3}};
+    r = read(sane);
+    check(r.ok && r.material.params.uvTiling == glm::vec2(6.0f, 3.0f) && r.material.params.uvOffset.x == -0.5f && about(r.material.params.roughness, 0.3f),
+          "a preset within the ranges reads as it did");
+
+    // A mode or a unit that is no small number reads as the setting's first choice (no int holds
+    // 1e30: converting it is undefined).
+    Spec modes;
+    modes.values = {{"Base Mixing", 1.0e30}, {"Top Coat Weight", 0.5}, {"Top Coat Layering Mode", -4.0e12}, {"Reflectivity", 0.5}, {"Emission Color", {1.0, 1.0, 1.0}},
+                    {"Luminance", 2000.0}, {"Luminance Units", 9.0e20}};
+    r = read(modes);
+    check(r.ok && r.material.reading == "metallic/roughness" && about(r.material.params.topCoat, 0.5f) && about(r.material.params.coatIor, 1.5f) &&
+              about(r.material.params.emission, 2.0f, 0.01f),
+          "a mixing mode, a layering mode and a unit of 1e30 read as their first choices");
+    modes.values = {{"Base Mixing", 1.4}, {"Glossiness", 0.75}};
+    r = read(modes);
+    check(r.ok && r.material.reading == "specular/glossiness" && about(r.material.params.roughness, 0.25f), "... and a mode a little off a whole number rounds to it, as before");
+
+    // THE CEILING: a compressed stream of a few hundred kilobytes that inflates past it is
+    // refused with its reason — without the text being made.
+    std::vector<std::uint8_t> bomb;
+    {
+        const std::string big((std::size_t(256) << 20) + 4096, ' ');
+        bomb = gzipped(big);
+    }
+    ShaderPresetMaterial     out;
+    std::string              error;
+    const bool               read256 = pose::readShaderPreset(bomb, MaterialParams(), out, error);
+    check(bomb.size() < (std::size_t(1) << 20) && !read256 && error.find("too large") != std::string::npos,
+          "a small compressed file that inflates past 256 MB of text is refused as too large");
+    // ... while a large preset under the ceiling still reads (24 MB of padding before its end).
+    Spec        plain;
+    std::string padded = presetText(plain);
+    padded.insert(padded.rfind('}'), std::string(std::size_t(24) << 20, ' '));
+    check(pose::readShaderPreset(gzipped(padded), MaterialParams(), out, error) && !out.partial, "a large compressed preset under the ceiling reads");
+    // A damaged stream keeps its own reason.
+    auto cut = gzipped(presetText(plain));
+    cut.resize(cut.size() / 2);
+    check(!pose::readShaderPreset(cut, MaterialParams(), out, error) && error.find("too large") == std::string::npos && !error.empty(),
+          "half a compressed preset is refused as unreadable, not as too large");
+}
+
+/// A setting's map by its TWO tracks (a file's path, an entry of the image library), in either
+/// order. (presetText writes the path's track first and never both for one setting: these are
+/// documents put together by hand.)
+void checkImageTracks() {
+    const auto document = [](const json& tracks, bool definitionMap) {
+        json root;
+        root["file_version"] = "0.6.0.0";
+        root["asset_info"] = {{"id", "/Shader%20Presets/Test/Maps.duf"}, {"type", "preset_shader"}};
+        root["image_library"] = json::array({json{{"id", "weave"}, {"map", json::array({json{{"url", "/Runtime/Textures/T/library.jpg"}}})}}});
+        json normal = {{"id", "Normal Map"}, {"type", "float"}, {"value", 1.0}};
+        if (definitionMap) {
+            normal["image_file"] = "/Runtime/Textures/T/definition.jpg";
+        }
+        json material;
+        material["id"] = "sphere";
+        material["extra"] = json::array({json{{"type", "studio_material_channels"}, {"channels", json::array({json{{"channel", normal}}})}}});
+        root["material_library"] = json::array({material});
+        root["scene"] = {{"materials", json::array({json{{"url", "#sphere"}}})}, {"animations", tracks}};
+        return bytesOf(root.dump(1));
+    };
+    const auto normalMap = [&](const json& tracks, bool definitionMap, std::string& uri) {
+        ShaderPresetMaterial out;
+        std::string          error;
+        if (!pose::readShaderPreset(document(tracks, definitionMap), MaterialParams(), out, error) || !out.partial) {
+            return false;
+        }
+        const pose::ShaderPresetTexture* t = map(out, MaterialMap::Normal);
+        if (t == nullptr || out.textures.size() != 1) {
+            return false;
+        }
+        uri = t->uri;
+        return true;
+    };
+    const json  file = track("Normal Map", "image_file", "/Runtime/Textures/T/file.jpg");
+    const json  noFile = track("Normal Map", "image_file", json());
+    const json  entry = track("Normal Map", "image", 0);
+    const json  noEntry = track("Normal Map", "image", json());
+    const json  minusOne = track("Normal Map", "image", -1);
+    std::string a, b;
+    check(normalMap(json::array({noEntry, file}), false, a) && normalMap(json::array({file, noEntry}), false, b) && a == "/Runtime/Textures/T/file.jpg" && b == a,
+          "a path and the other leaf's null: the path's map, whichever track comes first");
+    check(normalMap(json::array({file, minusOne}), false, a) && a == "/Runtime/Textures/T/file.jpg", "... and with the library leaf at -1");
+    check(normalMap(json::array({noFile, entry}), false, a) && normalMap(json::array({entry, noFile}), false, b) && a == "/Runtime/Textures/T/library.jpg" && b == a,
+          "an entry of the image library and the path's null: the entry's image, in either order");
+    check(normalMap(json::array({noFile, noEntry}), true, a) && a.empty() && normalMap(json::array({noFile}), true, b) && b.empty(),
+          "both leaves null — or the one there is — still say \"no map\", over the shader definition's own");
+    check(normalMap(json::array({file, entry}), false, a) && a == "/Runtime/Textures/T/library.jpg" && normalMap(json::array({entry, file}), false, b) &&
+              b == "/Runtime/Textures/T/file.jpg",
+          "two leaves that each name an image: the later one, as before");
+}
+
+/// A WEIGHT whose map is carried: the map's mean decides what the surface is, and is not in the
+/// value the map then scales (it would count twice).
+void checkWeightMaps() {
+    // The mean of each map, as the application reads it off the image.
+    const auto means = [](const std::string& uri, glm::vec3& mean) {
+        mean = uri.find("label") != std::string::npos ? glm::vec3(0.7f) : uri.find("faint") != std::string::npos ? glm::vec3(0.3f) : glm::vec3(0.5f);
+        return true;
+    };
+    // A bottle: clear glass under a label that masks it (the mask's mean 0.7).
+    Spec bottle;
+    bottle.values = {{"Refraction Weight", 1.0}, {"Refraction Index", 1.5}};
+    bottle.images = {{"Refraction Weight", "/Runtime/Textures/T/label.jpg"}};
+    Read r = read(bottle, MaterialParams(), means);
+    check(r.ok && map(r.material, MaterialMap::TransmissionWeight) && map(r.material, MaterialMap::TransmissionWeight)->uri == "/Runtime/Textures/T/label.jpg" &&
+              about(r.material.params.transmission, 1.0f, 1.0e-5f),
+          "a refraction weight with a map: the value is the dial, the map is in its slot (the mean is not counted twice)");
+    bottle.values = {{"Refraction Weight", 0.8}, {"Refraction Index", 1.5}};
+    r = read(bottle, MaterialParams(), means);
+    check(r.ok && about(r.material.params.transmission, 0.8f, 1.0e-5f) && about(r.material.params.ior, 1.5f) && about(r.material.params.specular, 1.0f),
+          "... at the weight dialed, and it is glass by the mean (0.56: it refracts for the most part)");
+    // The mean still DECIDES: a map that lets little through is no glass — and what little
+    // passes is the dial's, under the map.
+    bottle.values = {{"Refraction Weight", 1.0}, {"Refraction Index", 1.5}, {"Base Mixing", 2}, {"Diffuse Weight", 0.0}, {"Glossy Weight", 1.0}, {"Glossy Color", {1.0, 0.78, 0.34}}};
+    bottle.images = {{"Refraction Weight", "/Runtime/Textures/T/faint.jpg"}};
+    r = read(bottle, MaterialParams(), means);
+    check(r.ok && merged(r.material) && r.material.params.metalness > 0.5f && about(r.material.params.transmission, 1.0f, 1.0e-5f),
+          "a faint map (mean 0.3) leaves the glossy layer a reflector of its own — the decision is the mean's, the value the dial's");
+    // Without a map nothing has changed: the value is the dial.
+    Spec plain;
+    plain.values = {{"Refraction Weight", 0.6}};
+    r = read(plain, MaterialParams(), means);
+    check(r.ok && about(r.material.params.transmission, 0.6f, 1.0e-6f) && map(r.material, MaterialMap::TransmissionWeight) == nullptr, "a refraction weight with no map is the weight");
+    // A solid that scatters half of what it refracts, under a map: half the dial passes.
+    Spec wax;
+    wax.values = {{"Refraction Weight", 1.0}, {"SSS Amount", 0.5}, {"Transmitted Color", {0.9, 0.8, 0.6}}, {"Transmitted Measurement Distance", 2.0}};
+    wax.images = {{"Refraction Weight", "/Runtime/Textures/T/label.jpg"}};
+    r = read(wax, MaterialParams(), means);
+    check(r.ok && about(r.material.params.transmission, 0.5f, 1.0e-5f) && about(r.material.params.translucency, 0.35f, 1.0e-4f),
+          "... and of a solid that scatters half, half the dial passes (the scattered share stays the mean's)");
+
+    // Specular / glossiness: the layered weight's map is carried as the specular mask.
+    Spec masked;
+    masked.values = {{"Base Mixing", 1}, {"Glossy Layered Weight", 1.0}};
+    masked.images = {{"Glossy Layered Weight", "/Runtime/Textures/T/mask.jpg"}};
+    const Read without = read(Spec{json{{"Base Mixing", 1}, {"Glossy Layered Weight", 1.0}}}, MaterialParams(), means);
+    r = read(masked, MaterialParams(), means);
+    check(r.ok && without.ok && map(r.material, MaterialMap::SpecularMask) && map(r.material, MaterialMap::SpecularMask)->uri == "/Runtime/Textures/T/mask.jpg" &&
+              about(r.material.params.specular, without.material.params.specular, 1.0e-4f) && about(r.material.params.ior, without.material.params.ior, 1.0e-4f),
+          "specular / glossiness with a layered-weight map (mean 0.5): the specular is what it is without the map, the map its mask");
+    masked.values = {{"Base Mixing", 1}, {"Glossy Layered Weight", 0.5}, {"Glossy Specular", {0.2, 0.2, 0.2}}};
+    r = read(masked, MaterialParams(), means);
+    const Read half = read(Spec{json{{"Base Mixing", 1}, {"Glossy Layered Weight", 0.5}, {"Glossy Specular", {0.2, 0.2, 0.2}}}}, MaterialParams(), means);
+    check(r.ok && half.ok && about(r.material.params.specular, half.material.params.specular, 1.0e-4f) && half.material.params.specular > 0.05f &&
+              half.material.params.specular < 0.95f,
+          "... at a weight of a half too (a specular between none and the standard one: the mean would have halved it again)");
+    // Metallicity / roughness never had the mean in its value: unchanged with a map.
+    Spec metalRough;
+    metalRough.values = {{"Base Mixing", 0}, {"Glossy Layered Weight", 1.0}};
+    metalRough.images = {{"Glossy Layered Weight", "/Runtime/Textures/T/mask.jpg"}};
+    r = read(metalRough, MaterialParams(), means);
+    const Read bare = read(Spec{json{{"Base Mixing", 0}, {"Glossy Layered Weight", 1.0}}}, MaterialParams(), means);
+    check(r.ok && bare.ok && r.material.params.specular == bare.material.params.specular && r.material.params.ior == bare.material.params.ior,
+          "metallicity / roughness with the same map reads as it did");
+}
+
 void checkPartial() {
     MaterialParams standing;
     standing.roughness = 0.123f;
@@ -590,6 +899,32 @@ void checkPartial() {
     spec.values = {{"Glossiness", 0.8}};
     r = read(spec, standing);
     check(r.ok && about(r.material.params.roughness, 0.2f), "a partial glossiness is a roughness");
+    // TWO DIALS FOR ONE QUANTITY, both named: read as a whole surface reads the pair.
+    spec.values = {{"Glossiness", 0.7}, {"Glossy Roughness", 0.0}};
+    r = read(spec, standing);
+    check(r.ok && r.material.partial && about(r.material.params.roughness, 0.3f) && r.material.textures.empty(),
+          "a partial preset that names a glossiness and the roughness at its unused 0: the glossiness counts (it made a mirror)");
+    spec.values = {{"Glossiness", 0.2}, {"Glossy Roughness", 0.4}};
+    r = read(spec, standing);
+    check(r.ok && about(r.material.params.roughness, 0.4f), "... and a roughness above 0 counts over the glossiness, as in a whole surface");
+    spec.values = {{"Glossiness", 0.7}, {"Glossy Roughness", 0.0}};
+    spec.images = {{"Glossiness", "/Runtime/Textures/T/gloss.jpg"}, {"Glossy Roughness", json()}};
+    r = read(spec, standing);
+    check(r.ok && about(r.material.params.roughness, 1.0f) && r.material.textures.size() == 1 && map(r.material, MaterialMap::Roughness) &&
+              map(r.material, MaterialMap::Roughness)->uri == "/Runtime/Textures/T/gloss.jpg" && map(r.material, MaterialMap::Roughness)->inverted,
+          "... with a glossiness map: the roughness slot is named ONCE, the map read inverted at full strength");
+    spec.images = {{"Glossiness", json()}, {"Glossy Roughness", json()}};
+    r = read(spec, standing);
+    check(r.ok && about(r.material.params.roughness, 0.3f) && r.material.textures.size() == 1 && map(r.material, MaterialMap::Roughness) &&
+              map(r.material, MaterialMap::Roughness)->uri.empty(),
+          "... both saying \"no map\": the slot is emptied once");
+    spec.images.clear();
+    spec.values = {{"Top Coat Glossiness", 0.9}, {"Top Coat Roughness", 0.0}};
+    r = read(spec, standing);
+    check(r.ok && about(r.material.params.topCoatRoughness, 0.1f), "the top coat's pair likewise");
+    spec.values = {{"Top Coat Roughness", 0.35}};
+    r = read(spec, standing);
+    check(r.ok && about(r.material.params.topCoatRoughness, 0.35f), "one dial of a pair alone is read as before");
     spec.values = {{"Metallic Flakes Size", 0.01}, {"Metallic Flakes Density", 0.5}};
     r = read(spec, standing);
     check(!r.ok && r.error.find("Metallic Flakes Size") != std::string::npos, "a partial preset of settings with no equal is refused, naming them");
@@ -647,7 +982,36 @@ struct MapMeans {
     }
 };
 
-int report(const std::string& target, const std::string& root) {
+/// EVERY value of @p m at full precision, its maps with their files, and its notes in full: the
+/// lines two builds of the reader are compared by (`--report-all`). The summary line above it
+/// rounds to two decimals and shows fourteen values of some eighty; a change of the reader that
+/// is meant to change nothing must leave THESE lines alike, byte for byte.
+void printEveryValue(const ShaderPresetMaterial& m) {
+    const MaterialParams& p = m.params;
+    std::printf("  =");
+    for (int i = 0; i < static_cast<int>(pose::MaterialField::Count); ++i) {
+        const auto field = static_cast<pose::MaterialField>(i);
+        if (field == pose::MaterialField::DoubleSided) {
+            continue; // (printed at the line's end, where it stood before it was a field: two builds' reports compare byte for byte)
+        }
+        std::printf(" %s=%.9g", pose::materialFieldName(field), static_cast<double>(pose::materialFieldValue(p, field)));
+    }
+    for (int i = 0; i < static_cast<int>(pose::MaterialColor::Count); ++i) {
+        const auto      which = static_cast<pose::MaterialColor>(i);
+        const glm::vec3 c = pose::materialColorValue(p, which);
+        std::printf(" %s=%.9g,%.9g,%.9g", pose::materialColorName(which), static_cast<double>(c.x), static_cast<double>(c.y), static_cast<double>(c.z));
+    }
+    // (The value no field stands for, and Double Sided.)
+    std::printf(" transmissionroughness=%.9g doublesided=%d\n", static_cast<double>(p.transmissionRoughness), p.doubleSided ? 1 : 0);
+    for (const pose::ShaderPresetTexture& t : m.textures) {
+        std::printf("  = map %s%s <%s>\n", pose::materialMapName(t.slot), t.inverted ? " (inverted)" : "", t.uri.c_str());
+    }
+    for (const std::string& note : m.notes) {
+        std::printf("  = note %s\n", note.c_str());
+    }
+}
+
+int report(const std::string& target, const std::string& root, bool everyValue) {
     namespace fs = std::filesystem;
     std::vector<fs::path> files;
     std::error_code       ec;
@@ -669,15 +1033,24 @@ int report(const std::string& target, const std::string& root) {
     std::map<std::string, int> tally;
     for (const fs::path& file : files) {
         const std::string name = fs::relative(file, fs::is_directory(fs::u8path(target), ec) ? fs::u8path(target) : file.parent_path(), ec).generic_u8string();
+        // What the file is, by its head alone, as the application asks it of a double-clicked
+        // `.duf` (a library holds tens of thousands of other presets, scenes and figures: read
+        // whole only to be passed over, they made a report of one take most of an hour).
+        const bool one = pose::isShaderPresetFile(file.u8string());
+        std::error_code sizeError;
+        if (!one && fs::file_size(file, sizeError) != 0 && !sizeError) {
+            ++tally["not a shader preset"];
+            continue;
+        }
         std::vector<std::uint8_t> bytes;
         try {
-            bytes = pose::readFileBytes(file.u8string());
+            bytes = pose::readFileBytes(file.u8string()); // (an empty or unopenable file says so here)
         } catch (const std::exception& e) {
             std::printf("UNREADABLE | %s | %s\n", name.c_str(), e.what());
             ++tally["unreadable"];
             continue;
         }
-        if (!pose::isShaderPreset(bytes)) {
+        if (!one) {
             ++tally["not a shader preset"];
             continue;
         }
@@ -699,6 +1072,9 @@ int report(const std::string& target, const std::string& root) {
                     m.partial ? "PARTIAL" : "FULL", name.c_str(), m.reading.c_str(), m.settings, p.baseColor.x, p.baseColor.y, p.baseColor.z, p.metalness,
                     p.roughness, p.specular, p.ior, p.topCoat, p.topCoatRoughness, p.coatIor, p.transmission, p.translucency, p.sheen, p.emission, p.opacity,
                     p.uvTiling.x, p.uvTiling.y, maps.c_str(), m.notes.size());
+        if (everyValue) {
+            printEveryValue(m);
+        }
         ++tally[std::string(m.partial ? "partial" : "full: ") + (m.partial ? "" : m.reading)];
         for (const std::string& note : m.notes) {
             ++tally["note: " + note.substr(0, 50)];
@@ -711,25 +1087,41 @@ int report(const std::string& target, const std::string& root) {
     return 0;
 }
 
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioShaderPresetCheck                     the checks of the shader-preset reader (CTest shader-preset-check)\n"
+    "       PoseStudioShaderPresetCheck --report <file|folder> [--root <content root>]\n"
+    "                                                       what each preset reads as, one line each, and a tally\n"
+    "       PoseStudioShaderPresetCheck --report-all <file|folder> [--root <content root>]\n"
+    "                                                       the same, with every value at full precision: two builds\n"
+    "                                                       of the reader are compared by it\n";
+
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc >= 3 && std::string(argv[1]) == "--report") {
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--report", 1}, {"--report-all", 1}}, kUsage); code >= 0) {
+        return code;
+    }
+    if (argc >= 3 && (std::string(argv[1]) == "--report" || std::string(argv[1]) == "--report-all")) {
         std::string root;
         for (int i = 3; i + 1 < argc; ++i) {
             if (std::string(argv[i]) == "--root") {
                 root = argv[i + 1];
             }
         }
-        return report(argv[2], root);
+        return report(argv[2], root, std::string(argv[1]) == "--report-all");
     }
     checkDocument();
+    checkMalformed();
+    checkSniff();
     checkMetallicRoughness();
     checkSpecularGlossiness();
     checkWeighted();
     checkCoatAndFlakes();
     checkVolumeAndLight();
+    checkBounds();
+    checkImageTracks();
+    checkWeightMaps();
     checkPartial();
-    std::printf("\n%d failure(s)\n", failures);
-    return failures;
+    return checktool::finish();
 }

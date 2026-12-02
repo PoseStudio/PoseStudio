@@ -30,6 +30,18 @@ namespace pose {
 /// native units).
 using MorphDelta = std::pair<uint32_t, glm::vec3>;
 
+/// The vertex count of the geometry a `morph` block says it was made for (its `vertex_count`, a
+/// positive integer), or 0 where it does not say. A morph for ANOTHER geometry indexes other
+/// vertices: the shape bake and the corrective scan both refuse one by this number.
+std::size_t morphVertexCount(const nlohmann::json& morph);
+
+/// A `morph` block's sparse deltas — its "deltas" as [[baseVertexIndex, dx, dy, dz], …], bare or
+/// in a {"count", "values"} block; an entry that is no array of four or more is passed over.
+/// Empty where the block has none. THROWS (nlohmann's type error) on an entry whose numbers are
+/// not numbers: the caller decides what one unreadable morph costs (the bake leaves that morph
+/// out and says so; the corrective scan skips that modifier).
+std::vector<MorphDelta> readMorphDeltas(const nlohmann::json& morph);
+
 /// Returns the deltas of the morph modifier named @p fragment (its decoded id) in @p morphDoc.
 /// Empty if it carries no morph — a control, a scale, a formula-only driver — or if the document
 /// defines no modifier of that id. @p outVertexCount, when given, receives the vertex count of the

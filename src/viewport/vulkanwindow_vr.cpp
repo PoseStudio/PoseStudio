@@ -38,6 +38,7 @@
 #include "rendering/vulkancommon.h"
 #include "rendering/vulkancontext.h"
 #include "rendering/vulkanrenderer.h"
+#include "scene/armature.h" // the held joint's twist dial (a controller's roll)
 #include "scene/camera.h"
 #include "scene/scene.h"
 #include "vrmath.h"
@@ -115,6 +116,27 @@ Camera pointerPickCamera(const glm::vec3& origin, const glm::vec3& direction) {
     camera.setExplicitView(glm::lookAt(origin, origin + direction, up), projection);
     return camera;
 }
+
+/// A controller's ROLL between two frames, in degrees: the rotation from aim orientation
+/// @p before to @p now (stage space, both), reduced to its part about the controller's own
+/// pointing axis — the swing-twist split of the frame-to-frame rotation. What turns a held
+/// joint's Twist dial (vrHand).
+float controllerRollDegrees(const glm::quat& before, const glm::quat& now) {
+    float           rollDegrees = 0.0f;
+    const glm::quat delta = now * glm::inverse(before);
+    const glm::vec3 axis = now * glm::vec3(0.0f, 0.0f, -1.0f);
+    const float     along = glm::dot(glm::vec3(delta.x, delta.y, delta.z), axis);
+    glm::quat       twist = glm::quat(delta.w, axis * along);
+    if (glm::length(twist) > 1.0e-6f) {
+        twist = glm::normalize(twist);
+        if (twist.w < 0.0f) {
+            twist = -twist; // the same rotation, the short way round
+        }
+        const float angle = 2.0f * std::atan2(glm::length(glm::vec3(twist.x, twist.y, twist.z)), twist.w);
+        rollDegrees = glm::degrees(angle) * (along >= 0.0f ? 1.0f : -1.0f);
+    }
+    return rollDegrees;
+}
 } // namespace
 
 /// The hand-off between the wait thread and the GUI thread. Shared (shared_ptr) by the thread,
@@ -149,7 +171,60 @@ struct VrPerf {
     double        splatMs = 0.0; // the Gaussian splat draws' share of it, both eyes
     int64_t       lastDisplayTime = 0;
     int64_t       period = 0;
+
+    /// One headset frame into the readout, and once a second the line (the twin of gpuPerfFrame
+    /// in vulkanwindow.cpp): @p workStart is the clock's reading when the GUI thread took the
+    /// frame, @p drewEyes whether it drew the eyes, @p framePeriod and @p time the headset's
+    /// display period and this frame's predicted display time, @p splatScale the eyes' photo
+    /// layer scale as drawn (VrState::splatScale). @p renderer may be null (no GPU side then).
+    void frame(const VulkanRenderer* renderer, qint64 workStart, bool drewEyes, int64_t framePeriod, int64_t time,
+               float splatScale);
 };
+
+void VrPerf::frame(const VulkanRenderer* renderer, qint64 workStart, bool drewEyes, int64_t framePeriod, int64_t time,
+                   float splatScale) {
+    VrPerf&      perf = *this;
+    const double frameWorkMs = static_cast<double>(perf.clock.nsecsElapsed() - workStart) * 1.0e-6;
+    ++perf.frames;
+    perf.rendered += drewEyes ? 1 : 0;
+    perf.workMs += frameWorkMs;
+    perf.workMaxMs = std::max(perf.workMaxMs, frameWorkMs);
+    if (renderer != nullptr) {
+        // The GPU side: the previous VR frame's, read back where this one waited its fence.
+        const VulkanRenderer::GpuTimings& gpu = renderer->lastVrGpuTimings();
+        if (gpu.valid) {
+            ++perf.gpuFrames;
+            perf.gpuMs += gpu.frameMs;
+            perf.gpuMaxMs = std::max(perf.gpuMaxMs, gpu.frameMs);
+            perf.splatMs += gpu.splatMs;
+        }
+    }
+    perf.period = framePeriod;
+    if (perf.lastDisplayTime > 0 && framePeriod > 0 && time - perf.lastDisplayTime > framePeriod + framePeriod / 2) {
+        ++perf.late;
+    }
+    perf.lastDisplayTime = time;
+    const qint64 now = perf.clock.nsecsElapsed();
+    if (now - perf.windowStart >= 1'000'000'000) {
+        qInfo().noquote() << QStringLiteral("[vr perf] %1 frames/s, %2 rendered, %3 late; display period %4 ms "
+                                            "(%5 Hz); GUI work per frame mean %6 ms, max %7 ms; "
+                                            "GPU per frame mean %8 ms, max %9 ms, of it the splats %10 ms")
+                                 .arg(perf.frames)
+                                 .arg(perf.rendered)
+                                 .arg(perf.late)
+                                 .arg(perf.period * 1.0e-6, 0, 'f', 2)
+                                 .arg(perf.period > 0 ? 1.0e9 / static_cast<double>(perf.period) : 0.0, 0, 'f', 1)
+                                 .arg(perf.frames > 0 ? perf.workMs / perf.frames : 0.0, 0, 'f', 2)
+                                 .arg(perf.workMaxMs, 0, 'f', 2)
+                                 .arg(perf.gpuFrames > 0 ? perf.gpuMs / perf.gpuFrames : 0.0, 0, 'f', 2)
+                                 .arg(perf.gpuMaxMs, 0, 'f', 2)
+                                 .arg(perf.gpuFrames > 0 ? perf.splatMs / perf.gpuFrames : 0.0, 0, 'f', 2)
+                              << QStringLiteral("; splat scale %1").arg(splatScale, 0, 'f', 2);
+        perf.windowStart = now;
+        perf.frames = perf.rendered = perf.late = perf.gpuFrames = 0;
+        perf.workMs = perf.workMaxMs = perf.gpuMs = perf.gpuMaxMs = perf.splatMs = 0.0;
+    }
+}
 
 struct VulkanWindow::VrState {
     std::unique_ptr<OpenXrSession> session;
@@ -536,47 +611,7 @@ void VulkanWindow::onVrFrameReady() {
     }
 
     if (vr.perf.on) {
-        VrPerf& perf = vr.perf;
-        const double workMs = static_cast<double>(perf.clock.nsecsElapsed() - workStart) * 1.0e-6;
-        ++perf.frames;
-        perf.rendered += rendered ? 1 : 0;
-        perf.workMs += workMs;
-        perf.workMaxMs = std::max(perf.workMaxMs, workMs);
-        if (m_renderer) {
-            // The GPU side: the previous VR frame's, read back where this one waited its fence.
-            const VulkanRenderer::GpuTimings& gpu = m_renderer->lastVrGpuTimings();
-            if (gpu.valid) {
-                ++perf.gpuFrames;
-                perf.gpuMs += gpu.frameMs;
-                perf.gpuMaxMs = std::max(perf.gpuMaxMs, gpu.frameMs);
-                perf.splatMs += gpu.splatMs;
-            }
-        }
-        perf.period = period;
-        if (perf.lastDisplayTime > 0 && period > 0 && time - perf.lastDisplayTime > period + period / 2) {
-            ++perf.late;
-        }
-        perf.lastDisplayTime = time;
-        const qint64 now = perf.clock.nsecsElapsed();
-        if (now - perf.windowStart >= 1'000'000'000) {
-            qInfo().noquote() << QStringLiteral("[vr perf] %1 frames/s, %2 rendered, %3 late; display period %4 ms "
-                                                "(%5 Hz); GUI work per frame mean %6 ms, max %7 ms; "
-                                                "GPU per frame mean %8 ms, max %9 ms, of it the splats %10 ms")
-                                     .arg(perf.frames)
-                                     .arg(perf.rendered)
-                                     .arg(perf.late)
-                                     .arg(perf.period * 1.0e-6, 0, 'f', 2)
-                                     .arg(perf.period > 0 ? 1.0e9 / static_cast<double>(perf.period) : 0.0, 0, 'f', 1)
-                                     .arg(perf.frames > 0 ? perf.workMs / perf.frames : 0.0, 0, 'f', 2)
-                                     .arg(perf.workMaxMs, 0, 'f', 2)
-                                     .arg(perf.gpuFrames > 0 ? perf.gpuMs / perf.gpuFrames : 0.0, 0, 'f', 2)
-                                     .arg(perf.gpuMaxMs, 0, 'f', 2)
-                                     .arg(perf.gpuFrames > 0 ? perf.splatMs / perf.gpuFrames : 0.0, 0, 'f', 2)
-                                  << QStringLiteral("; splat scale %1").arg(vr.splatScale, 0, 'f', 2);
-            perf.windowStart = now;
-            perf.frames = perf.rendered = perf.late = perf.gpuFrames = 0;
-            perf.workMs = perf.workMaxMs = perf.gpuMs = perf.gpuMaxMs = perf.splatMs = 0.0;
-        }
+        vr.perf.frame(m_renderer.get(), workStart, rendered, period, time, vr.splatScale);
     }
 }
 
@@ -641,6 +676,12 @@ void VulkanWindow::adaptVrSplatScale(VrState& vr, int64_t period, int64_t displa
     }
 }
 
+void VulkanWindow::forgetVrDrag() {
+    if (m_vr) {
+        m_vr->dragHand = -1;
+    }
+}
+
 void VulkanWindow::endVrDrag() {
     if (!m_vr || m_vr->dragHand < 0) {
         return;
@@ -660,7 +701,7 @@ void VulkanWindow::endVrDrag() {
     requestUpdate();
 }
 
-void VulkanWindow::applyVrInput(VrState& vr, const VrInput& input, float dt, int64_t time) {
+void VulkanWindow::vrButtons(VrState& vr, const VrInput& input) {
     // --- The buttons: the desktop actions a posing session in the headset needs. -------------
     // (Each is refused or no-ops where its desktop twin would be: undo/redo close open edits
     // and are left alone while a drag owns the pose; ground and pin do their own guarding.)
@@ -681,7 +722,9 @@ void VulkanWindow::applyVrInput(VrState& vr, const VrInput& input, float dt, int
     if (input.pinPressed) {
         togglePinSelectedJoint(); // P: one undoable pose edit; refused while a drag owns the pose
     }
+}
 
+void VulkanWindow::vrLocomotion(VrState& vr, const VrInput& input, float dt, int64_t time) {
     // --- Locomotion: the left stick walks where the HEAD faces (forward/back, strafe), the
     // right stick turns about the head — both as moves of the play space, so the room's
     // tracking keeps working underneath. -----------------------------------------------------
@@ -713,164 +756,157 @@ void VulkanWindow::applyVrInput(VrState& vr, const VrInput& input, float dt, int
         vr.worldFromStage = vr.worldFromStage * toPivot *
                             glm::rotate(glm::mat4(1.0f), angle, glm::vec3(0.0f, 1.0f, 0.0f)) * fromPivot;
     }
+}
 
-    // --- The pointers: each hand's aim ray, in the world. --------------------------------------
+void VulkanWindow::vrHand(VrState& vr, const VrInput& input, int h, float dt, std::vector<PointerLine>& lines) {
+    const VrHandInput& hand = input.hand[h];
+    const bool pressed = hand.select >= kTriggerOn || (vr.selectHeld[h] && hand.select > kTriggerOff);
+    const bool pressEdge = pressed && !vr.selectHeld[h];
+    const bool releaseEdge = !pressed && vr.selectHeld[h];
+    vr.selectHeld[h] = pressed;
+
+    if (!hand.aimValid) {
+        vr.prevAimValid[h] = false;
+        if (releaseEdge && vr.dragHand == h) {
+            endVrDrag(); // a release with the controller untracked still lets go
+        }
+        return;
+    }
+    const glm::vec3 origin = glm::vec3(vr.worldFromStage * glm::vec4(hand.aimPosition, 1.0f));
+    const glm::quat handRotation = glm::quat_cast(glm::mat3(vr.worldFromStage)) * hand.aimOrientation; // world
+    glm::vec3 direction = handRotation * glm::vec3(0.0f, 0.0f, -1.0f);
+    direction = glm::length(direction) > 1.0e-6f ? glm::normalize(direction) : glm::vec3(0.0f, 0.0f, -1.0f);
+    const Camera pickCamera = pointerPickCamera(origin, direction);
+    const float  centre = 0.5f * kPickViewportPx;
+    // The controller's roll since the previous frame, about its own pointing axis.
+    const float rollDegrees = vr.prevAimValid[h] ? controllerRollDegrees(vr.prevAim[h], hand.aimOrientation) : 0.0f;
+    vr.prevAim[h] = hand.aimOrientation;
+    vr.prevAimValid[h] = true;
+
+    // Hover: the joint the ray is on, with no selection made — through the CHEAP 2D pick
+    // (the joints and bone bodies projected, Scene::setPick2D): the exact skin cast the
+    // trigger's press uses re-skins the whole figure on the CPU, too much for two hands at
+    // the headset's rate, and a hover cue needs only the nearby joint. Skipped mid-drag.
+    int       hoverModel = -1;
+    int       hoverBone = -1;
+    glm::vec3 hoverPoint(0.0f);
+    bool      hovering = false;
+    if (!m_ik.dragging && !m_ik.settling) {
+        scene().setPick2D(true);
+        hovering = scene().pickBoneAt(centre, centre, kPickViewportPx, kPickViewportPx, pickCamera, hoverModel,
+                                      hoverBone, hoverPoint);
+        scene().setPick2D(false);
+    }
+
+    // The trigger goes down: the left mouse button's press. A joint under the ray is selected
+    // and its full-body-IK drag begins (the grabbed point then rides the ray at the distance
+    // it was grabbed at); empty space click-selects the model under the ray or clears the
+    // selection. A gesture already in flight (the other hand's, the mouse's, a settle) is
+    // left alone.
+    if (pressEdge && !dragInFlight()) {
+        closeSettlingEdits(); // a settle still landing, a fall, an open dial edit: closed, as for a mouse press
+        // The joint under the ray — or, with nothing on the ray, the joint within reach of the
+        // hand itself (a HAND GRAB: taking hold rather than pointing).
+        int  bone = scene().selectBoneAt(centre, centre, kPickViewportPx, kPickViewportPx, pickCamera);
+        bool byHand = false;
+        if (bone < 0) {
+            bone = scene().selectNearestBone(origin, kHandGrabRadius);
+            byHand = bone >= 0;
+        }
+        if (bone >= 0 && beginIkDrag(false)) {
+            vr.dragHand = h;
+            // Where the grabbed point rides, in the hand's frame: down the ray at the grab
+            // distance (a ray grab), or wherever the joint is relative to the hand (a hand grab).
+            vr.grabOffset = byHand ? glm::inverse(handRotation) * (m_ik.planePoint - origin)
+                                   : glm::vec3(0.0f, 0.0f, -std::max(0.05f, glm::dot(m_ik.planePoint - origin, direction)));
+            // (The undo snapshot is beginIkDrag's own, taken BEFORE the armature's begin — which
+            // can itself pose: a figure hovering on hanging feet is set down at the press.)
+            vr.session->hapticPulse(h, 0.03f, 0.6f); // the grab, felt
+        } else {
+            Ray ray;
+            ray.origin = origin;
+            ray.direction = direction;
+            const int picked = scene().pickModel(ray);
+            if (picked != scene().selectedModelIndex()) {
+                scene().setSelectedModel(picked);
+            }
+        }
+        requestUpdate(); // the selection (outline / highlight) changed
+    }
+    // Held: the grabbed point goes where the hand now carries it (the 60 Hz tick solves
+    // toward it, as for the mouse); the right stick's Y pushes / pulls it along the ray; and
+    // the controller's ROLL turns the joint's TWIST dial by the same angle (the Transform
+    // tab's Twist, the B/S/T mode's T) — a wrist turn twists the limb.
+    if (m_ik.dragging && vr.dragHand == h) {
+        if (std::abs(input.turn.y) > kStickDeadzone && dt > 0.0f) {
+            vr.grabOffset += glm::vec3(0.0f, 0.0f, -input.turn.y * kDragDepthSpeed * dt);
+            if (glm::length(vr.grabOffset) < 0.05f) {
+                vr.grabOffset = glm::vec3(0.0f, 0.0f, -0.05f); // never pulled into the hand
+            }
+        }
+        setIkTarget(origin + handRotation * vr.grabOffset);
+        if (std::abs(rollDegrees) > 0.05f) {
+            if (const Armature* armature = scene().figureArmature()) {
+                const JointDial twistDial = armature->jointDial(armature->highlightBone(), JointDialKind::Twist);
+                if (twistDial.valid() && std::abs(twistDial.fullDeg) > 1.0e-3f) {
+                    const float units = rollDegrees * 100.0f / std::abs(twistDial.fullDeg);
+                    scene().setSelectedJointDial(static_cast<int>(JointDialKind::Twist),
+                                                 armature->jointDialValue(twistDial) + units);
+                    m_ik.poseChanged = true; // a twist is an edit: the release settles + commits
+                }
+            }
+        }
+    }
+    if (releaseEdge && vr.dragHand == h) {
+        endVrDrag();
+    }
+
+    // The controller itself: a stub back along the ray and an up tick, so the hand reads as
+    // a hand and the ray's origin is never in doubt.
+    {
+        PointerLine stub;
+        stub.from = origin - direction * kGlyphStubLength;
+        stub.to = origin;
+        stub.color = kPointerIdle * 0.7f;
+        lines.push_back(stub);
+        PointerLine tick;
+        tick.from = origin;
+        tick.to = origin + (handRotation * glm::vec3(0.0f, 1.0f, 0.0f)) * kGlyphTickLength;
+        tick.color = kPointerIdle * 0.7f;
+        lines.push_back(tick);
+    }
+
+    // The ray as drawn: to the carried point, to the hovered joint, or to the floor / 3 m out.
+    PointerLine line;
+    line.from = origin;
+    if (vr.dragHand == h) {
+        line.to = origin + handRotation * vr.grabOffset;
+        line.color = kPointerDrag;
+        line.marker = true;
+    } else if (hovering) {
+        line.to = hoverPoint;
+        line.color = kPointerHover;
+        line.marker = true;
+    } else {
+        float reach = kPointerLength;
+        const bool floorHit = direction.y < -1.0e-4f && -origin.y / direction.y < kPointerLength;
+        if (floorHit) {
+            reach = -origin.y / direction.y;
+        }
+        line.to = origin + direction * reach;
+        line.color = kPointerIdle;
+        line.marker = floorHit;
+    }
+    lines.push_back(line);
+}
+
+void VulkanWindow::applyVrInput(VrState& vr, const VrInput& input, float dt, int64_t time) {
+    vrButtons(vr, input);              // undo / redo / ground / pin / recentre
+    vrLocomotion(vr, input, dt, time); // the sticks: the play space walks and turns
+    // The pointers: each hand's aim ray, in the world.
     std::vector<PointerLine> lines;
     for (int h = 0; h < 2; ++h) {
-        const VrHandInput& hand = input.hand[h];
-        const bool pressed = hand.select >= kTriggerOn || (vr.selectHeld[h] && hand.select > kTriggerOff);
-        const bool pressEdge = pressed && !vr.selectHeld[h];
-        const bool releaseEdge = !pressed && vr.selectHeld[h];
-        vr.selectHeld[h] = pressed;
-
-        if (!hand.aimValid) {
-            vr.prevAimValid[h] = false;
-            if (releaseEdge && vr.dragHand == h) {
-                endVrDrag(); // a release with the controller untracked still lets go
-            }
-            continue;
-        }
-        const glm::vec3 origin = glm::vec3(vr.worldFromStage * glm::vec4(hand.aimPosition, 1.0f));
-        const glm::quat handRotation = glm::quat_cast(glm::mat3(vr.worldFromStage)) * hand.aimOrientation; // world
-        glm::vec3 direction = handRotation * glm::vec3(0.0f, 0.0f, -1.0f);
-        direction = glm::length(direction) > 1.0e-6f ? glm::normalize(direction) : glm::vec3(0.0f, 0.0f, -1.0f);
-        const Camera pickCamera = pointerPickCamera(origin, direction);
-        const float  centre = 0.5f * kPickViewportPx;
-        // The controller's roll since the previous frame, about its own pointing axis (stage
-        // space, both poses): the swing-twist split of the frame-to-frame rotation.
-        float rollDegrees = 0.0f;
-        if (vr.prevAimValid[h]) {
-            const glm::quat delta = hand.aimOrientation * glm::inverse(vr.prevAim[h]);
-            const glm::vec3 axis = hand.aimOrientation * glm::vec3(0.0f, 0.0f, -1.0f);
-            const float     along = glm::dot(glm::vec3(delta.x, delta.y, delta.z), axis);
-            glm::quat       twist = glm::quat(delta.w, axis * along);
-            if (glm::length(twist) > 1.0e-6f) {
-                twist = glm::normalize(twist);
-                if (twist.w < 0.0f) {
-                    twist = -twist; // the same rotation, the short way round
-                }
-                const float angle = 2.0f * std::atan2(glm::length(glm::vec3(twist.x, twist.y, twist.z)), twist.w);
-                rollDegrees = glm::degrees(angle) * (along >= 0.0f ? 1.0f : -1.0f);
-            }
-        }
-        vr.prevAim[h] = hand.aimOrientation;
-        vr.prevAimValid[h] = true;
-
-        // Hover: the joint the ray is on, with no selection made — through the CHEAP 2D pick
-        // (the joints and bone bodies projected, Scene::setPick2D): the exact skin cast the
-        // trigger's press uses re-skins the whole figure on the CPU, too much for two hands at
-        // the headset's rate, and a hover cue needs only the nearby joint. Skipped mid-drag.
-        int       hoverModel = -1;
-        int       hoverBone = -1;
-        glm::vec3 hoverPoint(0.0f);
-        bool      hovering = false;
-        if (!m_ik.dragging && !m_ik.settling) {
-            scene().setPick2D(true);
-            hovering = scene().pickBoneAt(centre, centre, kPickViewportPx, kPickViewportPx, pickCamera, hoverModel,
-                                          hoverBone, hoverPoint);
-            scene().setPick2D(false);
-        }
-
-        // The trigger goes down: the left mouse button's press. A joint under the ray is selected
-        // and its full-body-IK drag begins (the grabbed point then rides the ray at the distance
-        // it was grabbed at); empty space click-selects the model under the ray or clears the
-        // selection. A gesture already in flight (the other hand's, the mouse's, a settle) is
-        // left alone.
-        if (pressEdge && !dragInFlight()) {
-            closeSettlingEdits(); // a settle still landing, a fall, an open dial edit: closed, as for a mouse press
-            // The joint under the ray — or, with nothing on the ray, the joint within reach of the
-            // hand itself (a HAND GRAB: taking hold rather than pointing).
-            int  bone = scene().selectBoneAt(centre, centre, kPickViewportPx, kPickViewportPx, pickCamera);
-            bool byHand = false;
-            if (bone < 0) {
-                bone = scene().selectNearestBone(origin, kHandGrabRadius);
-                byHand = bone >= 0;
-            }
-            if (bone >= 0 && beginIkDrag(false)) {
-                vr.dragHand = h;
-                // Where the grabbed point rides, in the hand's frame: down the ray at the grab
-                // distance (a ray grab), or wherever the joint is relative to the hand (a hand grab).
-                vr.grabOffset = byHand ? glm::inverse(handRotation) * (m_ik.planePoint - origin)
-                                       : glm::vec3(0.0f, 0.0f, -std::max(0.05f, glm::dot(m_ik.planePoint - origin, direction)));
-                // (The undo snapshot is beginIkDrag's own, taken BEFORE the armature's begin — which
-                // can itself pose: a figure hovering on hanging feet is set down at the press.)
-                vr.session->hapticPulse(h, 0.03f, 0.6f); // the grab, felt
-            } else {
-                Ray ray;
-                ray.origin = origin;
-                ray.direction = direction;
-                const int picked = scene().pickModel(ray);
-                if (picked != scene().selectedModelIndex()) {
-                    scene().setSelectedModel(picked);
-                }
-            }
-            requestUpdate(); // the selection (outline / highlight) changed
-        }
-        // Held: the grabbed point goes where the hand now carries it (the 60 Hz tick solves
-        // toward it, as for the mouse); the right stick's Y pushes / pulls it along the ray; and
-        // the controller's ROLL turns the joint's TWIST dial by the same angle (the Transform
-        // tab's Twist, the B/S/T mode's T) — a wrist turn twists the limb.
-        if (m_ik.dragging && vr.dragHand == h) {
-            if (std::abs(input.turn.y) > kStickDeadzone && dt > 0.0f) {
-                vr.grabOffset += glm::vec3(0.0f, 0.0f, -input.turn.y * kDragDepthSpeed * dt);
-                if (glm::length(vr.grabOffset) < 0.05f) {
-                    vr.grabOffset = glm::vec3(0.0f, 0.0f, -0.05f); // never pulled into the hand
-                }
-            }
-            setIkTarget(origin + handRotation * vr.grabOffset);
-            if (std::abs(rollDegrees) > 0.05f) {
-                if (const Armature* armature = scene().figureArmature()) {
-                    const JointDial twistDial = armature->jointDial(armature->highlightBone(), JointDialKind::Twist);
-                    if (twistDial.valid() && std::abs(twistDial.fullDeg) > 1.0e-3f) {
-                        const float units = rollDegrees * 100.0f / std::abs(twistDial.fullDeg);
-                        scene().setSelectedJointDial(static_cast<int>(JointDialKind::Twist),
-                                                     armature->jointDialValue(twistDial) + units);
-                        m_ik.poseChanged = true; // a twist is an edit: the release settles + commits
-                    }
-                }
-            }
-        }
-        if (releaseEdge && vr.dragHand == h) {
-            endVrDrag();
-        }
-
-        // The controller itself: a stub back along the ray and an up tick, so the hand reads as
-        // a hand and the ray's origin is never in doubt.
-        {
-            PointerLine stub;
-            stub.from = origin - direction * kGlyphStubLength;
-            stub.to = origin;
-            stub.color = kPointerIdle * 0.7f;
-            lines.push_back(stub);
-            PointerLine tick;
-            tick.from = origin;
-            tick.to = origin + (handRotation * glm::vec3(0.0f, 1.0f, 0.0f)) * kGlyphTickLength;
-            tick.color = kPointerIdle * 0.7f;
-            lines.push_back(tick);
-        }
-
-        // The ray as drawn: to the carried point, to the hovered joint, or to the floor / 3 m out.
-        PointerLine line;
-        line.from = origin;
-        if (vr.dragHand == h) {
-            line.to = origin + handRotation * vr.grabOffset;
-            line.color = kPointerDrag;
-            line.marker = true;
-        } else if (hovering) {
-            line.to = hoverPoint;
-            line.color = kPointerHover;
-            line.marker = true;
-        } else {
-            float reach = kPointerLength;
-            const bool floorHit = direction.y < -1.0e-4f && -origin.y / direction.y < kPointerLength;
-            if (floorHit) {
-                reach = -origin.y / direction.y;
-            }
-            line.to = origin + direction * reach;
-            line.color = kPointerIdle;
-            line.marker = floorHit;
-        }
-        lines.push_back(line);
+        vrHand(vr, input, h, dt, lines);
     }
     scene().setVrPointerLines(std::move(lines));
 }

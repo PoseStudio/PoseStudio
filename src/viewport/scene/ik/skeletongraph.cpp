@@ -4,7 +4,12 @@
 /**
  * @file skeletongraph.cpp
  * @brief The FBIK skeleton graph: the undirected adjacency built from the anatomical hierarchy,
- *        BFS re-rooting into the parent/traversal view the solver walks, and active-path marking.
+ *        BFS re-rooting into a parent/traversal view, and active-path marking.
+ *
+ * (History: the parent/traversal view was what the position-space solver walked. That solver was
+ * replaced on 2026-09-18 and no solver walks the graph now: the rig roots it once at the pelvis
+ * and reads markActivePaths() and nodeCount() alone; parentOf(), traversalOrder() and root() are
+ * kept for the IK harness's unit phase.)
  *
  * build() roots at the first parentless node only as a placeholder: the rig re-roots at the
  * PELVIS as soon as it is built, once (the contact-rooted design this class was written for was

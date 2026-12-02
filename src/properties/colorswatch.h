@@ -7,10 +7,10 @@
  *        the linear <-> display conversion a color is shown through, and the color dialog that
  *        sets a color live while it is open.
  *
- * The Materials tab's color rows, an overlay card's Base Color and the Lights tab's Color are one
- * control: a button painted in the color with its hex value as the caption, opening the
- * application's own (dark-themed) color dialog. One definition of its look and of the dialog's
- * rules, so the tabs cannot drift apart in either.
+ * The Materials tab's color rows, an overlay card's Base Color, the Lights tab's Color and the
+ * Cartoon tab's four colors are one control: a button painted in the color with its hex value as
+ * the caption, opening the application's own (dark-themed) color dialog. One definition of its
+ * look and of the dialog's rules, so the tabs cannot drift apart in either.
  *
  * THE DIALOG IS WINDOW-MODAL (QDialog::open): while it is up the main window — the side panel and
  * the viewport with it — takes no input; the color is judged on the scene BEHIND the dialog,

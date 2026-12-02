@@ -15,6 +15,7 @@
 
 #include "environment.h"
 
+#include "colorcurves.h" // luminance709
 #include "parallelfor.h"
 
 #include <algorithm>
@@ -257,40 +258,60 @@ PrefilteredSpecular prefilterSpecular(const EnvironmentImage& env, int baseSize,
             out.faces[face][mip].resize(static_cast<std::size_t>(size) * size);
         }
     }
-    // Each (face, mip) slab is independent (env.sample is const), so prefilter them in parallel —
-    // this bake is the dominant cost of an environment switch (and of the synchronous startup bake).
-    parallelFor(6 * mipCount, [&](int job) {
-        const int face = job / mipCount;
-        const int mip = job % mipCount;
+    // Every texel is independent (env.sample is const; each writes its own element), so the
+    // prefilter runs in parallel — this bake is the dominant cost of an environment switch (and
+    // of the synchronous startup bake). ONE JOB A ROW of a (face, mip) slab, not one a slab: the
+    // slabs are very uneven — mip 0 is a single lookup a texel, mip 1 a quarter of mip 0's texels
+    // at `samples` lookups each: three quarters of all the work lies in its six slabs — and with
+    // a job a slab the bake could not be faster than one of those six however many cores there
+    // are. Rows are claimed one at a time (parallelfor.h), so they balance. The result does not
+    // depend on the split or the thread count: a texel's value is a function of its own
+    // (face, mip, x, y) alone.
+    struct Row {
+        int face;
+        int mip;
+        int y;
+    };
+    std::vector<Row> rows;
+    for (int face = 0; face < 6; ++face) {
+        for (int mip = 0; mip < mipCount; ++mip) {
+            const int size = std::max(1, baseSize >> mip);
+            for (int y = 0; y < size; ++y) {
+                rows.push_back(Row{face, mip, y});
+            }
+        }
+    }
+    parallelFor(static_cast<int>(rows.size()), [&](int job) {
+        const int face = rows[static_cast<std::size_t>(job)].face;
+        const int mip = rows[static_cast<std::size_t>(job)].mip;
+        const int y = rows[static_cast<std::size_t>(job)].y;
         const int size = std::max(1, baseSize >> mip);
         const float roughness = (mipCount > 1) ? static_cast<float>(mip) / (mipCount - 1) : 0.0f;
         std::vector<glm::vec4>& dst = out.faces[face][mip];
-        for (int y = 0; y < size; ++y) {
-            const float v = 2.0f * (y + 0.5f) / size - 1.0f;
-            for (int x = 0; x < size; ++x) {
-                const float u = 2.0f * (x + 0.5f) / size - 1.0f;
-                const glm::vec3 n = cubeDir(face, u, v);
-                glm::vec3 color(0.0f);
-                if (roughness <= 0.0f) {
-                    color = env.sample(n); // mirror reflection: sample the environment directly
-                } else {
-                    // Split-sum prefilter: importance-sample GGX around N (== V == R), accumulate
-                    // env radiance weighted by N·L (Karis 2013).
-                    const glm::vec3 vv = n;
-                    float weight = 0.0f;
-                    for (int s = 0; s < samples; ++s) {
-                        const glm::vec3 h = importanceSampleGGX(hammersley(s, samples), n, roughness);
-                        const glm::vec3 l = glm::normalize(2.0f * glm::dot(vv, h) * h - vv);
-                        const float ndl = glm::dot(n, l);
-                        if (ndl > 0.0f) {
-                            color += env.sample(l) * ndl;
-                            weight += ndl;
-                        }
+        const float v = 2.0f * (y + 0.5f) / size - 1.0f;
+        for (int x = 0; x < size; ++x) {
+            const float u = 2.0f * (x + 0.5f) / size - 1.0f;
+            const glm::vec3 n = cubeDir(face, u, v);
+            glm::vec3 color(0.0f);
+            if (roughness <= 0.0f) {
+                color = env.sample(n); // mirror reflection: sample the environment directly
+            } else {
+                // Split-sum prefilter: importance-sample GGX around N (== V == R), accumulate
+                // env radiance weighted by N·L (Karis 2013).
+                const glm::vec3 vv = n;
+                float weight = 0.0f;
+                for (int s = 0; s < samples; ++s) {
+                    const glm::vec3 h = importanceSampleGGX(hammersley(s, samples), n, roughness);
+                    const glm::vec3 l = glm::normalize(2.0f * glm::dot(vv, h) * h - vv);
+                    const float ndl = glm::dot(n, l);
+                    if (ndl > 0.0f) {
+                        color += env.sample(l) * ndl;
+                        weight += ndl;
                     }
-                    color = (weight > 0.0f) ? color / weight : env.sample(n);
                 }
-                dst[static_cast<std::size_t>(y) * size + x] = glm::vec4(color, 1.0f);
+                color = (weight > 0.0f) ? color / weight : env.sample(n);
             }
+            dst[static_cast<std::size_t>(y) * size + x] = glm::vec4(color, 1.0f);
         }
     });
     return out;
@@ -331,7 +352,6 @@ BrdfLut integrateBrdfLut(int size, int samples) {
             // samples (the lobe is broad; half the GGX count keeps the startup bake short). The
             // shader clamps the sheen roughness at 0.07 before its lookup, so the rows below it
             // hold that roughness's value.
-            constexpr float kPiF = 3.14159265358979f;
             const int   sheenSamples = std::max(samples / 2, 64);
             const float sheenRough = std::max(roughness, 0.07f);
             const float invA = 1.0f / (sheenRough * sheenRough);
@@ -340,17 +360,17 @@ BrdfLut integrateBrdfLut(int size, int samples) {
                 const glm::vec2 xi = hammersley(static_cast<uint32_t>(s), static_cast<uint32_t>(sheenSamples));
                 const float cosT = xi.x; // uniform over the hemisphere
                 const float sinT = std::sqrt(std::max(0.0f, 1.0f - cosT * cosT));
-                const float phi = 2.0f * kPiF * xi.y;
+                const float phi = 2.0f * kPi * xi.y;
                 const glm::vec3 l(sinT * std::cos(phi), sinT * std::sin(phi), cosT);
                 const glm::vec3 h = glm::normalize(l + vv);
                 const float ndl = std::max(l.z, 0.0f);
                 const float ndh = std::max(h.z, 0.0f);
                 const float sin2h = std::max(1.0f - ndh * ndh, 0.0078125f);
-                const float d = (2.0f + invA) * std::pow(sin2h, invA * 0.5f) / (2.0f * kPiF);
+                const float d = (2.0f + invA) * std::pow(sin2h, invA * 0.5f) / (2.0f * kPi);
                 const float vis = 1.0f / std::max(4.0f * (ndl + ndv - ndl * ndv), 1e-5f);
                 e += d * vis * ndl;
             }
-            e *= 2.0f * kPiF / static_cast<float>(sheenSamples);
+            e *= 2.0f * kPi / static_cast<float>(sheenSamples);
             lut.data[static_cast<std::size_t>(y) * size + x] =
                 glm::vec4(glm::vec2(a, b) / static_cast<float>(samples), e, 0.0f);
         }
@@ -358,11 +378,46 @@ BrdfLut integrateBrdfLut(int size, int samples) {
     return lut;
 }
 
+int sanitizeEnvironment(EnvironmentImage& env) {
+    if (env.pixels.empty() || env.width <= 0 || env.height <= 0) {
+        return 0;
+    }
+    // Rows in parallel, each counting its own; the counts are summed afterwards.
+    std::vector<int> rowBad(static_cast<std::size_t>(env.height), 0);
+    parallelFor(env.height, [&](int y) {
+        glm::vec3* row = &env.pixels[static_cast<std::size_t>(y) * env.width];
+        int        bad = 0;
+        for (int x = 0; x < env.width; ++x) {
+            glm::vec3& c = row[x];
+            if (!(std::isfinite(c.r) && std::isfinite(c.g) && std::isfinite(c.b))) {
+                c = glm::vec3(0.0f);
+                ++bad;
+            } else if (c.r < 0.0f || c.g < 0.0f || c.b < 0.0f) {
+                c = glm::max(c, glm::vec3(0.0f));
+                ++bad;
+            }
+        }
+        rowBad[static_cast<std::size_t>(y)] = bad;
+    });
+    int total = 0;
+    for (const int bad : rowBad) {
+        total += bad;
+    }
+    return total;
+}
+
 BakedEnvironment bakeEnvironment(EnvironmentImage env) {
+    // A texel that holds no light is made black FIRST (sanitizeEnvironment): one NaN — or one
+    // infinity, which an .exr written by a renderer does carry (a clipped sun) — made the average
+    // luminance below NaN (or the scale 0, and that texel 0 x inf = NaN), and from there every
+    // SH coefficient and every prefiltered lobe that reached the texel: black or garbage shading
+    // from that file, and a NaN handed to the render engine as the environment's scale. A clean
+    // image is untouched, bit for bit.
+    BakedEnvironment baked;
+    baked.sanitizedTexels = sanitizeEnvironment(env);
     // Normalize to a fixed average luminance so a bright outdoor HDRI and a dim interior light the
     // subject at the same exposure (the shader's exposure dial then sets the final level).
     const float luminanceScale = normalizeEnvironmentLuminance(env, kEnvironmentAverageLuminance);
-    BakedEnvironment baked;
     baked.luminanceScale = luminanceScale;
     baked.sh = projectIrradianceSH(env);
     baked.specular = prefilterSpecular(env);
@@ -371,10 +426,9 @@ BakedEnvironment bakeEnvironment(EnvironmentImage env) {
     // Y10 ∝ z, Y11 ∝ x, ..] (see shBasis), so the luminance-weighted (c[3], c[1], c[2]) vector
     // points at the radiance-weighted mean light direction — the environment's "sun". Its length
     // relative to the DC term says how directional the environment is (≈0 for overcast).
-    const glm::vec3 kLum(0.2126f, 0.7152f, 0.0722f);
-    const glm::vec3 linear(glm::dot(baked.sh.c[3], kLum), glm::dot(baked.sh.c[1], kLum),
-                           glm::dot(baked.sh.c[2], kLum));
-    const float dc = glm::dot(baked.sh.c[0], kLum);
+    using colorcurves::luminance709;
+    const glm::vec3 linear(luminance709(baked.sh.c[3]), luminance709(baked.sh.c[1]), luminance709(baked.sh.c[2]));
+    const float dc = luminance709(baked.sh.c[0]);
     const float len = glm::length(linear);
     if (len > 1e-6f && dc > 1e-6f) {
         baked.dominantDir = linear / len;

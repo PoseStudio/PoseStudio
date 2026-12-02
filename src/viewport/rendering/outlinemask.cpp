@@ -8,6 +8,7 @@
 
 #include "outlinemask.h"
 
+#include "descriptorutil.h"
 #include "renderpassbuilder.h"
 #include "samplercache.h"
 #include "vulkancommon.h"
@@ -86,11 +87,8 @@ void OutlineMask::destroyImages() {
 }
 
 VkDescriptorImageInfo OutlineMask::descriptorInfo() const {
-    VkDescriptorImageInfo info{};
-    info.sampler = m_sampler;
-    info.imageView = m_resolve ? m_resolve.view() : m_color.view(); // single-sample: the coverage image
-    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    return info;
+    // (Single-sample: the coverage image itself is the sampled result.)
+    return sampledImageInfo(m_resolve ? m_resolve.view() : m_color.view(), m_sampler);
 }
 
 } // namespace pose

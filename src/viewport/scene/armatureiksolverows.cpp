@@ -45,7 +45,6 @@ const bool   kSegmentRowsCut = std::getenv("IK_JS_SEGMENT_ROWS_CUT") != nullptr;
 /// The BALANCE row: the support polygon (grown into, a stepping foot kept in it), the slack ramp, the hinge's and the follow's release, the seat that keeps no balance.
 void Armature::ikBalanceRow(IkSolveScratch& s) {
     IkRig& rig = s.rig;
-    const std::size_t n = s.n;
     const int root = s.root;
     const int effector = s.effector;
     const float& rising = s.rising;
@@ -71,7 +70,8 @@ void Armature::ikBalanceRow(IkSolveScratch& s) {
         return s.ridePositions;
     };
 
-    // Balance — not under a pelvis drag (the user is driving the pelvis).
+    // Balance. (Under a PELVIS drag the user is driving the pelvis and the row is the hip hinge's
+    // alone — fore and aft, by pelvisBalance, below; it was simply off there until that round.)
     static const double kBalance = envOr("IK_JS_BALANCE", kBalanceWeight);
     // The SUPPORT: the rig's (the planted contacts) — plus a SLIDING foot: a foot slid along the
     // floor bears weight, and the body's weight may come between the feet (it must, for a
@@ -168,10 +168,7 @@ void Armature::ikBalanceRow(IkSolveScratch& s) {
         // back by what the hang has moved it, for this solve.)
         if (balanceIsBlind() || kArmHangTrace) { // (... and to the head's righting)
             std::vector<glm::vec3>& real = s.realPositions;
-            real.resize(n);
-            for (std::size_t i = 0; i < n; ++i) {
-                real[i] = glm::vec3(m_poseGlobal[i][3]);
-            }
+            jointPositions(real);
             const glm::vec3 hung = BalanceController::centerOfMass(real, rig.parents(), rig.masses());
             const glm::vec3 rides = BalanceController::centerOfMass(ridePositions(), rig.parents(), rig.masses());
             problem.comShift = glm::dvec2(rides.x - hung.x, rides.z - hung.z);
@@ -305,12 +302,9 @@ void Armature::ikBalanceRow(IkSolveScratch& s) {
         static const bool kHingeTrace = std::getenv("IK_JS_HINGE_TRACE") != nullptr;
         static const bool kHingeTraceAll = kHingeTrace && std::getenv("IK_JS_HINGE_TRACE")[0] == '2'; // (=2: every drag)
         if (kHingeTrace && (effector == root || kHingeTraceAll)) {
-            std::vector<glm::vec3> at(n);
-            std::vector<int> parentOf(n);
-            for (std::size_t i = 0; i < n; ++i) {
-                at[i] = glm::vec3(m_poseGlobal[i][3]);
-                parentOf[i] = m_bones[i].parent;
-            }
+            std::vector<glm::vec3> at;
+            jointPositions(at);
+            const std::vector<int>& parentOf = rig.parents(); // (the armature's own, as the rig was built from them)
             glm::vec2 needNow(0.0f);
             BalanceController::balanceCorrection(at, parentOf, rig.masses(), support, rig.balanceMargin(), needNow);
             std::fprintf(stderr, "[hinge] gate %.3f slack %.4f base %.4f release %.4f steps %d stepping %d hull %zu grown %.3f need %.4f\n",

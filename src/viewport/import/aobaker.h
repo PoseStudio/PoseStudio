@@ -28,6 +28,9 @@ struct ModelData;
 
 /// Fills every mesh vertex's `ao` in place. Skipped (all vertices stay 1.0) when the model has no
 /// light-blocking geometry or exceeds the occluder-triangle cap (a huge OBJ shouldn't stall import).
+/// A triangle with an index past its mesh's vertices, or with a corner at a position that is not
+/// a number, casts no occlusion (the readers hand over neither — meshrepair.h takes such
+/// vertices out — but the bake does not rely on it).
 void bakeVertexAO(ModelData& data);
 
 } // namespace pose

@@ -145,13 +145,7 @@ bool IkRig::computeDescendsFromPelvis(int node) const {
     if (node < 0 || node >= static_cast<int>(m_parents.size())) {
         return false;
     }
-    for (int cur = m_parents[static_cast<std::size_t>(node)]; cur >= 0;
-         cur = m_parents[static_cast<std::size_t>(cur)]) {
-        if (cur == m_pelvis) {
-            return true;
-        }
-    }
-    return false;
+    return isUnder(node, m_pelvis);
 }
 
 bool IkRig::computeHasFootBelow(int node) const {
@@ -160,13 +154,8 @@ bool IkRig::computeHasFootBelow(int node) const {
         return false;
     }
     for (int i = node + 1; i < n; ++i) {
-        if (!isFootClass(i)) {
-            continue;
-        }
-        for (int cur = m_parents[static_cast<std::size_t>(i)]; cur >= 0; cur = m_parents[static_cast<std::size_t>(cur)]) {
-            if (cur == node) {
-                return true;
-            }
+        if (isFootClass(i) && isUnder(i, node)) {
+            return true;
         }
     }
     return false;
@@ -200,14 +189,8 @@ bool IkRig::computeIsLimbTip(int node) const {
     // foot, a carpal on the generations whose carpals are real joints, the head.
     const int n = static_cast<int>(m_parents.size());
     for (int d = 0; d < n; ++d) {
-        const std::size_t di = static_cast<std::size_t>(d);
-        if (d == node || !realMass(d)) {
-            continue;
-        }
-        for (int cur = m_parents[di]; cur >= 0; cur = m_parents[static_cast<std::size_t>(cur)]) {
-            if (cur == node) {
-                return false;
-            }
+        if (d != node && realMass(d) && isUnder(d, node)) {
+            return false;
         }
     }
     return true;
@@ -224,24 +207,7 @@ bool IkRig::belowInItsLimb(int node, int effector) const {
         return false;
     }
     const int junction = limbJunction(node);
-    bool effectorInLimb = false;
-    for (int cur = m_parents[static_cast<std::size_t>(effector)]; cur >= 0;
-         cur = m_parents[static_cast<std::size_t>(cur)]) {
-        if (cur == junction) {
-            effectorInLimb = true;
-            break;
-        }
-    }
-    if (!effectorInLimb || effector == junction) {
-        return false;
-    }
-    for (int cur = m_parents[static_cast<std::size_t>(node)]; cur >= 0;
-         cur = m_parents[static_cast<std::size_t>(cur)]) {
-        if (cur == effector) {
-            return true;
-        }
-    }
-    return false;
+    return isUnder(effector, junction) && isUnder(node, effector);
 }
 
 bool IkRig::helperNode(int node) const {
@@ -255,12 +221,7 @@ bool IkRig::helperNode(int node) const {
 }
 
 bool IkRig::inHeadChain(int node) const {
-    for (int cur = node; cur >= 0; cur = m_parents[static_cast<std::size_t>(cur)]) {
-        if (cur == m_neckBase) {
-            return true;
-        }
-    }
-    return false;
+    return isAtOrUnder(node, m_neckBase);
 }
 
 } // namespace pose

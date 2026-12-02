@@ -18,6 +18,28 @@
 
 namespace pose {
 
+namespace {
+
+// Calls @p take(vertex, weight) for every entry of a weight list — [[vertex, weight], …], bare or
+// in a {"count", "values"} block — that is two numbers, names a vertex below @p count and
+// weighs more than nothing. The one walk of the general map and of each per-axis map.
+template <typename Take>
+void forEachWeight(const nlohmann::json& weights, int count, Take&& take) {
+    for (const auto& entry : valuesArray(weights)) {
+        if (!entry.is_array() || entry.size() < 2 || !entry[0].is_number() ||
+            !entry[1].is_number()) {
+            continue;
+        }
+        const int v = entry[0].get<int>();
+        const float w = entry[1].get<float>();
+        if (v >= 0 && v < count && w > 0.0f) {
+            take(v, w);
+        }
+    }
+}
+
+} // namespace
+
 const nlohmann::json* findSkinBinding(const nlohmann::json& modifierLibrary) {
     if (!modifierLibrary.is_array()) {
         return nullptr;
@@ -56,17 +78,9 @@ std::vector<VertexSkin> parseSkinWeights(
                 weightsNode = &(*vw);
             }
             if (weightsNode) {
-                for (const auto& entry : valuesArray(*weightsNode)) {
-                    if (!entry.is_array() || entry.size() < 2 || !entry[0].is_number() ||
-                        !entry[1].is_number()) {
-                        continue;
-                    }
-                    const int v = entry[0].get<int>();
-                    const float w = entry[1].get<float>();
-                    if (v >= 0 && v < count && w > 0.0f) {
-                        perVertex[static_cast<std::size_t>(v)].emplace_back(boneIndex, w);
-                    }
-                }
+                forEachWeight(*weightsNode, count, [&](int v, float w) {
+                    perVertex[static_cast<std::size_t>(v)].emplace_back(boneIndex, w);
+                });
                 continue;
             }
             // The OLDEST generations' skin binding (the format's earlier per-axis weighting)
@@ -90,17 +104,7 @@ std::vector<VertexSkin> parseSkinWeights(
                     continue;
                 }
                 ++maps;
-                for (const auto& entry : valuesArray(*map)) {
-                    if (!entry.is_array() || entry.size() < 2 || !entry[0].is_number() ||
-                        !entry[1].is_number()) {
-                        continue;
-                    }
-                    const int v = entry[0].get<int>();
-                    const float w = entry[1].get<float>();
-                    if (v >= 0 && v < count && w > 0.0f) {
-                        summed[v] += w;
-                    }
-                }
+                forEachWeight(*map, count, [&](int v, float w) { summed[v] += w; });
             }
             if (maps == 0) {
                 continue;

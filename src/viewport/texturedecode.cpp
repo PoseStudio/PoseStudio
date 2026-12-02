@@ -18,6 +18,7 @@
 
 #include "import/modeldata.h"
 #include "import/texturegutters.h"
+#include "colorcurves.h"
 #include "parallelfor.h"
 
 #include <QBuffer>
@@ -65,35 +66,43 @@ std::uint64_t contentHash(const std::vector<uint8_t>& bytes) {
 /// The identity keys of one decode's texture sources (empty key = no source). External files
 /// share by PATH — the point of the whole decode cache, since figure zones commonly reference the
 /// same atlas files (face/lips/ears share the face maps, torso/arms/legs the body maps). Embedded
-/// images share by CONTENT: a reader hands every slot of every material its own copy of the
-/// bytes (a GLB's metallic-roughness image arrives once as the roughness map and once as the
-/// metalness map, an atlas once per primitive that uses it), so the bytes are all that says two
-/// sources are one image — their size and a hash find the candidates, a byte comparison confirms.
-/// (Keyed by the source's address, as they were, each copy was decoded, gutter-filled and
-/// uploaded on its own.) It keeps pointers to the sources' byte vectors: valid because
-/// data.meshes is never reallocated while the decode runs.
+/// images share by BUFFER first — a reader hands every slot that samples one embedded image the
+/// same shared buffer (TextureFinder::embedded: a GLB's metallic-roughness image as the roughness
+/// map and as the metalness map, an atlas for every primitive that uses it), so a buffer seen
+/// before is answered without looking at a byte of it — and by CONTENT where two buffers hold one
+/// image (a file that embeds an image twice): their size and a hash find the candidates, a byte
+/// comparison confirms. (Keyed by the source's address, as they once were, each slot's image was
+/// decoded, gutter-filled and uploaded on its own.) The key is made of the content either way,
+/// so it is the same key whichever way the image was recognised. It keeps pointers to the
+/// buffers: valid because the meshes that share them are not touched while the decode runs.
 class SourceKeys {
 public:
     std::string keyFor(const TextureSource& src) {
         if (!src.path.empty()) {
             return src.path;
         }
-        if (src.encoded.empty()) {
+        if (!src.encoded || src.encoded->empty()) {
             return {};
         }
-        const std::uint64_t hash = contentHash(src.encoded);
+        const std::vector<uint8_t>* bytes = src.encoded.get();
+        if (const auto seen = m_keyOfBuffer.find(bytes); seen != m_keyOfBuffer.end()) {
+            return seen->second; // the same buffer: the same image
+        }
+        const std::uint64_t hash = contentHash(*bytes);
         std::vector<Embedded>& sameHash = m_embedded[hash];
         for (const Embedded& known : sameHash) {
-            if (*known.bytes == src.encoded) {
+            if (*known.bytes == *bytes) {
+                m_keyOfBuffer.emplace(bytes, known.key);
                 return known.key;
             }
         }
         // (Two different images with one hash: the place in the hash's list tells them apart.)
-        std::string key = "embedded:" + std::to_string(src.encoded.size()) + ":" + std::to_string(hash);
+        std::string key = "embedded:" + std::to_string(bytes->size()) + ":" + std::to_string(hash);
         if (!sameHash.empty()) {
             key += "~" + std::to_string(sameHash.size());
         }
-        sameHash.push_back({&src.encoded, key});
+        sameHash.push_back({bytes, key});
+        m_keyOfBuffer.emplace(bytes, key);
         return key;
     }
 
@@ -102,7 +111,8 @@ private:
         const std::vector<uint8_t>* bytes = nullptr;
         std::string                 key;
     };
-    std::unordered_map<std::uint64_t, std::vector<Embedded>> m_embedded;
+    std::unordered_map<std::uint64_t, std::vector<Embedded>>     m_embedded;
+    std::unordered_map<const std::vector<uint8_t>*, std::string> m_keyOfBuffer; ///< every buffer keyed so far
 };
 
 // Viewport texture-resolution cap. Characters commonly ship 8192² bump/roughness maps; at 8K each
@@ -113,16 +123,31 @@ private:
 // to a Preference if a full-res close-up use case appears.
 constexpr int kMaxTextureSize = 4096;
 
+// What Qt may allocate for ONE decoded image, in megabytes (QImageReader::setAllocationLimit; its
+// own default is 256). The cap above is applied AFTER the decode for every format but JPEG — a
+// PNG or a TIFF is decoded at its full size and then scaled — and Qt tests its limit against that
+// full size at no less than 32 bits a pixel: an 8192 x 8192 8-bit image is exactly 256 MB and
+// passed, the same map at 16 bits a channel (512 MB), or anything larger than 8192 on a side, was
+// REFUSED before the cap could apply ("Texture not found/decodable", the zone untextured). 2 GB
+// lets a 16384 x 16384 8-bit or an 8192 x 8192 16-bit map through; the transient is released as
+// soon as the image is scaled down to the cap. A limit stays (it is what stops a damaged header
+// that claims a gigantic size).
+constexpr int kImageAllocationLimitMb = 2048;
+
 // Reads a TextureSource (external path OR embedded bytes) into a QImage, downscaling anything over
 // kMaxTextureSize as part of the decode. Returns a null QImage on failure (the caller logs).
 // Safe to call from worker threads — QImageReader and the built-in plugins are reentrant.
 QImage readCapped(const TextureSource& src) {
+    raiseImageAllocationLimit(); // (already done on the GUI thread by every entry point: a safety net)
     QBuffer buffer;
     QImageReader reader;
-    if (!src.encoded.empty()) {
-        // qsizetype, not int — an int cast would truncate embedded buffers over 2 GB.
-        buffer.setData(reinterpret_cast<const char*>(src.encoded.data()),
-                       static_cast<qsizetype>(src.encoded.size()));
+    if (src.encoded && !src.encoded->empty()) {
+        // The bytes are READ WHERE THEY LIE (fromRawData: QBuffer::setData(const char*, size) copied
+        // the encoded image once more for every decode); `src` holds the shared buffer for as long
+        // as this function runs, and the device is opened for reading only. qsizetype, not int —
+        // an int cast would truncate embedded buffers over 2 GB.
+        buffer.setData(QByteArray::fromRawData(reinterpret_cast<const char*>(src.encoded->data()),
+                                               static_cast<qsizetype>(src.encoded->size())));
         buffer.open(QIODevice::ReadOnly);
         reader.setDevice(&buffer);
     } else {
@@ -206,9 +231,12 @@ std::shared_ptr<DecodedImage> maskToDecoded(const QImage& mask) {
 
 /// A decoded image's channel @p channel (0 red … 3 alpha) as a Grayscale8 QImage, resampled to
 /// @p width × @p height when the sizes differ (smooth), for the bakes that combine maps of
-/// different sizes.
+/// different sizes. A null QImage when it could not be allocated.
 QImage channelImage(const DecodedImage& img, int channel, uint32_t width, uint32_t height) {
     QImage g(static_cast<int>(img.width), static_cast<int>(img.height), QImage::Format_Grayscale8);
+    if (g.isNull()) {
+        return g; // (its allocation failed: the callers test the result, and the part is left out)
+    }
     const int ch = std::clamp(channel, 0, 3);
     for (uint32_t y = 0; y < img.height; ++y) {
         uchar*         row = g.scanLine(static_cast<int>(y));
@@ -225,7 +253,8 @@ QImage channelImage(const DecodedImage& img, int channel, uint32_t width, uint32
         .convertToFormat(QImage::Format_Grayscale8);
 }
 
-/// A decoded RGBA image resampled to @p width × @p height (itself when the size already matches).
+/// A decoded RGBA image resampled to @p width × @p height (itself when the size already matches;
+/// null for a null image, and when the resampled one could not be allocated).
 std::shared_ptr<const DecodedImage> fitImage(const std::shared_ptr<DecodedImage>& img, uint32_t width, uint32_t height) {
     if (!img || (img->width == width && img->height == height)) {
         return img;
@@ -234,6 +263,9 @@ std::shared_ptr<const DecodedImage> fitImage(const std::shared_ptr<DecodedImage>
                      static_cast<int>(img->width) * 4, QImage::Format_RGBA8888);
     const QImage scaled = src.scaled(static_cast<int>(width), static_cast<int>(height), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                               .convertToFormat(QImage::Format_RGBA8888);
+    if (scaled.isNull()) {
+        return nullptr; // (out of memory: the bake reads a missing input as "its factor stands in")
+    }
     auto out = std::make_shared<DecodedImage>();
     out->width = width;
     out->height = height;
@@ -334,7 +366,7 @@ SpecGlossBake bakeSpecGloss(const std::shared_ptr<DecodedImage>& diffuse, const 
         std::array<float, 256> t{};
         for (int i = 0; i < 256; ++i) {
             const float c = static_cast<float>(i) / 255.0f;
-            t[static_cast<std::size_t>(i)] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+            t[static_cast<std::size_t>(i)] = colorcurves::srgbToLinear(c);
         }
         return t;
     }();
@@ -342,7 +374,7 @@ SpecGlossBake bakeSpecGloss(const std::shared_ptr<DecodedImage>& diffuse, const 
         std::array<uint8_t, 4096> t{};
         for (int i = 0; i < 4096; ++i) {
             const float c = static_cast<float>(i) / 4095.0f;
-            const float e = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+            const float e = colorcurves::linearToSrgb(c);
             t[static_cast<std::size_t>(i)] = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(e * 255.0f)), 0, 255));
         }
         return t;
@@ -440,44 +472,46 @@ struct MeshKeys {
 /// rule of their own (the base color and its cutout, the roughness and metalness of the
 /// parameter map, the specular / glossiness inputs) are named in the steps instead. A texture
 /// slot added to MeshData that needs nothing but its decode is ONE ROW here (and a key in
-/// MeshKeys).
+/// MeshKeys) — and the row says which of the tab's slots it is, so that the gutter fill
+/// (fillGutters) takes it by the ONE rule the tab's chosen maps go by (materialMapIsGutterFilled).
 struct PlainSlot {
+    MaterialMap                 map; ///< the Materials tab's slot the image becomes (what says whether it is gutter-filled)
     TextureSource MeshData::*   source;
     std::string MeshKeys::*     key;
     DecodedImagePtr MeshData::* image;
 };
 constexpr PlainSlot kPlainSlots[] = {
-    {&MeshData::normal, &MeshKeys::normal, &MeshData::normalImage},
-    {&MeshData::specMask, &MeshKeys::specMask, &MeshData::specMaskImage},
-    {&MeshData::translucencyMap, &MeshKeys::translucency, &MeshData::translucencyImage},
-    {&MeshData::detailNormalMap, &MeshKeys::detailNormal, &MeshData::detailNormalImage},
-    {&MeshData::bumpMap, &MeshKeys::bump, &MeshData::bumpImage},
-    {&MeshData::emissionMap, &MeshKeys::emission, &MeshData::emissionImage},
-    {&MeshData::diffuseRoughnessMap, &MeshKeys::diffuseRoughness, &MeshData::diffuseRoughnessImage},
-    {&MeshData::coatWeightMap, &MeshKeys::coatWeight, &MeshData::coatWeightImage},
-    {&MeshData::coatColorMap, &MeshKeys::coatColor, &MeshData::coatColorImage},
-    {&MeshData::coatRoughnessMap, &MeshKeys::coatRoughness, &MeshData::coatRoughnessImage},
-    {&MeshData::coatReflectivityMap, &MeshKeys::coatReflectivity, &MeshData::coatReflectivityImage},
-    {&MeshData::coatBumpMap, &MeshKeys::coatBump, &MeshData::coatBumpImage},
-    {&MeshData::translucencyWeightMap, &MeshKeys::translucencyWeight, &MeshData::translucencyWeightImage},
-    {&MeshData::specularColorSlotMap, &MeshKeys::specularColorSlot, &MeshData::specularColorSlotImage},
-    {&MeshData::anisotropyMap, &MeshKeys::anisotropy, &MeshData::anisotropyImage},
-    {&MeshData::anisotropyRotationMap, &MeshKeys::anisotropyRotation, &MeshData::anisotropyRotationImage},
-    {&MeshData::lobe2RoughnessMap, &MeshKeys::lobe2Roughness, &MeshData::lobe2RoughnessImage},
-    {&MeshData::lobeRatioMap, &MeshKeys::lobeRatio, &MeshData::lobeRatioImage},
-    {&MeshData::detailWeightMap, &MeshKeys::detailWeight, &MeshData::detailWeightImage},
-    {&MeshData::detailRoughnessMap, &MeshKeys::detailRoughness, &MeshData::detailRoughnessImage},
-    {&MeshData::displacementMap, &MeshKeys::displacement, &MeshData::displacementImage},
-    {&MeshData::aoMap, &MeshKeys::ao, &MeshData::aoImage},
-    {&MeshData::transmissionColorMap, &MeshKeys::transmissionColor, &MeshData::transmissionColorImage},
-    {&MeshData::transmissionWeightMap, &MeshKeys::transmissionWeight, &MeshData::transmissionWeightImage},
-    {&MeshData::coatAnisotropyMap, &MeshKeys::coatAnisotropy, &MeshData::coatAnisotropyImage},
-    {&MeshData::coatAnisotropyRotationMap, &MeshKeys::coatAnisotropyRotation, &MeshData::coatAnisotropyRotationImage},
-    {&MeshData::sheenWeightMap, &MeshKeys::sheenWeight, &MeshData::sheenWeightImage},
-    {&MeshData::sheenColorMap, &MeshKeys::sheenColor, &MeshData::sheenColorImage},
-    {&MeshData::sheenRoughnessMap, &MeshKeys::sheenRoughness, &MeshData::sheenRoughnessImage},
-    {&MeshData::thinFilmWeightMap, &MeshKeys::thinFilmWeight, &MeshData::thinFilmWeightImage},
-    {&MeshData::thinFilmThicknessMap, &MeshKeys::thinFilmThickness, &MeshData::thinFilmThicknessImage},
+    {MaterialMap::Normal, &MeshData::normal, &MeshKeys::normal, &MeshData::normalImage},
+    {MaterialMap::SpecularMask, &MeshData::specMask, &MeshKeys::specMask, &MeshData::specMaskImage},
+    {MaterialMap::Translucency, &MeshData::translucencyMap, &MeshKeys::translucency, &MeshData::translucencyImage},
+    {MaterialMap::PoreDetail, &MeshData::detailNormalMap, &MeshKeys::detailNormal, &MeshData::detailNormalImage},
+    {MaterialMap::Bump, &MeshData::bumpMap, &MeshKeys::bump, &MeshData::bumpImage},
+    {MaterialMap::Emission, &MeshData::emissionMap, &MeshKeys::emission, &MeshData::emissionImage},
+    {MaterialMap::DiffuseRoughness, &MeshData::diffuseRoughnessMap, &MeshKeys::diffuseRoughness, &MeshData::diffuseRoughnessImage},
+    {MaterialMap::CoatWeight, &MeshData::coatWeightMap, &MeshKeys::coatWeight, &MeshData::coatWeightImage},
+    {MaterialMap::CoatColor, &MeshData::coatColorMap, &MeshKeys::coatColor, &MeshData::coatColorImage},
+    {MaterialMap::CoatRoughness, &MeshData::coatRoughnessMap, &MeshKeys::coatRoughness, &MeshData::coatRoughnessImage},
+    {MaterialMap::CoatReflectivity, &MeshData::coatReflectivityMap, &MeshKeys::coatReflectivity, &MeshData::coatReflectivityImage},
+    {MaterialMap::CoatBump, &MeshData::coatBumpMap, &MeshKeys::coatBump, &MeshData::coatBumpImage},
+    {MaterialMap::TranslucencyWeight, &MeshData::translucencyWeightMap, &MeshKeys::translucencyWeight, &MeshData::translucencyWeightImage},
+    {MaterialMap::SpecularColor, &MeshData::specularColorSlotMap, &MeshKeys::specularColorSlot, &MeshData::specularColorSlotImage},
+    {MaterialMap::Anisotropy, &MeshData::anisotropyMap, &MeshKeys::anisotropy, &MeshData::anisotropyImage},
+    {MaterialMap::AnisotropyRotation, &MeshData::anisotropyRotationMap, &MeshKeys::anisotropyRotation, &MeshData::anisotropyRotationImage},
+    {MaterialMap::Lobe2Roughness, &MeshData::lobe2RoughnessMap, &MeshKeys::lobe2Roughness, &MeshData::lobe2RoughnessImage},
+    {MaterialMap::LobeRatio, &MeshData::lobeRatioMap, &MeshKeys::lobeRatio, &MeshData::lobeRatioImage},
+    {MaterialMap::DetailWeight, &MeshData::detailWeightMap, &MeshKeys::detailWeight, &MeshData::detailWeightImage},
+    {MaterialMap::DetailRoughness, &MeshData::detailRoughnessMap, &MeshKeys::detailRoughness, &MeshData::detailRoughnessImage},
+    {MaterialMap::Displacement, &MeshData::displacementMap, &MeshKeys::displacement, &MeshData::displacementImage},
+    {MaterialMap::AmbientOcclusion, &MeshData::aoMap, &MeshKeys::ao, &MeshData::aoImage},
+    {MaterialMap::TransmissionColor, &MeshData::transmissionColorMap, &MeshKeys::transmissionColor, &MeshData::transmissionColorImage},
+    {MaterialMap::TransmissionWeight, &MeshData::transmissionWeightMap, &MeshKeys::transmissionWeight, &MeshData::transmissionWeightImage},
+    {MaterialMap::CoatAnisotropy, &MeshData::coatAnisotropyMap, &MeshKeys::coatAnisotropy, &MeshData::coatAnisotropyImage},
+    {MaterialMap::CoatAnisotropyRotation, &MeshData::coatAnisotropyRotationMap, &MeshKeys::coatAnisotropyRotation, &MeshData::coatAnisotropyRotationImage},
+    {MaterialMap::SheenWeight, &MeshData::sheenWeightMap, &MeshKeys::sheenWeight, &MeshData::sheenWeightImage},
+    {MaterialMap::SheenColor, &MeshData::sheenColorMap, &MeshKeys::sheenColor, &MeshData::sheenColorImage},
+    {MaterialMap::SheenRoughness, &MeshData::sheenRoughnessMap, &MeshKeys::sheenRoughness, &MeshData::sheenRoughnessImage},
+    {MaterialMap::ThinFilmWeight, &MeshData::thinFilmWeightMap, &MeshKeys::thinFilmWeight, &MeshData::thinFilmWeightImage},
+    {MaterialMap::ThinFilmThickness, &MeshData::thinFilmThicknessMap, &MeshKeys::thinFilmThickness, &MeshData::thinFilmThicknessImage},
 };
 
 /// A unique (base color, cutout mask) pair, and the image made of it (bakeCutouts).
@@ -862,7 +896,7 @@ void fillGutters(DecodeState& s) {
         if (!img || mesh.indices.size() < 3 || mesh.vertices.empty()) {
             return;
         }
-        if (mesh.uvTiling != glm::vec2(1.0f) || mesh.uvOffset != glm::vec2(0.0f) || mesh.uvRotation != 0.0f) {
+        if (uvMovesMaps(mesh.uvTiling, mesh.uvOffset, mesh.uvRotation)) {
             movedAcross.insert(img.get());
         }
         // (Once a mesh: an image may serve several of its slots — a packed occlusion /
@@ -880,33 +914,24 @@ void fillGutters(DecodeState& s) {
         } else if (!k.diffuse.empty()) {
             noteUser(images[k.diffuse], mesh);
         }
-        if (!k.normal.empty()) {
-            noteUser(images[k.normal], mesh);
-        }
+        // The two PACKED bindings (the parameter map under the roughness key, the layer map) ...
         if (!k.roughness.empty()) {
             noteUser(images[k.roughness], mesh);
-        }
-        if (!k.specMask.empty()) {
-            noteUser(images[k.specMask], mesh);
-        }
-        if (!k.translucency.empty()) {
-            noteUser(images[k.translucency], mesh);
-        }
-        if (!k.bump.empty()) {
-            noteUser(images[k.bump], mesh);
-        }
-        if (!k.emission.empty()) {
-            noteUser(images[k.emission], mesh);
         }
         if (!k.layer.empty()) {
             noteUser(images[k.layer], mesh);
         }
-        if (!k.sheenColor.empty()) {
-            noteUser(images[k.sheenColor], mesh);
+        // ... every PLAIN slot the viewport samples through the zone's UVs, by the table and the
+        // tab's own rule (materialMapIsGutterFilled) — the ones with a binding of their own and
+        // the ones whose image rides a packed binding, whose own image the tab packs again
+        // (see above): a slot that becomes rendered is filled here by its row alone ...
+        for (const PlainSlot& slot : kPlainSlots) {
+            if (materialMapIsGutterFilled(slot.map) && !(k.*slot.key).empty()) {
+                noteUser(images[k.*slot.key], mesh);
+            }
         }
-        // The slots' own images behind the packed and baked bindings (see above).
-        for (const std::string* key : {&k.roughnessPlain, &k.metalness, &k.ao, &k.transmissionWeight, &k.coatWeight,
-                                       &k.coatRoughness, &k.sheenWeight, &k.thinFilmThickness}) {
+        // ... and the two slots with a rule of their own behind the parameter map (see above).
+        for (const std::string* key : {&k.roughnessPlain, &k.metalness}) {
             if (!key->empty()) {
                 noteUser(images[*key], mesh);
             }
@@ -927,7 +952,21 @@ void fillGutters(DecodeState& s) {
 
 } // namespace
 
+void raiseImageAllocationLimit() {
+    // Once a process (thread-safe: a local static's initializer). A limit of 0 is "none": left.
+    // POSESTUDIO_IMAGE_LIMIT_AS_QT=1 is the A/B: Qt's own limit, as it was until 2026-12-01.
+    static const bool raised = [] {
+        const int now = QImageReader::allocationLimit();
+        if (now != 0 && now < kImageAllocationLimitMb && !qEnvironmentVariableIsSet("POSESTUDIO_IMAGE_LIMIT_AS_QT")) {
+            QImageReader::setAllocationLimit(kImageAllocationLimitMb);
+        }
+        return true;
+    }();
+    (void)raised;
+}
+
 void decodeModelTextures(ModelData& data) {
+    raiseImageAllocationLimit(); // (here, on the caller's thread, before the decodes go out to the workers)
     DecodeState s(data);
     collectSources(s);
     decodeSources(s);
@@ -942,12 +981,14 @@ void decodeModelTextures(ModelData& data) {
 // --- THE TEXTURE SLOTS' helpers (the Materials tab: vulkanwindow_materials.cpp) -----------------
 
 std::shared_ptr<DecodedImage> decodeTextureFile(const std::string& path) {
+    raiseImageAllocationLimit();
     TextureSource src;
     src.path = path;
     return decodeSource(src);
 }
 
 std::shared_ptr<DecodedImage> decodeMaskFile(const std::string& path) {
+    raiseImageAllocationLimit();
     TextureSource src;
     src.path = path;
     const QImage mask = decodeMask(src);
@@ -957,9 +998,7 @@ std::shared_ptr<DecodedImage> decodeMaskFile(const std::string& path) {
 std::shared_ptr<DecodedImage> bakeCutoutIntoBaseColor(const std::shared_ptr<const DecodedImage>& base,
                                                       const std::shared_ptr<const DecodedImage>& mask) {
     if (!mask) {
-        // No cutout: the plain base color is the whole image (a copy — the shared decode must stay
-        // pristine; null without one, for the fallback).
-        return base ? std::make_shared<DecodedImage>(*base) : nullptr;
+        return nullptr; // nothing to bake: the base color itself is the binding (both callers test first)
     }
     auto img = std::make_shared<DecodedImage>();
     if (base) {

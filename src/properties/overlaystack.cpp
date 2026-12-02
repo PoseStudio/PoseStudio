@@ -18,6 +18,7 @@
 #include "propertyrows.h"
 #include "viewportwidget.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QDesktopServices>
 #include <QFileDialog>
@@ -177,7 +178,7 @@ OverlayStack::OverlayStack(ViewportWidget* viewport, QWidget* parent) : QWidget(
     col->addLayout(m_cardColumn);
 
     m_zonesNote = new QLabel;
-    m_zonesNote->setObjectName(QStringLiteral("MaterialHint"));
+    propertyrows::styleHint(m_zonesNote);
     col->addWidget(m_zonesNote);
 }
 
@@ -189,7 +190,7 @@ void OverlayStack::setView(const MaterialView& view) {
     const std::vector<MaterialOverlay>& overlays = m_overlays;
 
     // The fold state belongs to the zone shown: another zone starts folded (a lone overlay open).
-    const std::string shown = view.valid ? view.modelName + "#" + std::to_string(view.zone) : std::string();
+    const std::string shown = shownZoneKey(view);
     bool              force = false;
     if (shown != m_shownZone) {
         m_shownZone = shown;
@@ -241,13 +242,29 @@ void OverlayStack::rebuild() {
     if (m_nameEditor) {
         finishRename(/*commit=*/false); // (the cards are going: an open name editor goes with its card)
     }
-    for (Card& card : m_cards) {
+    // THE OLD CARDS GO QUIETLY. Hiding a card can make it speak one last time: a scrub field
+    // hidden with its type-in editor open commits the typed text (DragNumberBox::hideEvent), which
+    // arrives here as a valueChanged for an index that — after an add, a remove or a move — is no
+    // longer that overlay's. Answered, it re-entered this very function through apply() → edited
+    // → the tab's refresh → setView, tore the same cards down a second time under the loop below
+    // and left a ghost card in the layout, the typed value on another overlay. So the cards are
+    // taken out of m_cards first, and while they are being torn down their values are ignored
+    // (setField); their editingFinished still closes the edit bracket it opened. A structural
+    // edit made through this widget commits what is being typed BEFORE it changes the stack
+    // (commitOpenEditors), while the indices are still right.
+    std::vector<Card> old;
+    old.swap(m_cards);
+    m_tearingDown = true;
+    for (Card& card : old) {
         m_cardColumn->removeWidget(card.frame);
         card.frame->hide();
         card.frame->setParent(nullptr); // (out of the widget tree now: a search of it finds live cards alone)
         card.frame->deleteLater();      // (a card's own button may be the caller: never deleted under it)
     }
-    m_cards.clear();
+    m_tearingDown = false;
+    if (!m_cards.empty()) {
+        return; // (should a rebuild have run inside the teardown after all, the cards are built)
+    }
     const int count = static_cast<int>(m_overlays.size());
     m_cards.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
@@ -280,11 +297,9 @@ MaterialThumbButton* OverlayStack::makeThumb(int index, OverlayElement element) 
 
 void OverlayStack::addFieldRow(Card& card, QFormLayout* form, int index, OverlayField field, const QString& label, const QString& tip,
                                double min, double max, double step, int decimals, double origin, OverlayElement element) {
-    const propertyrows::ScrubRow built = propertyrows::makeScrubRow(label, tip, min, max, step, decimals);
-    FieldRow&                    row = card.rows[at(field)];
-    row.label = built.label;
-    row.box = built.box;
-    row.restore = built.restore;
+    FieldRow& row = card.rows[at(field)];
+    row = propertyrows::makeScrubRow(label, tip, min, max, step, decimals);
+    row.form = form;
     row.box->setOrigin(origin);
     row.box->setProperty("testId", QStringLiteral("overlay.") + QString::fromLatin1(overlayFieldName(field)));
     // One undo entry per completed gesture: the box brackets its scrub or type-in.
@@ -302,7 +317,7 @@ void OverlayStack::addFieldRow(Card& card, QFormLayout* form, int index, Overlay
     row.restore->setToolTip(tr("Back to the default"));
     row.restore->setProperty("testId", QStringLiteral("overlay.restore.") + QString::fromLatin1(overlayFieldName(field)));
     connect(row.restore, &QToolButton::clicked, this, [this, index, field]() { restoreField(index, field); });
-    QWidget* fieldWidget = built.field;
+    QWidget* fieldWidget = row.field;
     if (element != OverlayElement::Count) {
         // The row's own image beside its strength, as the tab's maps sit beside their values.
         MaterialThumbButton* thumb = makeThumb(index, element);
@@ -323,6 +338,42 @@ OverlayStack::Card OverlayStack::buildCard(int index) {
     col->setContentsMargins(0, 0, 0, 0);
     col->setSpacing(0);
 
+    col->addWidget(buildCardHeader(card, index));
+
+    // --- The body: the color's controls (its picture and its mask among them), the gloss, the
+    // relief images, the overlay's place ---
+    card.body = new QWidget;
+    auto* form = new QFormLayout(card.body);
+    form->setLabelAlignment(Qt::AlignLeft);
+    form->setFormAlignment(Qt::AlignTop);
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(6);
+    form->setContentsMargins(8, 2, 6, 8);
+    buildCardColorRows(card, form, index);
+    buildCardReliefRows(card, form, index);
+    buildCardPlaceRows(card, form, index);
+    col->addWidget(card.body);
+    // The body dims while the overlay is switched off (still editable: its values are kept). The
+    // effect is ENABLED only then (syncCard): an enabled effect at full opacity draws the same
+    // pixels as none, but every repaint of one box would go through the effect for the whole body.
+    card.dim = new QGraphicsOpacityEffect(card.body);
+    card.dim->setOpacity(0.45);
+    card.dim->setEnabled(false);
+    card.body->setGraphicsEffect(card.dim);
+
+    QToolButton* header = card.header;
+    QWidget*     body = card.body;
+    connect(header, &QToolButton::toggled, this, [this, index, header, body](bool on) {
+        body->setVisible(on);
+        header->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
+        if (index >= 0 && static_cast<std::size_t>(index) < m_open.size()) {
+            m_open[static_cast<std::size_t>(index)] = on;
+        }
+    });
+    return card;
+}
+
+QWidget* OverlayStack::buildCardHeader(Card& card, int index) {
     // --- The header: the fold arrow + name, on/off, move, remove ---
     auto* head = new QWidget;
     auto* h = new QHBoxLayout(head);
@@ -370,23 +421,14 @@ OverlayStack::Card OverlayStack::buildCard(int index) {
     h->addWidget(card.up);
     h->addWidget(card.down);
     h->addWidget(card.remove);
-    col->addWidget(head);
+    return head;
+}
 
-    // --- The body: the color's controls (its picture and its mask among them), the gloss, the
-    // relief images, the overlay's place ---
-    card.body = new QWidget;
-    auto* form = new QFormLayout(card.body);
-    form->setLabelAlignment(Qt::AlignLeft);
-    form->setFormAlignment(Qt::AlignTop);
-    form->setHorizontalSpacing(10);
-    form->setVerticalSpacing(6);
-    form->setContentsMargins(8, 2, 6, 8);
-
+void OverlayStack::buildCardColorRows(Card& card, QFormLayout* form, int index) {
     card.blendLabel = new QLabel(tr("Blend"));
     card.blend = new MenuPickerButton;
-    // (The side panel's picker look by its object name alone — without the caption inset
-    // propertyrows::stylePickerField adds, as the tab's zone picker is.)
-    card.blend->setObjectName(QStringLiteral("EnvironmentHdriButton"));
+    // (The side panel's picker look, without the caption's inset — as the tab's zone picker is.)
+    propertyrows::stylePickerField(card.blend, false);
     card.blend->setItems(blendItems());
     tagged(card.blend, "overlay.blend");
     const QString blendTip = tr("How the image meets the skin under it. Multiply suits ink, bruises and freckles on any skin tone; "
@@ -463,6 +505,9 @@ OverlayStack::Card OverlayStack::buildCard(int index) {
                    "and the metallic take their shape from the map but not the value; the relief (Bump, Normal, Displacement) follows "
                    "neither."),
                 0.0, 100.0, 1.0, 0, 0.0, OverlayElement::Opacity);
+}
+
+void OverlayStack::buildCardReliefRows(Card& card, QFormLayout* form, int index) {
     addFieldRow(card, form, index, OverlayField::BumpStrength, tr("Bump"),
                 tr("A grayscale height image — a scar's ridge, raised ink, a groove: mid grey is no change, lighter rises, darker sinks. "
                    "The number is its strength (negative turns it inside out). Click the picture to choose the image."),
@@ -472,9 +517,14 @@ OverlayStack::Card OverlayStack::buildCard(int index) {
                    "Click the picture to choose the image."),
                 0.0, 400.0, 5.0, 0, 100.0, OverlayElement::Normal);
     addFieldRow(card, form, index, OverlayField::DisplacementStrength, tr("Displacement"),
-                tr("A grayscale height image for a renderer's displacement, by its strength. Stored for rendering engines; "
-                   "the viewport does not displace. Click the picture to choose the image."),
+                tr("A grayscale height image that really moves the surface in a render and in the Rendered viewport mode: "
+                   "it is added, by this strength, to the zone's own displacement map, and the zone's Displacement "
+                   "section says how far the surface moves and how finely (its Strength must not be 0, its switch on). "
+                   "The other viewport modes do not displace. Click the picture to choose the image."),
                 -400.0, 400.0, 5.0, 0, 100.0, OverlayElement::Displacement);
+}
+
+void OverlayStack::buildCardPlaceRows(Card& card, QFormLayout* form, int index) {
     // Where the overlay is, which way up and how large — LAST in the card: what it is comes first,
     // and these place every image of the group together.
     addFieldRow(card, form, index, OverlayField::OffsetX, tr("Offset X"),
@@ -497,25 +547,6 @@ OverlayStack::Card OverlayStack::buildCard(int index) {
                 tr("The overlay's size, in percent of the size it was painted at: it grows and shrinks about its own centre."),
                 static_cast<double>(kOverlayScaleMin) * 100.0, static_cast<double>(kOverlayScaleMax) * 100.0, kScaleStepPct, 1, 100.0);
     card.rows[at(OverlayField::Scale)].box->setScrubSpan(kScaleScrubSpanPct);
-    col->addWidget(card.body);
-    // The body dims while the overlay is switched off (still editable: its values are kept). The
-    // effect is ENABLED only then (syncCard): an enabled effect at full opacity draws the same
-    // pixels as none, but every repaint of one box would go through the effect for the whole body.
-    card.dim = new QGraphicsOpacityEffect(card.body);
-    card.dim->setOpacity(0.45);
-    card.dim->setEnabled(false);
-    card.body->setGraphicsEffect(card.dim);
-
-    QToolButton* header = card.header;
-    QWidget*     body = card.body;
-    connect(header, &QToolButton::toggled, this, [this, index, header, body](bool on) {
-        body->setVisible(on);
-        header->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
-        if (index >= 0 && static_cast<std::size_t>(index) < m_open.size()) {
-            m_open[static_cast<std::size_t>(index)] = on;
-        }
-    });
-    return card;
 }
 
 void OverlayStack::syncCard(int index) {
@@ -574,9 +605,7 @@ void OverlayStack::syncCard(int index) {
             const QSignalBlocker blocker(row.box); // mirroring a value must not set it back
             row.box->setValue(static_cast<double>(overlayFieldValue(o, field)));
         }
-        row.box->setEnabled(on);
-        row.label->setEnabled(on);
-        row.restore->setEnabled(on);
+        propertyrows::setRowEnabled(row, on);
     }
 
     // The thumbnails: each element's image, its file in the tooltip and under the hover preview.
@@ -610,18 +639,34 @@ QString OverlayStack::askImage(const QString& title) {
     PreferencesManager& prefs = PreferencesManager::instance();
     const QString       key = QString::fromLatin1(Constants::PREF_LAST_OVERLAY_DIR);
     const QString       start = prefs.rememberedDirectory(key, QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
-    const QString       filter = tr("Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.tga *.webp);;All files (*)");
-    const QString       path = QFileDialog::getOpenFileName(this, title, start, filter);
+    const QString       path = QFileDialog::getOpenFileName(this, title, start, propertyrows::imageFileFilter());
     if (!path.isEmpty()) {
         prefs.setValue(key, QFileInfo(path).absolutePath());
     }
     return path;
 }
 
+void OverlayStack::commitOpenEditors() {
+    // The name editor keeps its text (what a click elsewhere does to it).
+    if (m_nameEditor) {
+        finishRename(/*commit=*/true);
+    }
+    // A scrub field's type-in editor with the keyboard focus: taking the focus from it commits
+    // what was typed (DragNumberBox's rule for a click elsewhere) — to the overlay the field
+    // belongs to, since the stack has not changed yet. The header's small buttons (up, down,
+    // remove) are tool buttons, which a click does not give the focus to: without this the editor
+    // stayed open through the click and was committed by the teardown, an overlay too late.
+    if (QWidget* focused = QApplication::focusWidget();
+        focused != nullptr && isAncestorOf(focused) && qobject_cast<QLineEdit*>(focused) != nullptr) {
+        focused->clearFocus();
+    }
+}
+
 void OverlayStack::addOverlay() {
     if (!m_viewport || !m_valid) {
         return;
     }
+    commitOpenEditors();
     // An EMPTY overlay on top of the stack — the last card (one undo entry): what it is — a
     // picture, a color and a mask, relief — is chosen on its card, which opens unfolded. Empty,
     // it paints nothing. It is NAMED as it is added — by its place, "Overlay 3" for the third,
@@ -640,7 +685,7 @@ QString OverlayStack::displayName(int index) const {
     if (index < 0 || static_cast<std::size_t>(index) >= overlays.size()) {
         return QString();
     }
-    const std::string& name = overlayTitle(overlays[static_cast<std::size_t>(index)]);
+    const std::string& name = overlays[static_cast<std::size_t>(index)].name; // ("" = none given: its place in the stack)
     return name.empty() ? tr("Overlay %1").arg(index + 1) : QString::fromStdString(name);
 }
 
@@ -721,6 +766,7 @@ bool OverlayStack::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void OverlayStack::removeOverlay(int index) {
+    commitOpenEditors(); // (before the stack is read: what is being typed belongs to the stack as it is)
     std::vector<MaterialOverlay> overlays = stack();
     if (index < 0 || static_cast<std::size_t>(index) >= overlays.size()) {
         return;
@@ -733,6 +779,7 @@ void OverlayStack::removeOverlay(int index) {
 }
 
 void OverlayStack::moveOverlay(int index, int delta) {
+    commitOpenEditors();
     std::vector<MaterialOverlay> overlays = stack();
     const int                    to = index + delta;
     if (index < 0 || to < 0 || static_cast<std::size_t>(index) >= overlays.size() || static_cast<std::size_t>(to) >= overlays.size()) {
@@ -748,6 +795,9 @@ void OverlayStack::moveOverlay(int index, int delta) {
 }
 
 void OverlayStack::setField(int index, OverlayField field, double value) {
+    if (m_tearingDown) {
+        return; // (a card on its way out: its index is no longer its overlay's — see rebuild)
+    }
     // From the stack as it stands (re-read: another control may have moved it), the one field changed.
     std::vector<MaterialOverlay> overlays = stack();
     if (index < 0 || static_cast<std::size_t>(index) >= overlays.size()) {
@@ -776,6 +826,7 @@ void OverlayStack::chooseImage(int index, OverlayElement element) {
 }
 
 void OverlayStack::setImage(int index, OverlayElement element, const QString& path) {
+    commitOpenEditors();
     std::vector<MaterialOverlay> overlays = stack();
     if (!m_viewport || index < 0 || static_cast<std::size_t>(index) >= overlays.size()) {
         return;
@@ -829,14 +880,17 @@ void OverlayStack::pickTint(int index) {
         return;
     }
     m_tintIndex = index;
-    const QColor atOpen = tintColor(overlays[static_cast<std::size_t>(index)].tint);
+    // (Cancel puts back the tint itself, not the dialog's color for it: a QColor holds 16 bits a
+    // channel, the stacks compare exactly, and a Cancel then left an undo entry behind.)
+    const glm::vec3 tintAtOpen = overlays[static_cast<std::size_t>(index)].tint;
+    const QColor    atOpen = tintColor(tintAtOpen);
     // The tint is judged on the figure, behind the dialog, while it changes (colorswatch.h).
     m_tint.open(
         this, tr("Overlay Base Color"), atOpen, [this](const QColor& c) { setTint(m_tintIndex, c); },
-        [this, atOpen](colorswatch::ColorPick::Outcome outcome) {
+        [this, tintAtOpen](colorswatch::ColorPick::Outcome outcome) {
             using Outcome = colorswatch::ColorPick::Outcome;
             if (outcome == Outcome::Cancelled) {
-                setTint(m_tintIndex, atOpen); // Cancel: the tint as it was when the dialog opened
+                setTintValue(m_tintIndex, tintAtOpen); // Cancel: the tint as it was when the dialog opened
             }
             if (m_viewport) {
                 m_viewport->endMaterialEdit(); // one undo entry for the whole pick
@@ -849,12 +903,20 @@ void OverlayStack::pickTint(int index) {
 }
 
 void OverlayStack::setTint(int index, const QColor& color) {
+    if (color.isValid()) {
+        setTintValue(index, glm::vec3(static_cast<float>(color.redF()), static_cast<float>(color.greenF()), static_cast<float>(color.blueF())));
+    }
+}
+
+void OverlayStack::setTintValue(int index, const glm::vec3& tint) {
     std::vector<MaterialOverlay> overlays = stack();
-    if (index < 0 || static_cast<std::size_t>(index) >= overlays.size() || !color.isValid()) {
+    if (index < 0 || static_cast<std::size_t>(index) >= overlays.size()) {
         return;
     }
-    overlays[static_cast<std::size_t>(index)].tint =
-        glm::vec3(static_cast<float>(color.redF()), static_cast<float>(color.greenF()), static_cast<float>(color.blueF()));
+    if (overlays[static_cast<std::size_t>(index)].tint == tint) {
+        return; // (that tint already: nothing to composite again — a Cancel after no change)
+    }
+    overlays[static_cast<std::size_t>(index)].tint = tint;
     apply(overlays);
 }
 

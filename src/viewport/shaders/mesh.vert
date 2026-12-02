@@ -23,7 +23,9 @@
 // release. shadow.vert applies the IDENTICAL blend through the same includes (shadows/outlines
 // must follow the corrected surface).
 //
-// Pass:    the HDR scene pass (every mesh variant: opaque, transparent, wire, hidden-line).
+// Pass:    the HDR scene pass — every mesh pipeline of ScenePipelines: opaque, transparent, the
+//          transmission pair, wire, hidden-line, the splat layer's depth cut-outs and the
+//          cartoon renderer's cut cards.
 // Inputs:  set 0.0 the camera UBO (only viewProj is read; the shared block declares it all);
 //          set 2.0-2 the per-model joint DQs + corrective weights/deltas; push: MeshPushConstants;
 //          vertex attributes 0-7 (Vertex: pos, normal, uv, joints, weights, ao, tangent, range).
@@ -39,7 +41,9 @@
 
 // The push block (MeshPushConstants in mesh.h): the model matrix and meta — x the mesh's index
 // into the material buffer, y the draw kind packed with the SELECTED joint + its twist twin
-// (Mesh::record). The material itself lives in the buffer since 2026-11-09.
+// (Mesh::record: kind + 8·(joint+1) + 8192·(twin+1)), z and w what kind of zone the cartoon
+// renderer draws its own way and which part of an eyeball it is (the fragment stage's: see
+// mesh.frag's push block). The material itself lives in the buffer since 2026-11-09.
 layout(push_constant) uniform Push {
     mat4 model;
     vec4 meta;

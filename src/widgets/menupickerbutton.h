@@ -67,6 +67,16 @@ public:
     /// The underlying menu, for per-picker styling (a stylesheet, a minimum width).
     QMenu* pickerMenu() const { return m_menu; }
 
+    /// THE DARK FIELD's style sheet — the closed selector of the viewport strip's pickers and of
+    /// the Render window's toolbar — for a picker whose object name is @p objectName, at least
+    /// @p minWidthPx wide: the menu bar's surface (#252627) with a border, the selection fill
+    /// (#314D7A) on hover, greyed text and border while disabled, the caption left of the drop
+    /// arrow like a combo field's. (The menus spell the same colors in _menumanager.qss — a
+    /// style sheet file cannot read a C++ constant — so change them together.) No cursor
+    /// override: Windows applications keep the standard arrow over buttons. A picker in a
+    /// properties tab is styled by the tab's own sheet instead (propertyrows::stylePickerField).
+    static QString fieldStyle(const QString& objectName, int minWidthPx);
+
 signals:
     /// The user picked an entry (never emitted by setCurrentIndex).
     void currentChanged(int index);

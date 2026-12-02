@@ -4,7 +4,7 @@ The **Environment** tab on the side panel lights the scene. In the PBR shading m
 
 For lamps, spotlights and softboxes of your own, placed in the scene, see [Lights](lights.md): they add to everything on this page.
 
-Every dial is a **scrub field**: drag left or right across it to change the value, or click it once to type a number. Hold **Shift** while you drag for fine control — a tenth of the step, at a tenth of the speed (see [Fine control](interface.md#value-fields-and-fine-control)). Each row has a small **restore** button that returns that one setting to its default, and **Restore All Defaults** at the bottom resets everything. Changes show immediately, and each one is an undo step (`Ctrl+Z`) like a pose edit — except choosing an HDRI, which is not undoable.
+Every dial is a **scrub field**: drag left or right across it to change the value, or click it once to type a number. Hold **Shift** while you drag for fine control — a tenth of the step, at a tenth of the speed (see [Fine control](interface.md#value-fields-and-fine-control)). Each row has a small **restore** button that returns that one setting to its default, and **Restore All Defaults** at the bottom resets everything. Rest the pointer on a row for a line about what it does. A row that has nothing to act on at the moment is greyed, with its value kept: the backdrop's Blur and Brightness while the backdrop is Off, Dome radius in any mode but Dome, and the shadow's Intensity, Softness and Reach while shadows are off. Changes show immediately, and each one is an undo step (`Ctrl+Z`) like a pose edit — except choosing an HDRI, which is not undoable.
 
 ## Choosing an HDRI
 
@@ -21,6 +21,10 @@ A thumbnail is any image with the same file name as the panorama in the same fol
 
 Switching panoramas recomputes the lighting in the background; the viewport keeps showing the previous environment for a moment, then the new one lands. When it does, the **key light turns to face the environment's sun** — its azimuth and elevation are set to where the brightest light in the panorama comes from — so the shadow and the highlights agree with the backdrop. Overcast panoramas leave the key light where it was. You can always re-aim it by hand afterwards.
 
+A panorama can also be chosen from a library: double-click an `.hdr` or `.exr` file in the [Asset Manager](asset-manager.md) and it becomes the environment, as if picked here.
+
+If a panorama cannot be used — its file has gone since the menu was built, or it cannot be read — the lighting stays as it was, and the HDRI button goes back to naming the environment that is still lighting the scene. A panorama with broken pixels (values that are not numbers, or infinite or negative, as some rendered `.exr` files have) is used all the same, with those pixels read as black; the log says how many there were.
+
 With no panoramas at all, PoseStudio lights the scene with a built-in **Procedural Studio** environment.
 
 ## Environment
@@ -28,7 +32,7 @@ With no panoramas at all, PoseStudio lights the scene with a built-in **Procedur
 | Setting | Range | Default | What it does |
 | --- | --- | --- | --- |
 | **HDRI** | | the starter studio panorama | The panorama that lights the scene (see above). |
-| **Rotation°** | 0 – 360 | 0 | Turns the environment about the figure. In the PBR mode the key light turns with it, so the sun stays where the backdrop shows it. |
+| **Rotation (°)** | 0 – 360 | 0 | Turns the environment about the figure. In the PBR mode the key light turns with it, so the sun stays where the backdrop shows it. |
 
 ## Backdrop
 
@@ -63,8 +67,8 @@ The one direct light — the sun, a window, a lamp. Its diffuse light wraps arou
 | Setting | Range | Default | What it does |
 | --- | --- | --- | --- |
 | **Intensity** | 0 – 5 | 1.25 | Its brightness. |
-| **Azimuth°** | −180 – 180 | 45 | Where it comes from around the figure: 0 is straight from the camera's home side; turn it either way to walk the light around. |
-| **Elevation°** | 0 – 85 | 20 | Its height above the horizon. |
+| **Azimuth (°)** | −180 – 180 | 45 | Where it comes from around the figure: 0 is straight from the camera's home side; turn it either way to walk the light around. |
+| **Elevation (°)** | 0 – 85 | 20 | Its height above the horizon. |
 
 Both angles are re-aimed automatically when you switch HDRIs (see above); the restore buttons return them to the values in the table.
 

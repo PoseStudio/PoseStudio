@@ -31,7 +31,7 @@
 #include "environment.h"
 #include "lightingsettings.h"
 #include "materialparams.h"
-#include "modeldata.h" // DecodedImage
+#include "decodedimage.h" // DecodedImage
 
 #include <glm/glm.hpp>
 
@@ -114,6 +114,9 @@ struct BallMaps {
 /// straight alpha, top row first — the ball's silhouette antialiased into the alpha, nothing
 /// behind it. @p environment lights it as it is (the icon studio; a panorama already normalized)
 /// with @p lighting's dials, exposure and tonemap. Deterministic.
+/// (The KEY LIGHT of @p lighting is honoured too, as the viewport's PBR mode has it — but no
+/// caller uses one today: an icon is made under iconStudioLighting(), whose key is dialed out,
+/// and material-file-check renders under those dials alone.)
 std::vector<std::uint8_t> shadeMaterialBall(const MaterialParams& material, const BallMaps& maps,
                                             const EnvironmentImage& environment, const LightingSettings& lighting,
                                             int size);

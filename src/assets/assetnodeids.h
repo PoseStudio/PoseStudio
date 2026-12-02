@@ -80,12 +80,22 @@ enum AssetGridRole {
     FilePath     = Qt::UserRole,     ///< QString: absolute path of the asset file, or of the subfolder for folder items
     ItemKind     = Qt::UserRole + 1, ///< QString: kFolderItemKind for subfolder shortcuts, empty for assets
     FileSize     = Qt::UserRole + 2, ///< qint64: asset file size in bytes (assets only; feeds the lazily-built tooltip)
-    LastModified = Qt::UserRole + 3  ///< QDateTime: asset file mtime (assets only; ditto)
+    LastModified = Qt::UserRole + 3, ///< QDateTime: asset file mtime (assets only; ditto)
+    /// QString: for an item of the Favorites or of a collection, the path its database row
+    /// stores — which may spell the file in another case than the disk does (FilePath is the
+    /// disk's). Unset for an item of a folder. Read through AssetManagerWidget::filedPath.
+    FiledPath    = Qt::UserRole + 4
 };
 
 /// AssetGridRole::ItemKind value marking a subfolder shortcut item in the grid. Folder items open
 /// the folder on double-click and are never draggable, favoritable or filed into collections.
 inline const QString kFolderItemKind = QStringLiteral("FOLDER");
+
+/// The grey of what is there but does not count, in the tree and over the grid: a folder or a
+/// collection that holds no asset, the path a search result lies under, the folders above the
+/// one shown in the breadcrumb. One value for the model's text color, the tree delegate's pen
+/// and the breadcrumb's HTML (QColor reads the name; #6e6e6e is 110, 110, 110).
+inline constexpr const char* kMutedTextColorName = "#6e6e6e";
 
 /// Dynamic property set on the grid (the QListWidget) while a hand-rolled asset drag is live.
 /// AssetGridDelegate::paint reads it to suppress the per-item hover highlight in favour of the

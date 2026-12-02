@@ -58,5 +58,7 @@ The message says why, and the VR page in Preferences says what the startup found
 - *No OpenXR runtime is installed* — install the Meta Quest Link app, Virtual Desktop or SteamVR, and make sure it is the active OpenXR runtime (each of them has a setting for that).
 - *No headset was found* — the headset was not connected when PoseStudio started. Connect it (start Link / Air Link, Virtual Desktop or SteamVR), then restart PoseStudio.
 - *The headset's GPU cannot render the viewport* — on a machine with two GPUs the headset is driven by one of them; PoseStudio needs that one to drive its own window too.
+- *The 3D viewport is unavailable on this machine* — without a working graphics driver there is no viewport, and so nothing to show in a headset; see [Troubleshooting](troubleshooting.md).
+- *The headset's render targets could not be created* — the graphics card could not make the pictures a headset needs, most often because it is out of memory. Close other programs that use the card, or lower **Render scale** in Preferences → VR, and try again.
 
 See also [Troubleshooting](troubleshooting.md).

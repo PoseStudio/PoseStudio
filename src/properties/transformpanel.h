@@ -43,17 +43,17 @@
 #ifndef TRANSFORMPANEL_H
 #define TRANSFORMPANEL_H
 
+#include "propertyrows.h"
+
 #include <QWidget>
 
 #include <array>
 
 class QLabel;
 class QPushButton;
-class QToolButton;
 
 namespace pose {
 
-class DragNumberBox;
 class ViewportWidget;
 
 class TransformPanel : public QWidget {
@@ -62,6 +62,10 @@ class TransformPanel : public QWidget {
 public:
     /// @param viewport The viewport whose selected joint this panel shows and poses. Not owned.
     explicit TransformPanel(ViewportWidget* viewport, QWidget* parent = nullptr);
+
+protected:
+    /// The first show: one label column over the Figure and the Rotation groups.
+    void showEvent(QShowEvent* event) override;
 
 private:
     void buildUi();
@@ -72,12 +76,9 @@ private:
     /// — as one undoable edit.
     void resetRotation();
 
-    /// One dial row: its label (dimmed with the row), the scrub field, the restore button.
-    struct Row {
-        QLabel*        label = nullptr;
-        DragNumberBox* box = nullptr;
-        QToolButton*   restore = nullptr;
-    };
+    /// One dial row: its label (dimmed with the row), the scrub field, the restore button
+    /// (propertyrows.h).
+    using Row = propertyrows::ScrubRow;
 
     ViewportWidget*    m_viewport = nullptr;
     QLabel*            m_jointName = nullptr; // the selected joint's name, or "No joint selected"
@@ -85,6 +86,7 @@ private:
     std::array<Row, 3> m_rows;                // indexed by JointDialKind
     std::array<Row, 7> m_figureRows;          // the Figure group: x, y, z (cm), turn, tip, tilt (deg), scale (%, a static model's)
     QPushButton*       m_reset = nullptr;
+    propertyrows::LabelColumn m_labelColumn;  // the ten rows' labels: one column over the two groups
 };
 
 } // namespace pose

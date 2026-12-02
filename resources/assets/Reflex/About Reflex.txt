@@ -6,7 +6,7 @@ figures, and it is where more of them will live as those features come online.
 
 It is part of the asset library that ships with PoseStudio — "Built-In" in the
 Asset Manager, always at the top of your asset libraries — beside the stock
-materials (Materials) and lighting environments (HDRI).
+materials (Materials) and lighting environments (HDRIs).
 
 That library is managed by PoseStudio: it is replaced when the application is
 updated, so content placed here may be overwritten. Your own content belongs in

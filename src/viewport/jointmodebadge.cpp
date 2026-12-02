@@ -8,6 +8,8 @@
 
 #include "jointmodebadge.h"
 
+#include "constants.h" // Constants::COLOR_ACCENT
+
 #include <QColor>
 #include <QFont>
 #include <QFontMetrics>
@@ -72,7 +74,7 @@ void JointModeBadge::paintEvent(QPaintEvent*) {
     if (name.isEmpty()) {
         return;
     }
-    const QColor c(0x5b, 0x87, 0xcc); // the accent (Constants::COLOR_ACCENT)
+    const QColor c{QLatin1String(Constants::COLOR_ACCENT)}; // THE app accent (#5b87cc)
 
     // Rotation glyph: a 270° arc (counter-clockwise from 45°) with an arrowhead on its end.
     const qreal  d = r.height() * 0.52;

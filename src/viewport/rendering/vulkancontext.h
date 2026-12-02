@@ -10,7 +10,8 @@
  * physical device with a queue family that can both render and present to that
  * surface, creates the logical device + queues, stands up a VMA allocator for the
  * rest of the subsystem to allocate buffers/images through, and owns the shared
- * SamplerCache (every texture and render target borrows its sampler from it).
+ * SamplerCache (every texture and render target borrows its sampler from it) and the
+ * device's one pipeline cache (every VulkanPipeline is created through it).
  *
  * Everything here is created once and torn down only when the viewport is destroyed.
  * Per-resolution objects (swapchain images/framebuffers, the offscreen targets) live in
@@ -22,6 +23,7 @@
 #define VULKANCONTEXT_H
 
 #include "vulkancommon.h"
+#include "vulkanhandles.h"
 
 #include <vk_mem_alloc.h>
 
@@ -84,6 +86,16 @@ public:
     /// VkSampler from here instead of creating one each.
     SamplerCache& samplers() { return *m_samplers; }
 
+    /// THE PIPELINE CACHE of this device, in memory, for the context's lifetime: every
+    /// VulkanPipeline is created through it. The same pipelines are built again and again — a
+    /// post chain and a set of scene targets for every Cartoon render, for every start of VR
+    /// Mode, for the splat layers of every render with a capture in it — each byte for byte a
+    /// pipeline the viewport's own chain built at startup; with the cache a repeat is a lookup
+    /// instead of a compile. Nothing is written to disk (the drivers keep their own caches
+    /// there). Pipelines are created on the GUI thread only, so no external synchronisation is
+    /// owed; VK_NULL_HANDLE (the cache could not be created) simply means "no cache".
+    VkPipelineCache pipelineCache() const { return m_pipelineCache.get(); }
+
     /// The physical device's format properties, queried once per format and cached (the texture
     /// upload path asks for every map whether the format supports linear blits for mip generation).
     const VkFormatProperties& formatProperties(VkFormat format) const;
@@ -111,6 +123,11 @@ private:
     void pickPhysicalDevice(VkPhysicalDevice preferred);
     void createLogicalDevice(const std::vector<std::string>& extraExtensions);
     void createAllocator(uint32_t apiVersion);
+    /// Frees what the context owns — the pipeline cache, the samplers, the allocator, the device
+    /// — in reverse construction order, each only if it exists: the destructor's body, and the
+    /// constructor's way out when it throws half way (a destructor does not run for an object
+    /// whose constructor threw).
+    void destroy() noexcept;
 
     /// Returns true and fills the out-params if @p device has a single queue family
     /// supporting both graphics and presentation to our surface.
@@ -132,6 +149,7 @@ private:
     bool             m_extraExtensionsEnabled = false;   // see vrDeviceReady()
 
     std::unique_ptr<SamplerCache> m_samplers; // destroyed explicitly before the device
+    UniquePipelineCache           m_pipelineCache; // likewise (see pipelineCache())
     mutable std::unordered_map<VkFormat, VkFormatProperties> m_formatProperties; // see formatProperties()
 };
 

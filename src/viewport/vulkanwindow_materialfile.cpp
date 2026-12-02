@@ -3,9 +3,10 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file vulkanwindow_materialfile.cpp
- * @brief VulkanWindow's side of a SAVED MATERIAL (scene/materialfile.h): the selected zone's
- *        material written to a `.psm` file, the picture of it on a ball that becomes the file's
- *        icon, and a saved material put on the selected zone.
+ * @brief VulkanWindow's side of a MATERIAL AS A FILE: the selected zone's material written to a
+ *        `.psm` file (scene/materialfile.h), the picture of it on a ball that becomes the file's
+ *        icon, and a material file put on the selected zone — a saved `.psm`, a material of a
+ *        MaterialX document (`.mtlx`), or a content library's shader preset (`.duf`).
  *        (A TU of VulkanWindow — see vulkanwindow.h for the class and its other TUs.)
  *
  * SAVING (saveMaterialFile) writes the zone's values and, for every slot that holds a map, the
@@ -17,7 +18,11 @@
  * the model's file (a GLB's), or ONE CHANNEL of a packed map (a glTF roughness in the green of
  * its metallic-roughness image: a chosen file is read from its red) — is WRITTEN there as a
  * PNG. Told not to copy (Preferences > Assets), the save names each file where it is — relative
- * if in or under the material's folder, else absolute — and leaves an image without a file out.
+ * if in or under the material's folder, else absolute — and leaves an image without a file out;
+ * a map that is one channel of a packed file, or its file read inverted, is still written out
+ * (there is no file that could be named for it: no material file holds a channel or an
+ * inversion mark). The material's own file is opened before any texture is copied or written,
+ * so a save that cannot write it leaves nothing behind in the store.
  * Overlays are an object's, not a surface's, and are never saved.
  *
  * THE ICON (renderMaterialIcon) is the material on a ball under a FIXED light — the ICON STUDIO
@@ -29,11 +34,23 @@
  * picture with a transparent background.
  *
  * APPLYING (applyMaterialFile) is one undoable material edit on the zone the Materials tab
- * shows: every slot becomes what the file says (a slot the file does not list is emptied — the
- * file is the whole surface), then the values. The zone's overlays stay. A map that is not
- * where the file says is LOOKED FOR (AssetStore::TextureResolver): by its name beside the
- * material, in its store, and through the library the material lies in. The slots change as
- * one batch (applySlotSources), so a packed binding is made once for all of its slots.
+ * shows, in three steps. (1) THE FILE IS READ as the document a saved material gives, by one of
+ * three readers: a `.psm` as it was written (readSavedMaterial); one material of a MATERIALX
+ * document (readMaterialXAsDocument, scene/materialxfile.h: a map read from the green, blue or
+ * alpha of a packed image carries the channel in its source, `?channel=g`); a content library's
+ * SHADER PRESET (readPresetAsDocument, scene/shaderpresetfile.h: its maps found under the
+ * content roots, a glossiness map carried as a roughness map read inverted, `?inverted` — and a
+ * PARTIAL preset, one that names only part of a surface, read onto the zone's own material).
+ * (2) THE MAPS ARE FOUND (resolveMaps): a map that is not where the file says is LOOKED FOR
+ * (AssetStore::TextureResolver) by its name beside the material, in its store, and through the
+ * library the material lies in. (3) THE EDIT: every slot becomes what the file says — a slot
+ * the file does not list is emptied, the file being the whole surface, except under a partial
+ * preset, which leaves the slots it does not name — then the values. The zone's overlays and
+ * its smoothing stay. The slots change as one batch (applySlotSources), so a packed binding is
+ * made once for all of its slots and a packed file decoded once.
+ *
+ * The scripted in-app test's `savematerial` and `applymaterial` are at the end of the file
+ * (the rule of vulkanwindow.h: a feature's script commands live beside what they drive).
  */
 
 #include "vulkanwindow.h"
@@ -50,8 +67,10 @@
 #include "materialparams.h"
 #include "materialxfile.h"
 #include "shaderpresetfile.h"
+#include "texturedecode.h" // raiseImageAllocationLimit
 #include "uriresolver.h" // a shader preset's maps: content-root-relative URIs
 #include "figureutils.h" // urlDecode
+#include "figurecontentroots.h"
 #include "colorcurves.h"
 #include "assetlibraries.h"
 #include "preferencesmanager.h"
@@ -62,18 +81,17 @@
 #include "rendersnapshot.h"
 #include "scene.h"
 #include "vulkanrenderer.h"
+#include "vulkanwindow_script_detail.h" // say: the scripted `savematerial` / `applymaterial` write to the run's log
 
 #include <QBuffer>
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
-#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
 #include <QSaveFile>
-#include <QTimer>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -81,7 +99,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -103,8 +120,18 @@ constexpr bool kIconDenoise = true;
 /// A render that has not ended by now is given up on (the built-in shader then draws the icon).
 constexpr int kIconTimeoutMs = 120000;
 
+/// Whether two paths name ONE FILE, by the file system's own rule: names that differ only by
+/// case are one file on Windows and on macOS's default volumes, and two files on Linux — the
+/// rule the asset store states for its own comparisons (assets/assetstore_detail.h, kFileCase:
+/// private to that module, hence said again here). Compared without case everywhere, as it was,
+/// a material naming `wood.png` put on a zone that holds `Wood.png` changed nothing on Linux.
 bool samePath(const QString& a, const QString& b) {
-    return QDir::cleanPath(a).compare(QDir::cleanPath(b), Qt::CaseInsensitive) == 0;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    const Qt::CaseSensitivity fileCase = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity fileCase = Qt::CaseSensitive;
+#endif
+    return QDir::cleanPath(a).compare(QDir::cleanPath(b), fileCase) == 0;
 }
 
 /// A slot's decoded image as the bytes of a PNG file, for a map that has no file of its own to
@@ -201,6 +228,17 @@ bool VulkanWindow::saveMaterialFile(const QString& path, bool copyTextures, QStr
         const bool    inside = !relative.startsWith(QLatin1String("..")) && QDir::isRelativePath(relative);
         return inside ? relative : absolute;
     };
+    // THE FILE IS OPENED FIRST, before a texture is copied or written. A material that cannot be
+    // saved — its file read-only, or held open by another program — is refused here, with
+    // nothing put into the folder's texture store for it: nothing ever takes a texture out of
+    // the store again (the note at the end), so what a save collected before it found that its
+    // file could not be written stayed there for good, named by no material. (QSaveFile writes
+    // a temporary file and keeps it only at commit(): written whole or not at all, and a failed
+    // save leaves the old file.)
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) {
+        return fail(tr("The file could not be written:\n%1").arg(out.errorString()));
+    }
     AssetStore::TextureCollector collector(folder.absolutePath(), file.completeBaseName());
     for (int i = 0; i < kMaterialMapCount; ++i) {
         const std::size_t slot = static_cast<std::size_t>(i);
@@ -210,55 +248,62 @@ bool VulkanWindow::saveMaterialFile(const QString& path, bool copyTextures, QStr
         const MaterialMap map = static_cast<MaterialMap>(i);
         const QString     onDisk = QString::fromStdString(view.mapPaths[slot]);
         const bool        hasFile = !onDisk.isEmpty() && QFileInfo(onDisk).isFile();
-        QString           written;
-        if (!copyTextures) {
-            if (!hasFile) {
-                ++counts.leftOut; // an image that lives inside the model's file: nothing on disk to name
-                continue;
-            }
+        // HOW THE SLOT READS ITS FILE: the channel its value is taken from (the slot's decoded
+        // image), the channel its SOURCE names (a cutout from a color image's alpha) and whether
+        // it reads the file inverted (a glossiness map in the Roughness slot). A file can stand
+        // for the slot AS IT IS — be named, or copied — only where the slot reads it as a chosen
+        // file is read: its red, not inverted. Any other slot's map is one channel of its file,
+        // or the file turned over: it HAS no file of its own, and is written out as one —
+        // whatever the save was told about copying. (Told not to copy, such a map used to be
+        // named by its file like any other; no material file holds a channel or an inversion
+        // mark, so the material came back with the glossiness map as its roughness — glossy
+        // where it was matte — or a packed image's red where its green was meant, and the save
+        // counted the map as linked.)
+        int                                       channel = 0;
+        const std::shared_ptr<const DecodedImage> plain = materialSlotImage(map, &channel);
+        int                                       named3 = 0;
+        bool                                      turnedOver = false;
+        textureSourcePath(view.params.maps[slot].source, &named3, &turnedOver);
+        const bool                                asFile = hasFile && channel == 0 && named3 == 0 && !turnedOver;
+        QString                                   written;
+        AssetStore::Placed                        how = AssetStore::Placed::Failed;
+        if (!copyTextures && asFile) {
             written = named(onDisk);
             ++counts.linked;
-        } else {
-            // The slot's decoded image and the channel its value is read from: a file can be
-            // taken as it is only where the slot reads it as a chosen file would be read.
-            int                                       channel = 0;
-            const std::shared_ptr<const DecodedImage> plain = materialSlotImage(map, &channel);
-            int                                       named3 = 0; // the channel the slot's SOURCE names (a cutout from an alpha)
-            bool                                      turnedOver = false; // … and whether it reads the file inverted
-            textureSourcePath(view.params.maps[slot].source, &named3, &turnedOver);
-            AssetStore::Placed                        how = AssetStore::Placed::Failed;
-            if (hasFile && channel == 0 && named3 == 0 && !turnedOver) {
-                written = collector.addFile(onDisk, &how);
-                switch (how) {
-                    case AssetStore::Placed::Linked: ++counts.linked; break;
-                    case AssetStore::Placed::Reused: ++counts.reused; break;
-                    case AssetStore::Placed::Copied: ++counts.copied; break;
-                    case AssetStore::Placed::Failed:
-                        // (It could not be copied: named where it is, so the material is whole
-                        // on this machine at least — and said.)
-                        written = named(onDisk);
-                        ++counts.linked;
-                        ++counts.notCopied;
-                        break;
-                }
-            } else {
-                const QByteArray png = plain ? slotImageAsPng(*plain, channel) : QByteArray();
-                if (!png.isEmpty()) {
-                    written = collector.addBytes(png, file.completeBaseName() + QLatin1Char('_') + QString::fromLatin1(materialMapName(map)) +
-                                                          QStringLiteral(".png"), &how);
-                }
-                if (how == AssetStore::Placed::Reused) {
-                    ++counts.reused;
-                } else if (how == AssetStore::Placed::Copied) {
-                    ++counts.written;
-                } else if (hasFile) {
-                    written = named(onDisk); // (the packed file itself: better than nothing)
+        } else if (!copyTextures && !hasFile) {
+            ++counts.leftOut; // an image that lives inside the model's file: nothing on disk to name
+            continue;
+        } else if (asFile) {
+            written = collector.addFile(onDisk, &how);
+            switch (how) {
+                case AssetStore::Placed::Linked: ++counts.linked; break;
+                case AssetStore::Placed::Reused: ++counts.reused; break;
+                case AssetStore::Placed::Copied: ++counts.copied; break;
+                case AssetStore::Placed::Failed:
+                    // (It could not be copied: named where it is, so the material is whole
+                    // on this machine at least — and said.)
+                    written = named(onDisk);
                     ++counts.linked;
                     ++counts.notCopied;
-                } else {
-                    ++counts.leftOut;
-                    continue;
-                }
+                    break;
+            }
+        } else {
+            const QByteArray png = plain ? slotImageAsPng(*plain, channel) : QByteArray();
+            if (!png.isEmpty()) {
+                written = collector.addBytes(png, file.completeBaseName() + QLatin1Char('_') + QString::fromLatin1(materialMapName(map)) +
+                                                      QStringLiteral(".png"), &how);
+            }
+            if (how == AssetStore::Placed::Reused) {
+                ++counts.reused;
+            } else if (how == AssetStore::Placed::Copied) {
+                ++counts.written;
+            } else if (hasFile) {
+                written = named(onDisk); // (the packed file itself: better than nothing)
+                ++counts.linked;
+                ++counts.notCopied;
+            } else {
+                ++counts.leftOut;
+                continue;
             }
         }
         doc.textures.push_back({materialMapName(map), written.toStdString()});
@@ -268,9 +313,7 @@ bool VulkanWindow::saveMaterialFile(const QString& path, bool copyTextures, QStr
     }
 
     const std::string text = materialFileText(doc);
-    QSaveFile         out(path); // (written whole or not at all: a failed save leaves the old file)
-    if (!out.open(QIODevice::WriteOnly) || out.write(text.data(), static_cast<qint64>(text.size())) != static_cast<qint64>(text.size()) ||
-        !out.commit()) {
+    if (out.write(text.data(), static_cast<qint64>(text.size())) != static_cast<qint64>(text.size()) || !out.commit()) {
         return fail(tr("The file could not be written:\n%1").arg(out.errorString()));
     }
     // NOTHING IS TIDIED: a material saved over itself with other maps leaves the files its old
@@ -345,8 +388,7 @@ std::vector<std::string> shaderPresetRoots(const QString& path) {
             break;
         }
     }
-    const QString configured = PreferencesManager::instance().getValue(Constants::PREF_FIGURE_CONTENT_ROOTS).toString();
-    for (const QString& root : configured.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+    for (const QString& root : FigureContentRoots::configured()) { // (core/figurecontentroots.h: that preference's one reader)
         add(root);
     }
     for (const QString& root : AssetLibraries::enabledPaths()) {
@@ -358,6 +400,7 @@ std::vector<std::string> shaderPresetRoots(const QString& path) {
 /// The mean color of the image at @p path, LINEAR, from a small decode of it (a JPEG is scaled
 /// in its decode: milliseconds for a 4K map). False when it cannot be read.
 bool imageMeanLinear(const QString& path, glm::vec3& mean) {
+    raiseImageAllocationLimit(); // (a PNG is decoded at its full size before it is scaled: texturedecode.h)
     QImageReader reader(path);
     reader.setAutoTransform(false);
     const QSize size = reader.size();
@@ -399,130 +442,152 @@ QStringList VulkanWindow::materialNamesIn(const QString& path, QString* error) {
     return names;
 }
 
-bool VulkanWindow::applyMaterialFile(const QString& path, QString* error, int* missingMaps, int* relocatedMaps, const QString& material,
-                                     QStringList* notes) {
+namespace {
+
+// --- APPLYING, step 1: THE THREE READERS. Each turns a file into the MaterialDocument a saved
+// material gives — the values, and per slot the source of its map — so that everything after
+// (the maps found, the slots and values applied as one edit) is one path for all three. False
+// with @p error when the file cannot be read or is not what its name says; @p notes takes what
+// the file says that a PoseStudio material does not carry.
+
+/// A content library's SHADER PRESET (a one-surface `.duf`: scene/shaderpresetfile.h), read as a
+/// material — onto @p standing, the zone's own material, where the preset names only PART of a
+/// surface: @p partial then says so and @p named which slots it names (the others keep their
+/// maps). Its maps are found under the content roots (shaderPresetRoots); a GLOSSINESS map is
+/// carried as a roughness map read inverted (the source's `?inverted` mark).
+bool readPresetAsDocument(const QString& path, const MaterialView& standing, MaterialDocument& doc, bool& partial,
+                          std::array<bool, kMaterialMapCount>& named, QStringList* notes, QString* error) {
     const auto fail = [error](const QString& why) {
         if (error != nullptr) {
             *error = why;
         }
         return false;
     };
-    if (missingMaps != nullptr) {
-        *missingMaps = 0;
+    QFile in(path);
+    if (!in.open(QIODevice::ReadOnly)) {
+        return fail(VulkanWindow::tr("The file could not be read:\n%1").arg(in.errorString()));
     }
-    if (relocatedMaps != nullptr) {
-        *relocatedMaps = 0;
+    const QByteArray                raw = in.readAll();
+    const std::vector<std::uint8_t> bytes(raw.constBegin(), raw.constEnd());
+    const std::vector<std::string>  roots = shaderPresetRoots(path);
+    const UriResolver               uris(roots);
+    std::unordered_map<std::string, std::pair<bool, glm::vec3>> means; // (a map's mean is asked for once)
+    const auto mapMean = [&uris, &means](const std::string& uri, glm::vec3& mean) {
+        auto it = means.find(uri);
+        if (it == means.end()) {
+            glm::vec3         value(1.0f);
+            const ResolvedUri file = uris.resolve(uri);
+            const bool        ok = file.resolved() && imageMeanLinear(QString::fromStdString(file.path), value);
+            it = means.emplace(uri, std::make_pair(ok, value)).first;
+        }
+        mean = it->second.second;
+        return it->second.first;
+    };
+    ShaderPresetMaterial preset;
+    std::string          why;
+    if (!readShaderPreset(bytes, standing.valid && standing.zone >= 0 ? standing.params : MaterialParams(), preset, why, mapMean)) {
+        return fail(QString::fromStdString(why));
     }
-    if (!m_renderer) {
-        return fail(tr("The viewport is not ready yet."));
+    doc.name = QFileInfo(path).completeBaseName().toStdString();
+    doc.params = preset.params;
+    partial = preset.partial;
+    for (const ShaderPresetTexture& texture : preset.textures) {
+        named[static_cast<std::size_t>(texture.slot)] = true;
+        if (texture.uri.empty()) {
+            continue; // (a partial preset empties the slot)
+        }
+        // Where the map is; a map found under no root keeps the place it should have been
+        // at, so that it is looked for by its name and, failing that, counted as missing.
+        std::string file = uris.resolve(texture.uri).path;
+        if (file.empty()) {
+            const std::string base = roots.empty() ? QFileInfo(path).absolutePath().toStdString() : roots.front();
+            file = base + urlDecode(texture.uri);
+        }
+        doc.textures.push_back({materialMapName(texture.slot), textureSourceWithChannel(file, 0, texture.inverted)});
     }
-    MaterialDocument                    doc;
-    bool                                partial = false; // a shader preset that changes PART of the surface: the other slots stay
-    std::array<bool, kMaterialMapCount> named{};         // … the slots it names
-    if (isPresetFile(path)) {
-        // A content library's SHADER PRESET: read as a material (shaderpresetfile.h) — onto the
-        // zone's own material where the preset names only part of a surface — its maps found
-        // under the content roots, a glossiness map carried as an inverted roughness map.
-        QFile in(path);
-        if (!in.open(QIODevice::ReadOnly)) {
-            return fail(tr("The file could not be read:\n%1").arg(in.errorString()));
-        }
-        const QByteArray                raw = in.readAll();
-        const std::vector<std::uint8_t> bytes(raw.constBegin(), raw.constEnd());
-        const MaterialView              standing = materialView();
-        const std::vector<std::string>  roots = shaderPresetRoots(path);
-        const UriResolver               uris(roots);
-        std::unordered_map<std::string, std::pair<bool, glm::vec3>> means; // (a map's mean is asked for once)
-        const auto mapMean = [&uris, &means](const std::string& uri, glm::vec3& mean) {
-            auto it = means.find(uri);
-            if (it == means.end()) {
-                glm::vec3         value(1.0f);
-                const ResolvedUri file = uris.resolve(uri);
-                const bool        ok = file.resolved() && imageMeanLinear(QString::fromStdString(file.path), value);
-                it = means.emplace(uri, std::make_pair(ok, value)).first;
-            }
-            mean = it->second.second;
-            return it->second.first;
-        };
-        ShaderPresetMaterial preset;
-        std::string          why;
-        if (!readShaderPreset(bytes, standing.valid && standing.zone >= 0 ? standing.params : MaterialParams(), preset, why, mapMean)) {
-            return fail(QString::fromStdString(why));
-        }
-        doc.name = QFileInfo(path).completeBaseName().toStdString();
-        doc.params = preset.params;
-        partial = preset.partial;
-        for (const ShaderPresetTexture& texture : preset.textures) {
-            named[static_cast<std::size_t>(texture.slot)] = true;
-            if (texture.uri.empty()) {
-                continue; // (a partial preset empties the slot)
-            }
-            // Where the map is; a map found under no root keeps the place it should have been
-            // at, so that it is looked for by its name and, failing that, counted as missing.
-            std::string file = uris.resolve(texture.uri).path;
-            if (file.empty()) {
-                const std::string base = roots.empty() ? QFileInfo(path).absolutePath().toStdString() : roots.front();
-                file = base + urlDecode(texture.uri);
-            }
-            doc.textures.push_back({materialMapName(texture.slot), textureSourceWithChannel(file, 0, texture.inverted)});
-        }
-        qInfo().noquote() << "[materials]" << QFileInfo(path).fileName() << ": a shader preset read as"
-                          << QString::fromStdString(preset.reading) << "(" << preset.settings << "settings," << preset.textures.size() << "maps )";
-        for (const std::string& said : preset.notes) {
-            qInfo().noquote() << "[materials]" << QFileInfo(path).fileName() << ":" << QString::fromStdString(said);
-            if (notes != nullptr) {
-                notes->append(QString::fromStdString(said));
-            }
-        }
-    } else if (pose::ImportFormats::isMaterialXFile(path)) {
-        // A MATERIALX document: one of its materials, as the values and maps of a saved one (a
-        // map read from another channel than the red carries the channel in its source).
-        MaterialXDocument document;
-        QString           why;
-        if (!loadMaterialXFile(path, document, &why)) {
-            return fail(why);
-        }
-        const MaterialXMaterial* chosen = &document.materials.front();
-        if (!material.isEmpty()) {
-            chosen = nullptr;
-            for (const MaterialXMaterial& candidate : document.materials) {
-                if (QString::fromStdString(candidate.name).compare(material, Qt::CaseInsensitive) == 0) {
-                    chosen = &candidate;
-                    break;
-                }
-            }
-            if (chosen == nullptr) {
-                return fail(tr("The file has no material named \"%1\".").arg(material));
-            }
-        }
-        doc.name = chosen->name;
-        doc.params = chosen->params;
-        for (const MaterialXTexture& texture : chosen->textures) {
-            doc.textures.push_back({materialMapName(texture.slot), textureSourceWithChannel(texture.file, texture.channel)});
-        }
-        for (const std::string& said : chosen->notes) {
-            qInfo().noquote() << "[materials]" << QFileInfo(path).fileName() << "/" << QString::fromStdString(chosen->name) << ":"
-                              << QString::fromStdString(said);
-            if (notes != nullptr) {
-                notes->append(QString::fromStdString(said));
-            }
-        }
-    } else {
-        QFile in(path);
-        if (!in.open(QIODevice::ReadOnly)) {
-            return fail(tr("The file could not be read:\n%1").arg(in.errorString()));
-        }
-        const QByteArray bytes = in.readAll();
-        std::string      why;
-        if (!readMaterialFileText(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())), doc, why)) {
-            return fail(QString::fromStdString(why));
+    qInfo().noquote() << "[materials]" << QFileInfo(path).fileName() << ": a shader preset read as"
+                      << QString::fromStdString(preset.reading) << "(" << preset.settings << "settings," << preset.textures.size() << "maps )";
+    for (const std::string& said : preset.notes) {
+        qInfo().noquote() << "[materials]" << QFileInfo(path).fileName() << ":" << QString::fromStdString(said);
+        if (notes != nullptr) {
+            notes->append(QString::fromStdString(said));
         }
     }
-    const MaterialView view = materialView();
-    if (!view.valid || view.zone < 0) {
-        return fail(tr("No object is selected. Click an object in the viewport first: a material is put on the zone the Materials tab shows."));
-    }
+    return true;
+}
 
+/// A MATERIALX document (`.mtlx`: scene/materialxfile.h): the material named @p material — the
+/// first where the name is empty — as the values and maps of a saved one (a map read from
+/// another channel than the red carries the channel in its source: `?channel=g`).
+bool readMaterialXAsDocument(const QString& path, const QString& material, MaterialDocument& doc, QStringList* notes, QString* error) {
+    const auto fail = [error](const QString& why) {
+        if (error != nullptr) {
+            *error = why;
+        }
+        return false;
+    };
+    MaterialXDocument document;
+    QString           why;
+    if (!loadMaterialXFile(path, document, &why)) {
+        return fail(why);
+    }
+    const MaterialXMaterial* chosen = &document.materials.front();
+    if (!material.isEmpty()) {
+        chosen = nullptr;
+        for (const MaterialXMaterial& candidate : document.materials) {
+            if (QString::fromStdString(candidate.name).compare(material, Qt::CaseInsensitive) == 0) {
+                chosen = &candidate;
+                break;
+            }
+        }
+        if (chosen == nullptr) {
+            return fail(VulkanWindow::tr("The file has no material named \"%1\".").arg(material));
+        }
+    }
+    doc.name = chosen->name;
+    doc.params = chosen->params;
+    for (const MaterialXTexture& texture : chosen->textures) {
+        // (… and INVERTED where the document inverts the image — a glossiness map wired through an
+        // `invert` node as the roughness: the slot's source says so, as a shader preset's does.)
+        doc.textures.push_back({materialMapName(texture.slot), textureSourceWithChannel(texture.file, texture.channel, texture.inverted)});
+    }
+    for (const std::string& said : chosen->notes) {
+        qInfo().noquote() << "[materials]" << QFileInfo(path).fileName() << "/" << QString::fromStdString(chosen->name) << ":"
+                          << QString::fromStdString(said);
+        if (notes != nullptr) {
+            notes->append(QString::fromStdString(said));
+        }
+    }
+    return true;
+}
+
+/// A SAVED MATERIAL (`.psm`: scene/materialfile.h), as it was written.
+bool readSavedMaterial(const QString& path, MaterialDocument& doc, QString* error) {
+    const auto fail = [error](const QString& why) {
+        if (error != nullptr) {
+            *error = why;
+        }
+        return false;
+    };
+    QFile in(path);
+    if (!in.open(QIODevice::ReadOnly)) {
+        return fail(VulkanWindow::tr("The file could not be read:\n%1").arg(in.errorString()));
+    }
+    const QByteArray bytes = in.readAll();
+    std::string      why;
+    if (!readMaterialFileText(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())), doc, why)) {
+        return fail(QString::fromStdString(why));
+    }
+    return true;
+}
+
+// --- APPLYING, step 2: where the maps are --------------------------------------------------------
+
+/// What each slot is to hold when @p doc — read from the file @p path — is applied: the file of
+/// its map (with the source's channel / inversion marks put back), or "" for a slot the document
+/// has no map for. @p missingMaps counts the maps found nowhere, @p relocatedMaps those found by
+/// name and not where the file says (both may be null; both are logged).
+std::array<QString, kMaterialMapCount> resolveMaps(const MaterialDocument& doc, const QString& path, int* missingMaps, int* relocatedMaps) {
     // What each slot is to hold: the file's map, or nothing — the file is the whole surface, so a
     // slot it does not list is emptied. A map is where the file says (relative to the material's
     // folder), or is LOOKED FOR: through the material's library, and by its name (assetstore.h).
@@ -556,7 +621,49 @@ bool VulkanWindow::applyMaterialFile(const QString& path, QString* error, int* m
         }
         wanted[static_cast<std::size_t>(map)] = QString::fromStdString(textureSourceWithChannel(found.toStdString(), channel, inverted));
     }
+    return wanted;
+}
 
+} // namespace
+
+bool VulkanWindow::applyMaterialFile(const QString& path, QString* error, int* missingMaps, int* relocatedMaps, const QString& material,
+                                     QStringList* notes) {
+    const auto fail = [error](const QString& why) {
+        if (error != nullptr) {
+            *error = why;
+        }
+        return false;
+    };
+    if (missingMaps != nullptr) {
+        *missingMaps = 0;
+    }
+    if (relocatedMaps != nullptr) {
+        *relocatedMaps = 0;
+    }
+    if (!m_renderer) {
+        return fail(tr("The viewport is not ready yet."));
+    }
+    // 1. READ the file as a material document, by what kind of file it is.
+    MaterialDocument                    doc;
+    bool                                partial = false; // a shader preset that changes PART of the surface: the other slots stay
+    std::array<bool, kMaterialMapCount> named{};         // … the slots it names
+    QString                             why;
+    const bool                          read = isPresetFile(path) ? readPresetAsDocument(path, materialView(), doc, partial, named, notes, &why)
+                                               : pose::ImportFormats::isMaterialXFile(path)
+                                                   ? readMaterialXAsDocument(path, material, doc, notes, &why)
+                                                   : readSavedMaterial(path, doc, &why);
+    if (!read) {
+        return fail(why);
+    }
+    const MaterialView view = materialView();
+    if (!view.valid || view.zone < 0) {
+        return fail(tr("No object is selected. Click an object in the viewport first: a material is put on the zone the Materials tab shows."));
+    }
+
+    // 2. FIND its maps (resolveMaps: where the file says, else looked for by name).
+    const std::array<QString, kMaterialMapCount> wanted = resolveMaps(doc, path, missingMaps, relocatedMaps);
+
+    // 3. APPLY: the slots as one batch, then the values.
     // ONE undoable edit (its own bracket, or the one already open).
     const bool opened = !m_materialEdit;
     if (opened && !beginMaterialEdit()) {
@@ -618,6 +725,106 @@ bool VulkanWindow::applyMaterialFile(const QString& path, QString* error, int* m
     return true;
 }
 
+namespace {
+
+/// A render of @p snapshot RUN TO ITS END, here and now: a RenderSession of its own (on an
+/// engine instance of its own while another session's render is on the shared one), waited for
+/// in a LOCAL EVENT LOOP (RenderSession::waitUntilEnded, the scripted `render`'s wait too), given
+/// up on after @p timeoutMs. The finished picture, or a null image with @p error.
+///
+/// THE ONE PLACE THIS FILE WAITS IN A NESTED EVENT LOOP, and its rule: while it runs, everything
+/// else of the application runs too — another frame, another edit, the window closing. The caller
+/// reads what it needs of the scene BEFORE the call and touches none of it after, and must keep
+/// the user from starting the same thing again meanwhile (the Materials tab's Save holds a
+/// window-modal busy note over it; a script runs nothing else).
+QImage traceToEnd(const std::shared_ptr<RenderSnapshot>& snapshot, const RenderOptions& options, int timeoutMs, QString* error) {
+    RenderSession session;
+    QString       why;
+    if (session.start(snapshot, options, &why)) {
+        if (session.waitUntilEnded(timeoutMs)) {
+            return session.image();
+        }
+        why = QString::fromUtf8(session.status().error);
+    }
+    if (error != nullptr) {
+        *error = why;
+    }
+    return QImage();
+}
+
+/// The icon WITHOUT a render engine: materialball.h's built-in shader on the ball, from the
+/// material and the maps read beforehand, under the same studio and dials.
+QImage builtInBallIcon(const MaterialParams& material, const BallMaps& maps, int studioWidth, int studioHeight,
+                       const std::vector<glm::vec3>& studioPixels, const LightingSettings& lighting, int size) {
+    EnvironmentImage studio;
+    studio.width = studioWidth;
+    studio.height = studioHeight;
+    studio.pixels = studioPixels;
+    const std::vector<std::uint8_t> pixels = shadeMaterialBall(material, maps, studio, lighting, size);
+    QImage                          icon(size, size, QImage::Format_RGBA8888);
+    for (int y = 0; y < size; ++y) {
+        std::copy_n(&pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(size) * 4u], static_cast<std::size_t>(size) * 4u, icon.scanLine(y));
+    }
+    return icon.convertToFormat(QImage::Format_ARGB32);
+}
+
+} // namespace
+
+std::shared_ptr<RenderSnapshot> VulkanWindow::ballSnapshot(int model, int mesh, const IconEnvironment& light, const LightingSettings& lighting,
+                                                           int pixels) {
+    const Model* owner = model >= 0 ? scene().modelAt(static_cast<std::size_t>(model)) : nullptr;
+    if (owner == nullptr || mesh < 0 || static_cast<std::size_t>(mesh) >= owner->meshCount()) {
+        return nullptr;
+    }
+    auto        snapshot = std::make_shared<RenderSnapshot>();
+    OverlayBake bake;
+    snapshot->names.emplace_back("material ball");
+    const char* name = snapshot->names.back().c_str();
+
+    // (The same reading of the zone's model as a render of the scene makes: one rule for which
+    // translucency is authored.)
+    const RenderMaterialContext context = renderMaterialContext(*owner, lighting.subsurface);
+    const renderapi::Material   material = captureZoneMaterial(*snapshot, bake, model, mesh, name, context, /*withOverlays=*/false);
+
+    BallMesh ball = makeBallMesh(glm::vec3(0.0f), kBallRadius);
+    snapshot->geometry.emplace_back();
+    Model::PosedMesh& geometry = snapshot->geometry.back();
+    geometry.positions = std::move(ball.positions);
+    geometry.normals = std::move(ball.normals);
+    geometry.uvs = std::move(ball.uvs);
+    geometry.tangents = std::move(ball.tangents);
+    geometry.indices = std::move(ball.indices);
+    renderapi::Mesh out;
+    out.name = name;
+    out.material = 0;
+    snapshot->materials.push_back(material);
+    snapshot->meshes.push_back(out);
+
+    // The icon studio, as it is (strength 1: its radiances are the light); nothing behind
+    // the ball and no floor under it.
+    snapshot->setEnvironmentPixels(RenderSnapshot::kIconStudioImageId, light.pixels, light.width, light.height, "icon studio");
+    renderEnvironment(lighting, 1.0f, snapshot->description.environment);
+    snapshot->description.floorShadows = 0;
+
+    // The camera: on +Z, level with the ball, far enough that the ball fills the picture.
+    const float     halfFov = glm::radians(kBallFovDeg) * 0.5f;
+    const float     distance = kBallRadius / std::sin(std::atan(kMaterialBallShare * std::tan(halfFov)));
+    const glm::mat4 cameraToWorld = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, distance));
+    renderapi::Camera& camera = snapshot->description.camera;
+    std::copy(glm::value_ptr(cameraToWorld), glm::value_ptr(cameraToWorld) + 16, camera.cameraToWorld);
+    camera.fovY = glm::radians(kBallFovDeg);
+    camera.orthoHeight = 0.0f;
+    camera.nearClip = 0.05f;
+    camera.farClip = 100.0f;
+
+    snapshot->viewSettings.exposure = lighting.exposure;
+    snapshot->viewSettings.tonemap = lighting.tonemap;
+    snapshot->viewSettings.width = pixels;
+    snapshot->viewSettings.height = pixels;
+    snapshot->link();
+    return snapshot;
+}
+
 QImage VulkanWindow::renderMaterialIcon(int size, QString* renderer) {
     if (renderer != nullptr) {
         renderer->clear();
@@ -652,61 +859,6 @@ QImage VulkanWindow::renderMaterialIcon(int size, QString* renderer) {
     static const bool builtInOnly = qEnvironmentVariableIsSet("POSESTUDIO_MATERIAL_ICON_BUILTIN");
     QString           engineError;
     if (!builtInOnly && RenderSession::engine(&engineError) != nullptr) {
-        auto        snapshot = std::make_shared<RenderSnapshot>();
-        OverlayBake bake;
-        snapshot->names.emplace_back("material ball");
-        const char* name = snapshot->names.back().c_str();
-
-        RenderMaterialContext context;
-        context.subsurfaceDial = lighting.subsurface;
-        context.translucencyAuthored = ImportFormats::isNativeFigureFile(QString::fromStdString(owner->sourcePath()));
-        const renderapi::Material material = captureZoneMaterial(*snapshot, bake, model, mesh, name, context, /*withOverlays=*/false);
-
-        BallMesh ball = makeBallMesh(glm::vec3(0.0f), kBallRadius);
-        snapshot->geometry.emplace_back();
-        Model::PosedMesh& geometry = snapshot->geometry.back();
-        geometry.positions = std::move(ball.positions);
-        geometry.normals = std::move(ball.normals);
-        geometry.uvs = std::move(ball.uvs);
-        geometry.tangents = std::move(ball.tangents);
-        geometry.indices = std::move(ball.indices);
-        renderapi::Mesh out;
-        out.name = name;
-        out.material = 0;
-        snapshot->materials.push_back(material);
-        snapshot->meshes.push_back(out);
-
-        // The icon studio, as it is (strength 1: its radiances are the light); nothing behind
-        // the ball and no floor under it.
-        snapshot->environmentPixels = light.pixels;
-        renderapi::Image studio;
-        studio.id = RenderSnapshot::kIconStudioImageId;
-        studio.pixels = snapshot->environmentPixels->data();
-        studio.width = light.width;
-        studio.height = light.height;
-        studio.channels = 3;
-        studio.format = renderapi::PixelFormat::Float32;
-        studio.colorSpace = renderapi::ColorSpace::Linear;
-        studio.name = "icon studio";
-        renderapi::Environment& environment = snapshot->description.environment;
-        environment.image = static_cast<int32_t>(snapshot->images.size());
-        snapshot->images.push_back(studio);
-        renderEnvironment(lighting, 1.0f, environment);
-        snapshot->description.floorShadows = 0;
-
-        // The camera: on +Z, level with the ball, far enough that the ball fills the picture.
-        const float     halfFov = glm::radians(kBallFovDeg) * 0.5f;
-        const float     distance = kBallRadius / std::sin(std::atan(kMaterialBallShare * std::tan(halfFov)));
-        const glm::mat4 cameraToWorld = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, distance));
-        renderapi::Camera& camera = snapshot->description.camera;
-        std::copy(glm::value_ptr(cameraToWorld), glm::value_ptr(cameraToWorld) + 16, camera.cameraToWorld);
-        camera.fovY = glm::radians(kBallFovDeg);
-        camera.orthoHeight = 0.0f;
-        camera.nearClip = 0.05f;
-        camera.farClip = 100.0f;
-
-        snapshot->viewSettings.exposure = lighting.exposure;
-        snapshot->viewSettings.tonemap = lighting.tonemap;
         // (Levers for telling the renderer's part in an icon from the light's:
         // POSESTUDIO_MATERIAL_ICON_SUPERSAMPLE, _SAMPLES and _DENOISE=0|1 override the three
         // settings below for a run. They are how "the chrome ball looks fuzzy" was found to be
@@ -720,9 +872,7 @@ QImage VulkanWindow::renderMaterialIcon(int size, QString* renderer) {
         const bool denoise = qEnvironmentVariableIsSet("POSESTUDIO_MATERIAL_ICON_DENOISE")
                                  ? qEnvironmentVariableIntValue("POSESTUDIO_MATERIAL_ICON_DENOISE") != 0
                                  : kIconDenoise;
-        snapshot->viewSettings.width = size * supersample;
-        snapshot->viewSettings.height = size * supersample;
-        snapshot->link();
+        const std::shared_ptr<RenderSnapshot> snapshot = ballSnapshot(model, mesh, light, lighting, size * supersample);
 
         RenderOptions options;
         options.width = size * supersample;
@@ -732,48 +882,28 @@ QImage VulkanWindow::renderMaterialIcon(int size, QString* renderer) {
         options.transparent = true;
         options.deviceId = preferredRenderDevice(); // the Render window's, if it is still there
 
-        RenderSession session;
-        QEventLoop    loop;
-        QTimer        giveUp;
-        giveUp.setSingleShot(true);
-        connect(&session, &RenderSession::ended, &loop, &QEventLoop::quit);
-        connect(&giveUp, &QTimer::timeout, &session, &RenderSession::stop);
-        connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
-        QString error;
-        if (session.start(snapshot, options, &error)) {
-            giveUp.start(kIconTimeoutMs);
-            loop.exec();
-            if (session.status().state == renderapi::State::Finished && session.hasImage()) {
-                // Scaled down premultiplied (a straight-alpha average would bleed the transparent
-                // pixels' color into the ball's edge), saved straight.
-                const QImage full = session.image().convertToFormat(QImage::Format_ARGB32_Premultiplied);
-                const QImage icon = full.scaled(size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                                        .convertToFormat(QImage::Format_ARGB32);
-                if (renderer != nullptr) {
-                    *renderer = RenderSession::engineName();
-                }
-                return icon;
+        QString      error;
+        const QImage traced = snapshot ? traceToEnd(snapshot, options, kIconTimeoutMs, &error) : QImage();
+        if (!traced.isNull()) {
+            // Scaled down premultiplied (a straight-alpha average would bleed the transparent
+            // pixels' color into the ball's edge), saved straight.
+            const QImage full = traced.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            const QImage icon = full.scaled(size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                    .convertToFormat(QImage::Format_ARGB32);
+            if (renderer != nullptr) {
+                *renderer = RenderSession::engineName();
             }
-            error = QString::fromUtf8(session.status().error);
+            return icon;
         }
         qWarning().noquote() << "[materials] the render engine did not make the material's icon (" << error
                              << "): the built-in ball shader draws it";
     }
 
     // --- Without one: the built-in ball shader (from what was read before the render) ------------
-    EnvironmentImage studio;
-    studio.width = light.width;
-    studio.height = light.height;
-    studio.pixels = *light.pixels;
-    const std::vector<std::uint8_t> pixels = shadeMaterialBall(ballMaterial, maps, studio, lighting, size);
-    QImage                          icon(size, size, QImage::Format_RGBA8888);
-    for (int y = 0; y < size; ++y) {
-        std::copy_n(&pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(size) * 4u], static_cast<std::size_t>(size) * 4u, icon.scanLine(y));
-    }
     if (renderer != nullptr) {
         *renderer = tr("the built-in ball shader");
     }
-    return icon.convertToFormat(QImage::Format_ARGB32);
+    return builtInBallIcon(ballMaterial, maps, light.width, light.height, *light.pixels, lighting, size);
 }
 
 // The scripted in-app test's `savematerial` and `applymaterial` (vulkanwindow_script.cpp;
@@ -789,7 +919,7 @@ void VulkanWindow::scriptSaveMaterial(const QStringList& words) {
     s.matIcon = QImage();
     // savematerial <name.psm> [noicon] [link] [<size>]: into the run's folder (the name may
     // carry folders, which are made).
-    const QString path = QDir(s.outDir).filePath(words[1]);
+    const QString path = s.runPath(words[1]);
     QDir().mkpath(QFileInfo(path).absolutePath());
     bool          icon = true;
     bool          copy = true;
@@ -814,11 +944,11 @@ void VulkanWindow::scriptSaveMaterial(const QStringList& words) {
     s.matFileReused = report.reused;
     s.matFileWritten = report.written;
     s.matFileLinked = report.linked;
-    std::fprintf(stderr, "[ikscript]   material %s: %s%s\n", saved ? "saved" : "NOT saved", qPrintable(path),
-                 saved ? "" : qPrintable(QStringLiteral(" (") + error + QLatin1Char(')')));
+    scriptdetail::say("[ikscript]   material %s: %s%s\n", saved ? "saved" : "NOT saved", qPrintable(path),
+                      saved ? "" : qPrintable(QStringLiteral(" (") + error + QLatin1Char(')')));
     if (saved) {
-        std::fprintf(stderr, "[ikscript]   textures: %d copied, %d reused, %d written, %d linked, %d left out\n", report.copied,
-                     report.reused, report.written, report.linked, report.leftOut);
+        scriptdetail::say("[ikscript]   textures: %d copied, %d reused, %d written, %d linked, %d left out\n", report.copied,
+                          report.reused, report.written, report.linked, report.leftOut);
     }
     if (saved && icon) {
         QString       how;
@@ -832,13 +962,12 @@ void VulkanWindow::scriptSaveMaterial(const QStringList& words) {
             s.matIconOk = picture.save(iconPath) ? 1.0 : 0.0;
             s.matIconEngine = how == RenderSession::engineName() && !how.isEmpty() ? 1.0 : 0.0;
             s.matIcon = picture;
-            std::fprintf(stderr, "[ikscript]   icon %d x %d by %s in %.2f s -> %s\n", picture.width(), picture.height(),
-                         qPrintable(how), seconds, qPrintable(iconPath));
+            scriptdetail::say("[ikscript]   icon %d x %d by %s in %.2f s -> %s\n", picture.width(), picture.height(), qPrintable(how),
+                              seconds, qPrintable(iconPath));
         } else {
-            std::fprintf(stderr, "[ikscript]   icon NOT rendered\n");
+            scriptdetail::say("[ikscript]   icon NOT rendered\n");
         }
     }
-    std::fflush(stderr);
 }
 
 void VulkanWindow::scriptApplyMaterial(const QStringList& words) {
@@ -852,15 +981,8 @@ void VulkanWindow::scriptApplyMaterial(const QStringList& words) {
     // `applymaterial Metal - Gold.duf` and a path of folders with spaces both work), and what
     // follows it is the material's name (a MaterialX document: `applymaterial <file.mtlx>
     // [<material name>]`). With no such file the first word is the path, as before.
-    const QString assets = qEnvironmentVariable("POSESTUDIO_IK_SCRIPT_ASSETS");
-    const auto    located = [&](const QString& name) {
-        const QString inRun = QDir(s.outDir).filePath(name);
-        if (QFileInfo(inRun).isFile() || assets.isEmpty()) {
-            return inRun;
-        }
-        return QDir(assets).filePath(name);
-    };
-    QString path = located(words[1]);
+    const auto located = [&s](const QString& name) { return s.runOrAssetPath(name); };
+    QString    path = located(words[1]);
     int     pathWords = 1;
     for (int count = static_cast<int>(words.size()) - 1; count > 1; --count) {
         const QString candidate = located(words.mid(1, count).join(QLatin1Char(' ')));
@@ -881,9 +1003,8 @@ void VulkanWindow::scriptApplyMaterial(const QStringList& words) {
     s.matFileMissing = missing;
     s.matFileRelocated = relocated;
     s.matFileNotes = static_cast<double>(notes.size());
-    std::fprintf(stderr, "[ikscript]   material %s: %s%s\n", applied ? "applied" : "NOT applied", qPrintable(path),
-                 applied ? "" : qPrintable(QStringLiteral(" (") + error + QLatin1Char(')')));
-    std::fflush(stderr);
+    scriptdetail::say("[ikscript]   material %s: %s%s\n", applied ? "applied" : "NOT applied", qPrintable(path),
+                      applied ? "" : qPrintable(QStringLiteral(" (") + error + QLatin1Char(')')));
 }
 
 } // namespace pose

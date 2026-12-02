@@ -7,17 +7,23 @@
  *        building the per-figure IkRig and the joint solver's skeleton, beginIkDrag (contacts,
  *        user pins, the grab offset of a promoted grab, the posture reference), dragIkTo (the
  *        model-space target: grab offset, floor and body-volume clamps — then the tick's solve),
- *        settleIkTick / endIkDrag, the FK collision stop's measure, and the user-pin API.
+ *        settleIkTick / endIkDrag, the flat-sole hold and the contact pins' markers.
+ *
+ * What the skeleton IS — the structure queries every file asks, the FK collision stop's measure,
+ * the spine chain and the hand maps — is armaturestructure.cpp; the posing UI's state (the grab
+ * point, THE GROUP, the user pins) is armatureselection.cpp.
  *
  * The per-tick SOLVE — the drag's tasks and stiffness model handed to scene/ik/jointsolver.h and
  * applied in full, with the rig's per-tick policy around it — is armatureiksolve.cpp and its
- * stage files (armatureiksolvedrag / posture / pins / cursor / rows .cpp, armatureikpost.cpp the post-steps);
+ * stage files (armatureiksolvedrag / posture / pins / cursor / rows .cpp); the tick's post-steps
+ * are armatureikhang.cpp, armatureikhangrelax.cpp and armatureikhead.cpp (armatureikpost.cpp is their map);
  * the digit drag is armatureikdigit.cpp, the figure move armatureikfigure.cpp, the landing bounce
  * armaturelanding.cpp. Those TUs are the only place the engine and scene/ik/ meet. Vulkan-free
  * like the rest of the Armature, so the IK harness runs this exact loop.
  */
 
 #include "armature.h"
+#include "armatureiksolvegeometry.h" // wrapEulerNear
 #include "armatureiksolvetuning.h" // the tick's length, and the traces this file shares with the solve's stages
 #include "balancecontroller.h"  // the centre of mass the weight shift is measured from
 
@@ -162,61 +168,6 @@ void Armature::pairMirrorsByRole() {
     }
 }
 
-float Armature::fkVolumeDepth(int rotatedBone) const {
-    if (!m_ikRig || rotatedBone < 0 || rotatedBone >= static_cast<int>(m_bones.size())) {
-        return 0.0f;
-    }
-    const int n = static_cast<int>(m_bones.size());
-    // The rotated bone's subtree (the solver's O(1) ancestor test), on a buffer kept across calls:
-    // the hang's outward bisection asks this of an arm several times a tick.
-    std::vector<char>& inSub = m_fkInSubBuf;
-    inSub.assign(static_cast<std::size_t>(n), 0);
-    for (int i = 0; i < n; ++i) {
-        inSub[static_cast<std::size_t>(i)] = boneUnder(i, rotatedBone) ? 1 : 0;
-    }
-    const auto pos = [&](int i) { return glm::vec3(m_poseGlobal[static_cast<std::size_t>(i)][3]); };
-    float worst = 0.0f;
-    static const bool kDepthTrace = std::getenv("IK_FK_DEPTH_TRACE") != nullptr; // which pair stops an FK turn
-    for (const BodyVolume& v : m_ikRig->bodyVolumes()) {
-        const VolumeAxis ax = volumeAxis(v, n, pos);
-        if (!ax.ok) {
-            continue;
-        }
-        const bool volumeMoves = inSub[static_cast<std::size_t>(v.a)] || inSub[static_cast<std::size_t>(v.b)];
-        for (int i = 0; i < n; ++i) {
-            const char applies = v.applies[static_cast<std::size_t>(i)];
-            if (!applies || (inSub[static_cast<std::size_t>(i)] != 0) == volumeMoves) {
-                continue; // no relative motion: this rotation cannot change the pair
-            }
-            const glm::vec3 P = pos(i);
-            const float t = volumeAxisParam(ax, P);
-            const float d = glm::length(P - (ax.A + ax.ab * t));
-            if (applies == kVolumeAppliesRider) {
-                worst = std::max(worst, volumeRadiusAt(v, t) + m_ikRig->riderClearance() - d);
-                continue;
-            }
-            float pair = volumeRadiusAt(v, t) + m_ikRig->volumeClearance(i) - d;
-            // The segment into the joint (two limbs cross at their middles).
-            const float segR = m_ikRig->volumeSegmentRadius(i);
-            const int par = m_bones[static_cast<std::size_t>(i)].parent;
-            if (volumeAppliesSegment(v, applies) && segR > 0.0f && par >= 0) {
-                float sPar = 0.0f;
-                float tPar = 0.0f;
-                const float dSeg = closestSegmentPoints(pos(par), P, ax.A, ax.B, sPar, tPar);
-                pair = std::max(pair, volumeRadiusAt(v, tPar) + std::max(kVolumeSegmentFlesh * segR, m_ikRig->volumeClearance(i)) - dSeg);
-            }
-            if (kDepthTrace && pair > 1.0e-3f) {
-                std::fprintf(stderr, "[fk-depth] rotated %s: %s inside volume %s-%s by %.1f mm", m_boneNames[static_cast<std::size_t>(rotatedBone)].c_str(),
-                             m_boneNames[static_cast<std::size_t>(i)].c_str(), m_boneNames[static_cast<std::size_t>(v.a)].c_str(),
-                             m_boneNames[static_cast<std::size_t>(v.b)].c_str(), pair * 1000.0f);
-                std::fputc(10, stderr);
-            }
-            worst = std::max(worst, pair);
-        }
-    }
-    return worst;
-}
-
 /// A segment grabbed nearer its far joint than this share of its length drags the FAR joint (the
 /// knee for a thigh, the elbow for an upper arm, the hand for a forearm), nearer its near joint
 /// the near one. Well short of the middle: what a hand laid on a thigh or an upper arm means to
@@ -224,191 +175,6 @@ float Armature::fkVolumeDepth(int rotatedBone) const {
 /// shoulder); and the far joint's target is the cursor's carried out along the segment, by
 /// 1 / share — under a third of the way along that lever turns a twitch into a swing.
 constexpr float kSegmentGrabNear = 0.35f;
-
-bool Armature::isTwistBone(int bone) const {
-    if (bone < 0 || bone >= static_cast<int>(m_bones.size())) {
-        return false;
-    }
-    // Two locked axes and the free one ALONG the bone: a hinge (an elbow, on the generations
-    // that lock its other two channels) has two locked axes too, its free one across the bone.
-    const Bone& b = m_bones[static_cast<std::size_t>(bone)];
-    int locked = 0;
-    int freeAxis = -1;
-    for (int a = 0; a < 3; ++a) {
-        if (isLockedChannel(bone, a)) {
-            ++locked;
-        } else {
-            freeAxis = a;
-        }
-    }
-    if (locked != 2 || freeAxis < 0) {
-        return false;
-    }
-    glm::vec3 along(0.0f);
-    float longest = 0.0f;
-    for (const int c : m_children[static_cast<std::size_t>(bone)]) {
-        const glm::vec3 offset(m_bones[static_cast<std::size_t>(c)].localBind[3]);
-        if (glm::length(offset) > longest) {
-            longest = glm::length(offset);
-            along = offset;
-        }
-    }
-    if (longest < 1.0e-4f) {
-        along = glm::vec3(b.localBind[3]); // (a leaf helper: the way it lies from its parent)
-        longest = glm::length(along);
-    }
-    if (longest < 1.0e-4f && b.parent >= 0) {
-        // A leaf lying AT its parent's joint (a game export's twist bone, zero length) turns about
-        // its PARENT's bone: the parent's longest child offset is the way it lies.
-        for (const int c : m_children[static_cast<std::size_t>(b.parent)]) {
-            const glm::vec3 offset(m_bones[static_cast<std::size_t>(c)].localBind[3]);
-            if (glm::length(offset) > longest) {
-                longest = glm::length(offset);
-                along = offset;
-            }
-        }
-    }
-    return longest > 1.0e-4f && std::abs(glm::dot(glm::vec3(b.orient[freeAxis]), along / longest)) > 0.8f;
-}
-
-bool Armature::isFoldChannel(int b, int axis) const {
-    const Bone& bone = m_bones[static_cast<std::size_t>(b)];
-    const float range = bone.rotMax[axis] - bone.rotMin[axis];
-    return bone.rotLimited[axis] && range >= kFoldRangeDeg && bone.rotMin[axis] < 0.0f && bone.rotMax[axis] > 0.0f &&
-           std::min(-bone.rotMin[axis], bone.rotMax[axis]) <= kFoldNarrowFraction * std::max(-bone.rotMin[axis], bone.rotMax[axis]);
-}
-
-int Armature::foldAxisOf(int b) const {
-    if (b < 0 || b >= static_cast<int>(m_bones.size())) {
-        return -1;
-    }
-    for (int a = 0; a < 3; ++a) {
-        if (isFoldChannel(b, a)) {
-            return a;
-        }
-    }
-    return -1;
-}
-
-glm::mat3 Armature::channelPrefix(std::size_t b, int axis) const {
-    const Bone& bone = m_bones[b];
-    glm::mat3   prefix(1.0f);
-    for (const char ch : bone.rotationOrder) {
-        const int letter = ch == 'X' ? 0 : ch == 'Y' ? 1 : ch == 'Z' ? 2 : -1;
-        if (letter < 0 || letter == axis) {
-            break;
-        }
-        glm::vec3 e(0.0f);
-        e[letter] = 1.0f;
-        prefix = prefix * glm::mat3(glm::rotate(glm::mat4(1.0f), glm::radians(m_boneEuler[b][letter]), e));
-    }
-    return prefix;
-}
-
-bool Armature::isLockedChannel(int b, int axis) const {
-    const Bone& bone = m_bones[static_cast<std::size_t>(b)];
-    return bone.rotLimited[axis] && bone.rotMax[axis] - bone.rotMin[axis] < kLockedRangeDeg;
-}
-
-int Armature::freeChannelCount(int b) const {
-    int count = 0;
-    for (int a = 0; a < 3; ++a) {
-        count += isLockedChannel(b, a) ? 0 : 1;
-    }
-    return count;
-}
-
-bool Armature::boneUnder(int node, int ancestor) const {
-    if (node < 0 || ancestor < 0 || node >= static_cast<int>(m_bones.size())) {
-        return false;
-    }
-    if (m_jointSolver) {
-        return m_jointSolver->isAncestorOrSelf(ancestor, node);
-    }
-    for (int cur = node; cur >= 0; cur = m_bones[static_cast<std::size_t>(cur)].parent) {
-        if (cur == ancestor) {
-            return true;
-        }
-    }
-    return false;
-}
-
-int Armature::armSocketOf(int hand) const {
-    if (!m_ikRig || hand < 0 || static_cast<std::size_t>(hand) >= m_bones.size()) {
-        return -1;
-    }
-    const int junction = m_ikRig->limbJunction(hand);
-    int cur = hand;
-    int below = -1; // the bone below `cur` on the path
-    while (cur >= 0 && m_bones[static_cast<std::size_t>(cur)].parent != junction) {
-        below = cur;
-        cur = m_bones[static_cast<std::size_t>(cur)].parent;
-    }
-    // (`cur` is the collar — the junction's child; `below` the bone hanging from it: the upper arm)
-    return below >= 0 ? below : m_bones[static_cast<std::size_t>(hand)].parent;
-}
-
-float Armature::chainLength(int from, int upTo) const {
-    float length = 0.0f;
-    for (int cur = from; cur >= 0 && cur != upTo; cur = m_bones[static_cast<std::size_t>(cur)].parent) {
-        length += glm::length(glm::vec3(m_bones[static_cast<std::size_t>(cur)].localBind[3]));
-    }
-    return length;
-}
-
-int Armature::limbTop(int joint, float& length) const {
-    const int junction = m_ikRig->limbJunction(joint);
-    const int root = m_ikRig->rootNode();
-    int       top = joint;
-    length = 0.0f;
-    for (;;) {
-        const int par = m_bones[static_cast<std::size_t>(top)].parent;
-        if (par < 0 || par == junction || par == root) {
-            break;
-        }
-        length += glm::length(glm::vec3(m_bones[static_cast<std::size_t>(top)].localBind[3]));
-        top = par;
-    }
-    return top;
-}
-
-int Armature::mainChild(int bone) const {
-    if (bone < 0 || bone >= static_cast<int>(m_mainChild.size())) {
-        return -1;
-    }
-    // The child with the biggest subtree, the first of equals: found once, in build().
-    return m_mainChild[static_cast<std::size_t>(bone)];
-}
-
-bool Armature::sameRigidSegment(int a, int b) const {
-    if (a == b) {
-        return a >= 0;
-    }
-    int nearA = -1, farA = -1, nearB = -1, farB = -1;
-    return rigidSegment(a, nearA, farA) && rigidSegment(b, nearB, farB) && nearA == nearB && farA == farB;
-}
-
-bool Armature::rigidSegment(int bone, int& nearJoint, int& farJoint) const {
-    nearJoint = bone;
-    while (isTwistBone(nearJoint) && m_bones[static_cast<std::size_t>(nearJoint)].parent >= 0) {
-        nearJoint = m_bones[static_cast<std::size_t>(nearJoint)].parent;
-    }
-    farJoint = mainChild(bone);
-    while (farJoint >= 0 && isTwistBone(farJoint)) {
-        farJoint = mainChild(farJoint);
-    }
-    if (farJoint < 0 && nearJoint != bone) {
-        // (A LEAF twist helper beside the limb's next joint, as one generation hangs them: the
-        // segment is its parent's.)
-        for (int next = mainChild(nearJoint); next >= 0; next = mainChild(next)) {
-            if (!isTwistBone(next)) {
-                farJoint = next;
-                break;
-            }
-        }
-    }
-    return farJoint >= 0 && farJoint != nearJoint;
-}
 
 bool Armature::footLyingExempt(int node) const {
     if (node < 0 || static_cast<std::size_t>(node) >= m_bones.size() || m_jsFootFlat.size() != m_bones.size() ||
@@ -430,112 +196,6 @@ bool Armature::footLyingExempt(int node) const {
         }
     }
     return false;
-}
-
-void Armature::setIkGrabPoint(int bone, const glm::vec3& worldPoint) {
-    bone = posingBone(bone); // (a point of the face is a point of the HEAD: the face rig is not posed)
-    if (bone < 0 || bone >= static_cast<int>(m_bones.size())) {
-        m_ikGrabBone = -1;
-        return;
-    }
-    m_ikGrabBone = bone;
-    m_ikGrabLocal = glm::vec3(glm::inverse(m_transform * m_poseGlobal[static_cast<std::size_t>(bone)]) *
-                              glm::vec4(worldPoint, 1.0f));
-}
-
-void Armature::setIkGrabOnSegment(int bone, float share) {
-    int nearJoint = -1;
-    int farJoint = -1;
-    if (bone < 0 || bone >= static_cast<int>(m_bones.size()) || !rigidSegment(bone, nearJoint, farJoint)) {
-        m_ikGrabBone = -1;
-        return;
-    }
-    const glm::vec3 from(m_poseGlobal[static_cast<std::size_t>(nearJoint)][3]);
-    const glm::vec3 to(m_poseGlobal[static_cast<std::size_t>(farJoint)][3]);
-    const glm::vec3 point = glm::mix(from, to, glm::clamp(share, 0.0f, 1.0f));
-    m_ikGrabBone = bone;
-    m_ikGrabLocal = glm::vec3(glm::inverse(m_poseGlobal[static_cast<std::size_t>(bone)]) * glm::vec4(point, 1.0f));
-}
-
-glm::vec3 Armature::ikGrabPointWorld() const {
-    if (m_ikGrabBone >= 0 && m_ikGrabBone == m_selectedBone && m_ikGrabBone < static_cast<int>(m_bones.size())) {
-        return glm::vec3(m_transform * m_poseGlobal[static_cast<std::size_t>(m_ikGrabBone)] * glm::vec4(m_ikGrabLocal, 1.0f));
-    }
-    if (m_selectedBone >= 0 && m_selectedBone < static_cast<int>(m_boneWorldPos.size())) {
-        return m_boneWorldPos[static_cast<std::size_t>(m_selectedBone)];
-    }
-    return glm::vec3(0.0f);
-}
-
-// --- THE GROUP (see armature.h) ------------------------------------------------------------
-
-bool Armature::inGroup(int bone) const {
-    return std::find(m_groupBones.begin(), m_groupBones.end(), bone) != m_groupBones.end();
-}
-
-void Armature::clearGroup() {
-    if (!m_groupBones.empty()) {
-        m_groupBones.clear();
-        ++m_groupVersion;
-    }
-}
-
-bool Armature::toggleGroupBone(int bone) {
-    bone = posingBone(bone); // (a point of the face is the HEAD's)
-    if (bone < 0 || bone >= static_cast<int>(m_bones.size()) || bone == m_selectedBone ||
-        boneClass(bone) == BoneClass::Digit) {
-        return false;
-    }
-    const auto it = std::find(m_groupBones.begin(), m_groupBones.end(), bone);
-    if (it != m_groupBones.end()) {
-        m_groupBones.erase(it);
-        ++m_groupVersion;
-        return false;
-    }
-    m_groupBones.push_back(bone);
-    ++m_groupVersion;
-    return true;
-}
-
-bool Armature::makeGroupPrimary(int bone) {
-    bone = posingBone(bone);
-    if (bone < 0 || bone >= static_cast<int>(m_bones.size()) || boneClass(bone) == BoneClass::Digit) {
-        return false;
-    }
-    if (bone == m_selectedBone) {
-        return true;
-    }
-    const auto it = std::find(m_groupBones.begin(), m_groupBones.end(), bone);
-    if (it != m_groupBones.end()) {
-        m_groupBones.erase(it);
-    }
-    if (m_selectedBone >= 0 && m_selectedBone < static_cast<int>(m_bones.size()) && !inGroup(m_selectedBone)) {
-        m_groupBones.insert(m_groupBones.begin(), m_selectedBone);
-    }
-    m_selectedBone = bone;
-    m_ikGrabBone = -1;
-    ++m_groupVersion;
-    return true;
-}
-
-bool Armature::removeFromGroup(int bone) {
-    bone = posingBone(bone);
-    if (bone >= 0 && bone == m_selectedBone) {
-        m_selectedBone = m_groupBones.empty() ? -1 : m_groupBones.front();
-        if (!m_groupBones.empty()) {
-            m_groupBones.erase(m_groupBones.begin());
-        }
-        m_ikGrabBone = -1;
-        ++m_groupVersion;
-        return true;
-    }
-    const auto it = std::find(m_groupBones.begin(), m_groupBones.end(), bone);
-    if (it == m_groupBones.end()) {
-        return false;
-    }
-    m_groupBones.erase(it);
-    ++m_groupVersion;
-    return true;
 }
 
 /// beginIkDrag's FIRST reset, before the grab offset is captured: the drag's seat and kneel
@@ -583,6 +243,29 @@ void Armature::resetContactState() {
     m_jsKneeUnrollExtra.assign(m_bones.size(), 0.0f);
     m_jsKneeHeldDownPrev.assign(m_bones.size(), 0);
     m_jsFlatRiseBase.assign(m_bones.size(), 0.0f);
+    // Only a foot the rig PLANTED in this drag has a lying model (ikPinRowFlatFoot runs for no
+    // other, and re-reads the share at its first tick): one lifted off the floor behind its
+    // kneeling knee, or pinned by the user, kept the share an earlier kneel had left it — and its
+    // knee then wore the unroll's ceiling, 25cm over the floor, and a deferred lift-off for the
+    // whole drag: she could not be stood up. Such a foot forgets the share and its knee here. (The
+    // dragged knee's own foot is a planted pin under the effector and keeps its share, which the
+    // knee-drag branch reads.)
+    {
+        std::vector<char> plantedFoot(m_bones.size(), 0);
+        const std::vector<IkEffector>& pins = m_ikRig->pins();
+        for (std::size_t p = 0; p < pins.size(); ++p) {
+            if (pins[p].node >= 0 && static_cast<std::size_t>(pins[p].node) < m_bones.size() && !m_ikRig->pinIsLive(p) &&
+                !m_ikRig->pinIsUser(p)) {
+                plantedFoot[static_cast<std::size_t>(pins[p].node)] = 1;
+            }
+        }
+        for (std::size_t i = 0; i < m_bones.size(); ++i) {
+            if (!plantedFoot[i]) {
+                m_jsFootFlat[i] = 0.0f;
+                m_jsFootKnee[i] = -1;
+            }
+        }
+    }
     for (std::size_t i = 0; i < m_bones.size(); ++i) {
         m_jsFootWasFlat[i] = m_jsFootFlatAtStart[i] = m_jsFootFlat[i] > 0.5f ? 1 : 0;
     }
@@ -665,15 +348,7 @@ void Armature::captureDragStart(const std::vector<glm::vec3>& positions, float g
         const glm::mat3 parentRot = bone.parent >= 0 ? glm::mat3(m_poseGlobal[static_cast<std::size_t>(bone.parent)])
                                                      : glm::mat3(1.0f);
         const glm::mat3 local = glm::mat3(bone.invOrient) * glm::transpose(parentRot) * upright * glm::mat3(bone.orient);
-        m_jsRootUprightEuler = eulerFromMatrix(local, bone.rotationOrder);
-        for (int a = 0; a < 3; ++a) {
-            while (m_jsRootUprightEuler[a] - m_boneEuler[root][a] > 180.0f) {
-                m_jsRootUprightEuler[a] -= 360.0f;
-            }
-            while (m_jsRootUprightEuler[a] - m_boneEuler[root][a] < -180.0f) {
-                m_jsRootUprightEuler[a] += 360.0f;
-            }
-        }
+        m_jsRootUprightEuler = wrapEulerNear(eulerFromMatrix(local, bone.rotationOrder), m_boneEuler[root]);
     }
     m_jsHullKey = -1.0f;
     m_jsLastSupport.clear();
@@ -733,11 +408,7 @@ void Armature::findWeightShift() {
             centroid /= static_cast<float>(footprint.size());
             centre = 0.5f * (centre + centroid);
         }
-        std::vector<int> parents(m_bones.size());
-        for (std::size_t i = 0; i < m_bones.size(); ++i) {
-            parents[i] = m_bones[i].parent;
-        }
-        const glm::vec3 com = BalanceController::centerOfMass(m_jsStartPos, parents, rig.masses());
+        const glm::vec3 com = BalanceController::centerOfMass(m_jsStartPos, rig.parents(), rig.masses());
         m_jsWeightShift = centre - glm::vec2(com.x, com.z);
         if (kWeightTrace) {
             const IkEffector& pin = rig.pins()[static_cast<std::size_t>(standing)];
@@ -803,6 +474,161 @@ void Armature::findTiptoeDrag() {
     m_jsTiptoeDrag = can && standing == 2;
 }
 
+/// beginIkDrag, part: THE HANGING FEET at the press (armaturehangfeet.cpp) — found into m_hangFeet
+/// and @p hangingFeet (a flag per bone, for the rig); and where her SOLES already stand inside the
+/// rig's heal band, she is SET DOWN: the feet posed flat, the figure lowered onto them, and no foot
+/// is hanging any more. Not under Ctrl (@p scope IkScope::Part).
+void Armature::setDownHoveringHangFeet(IkScope scope, std::vector<char>& hangingFeet) {
+    findHangFeet(m_hangFeet, &hangingFeet);
+    if (!m_hangFeet.empty() && scope != IkScope::Part) {
+        float lowestSole = 1.0e9f;
+        for (const HangFoot& foot : m_hangFeet) {
+            lowestSole = std::min(lowestSole, m_boneWorldPos[static_cast<std::size_t>(foot.ankle)].y - m_ikRig->floorClearance(foot.ankle));
+        }
+        if (lowestSole < m_ikRig->airborneHeight()) {
+            poseHangFeet(0.0f, -1.0e9f);
+            m_hangFeet.clear();
+            hangingFeet.assign(m_bones.size(), 0);
+            float over = 1.0e9f; // how far her lowest foot joint now stands over its floor height
+            for (std::size_t b = 0; b < m_bones.size(); ++b) {
+                if (m_ikRig->isFootClass(static_cast<int>(b)) && m_ikRig->legOf(static_cast<int>(b)) >= 0) {
+                    over = std::min(over, m_boneWorldPos[b].y - m_ikRig->floorClearance(static_cast<int>(b)));
+                }
+            }
+            if (over > 0.0f && over < m_ikRig->airborneHeight()) {
+                shiftPoseY(-over);
+            }
+        }
+    }
+}
+
+/// beginIkDrag, part: the pose's joints into @p positions, and into @p contacts the CANDIDATES for
+/// ground contacts — every bone under the contact height (world), or, with none there, whatever
+/// is lowest. The rig decides which of them it plants (IkRig::beginDrag).
+void Armature::contactCandidates(std::vector<glm::vec3>& positions, std::vector<int>& contacts) const {
+    // Current model-space joint positions, plus the ground contacts (detected by WORLD height: a
+    // figure's drop is in her pose since 2026-09-28 and her model transform the identity, but a
+    // transform a project file restores, or a boneless model's, still places the floor). Thresholds
+    // scale with the figure's size (a child's standing ankle sits proportionally lower).
+    const float sizeScale = m_ikRig->sizeScale();
+    positions.resize(m_bones.size());
+    for (std::size_t i = 0; i < m_bones.size(); ++i) {
+        positions[i] = glm::vec3(m_poseGlobal[i][3]);
+        if (m_boneWorldPos[i].y < IkRig::kContactHeight * sizeScale) { // the feet and toes standing, a knee kneeling, a hand on the floor
+            contacts.push_back(static_cast<int>(i));
+        }
+    }
+    if (contacts.empty()) {
+        // Nothing under the threshold (residuals left the figure hovering, or it was posed
+        // airborne): anchor at whatever is LOWEST — combined with the rig's ground-healing pin
+        // heights, a slightly-floating figure is pulled back onto the floor by its next drag
+        // instead of drifting further with each one. (Candidates only: the rig decides, and a
+        // figure in the AIR — her lowest foot IkRig::airborneHeight or more up — is left floating.)
+        float minY = 1e30f;
+        for (std::size_t i = 0; i < m_bones.size(); ++i) {
+            minY = std::min(minY, m_boneWorldPos[i].y);
+        }
+        for (std::size_t i = 0; i < m_bones.size(); ++i) {
+            if (m_boneWorldPos[i].y < minY + 0.06f * sizeScale) {
+                contacts.push_back(static_cast<int>(i));
+            }
+        }
+    }
+}
+
+/// beginIkDrag, part: WHAT the drag takes hold of — the selected joint, or for a grabbed point of a
+/// rigid limb segment its nearer real joint (m_ikSegmentNear / Far / Share, m_ikGrabFarJoint set).
+/// @p grabbedBody: whether the grab is a point of the bone's body (or a twist bone's joint) rather
+/// than the selected joint itself.
+int Armature::resolveGrabNode(const std::vector<glm::vec3>& positions, bool& grabbedBody) {
+    // WHAT the drag takes hold of (see setIkGrabPoint): the nearest real joint of the rigid
+    // segment the grab point lies on. (No grab point: the selected joint itself, as ever.)
+    int grabNode = m_selectedBone;
+    m_ikSegmentNear = m_ikSegmentFar = -1;
+    m_ikSegmentShare = 0.0f;
+    m_ikGrabFarJoint = false;
+    // (A TWIST bone's own joint is a point of its segment's body too — mid-thigh, mid-forearm —
+    // however it was picked: dragged as a joint in its own right, a mid-thigh twist bone rested
+    // 5-15cm short of its cursor, the planted foot below it holding the knee it has no say over.)
+    if (isTwistBone(m_selectedBone) && !(m_ikGrabBone == m_selectedBone && glm::length(m_ikGrabLocal) > 1.0e-4f)) {
+        m_ikGrabBone = m_selectedBone;
+        m_ikGrabLocal = glm::vec3(0.0f);
+    }
+    grabbedBody = m_ikGrabBone == m_selectedBone &&
+                  (glm::length(m_ikGrabLocal) > 1.0e-4f || isTwistBone(m_selectedBone));
+    // (The HEAD is no segment: what hangs below it is the face rig, whose joints are not the IK's —
+    // a point of the head or the face is dragged by the head's own joint, its offset measured. Nor
+    // is the HAND or the FOOT, 2026-10-28: what hangs below is its carpals and digits — a point of
+    // the palm is dragged by the hand's own joint, its offset measured; ending at a carpal, the
+    // "segment" had a palm click near that end drag the carpal by dilation.)
+    const bool segment = grabbedBody && rigidSegment(m_selectedBone, m_ikSegmentNear, m_ikSegmentFar) &&
+                         boneClass(m_ikSegmentFar) == BoneClass::Body;
+    if (!segment) {
+        m_ikSegmentNear = m_ikSegmentFar = -1;
+    }
+    if (segment) {
+        const glm::vec3 point(m_poseGlobal[static_cast<std::size_t>(m_selectedBone)] * glm::vec4(m_ikGrabLocal, 1.0f));
+        const glm::vec3& from = positions[static_cast<std::size_t>(m_ikSegmentNear)];
+        const glm::vec3 along = positions[static_cast<std::size_t>(m_ikSegmentFar)] - from;
+        const float length2 = glm::dot(along, along);
+        m_ikSegmentShare = length2 > 1.0e-8f ? glm::clamp(glm::dot(point - from, along) / length2, 0.0f, 1.0f) : 0.0f;
+        m_ikGrabFarJoint = m_ikSegmentShare >= kSegmentGrabNear;
+        grabNode = m_ikGrabFarJoint ? m_ikSegmentFar : m_ikSegmentNear;
+    }
+    return grabNode;
+}
+
+/// beginIkDrag, part: THE GRAB OFFSET, once the rig has the drag — whether the segment's far joint
+/// stands, the offset of a promoted grab from the joint the rig solves, and whether the offset is
+/// MEASURED off the pose each tick (a grabbed body point; a small bone on a trunk joint).
+void Armature::captureGrabOffset(bool grabbedBody) {
+    // (The far joint stands only if the rig kept it: a toe or a fingertip it promotes onward is
+    // handled by the measured offset below like any other promotion.)
+    // (... and only for a LIMB's joint: a trunk segment does not pivot on its near joint, the
+    // body goes along — a chest asked 1 / share as far as the cursor went overshoots by as much,
+    // and the next tick asks it back. A trunk joint keeps the fixed offset below.)
+    m_ikGrabFarJoint = m_ikGrabFarJoint && m_ikRig->dragEffector() == m_ikSegmentFar && !m_ikRig->effectorIsTrunk();
+    // A grab the rig PROMOTES — a token-mass bone to its real joint (a pectoral to the chest), a
+    // joint of the pelvis girdle to the root, a collar or the neck's base to the spine joint it
+    // hangs from under a scoped drag — is solved at another joint than the one selected. (A finger
+    // or a toe never reaches the rig: the digit drag's. A face bone selects the head and a carpal
+    // the hand before the press.) The drag targets from the window track the GRABBED joint, so
+    // they are shifted by the model-space grab offset before reaching the rig — captured here,
+    // then carried through the effector's rotation since drag start on every tick for LIMB
+    // effectors (see dragIkTo) and held fixed, or measured (below), for a trunk effector.
+    m_ikGrabRotStart = glm::mat3(m_poseGlobal[static_cast<std::size_t>(m_ikRig->dragEffector())]);
+    if (m_ikRig->dragEffector() != m_selectedBone) {
+        m_ikGrabOffset =
+            glm::vec3(m_poseGlobal[static_cast<std::size_t>(m_selectedBone)][3]) -
+            glm::vec3(m_poseGlobal[static_cast<std::size_t>(m_ikRig->dragEffector())][3]);
+    }
+    // A grabbed BODY point: its offset from the effector is read off the pose on every tick (it
+    // is rigid with the grabbed bone, which turns as the limb or the spine does; the loop this
+    // closes has a gain of the offset over the lever that turns it — a fifth at the most).
+    m_ikGrabMeasured = grabbedBody;
+    // ... and so is a small bone's JOINT promoted to a TRUNK joint: a pectoral bone, which is what a
+    // click on a figure's chest finds as often as the chest itself (its joint stands in front of the
+    // spine, nearest the pixel), or a face bone on the head. Held FIXED, the offset did not turn with
+    // a chest that LEANS as it is dragged: pulled 18cm sideways by a pectoral, the grabbed point
+    // ended 40-47mm from the cursor and trailed it by 32-44mm all the way, on every rig (by the
+    // chest itself: 0.04 and 3); measured, 18 and 9 (what is left is the lean's: a point beside the
+    // spine drops as the chest rolls, and a standing body cannot be asked up). The fixed offset was
+    // the old position-space solver's, which passed cursor noise on fourteen-fold and trembled a
+    // grabbed head through this loop; here an eye grab rests 0.95mm from its cursor where it rested
+    // 9.9, trails it by 1.3mm where it trailed 9.7, and under +-2mm of cursor noise wobbles 15mm
+    // where it wobbled 14. IK_GRAB_TRUNK_FIXED / IK_GRAB_HEAD_FIXED are the A/B levers.
+    static const bool kTrunkFixed = std::getenv("IK_GRAB_TRUNK_FIXED") != nullptr;
+    static const bool kHeadFixed = std::getenv("IK_GRAB_HEAD_FIXED") != nullptr;
+    if (!kTrunkFixed && !grabbedBody && m_ikRig->dragEffector() != m_selectedBone && m_ikRig->effectorIsTrunk() &&
+        !m_ikRig->girdleGrab() && !(kHeadFixed && m_ikRig->dragEffector() == m_ikRig->headNode())) {
+        m_ikGrabBone = m_selectedBone;
+        m_ikGrabLocal = glm::vec3(0.0f);
+        m_ikGrabMeasured = true;
+    }
+    m_ikSegmentPrevValid = false;
+    m_ikSegmentTranslating = 0.0f;
+}
+
 bool Armature::beginIkDrag(IkScope scope) {
     m_ikScope = IkScope::Body; // (set once the rig has the drag: a failed begin leaves no scope behind)
     if (m_selectedBone < 0 || m_selectedBone >= static_cast<int>(m_bones.size()) ||
@@ -833,27 +659,7 @@ bool Armature::beginIkDrag(IkScope scope) {
     // the hips where they were: 4 degrees of foot, on tiptoe again.) Not under Ctrl: the figure
     // move takes her as she is, and lands the feet itself.
     std::vector<char> hangingFeet;
-    findHangFeet(m_hangFeet, &hangingFeet);
-    if (!m_hangFeet.empty() && scope != IkScope::Part) {
-        float lowestSole = 1.0e9f;
-        for (const HangFoot& foot : m_hangFeet) {
-            lowestSole = std::min(lowestSole, m_boneWorldPos[static_cast<std::size_t>(foot.ankle)].y - m_ikRig->floorClearance(foot.ankle));
-        }
-        if (lowestSole < m_ikRig->airborneHeight()) {
-            poseHangFeet(0.0f, -1.0e9f);
-            m_hangFeet.clear();
-            hangingFeet.assign(m_bones.size(), 0);
-            float over = 1.0e9f; // how far her lowest foot joint now stands over its floor height
-            for (std::size_t b = 0; b < m_bones.size(); ++b) {
-                if (m_ikRig->isFootClass(static_cast<int>(b)) && m_ikRig->legOf(static_cast<int>(b)) >= 0) {
-                    over = std::min(over, m_boneWorldPos[b].y - m_ikRig->floorClearance(static_cast<int>(b)));
-                }
-            }
-            if (over > 0.0f && over < m_ikRig->airborneHeight()) {
-                shiftPoseY(-over);
-            }
-        }
-    }
+    setDownHoveringHangFeet(scope, hangingFeet);
     m_hangHomeEuler = m_boneEuler; // (what THIS drag turns is read against it: recordHangFeet)
     // IkScope::Part (the app's Ctrl+drag) is resolved by what the rig's drag turns out to have hold
     // of, below: the HIPS — the solve root, which a grab of the pelvis girdle is promoted to — ->
@@ -863,41 +669,18 @@ bool Armature::beginIkDrag(IkScope scope) {
     if (part) {
         scope = IkScope::Chain;
     }
-    // Current model-space joint positions, plus the ground contacts (detected by WORLD height —
-    // the model transform may have grounded/translated the figure). Thresholds scale with the
-    // figure's size (a child's standing ankle sits proportionally lower).
-    const float sizeScale = m_ikRig->sizeScale();
-    std::vector<glm::vec3> positions(m_bones.size());
+    std::vector<glm::vec3> positions;
     std::vector<int> contacts;
-    for (std::size_t i = 0; i < m_bones.size(); ++i) {
-        positions[i] = glm::vec3(m_poseGlobal[i][3]);
-        if (m_boneWorldPos[i].y < IkRig::kContactHeight * sizeScale) { // the feet and toes standing, a knee kneeling, a hand on the floor
-            contacts.push_back(static_cast<int>(i));
-        }
-    }
-    if (contacts.empty()) {
-        // Nothing under the threshold (residuals left the figure hovering, or it was posed
-        // airborne): anchor at whatever is LOWEST — combined with the rig's ground-healing pin
-        // heights, a slightly-floating figure is pulled back onto the floor by its next drag
-        // instead of drifting further with each one. (Candidates only: the rig decides, and a
-        // figure in the AIR — her lowest foot IkRig::airborneHeight or more up — is left floating.)
-        float minY = 1e30f;
-        for (std::size_t i = 0; i < m_bones.size(); ++i) {
-            minY = std::min(minY, m_boneWorldPos[i].y);
-        }
-        for (std::size_t i = 0; i < m_bones.size(); ++i) {
-            if (m_boneWorldPos[i].y < minY + 0.06f * sizeScale) {
-                contacts.push_back(static_cast<int>(i));
-            }
-        }
-    }
+    contactCandidates(positions, contacts);
     m_ikSettleTicks = 0;
     m_ikGrabOffset = glm::vec3(0.0f); // reset BEFORE the rig call — a failed begin must not
                                       // leave the previous drag's promotion offset behind
-    // The rig solves in MODEL space; the world floor (y = 0) sits at model height -ty once the
-    // transform translates the figure vertically (the Ground button). Every bind-height ground
-    // reference in the rig shifts by this, or pins would heal to a floor that no longer matches
-    // the visible one. (The transform is translation-only today — nothing rotates models.)
+    // The rig solves in MODEL space; the world floor (y = 0) sits at model height -ty where the
+    // model transform translates the figure vertically. (A figure's is the identity since
+    // 2026-09-28 — the Ground button's drop is the root's pose translation, shiftPoseY — so this is
+    // for a transform a project file restores.) Every bind-height ground reference in the rig
+    // shifts by it, or pins would heal to a floor that no longer matches the visible one. (The
+    // transform is read as translation-only here.)
     const float groundOffsetY = -m_transform[3][1];
     m_ikInvTransform = glm::inverse(m_transform); // fixed for the drag (see armature.h)
     std::vector<int> userPins;
@@ -906,40 +689,8 @@ bool Armature::beginIkDrag(IkScope scope) {
             userPins.push_back(static_cast<int>(i));
         }
     }
-    // WHAT the drag takes hold of (see setIkGrabPoint): the nearest real joint of the rigid
-    // segment the grab point lies on. (No grab point: the selected joint itself, as ever.)
-    int grabNode = m_selectedBone;
-    m_ikSegmentNear = m_ikSegmentFar = -1;
-    m_ikSegmentShare = 0.0f;
-    m_ikGrabFarJoint = false;
-    // (A TWIST bone's own joint is a point of its segment's body too — mid-thigh, mid-forearm —
-    // however it was picked: dragged as a joint in its own right, a mid-thigh twist bone rested
-    // 5-15cm short of its cursor, the planted foot below it holding the knee it has no say over.)
-    if (isTwistBone(m_selectedBone) && !(m_ikGrabBone == m_selectedBone && glm::length(m_ikGrabLocal) > 1.0e-4f)) {
-        m_ikGrabBone = m_selectedBone;
-        m_ikGrabLocal = glm::vec3(0.0f);
-    }
-    const bool grabbedBody = m_ikGrabBone == m_selectedBone &&
-                             (glm::length(m_ikGrabLocal) > 1.0e-4f || isTwistBone(m_selectedBone));
-    // (The HEAD is no segment: what hangs below it is the face rig, whose joints are not the IK's —
-    // a point of the head or the face is dragged by the head's own joint, its offset measured. Nor
-    // is the HAND or the FOOT, 2026-10-28: what hangs below is its carpals and digits — a point of
-    // the palm is dragged by the hand's own joint, its offset measured; ending at a carpal, the
-    // "segment" had a palm click near that end drag the carpal by dilation.)
-    const bool segment = grabbedBody && rigidSegment(m_selectedBone, m_ikSegmentNear, m_ikSegmentFar) &&
-                         boneClass(m_ikSegmentFar) == BoneClass::Body;
-    if (!segment) {
-        m_ikSegmentNear = m_ikSegmentFar = -1;
-    }
-    if (segment) {
-        const glm::vec3 point(m_poseGlobal[static_cast<std::size_t>(m_selectedBone)] * glm::vec4(m_ikGrabLocal, 1.0f));
-        const glm::vec3& from = positions[static_cast<std::size_t>(m_ikSegmentNear)];
-        const glm::vec3 along = positions[static_cast<std::size_t>(m_ikSegmentFar)] - from;
-        const float length2 = glm::dot(along, along);
-        m_ikSegmentShare = length2 > 1.0e-8f ? glm::clamp(glm::dot(point - from, along) / length2, 0.0f, 1.0f) : 0.0f;
-        m_ikGrabFarJoint = m_ikSegmentShare >= kSegmentGrabNear;
-        grabNode = m_ikGrabFarJoint ? m_ikSegmentFar : m_ikSegmentNear;
-    }
+    bool      grabbedBody = false;
+    const int grabNode = resolveGrabNode(positions, grabbedBody);
     syncRigRotations(); // (the floor clearances are read along DOWN in each bone's frame)
     // (A limb the user takes hold of is the user's from here on: its contacts are no accidents.)
     if (m_incidentalContact.size() != m_bones.size()) {
@@ -1056,55 +807,15 @@ bool Armature::beginIkDrag(IkScope scope) {
         }
     }
     resetContactState();
-    // (The far joint stands only if the rig kept it: a toe or a fingertip it promotes onward is
-    // handled by the measured offset below like any other promotion.)
-    // (... and only for a LIMB's joint: a trunk segment does not pivot on its near joint, the
-    // body goes along — a chest asked 1 / share as far as the cursor went overshoots by as much,
-    // and the next tick asks it back. A trunk joint keeps the fixed offset below.)
-    m_ikGrabFarJoint = m_ikGrabFarJoint && m_ikRig->dragEffector() == m_ikSegmentFar && !m_ikRig->effectorIsTrunk();
-    // Token-mass grabs (a finger, a toe, a face bone) are PROMOTED by the rig to the limb's
-    // first real-mass joint (the hand, the foot, the head) — a finger pull is an arm gesture.
-    // The drag targets from the window track the GRABBED joint, so they are shifted by the
-    // model-space grab offset before reaching the rig — captured here, then carried through the
-    // effector's rotation since drag start on every tick for LIMB effectors (see dragIkTo: a
-    // constant offset misses a twisting hand's fingertip by up to twice its length) and held
-    // fixed for a trunk effector.
-    m_ikGrabRotStart = glm::mat3(m_poseGlobal[static_cast<std::size_t>(m_ikRig->dragEffector())]);
-    if (m_ikRig->dragEffector() != m_selectedBone) {
-        m_ikGrabOffset =
-            glm::vec3(m_poseGlobal[static_cast<std::size_t>(m_selectedBone)][3]) -
-            glm::vec3(m_poseGlobal[static_cast<std::size_t>(m_ikRig->dragEffector())][3]);
-    }
-    // A grabbed BODY point: its offset from the effector is read off the pose on every tick (it
-    // is rigid with the grabbed bone, which turns as the limb or the spine does; the loop this
-    // closes has a gain of the offset over the lever that turns it — a fifth at the most).
-    m_ikGrabMeasured = grabbedBody;
-    // ... and so is a small bone's JOINT promoted to a TRUNK joint: a pectoral bone, which is what a
-    // click on a figure's chest finds as often as the chest itself (its joint stands in front of the
-    // spine, nearest the pixel), or a face bone on the head. Held FIXED, the offset did not turn with
-    // a chest that LEANS as it is dragged: pulled 18cm sideways by a pectoral, the grabbed point
-    // ended 40-47mm from the cursor and trailed it by 32-44mm all the way, on every rig (by the
-    // chest itself: 0.04 and 3); measured, 18 and 9 (what is left is the lean's: a point beside the
-    // spine drops as the chest rolls, and a standing body cannot be asked up). The fixed offset was
-    // the old position-space solver's, which passed cursor noise on fourteen-fold and trembled a
-    // grabbed head through this loop; here an eye grab rests 0.95mm from its cursor where it rested
-    // 9.9, trails it by 1.3mm where it trailed 9.7, and under +-2mm of cursor noise wobbles 15mm
-    // where it wobbled 14. IK_GRAB_TRUNK_FIXED / IK_GRAB_HEAD_FIXED are the A/B levers.
-    static const bool kTrunkFixed = std::getenv("IK_GRAB_TRUNK_FIXED") != nullptr;
-    static const bool kHeadFixed = std::getenv("IK_GRAB_HEAD_FIXED") != nullptr;
-    if (!kTrunkFixed && !grabbedBody && m_ikRig->dragEffector() != m_selectedBone && m_ikRig->effectorIsTrunk() &&
-        !m_ikRig->girdleGrab() && !(kHeadFixed && m_ikRig->dragEffector() == m_ikRig->headNode())) {
-        m_ikGrabBone = m_selectedBone;
-        m_ikGrabLocal = glm::vec3(0.0f);
-        m_ikGrabMeasured = true;
-    }
-    m_ikSegmentPrevValid = false;
-    m_ikSegmentTranslating = 0.0f;
+    captureGrabOffset(grabbedBody);
     if (kIkTrace) {
         std::fprintf(stderr, "[ik] beginDrag effector=%s solved=%s pins:",
                      m_boneNames[static_cast<std::size_t>(m_selectedBone)].c_str(),
                      m_boneNames[static_cast<std::size_t>(m_ikRig->dragEffector())].c_str());
         for (const IkEffector& pin : m_ikRig->pins()) {
+            if (pin.node < 0) {
+                continue; // (a pin with no node holds nothing)
+            }
             std::fprintf(stderr, " %s(y=%.3f w=%.2f)", m_boneNames[static_cast<std::size_t>(pin.node)].c_str(), pin.target.y, pin.weight);
         }
         std::fprintf(stderr, " contacts=%zu\n", contacts.size());
@@ -1140,12 +851,12 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
                      poseFingerprint(m_boneEuler));
         std::fputc(10, stderr);
     }
-    // The solve works in model space. The grab offset re-targets a promoted drag (finger ->
-    // hand etc., see beginIkDrag).
+    // The solve works in model space. The grab offset re-targets a promoted drag (a grab the rig
+    // solves at another joint than the one selected: see captureGrabOffset).
     // The promoted grab's offset rides the effector's rotation since drag start — for LIMB
-    // effectors. A finger on a twisting hand needs it (a constant offset misses the
-    // fingertip). A small bone promoted to a TRUNK joint — a pectoral to the chest, a face bone to
-    // the head — has its offset MEASURED off the pose every tick instead (m_ikGrabMeasured, set in
+    // effectors: a small bone on a limb's end that twists needs it (a constant offset misses the
+    // grabbed joint). A small bone promoted to a TRUNK joint — a pectoral to the chest — has its
+    // offset MEASURED off the pose every tick instead (m_ikGrabMeasured, set in
     // beginIkDrag; the fixed offset kept here is only the IK_GRAB_TRUNK_FIXED / _HEAD_FIXED probes').
     const glm::mat3 grabRot =
         m_ikRig->effectorIsTrunk()
@@ -1240,10 +951,7 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
     m_jsRawTargetValid = true;
     if (!m_ikRig->bodyVolumes().empty()) {
         std::vector<glm::vec3>& current = m_jsClampPositionsBuf; // (kept across ticks: no allocation)
-        current.resize(m_bones.size());
-        for (std::size_t i = 0; i < m_bones.size(); ++i) {
-            current[i] = glm::vec3(m_poseGlobal[i][3]);
-        }
+        jointPositions(current);
         target = m_ikRig->clampOutOfVolumes(m_ikRig->dragEffector(), target, current);
     }
     return dragIkTick(target); // the solve: converged and applied in full (armatureiksolve.cpp)
@@ -1287,7 +995,11 @@ void Armature::syncRigRotations() {
 }
 
 void Armature::endIkDrag() {
-    settleSoftBody(); // (the breasts' spring ends with the drag: the resting swing from here)
+    settleSoftBody(); // (the soft body's springs end with the drag: the resting swing from here)
+    closeIkDrag();
+}
+
+void Armature::closeIkDrag() {
     if (m_ikRig) {
         // THE HANGING FEET (armaturehangfeet.cpp): a drag that ends with her SUSPENDED leaves her
         // feet hanging — the lift-off's tiptoe, the dangle's point. Remembered, so that coming back
@@ -1301,31 +1013,6 @@ void Armature::endIkDrag() {
     m_ikScope = IkScope::Body;
     m_digitDrag = false;
     m_figureMove = false;
-}
-
-bool Armature::togglePinSelectedBone() {
-    if (m_selectedBone < 0 || m_selectedBone >= static_cast<int>(m_bones.size())) {
-        return false;
-    }
-    if (m_bonePinned.size() != m_bones.size()) {
-        m_bonePinned.assign(m_bones.size(), 0);
-    }
-    char& flag = m_bonePinned[static_cast<std::size_t>(m_selectedBone)];
-    flag = flag ? 0 : 1;
-    return flag != 0;
-}
-
-bool Armature::hasPinnedBones() const {
-    for (const char p : m_bonePinned) {
-        if (p) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void Armature::unpinAllBones() {
-    std::fill(m_bonePinned.begin(), m_bonePinned.end(), 0);
 }
 
 std::vector<int> Armature::activeContactPins() const {

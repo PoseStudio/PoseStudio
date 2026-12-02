@@ -51,6 +51,31 @@ toon colorMerge 80
 wait 3
 shot 04c_merge_80_head
 expect shot.fromref > 0.05
+# ... AND MADE IN THE BACKGROUND, WITH NO SHOT TO WAIT FOR THEM — what a user at the dial sees. The
+# line under the viewport strip says that maps are being made (`uivisible.viewport.renderstatus.0`:
+# "Cartoon maps: preview" while small PREVIEWS follow a setting that is still moving, then
+# "Cartoon maps: 2 of 6" as the full maps are made, and nothing once none is pending); `toon wait`
+# runs the application until then. A picture never shows a preview: after a scrub the shot is the
+# shot of the value set directly. (The scrub comes from ANOTHER value's finished maps, 80: a dial
+# that returns to the value its maps were made for finds them right and makes nothing.)
+toon colorMerge 50
+shot 04c2_merge_50_head
+shotref
+toon colorMerge 80
+toon wait
+toon colorMerge 70
+wait 2
+toon colorMerge 60
+wait 2
+toon colorMerge 50
+wait 8
+expect toon.mapspending > 0
+expect uivisible.viewport.renderstatus.0 == 1
+toon wait
+expect toon.mapspending == 0
+expect uivisible.viewport.renderstatus.0 == 0
+shot 04c3_merge_scrubbed_to_50_head
+expect shot.fromref < 0.01
 toon colorMerge 35
 toon cartoon 85
 
@@ -225,7 +250,9 @@ redo
 expect toon.cartoon == 30
 toon style 0
 
-# 7. The settings are the scene's: saved in a project, back at the defaults after File -> New.
+# 7. The settings are the scene's: saved in a project, back at the defaults after File -> New —
+# and so is the MODE the scene was saved in (`shademode`, the shading picker's row: 4 is Cartoon
+# Shaded): File -> New returns to PBR Shaded, the project opens as the cartoon it was saved as.
 toon style 4
 toon glow 35
 saveproject cartoon.pss
@@ -233,11 +260,13 @@ new
 wait 5
 expect toon.style == 0
 expect toon.glow == 0
+expect shademode == 0
 openproject cartoon.pss
 wait 5
 expect figures == 1
 expect toon.pattern == 1
 expect toon.glow == 35
+expect shademode == 4
 toon style 0
 
 # 7b. SATURATION: below 100 the WHOLE picture loses color — the surfaces, the lines' ink and the
@@ -282,6 +311,16 @@ expect render.mean > 150
 toon style 0
 render 33_anime_transparent cartoon 1024 1024 transparent
 expect render.ok == 1
+# … and WITH GLOW it keeps its alpha: the glow is taken once, from the draw over black. Taken
+# from the draw over white too, the white backdrop's bloom lowered the alpha over every partly
+# covered pixel — the figure's edge and her floor shadow went see-through, and the saved
+# picture's mean rose by half. On the base figure the mean reads 17.2 without Glow and 18.6 with
+# it (27.2 before the fix): a base-figure-sized gate.
+toon glow 100
+render 33b_glow_transparent cartoon 1024 1024 transparent
+expect render.ok == 1
+expect render.mean < 22
+toon glow 0
 closeup head 0.24
 render 34_anime_head cartoon 1600 1600
 expect render.ok == 1

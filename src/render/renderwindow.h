@@ -4,14 +4,17 @@
 /**
  * @file renderwindow.h
  * @brief The Render window (Render → Render Image, F12): a production render of the scene as
- *        the viewport shows it, appearing as it renders, with what a render is chosen by — size,
- *        samples, device, denoising — and Save Image.
+ *        the viewport shows it, appearing as it renders, with what a render is chosen by — the
+ *        ENGINE (Cycles, the path tracer, a plugin; or Cartoon, the viewport's own cartoon
+ *        renderer, always there), size, samples, device, denoising, transparency — and Save Image.
  *
  * One per process (RenderWindow::open), a window of its own owned by the main window, like the
- * User Manual: the viewport stays free, and posing goes on while a render runs — the render is
- * of the scene as it stood when Render was pressed (RenderSession holds that snapshot). The
- * window knows nothing of the viewport: it is given a function that captures the scene
- * (setSceneSource — main.cpp hands it ViewportWidget::captureRenderScene).
+ * User Manual: the viewport stays free, and posing goes on while a Cycles render runs — the render
+ * is of the scene as it stood when Render was pressed (RenderSession holds that snapshot); a
+ * Cartoon render is made on the spot and shown as a finished one. The window knows nothing of the
+ * viewport: it is given functions — one that captures the scene for an engine, one that makes a
+ * Cartoon picture, one that says the viewport's size (setSceneSource, setCartoonSource:
+ * MenuManager::renderImage hands them the ViewportWidget's, every time it opens the window).
  */
 
 #ifndef RENDERWINDOW_H
@@ -53,9 +56,10 @@ public:
     /// The process's Render window, created on first call (owned by @p owner), shown and raised.
     static RenderWindow* open(QWidget* owner);
 
-    /// Where a render's scene comes from. Set once, before the first render.
+    /// Where a render's scene comes from. Set before a render is started (MenuManager::renderImage
+    /// sets it at every opening; setting the same source again changes nothing).
     void setSceneSource(SceneSource source) { m_source = std::move(source); }
-    /// Where a Cartoon render comes from, and the viewport's size. Set once, with the scene's.
+    /// Where a Cartoon render comes from, and the viewport's size. Set with the scene's.
     void setCartoonSource(CartoonSource source, ViewportSizeSource viewportSize) {
         m_cartoonSource = std::move(source);
         m_viewportSize = std::move(viewportSize);
@@ -77,12 +81,23 @@ protected:
 
 private:
     explicit RenderWindow(QWidget* owner);
+    // The constructor's three parts (each builds its widgets as children of the window).
+    QWidget* buildToolbar();   ///< Render / Stop, the Engine … Transparent settings, Save Image.
+    QWidget* buildStatusBar(); ///< The status text, the engine's name, the progress bar.
+    void     connectControls(); ///< The controls' and the session's signals (after loadSettings).
 
+    /// THE ENGINE IS ASKED LATE. The Device picker's list is the engine's, and the first question
+    /// asked of the engine LOADS it (its library and what that brings, then the devices' drivers):
+    /// ensureDevices does that once — when the Engine picker is, or becomes, Cycles; never for a
+    /// window opened to make a Cartoon render, which needs no engine. buildDevices is its work.
+    void ensureDevices();
     void buildDevices();
     void loadSettings();
     void storeSettings();
     void syncControls();
     void showStatus();
+    /// The session's picture, as it stands, into the picture area (none: the area's hint shows).
+    void refreshPicture();
     /// The size a render is made at: the chosen preset, or the viewport's own (@p view).
     QSize renderSize(const RenderSceneHolder::View& view) const;
 
@@ -108,7 +123,10 @@ private:
     QLabel*           m_engineText = nullptr;
     QProgressBar*     m_progress = nullptr;
 
-    QVector<RenderDevice> m_devices;
+    QVector<RenderDevice> m_devices;              // the engine's devices, once it has been asked (ensureDevices)
+    bool                  m_devicesBuilt = false; // … which it has
+    bool                  m_engineInstalled = false; // an engine library is there (asked once: a folder listing)
+    QString               m_engineError;          // why an INSTALLED engine offered no device: it would not load
     int                   m_skippedSplats = 0;
 };
 

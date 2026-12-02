@@ -12,7 +12,7 @@ This page takes you from a fresh install to your first posed figure.
 
 Releases come in two forms, both from the project's [GitHub releases page](https://github.com/PoseStudio/PoseStudio/releases):
 
-- **The installer** — a per-user install that needs no administrator rights. It places a starter set of HDR environments in your Documents folder (see below), adds Start Menu entries and an uninstaller, and lets a later version upgrade in place.
+- **The installer** — a per-user install that needs no administrator rights. It installs the application with its stock content (the *Built-In* library: the base figures, materials and lighting environments), adds Start Menu entries and an uninstaller, and lets a later version upgrade in place. Nothing is written into your Documents folder.
 - **The portable zip** — unzip anywhere and run `PoseStudio.exe`. Nothing is written outside your user profile.
 
 Both bundle everything the application needs, including the Visual C++ runtime and the Vulkan loader. The installer is not code-signed yet, so Windows SmartScreen may warn on first launch; choose *More info → Run anyway* if you downloaded it from the releases page.
@@ -31,13 +31,15 @@ A few seconds after every launch the application sends an anonymous "this instal
 
 - The **menu bar** — File, Edit, View, Render and Help.
 - The **3D viewport** fills most of the window. In its top-right corner floats a strip of controls, from left to right: the Render button, the shading picker, the camera-view picker, and the VR, Home, Ground, Skeleton and Selection buttons.
-- The **side panel** on the right has seven tabs on its left edge: **Asset Manager** (your content), **Transform** (the selected joint's rotation), **Materials** (the selected object's surfaces), **Materials Library** (your materials on disk), **Soft Body Physics** (how the breasts and the buttocks move), **Environment** (the scene's lighting) and **Lights** (lamps and spotlights of your own). Drag the divider between the viewport and the panel to resize them.
+- The **side panel** on the right has eight tabs on its left edge: **Asset Manager** (your content), **Transform** (the figure's place and the selected joint's rotation), **Materials** (the selected object's surfaces), **Materials Library** (the stock materials and your own, on disk), **Soft Body Physics** (how the breasts, the buttocks and the thighs move, and how flesh presses together at folded knees and elbows), **Environment** (the scene's lighting), **Lights** (lamps and spotlights of your own) and **Cartoon** (the cartoon renderer's style). Drag the divider between the viewport and the panel to resize them.
 
 [The Interface](interface.md) describes each part in detail.
 
 ## Your first figure
 
-1. **Import a figure.** Use **File → Import → .DUF (DUF File)** and pick a character preset, or add the folder that holds your figures as an asset library and double-click one in the Asset Manager. A progress dialog shows the stages (reading, decoding textures, baking ambient occlusion, uploading); a fully textured figure takes some seconds. The figure lands standing on the floor, facing you; the camera does not move, and the default view fits a standing figure. If PoseStudio asks you to locate a content folder, see [Importing Content](importing.md#when-the-figures-data-cannot-be-found).
+PoseStudio does not come with a figure you can pose yet: the two *Reflex* entries of the Built-In library are placeholders for its own base figures, and double-clicking one imports nothing. You bring a rigged character of your own — in the native figure format, or as an FBX, glTF, VRM or USD file.
+
+1. **Import a figure.** Use **File → Import → .DUF (DUF File)** and pick a character preset — or the entry for an `.fbx`, glTF, VRM or USD character — or add the folder that holds your figures as an asset library (**Edit → Preferences → Assets → Add Asset Folder…**, or right-click the Asset Manager's tree → **Manage Asset Folders**) and double-click one in the Asset Manager. A progress dialog shows the stages (reading, decoding textures, baking ambient occlusion, uploading); a fully textured figure takes some seconds. The figure lands standing on the floor, facing you; the camera does not move, and the default view fits a standing figure. If PoseStudio asks you to locate a content folder, see [Importing Content](importing.md#when-the-figures-data-cannot-be-found).
 2. **Look around.** Drag on empty space to orbit, drag with the middle button to pan, roll the wheel to zoom. Press `1`, `3` or `7` for the front, right and top views, `5` to come back to the default view.
 3. **Pose.** Drag any part of the body. Grab a hand and pull it up — the arm raises and the body leans; pull further and she rises on her toes. Grab the hips and pull them down — she crouches. Take the hips back and she steps. Release, and the pose is kept; `Ctrl+Z` undoes it. [Posing](posing.md) explains everything the body does, and [Poses Step by Step](poses.md) shows how to make a kneel, a sit, a lie-down, all fours and more.
 4. **Light it.** Open the **Environment** tab, pick an HDRI from the list, and adjust exposure and the key light. The picture updates live.

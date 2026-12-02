@@ -9,6 +9,7 @@
 #include "splatimportservice.h"
 
 #include "model.h"
+#include "importformats.h"
 #include "importprogress.h"
 #include "scene.h"
 #include "splatimporter.h"
@@ -19,20 +20,22 @@
 #include <QObject>
 
 #include <exception>
+#include <stdexcept>
 
 namespace pose {
 
-bool SplatImportService::importInto(VulkanRenderer& renderer, const QString& path, bool showProgress) {
+bool SplatImportService::importInto(VulkanRenderer& renderer, const QString& givenPath, bool showProgress) {
+    const QString path = ImportFormats::absolutePath(givenPath); // (the source path a project stores: importformats.h)
     try {
         // (The progress dialog lives INSIDE the try: built outside it, as it was, the modal busy
         // dialog was still up under the failure message.)
-        ImportProgress progress(showProgress, QObject::tr("Import Gaussian Splat"), QObject::tr("Reading the splats…"));
+        ImportProgress progress(showProgress, QObject::tr("Importing Gaussian Splat"), QObject::tr("Reading the splats…"));
         SplatData      data = loadSplatFile(path.toStdString());
         progress.parsed();
         if (data.count() == 0) {
             throw std::runtime_error("the file holds no splats");
         }
-        progress.phase(QObject::tr("Uploading to the GPU"));
+        progress.phase(QObject::tr("Uploading to GPU…"));
         // A `.ply` or `.splat` is y-down (the reference implementation's camera convention):
         // turned over about x — in the DATA, so the model transform starts at the identity and
         // the Transform tab reads 0 for this orientation — the scene stands the way its
@@ -58,8 +61,15 @@ bool SplatImportService::importInto(VulkanRenderer& renderer, const QString& pat
         }
         return true;
     } catch (const std::exception& e) {
-        qWarning().noquote() << QStringLiteral("[splat] import failed: %1").arg(QString::fromUtf8(e.what()));
+        // (the reader's messages do not name the file: this line and the failure box do)
+        qWarning().noquote() << QStringLiteral("[splat] import failed: %1 - %2").arg(path, QString::fromUtf8(e.what()));
         reportImportFailure(showProgress, QObject::tr("Import Gaussian Splat"), path, QString::fromUtf8(e.what()));
+        return false;
+    } catch (...) {
+        // (An exception that is no std::exception — none of this code's own — must not unwind
+        // through the viewport's import into the event loop.)
+        qWarning().noquote() << QStringLiteral("[splat] import failed: %1 - an exception that is no std::exception").arg(path);
+        reportImportFailure(showProgress, QObject::tr("Import Gaussian Splat"), path, QObject::tr("The reader failed in an unexpected way."));
         return false;
     }
 }

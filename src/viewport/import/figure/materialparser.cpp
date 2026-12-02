@@ -13,7 +13,9 @@
 
 #include "materialparser.h"
 
+#include "colorcurves.h" // luminance709
 #include "figureutils.h" // channelScalar / channelBool / channelColor — the DIALED-value readers
+#include "materialparams.h" // kNitsPerEmissionUnit: the canonical material's emission unit
 
 #include <nlohmann/json.hpp>
 
@@ -33,24 +35,8 @@ namespace {
 // alone once rendered every zone with the 0.75-grey default (textures ~25% too dark) and drew
 // black-dialed pupils as bright dots — the readers document the convention once.
 
-// The texture URI a channel references. Two conventions across figure generations: a direct
-// "image_file" path, or an "image" index into the document's image_library whose first map layer
-// carries the url. Empty if the channel has no map (e.g. an "image" of null / -1).
-std::string channelImageUri(const nlohmann::json& channel, const nlohmann::json& imageLibrary) {
-    if (const auto it = channel.find("image_file"); it != channel.end() && it->is_string()) {
-        return it->get<std::string>();
-    }
-    if (const auto it = channel.find("image"); it != channel.end() && it->is_number_integer()) {
-        const int idx = it->get<int>();
-        if (idx >= 0 && imageLibrary.is_array() && idx < static_cast<int>(imageLibrary.size())) {
-            const nlohmann::json& img = imageLibrary[static_cast<std::size_t>(idx)];
-            if (const auto m = img.find("map"); m != img.end() && m->is_array() && !m->empty()) {
-                return stringOf((*m)[0], "url");
-            }
-        }
-    }
-    return std::string();
-}
+// (The texture a channel carries is read by figureutils' channelImageUri: its "image_file" path,
+// or the entry of the document's image_library its "image" names — by index or by "#id".)
 
 // The channels of a material's "extra" studio_material_channels blocks, indexed by id. A material
 // is queried about a hundred times (several of them for the same id); walking the blocks per
@@ -274,7 +260,7 @@ void readTopCoat(const ChannelReader& ch, FigureMaterial& out) {
     glm::vec3  color(1.0f);
     const bool hasColor = ch.find("Top Coat Color") != nullptr;
     ch.color("Top Coat Color", color);
-    const float colorLum = glm::dot(color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+    const float colorLum = colorcurves::luminance709(color);
 
     bool        present = false;
     const float weightRaw = ch.scalar("Top Coat Weight", 0.0f, &present);
@@ -458,8 +444,9 @@ void readLayersAndPlacement(const ChannelReader& ch, FigureMaterial& out) {
         const float peak = std::max(e.x, std::max(e.y, e.z));
         if (peak > 0.0f) {
             out.emissionColor = e / peak;
-            // "Luminance" in cd/m² (the shader's default unit): 1000 cd/m² = the engine's radiance 1.
-            out.emission = std::max(0.0f, ch.scalar("Luminance", 1500.0f)) * peak / 1000.0f;
+            // "Luminance" in cd/m² (the shader's default unit): kNitsPerEmissionUnit of them = the
+            // engine's radiance 1 (materialparams.h: the one number the three readers share).
+            out.emission = std::max(0.0f, ch.scalar("Luminance", 1500.0f)) * peak / kNitsPerEmissionUnit;
             out.emissionMapPath = ch.map("Emission Color");
         }
     }

@@ -15,9 +15,14 @@
 #
 # THE CHECK: the top of her upper arm from the front, lit, with the capture's blue-grey wall behind
 # it — everything in the frame is bright, skin or wall, so the darkest pixel of the shot says
-# whether a line of the backdrop runs along her outline. Measured on the base figure: 126-134
-# with the blend in the four modes below; 75-99 without it (POSESTUDIO_SPLAT_NO_EDGE=1), 61-64
-# without it at half scale. The gate is 115.
+# whether a line of the backdrop runs along her outline. Measured on the base figure, with the
+# blend, at full and at half scale alike: 114 in PBR Shaded — the skin's own rim, where the arm
+# turns away at the frame's bottom edge (134 until 2026-12-01, when an orthographic view shaded
+# along the direction to its eye POINT: at this zoom the arm's top was lit as if seen from 17 cm
+# away, with no rim at all) — and 126-134 in Texture Shaded, Clay and Cartoon (the cartoon mode
+# with its own outlines switched off: see there). Without the blend (POSESTUDIO_SPLAT_NO_EDGE=1):
+# 75-99 (PBR 77, with 184 pixels under 110), and 61-64 at half scale (710 pixels under 110).
+# The PBR gate is 105 — with no pixel under 110 —, the other three 115.
 import test_scene.ply
 wait 20
 expect figures == 2
@@ -27,7 +32,7 @@ select -1
 view front
 lookat 0.47 1.32 0 0.07
 shot 01_arm_pbr
-expect shot.darkest > 115
+expect shot.darkest > 105
 expect shot.below.110 == 0
 shade 2
 shot 02_arm_texture
@@ -35,9 +40,15 @@ expect shot.darkest > 115
 shade 6
 shot 03_arm_clay
 expect shot.darkest > 115
+# The Cartoon Shaded mode DRAWS a dark line along her outline — its ink, by design (the cartoon
+# renderer's outlines, 2026-12-01): with them on the darkest pixel reads 80 whatever the
+# composite does, and the gate would say nothing about the edge. The lines are switched off for
+# this one shot (and on again: they are the scene's setting).
 shade 4
+toon lines 0
 shot 04_arm_cartoon
 expect shot.darkest > 115
+toon lines 1
 shade 0
 
 # To LOOK at: her shoulder and arm against the wall, and her whole outline.

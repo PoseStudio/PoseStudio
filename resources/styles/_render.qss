@@ -3,8 +3,8 @@
  * @brief Styling for the Render window (src/render/renderwindow.cpp): the toolbar with its
  *        Render / Stop / Save buttons and settings, the picture's field, the status line.
  *
- * The size and device pickers are MenuPickerButtons whose field style is set in code (the
- * viewport strip's, so the two read as one family); the scrub field paints itself.
+ * The Engine, Size and Device pickers are MenuPickerButtons whose field style is set in code
+ * (the viewport strip's, so the two read as one family); the scrub field paints itself.
  */
 
 /* =========================================================================

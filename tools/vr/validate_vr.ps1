@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+# Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+#
 # Runs a RELEASE PoseStudio build under the Khronos Vulkan validation layer with VR Mode started
 # automatically (POSESTUDIO_VR_AUTOSTART), for the given number of seconds, and summarises what
 # the layer reported — the correctness check of the stereo frame path that only a connected
@@ -45,19 +49,42 @@ khronos_validation.log_filename = $logFile
 khronos_validation.report_flags = error,warn,perf,info
 "@ | Out-File -Encoding ascii (Join-Path $out "vk_layer_settings.txt")
 
-$env:VK_INSTANCE_LAYERS = "VK_LAYER_KHRONOS_validation"
-$env:VK_LAYER_SETTINGS_PATH = $out
-$env:POSESTUDIO_VR_AUTOSTART = "1"
-$env:POSESTUDIO_VR_PERF = "1"
-$env:POSESTUDIO_NO_PING = "1"
-$env:POSESTUDIO_NO_UPDATE_CHECK = "1"
-$env:QT_FORCE_STDERR_LOGGING = "1"
+# The run's environment. `$env:` writes into the CALLING PowerShell session, which outlives this
+# script: left set, every Vulkan program started from that terminal afterwards would load the
+# validation layer and log into the old file, and every PoseStudio would enter VR Mode by itself.
+# So each variable's value is remembered and put back when the run is over (removed again where
+# it was not set), whatever way the script ends.
+$runEnvironment = [ordered]@{
+    VK_INSTANCE_LAYERS         = "VK_LAYER_KHRONOS_validation"
+    VK_LAYER_SETTINGS_PATH     = $out
+    POSESTUDIO_VR_AUTOSTART    = "1"
+    POSESTUDIO_VR_PERF         = "1"
+    POSESTUDIO_NO_PING         = "1"
+    POSESTUDIO_NO_UPDATE_CHECK = "1"
+    QT_FORCE_STDERR_LOGGING    = "1"
+}
+$environmentBefore = @{}
+foreach ($name in $runEnvironment.Keys) {
+    $environmentBefore[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
 $appLog = Join-Path $out "app.log"
-Write-Host "Launching $Exe for $Seconds s with VR Mode autostart; put the headset on now..."
-$p = Start-Process -FilePath $Exe -ArgumentList ('"' + $Figure + '"') -PassThru -RedirectStandardError $appLog -RedirectStandardOutput (Join-Path $out "app-out.log")
-Start-Sleep -Seconds $Seconds
-if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
-Start-Sleep -Seconds 2
+try {
+    foreach ($name in $runEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $runEnvironment[$name], 'Process')
+    }
+    Write-Host "Launching $Exe for $Seconds s with VR Mode autostart; put the headset on now..."
+    # (The application is a windowed program with no console of its own: what it prints is read
+    # from these two files.)
+    $p = Start-Process -FilePath $Exe -ArgumentList ('"' + $Figure + '"') -PassThru -RedirectStandardError $appLog -RedirectStandardOutput (Join-Path $out "app-out.log")
+    Start-Sleep -Seconds $Seconds
+    if (!$p.HasExited) { Stop-Process -Id $p.Id -Force }
+    Start-Sleep -Seconds 2
+} finally {
+    foreach ($name in $runEnvironment.Keys) {
+        # (A $null value removes the variable: it was not set before the run.)
+        [Environment]::SetEnvironmentVariable($name, $environmentBefore[$name], 'Process')
+    }
+}
 
 Write-Host "--- [vr] lines ---"
 Select-String -Path $appLog -Pattern "\[vr" | ForEach-Object { $_.Line } | Select-Object -First 40

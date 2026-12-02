@@ -15,8 +15,10 @@
 #include "viewportwidget.h"
 
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -38,13 +40,22 @@ using colorswatch::linearColor;
 
 namespace {
 
+/// The kinds' names are scenelight.h's Qt-free literals (lightKindName — also what a new light is
+/// named after); these are the same literals where a translation extractor finds them (the
+/// viewport strip's rule for its picker tables). A kind added to LightKind is added here: the
+/// count is asserted.
+const char* const kKindNoops[] = {
+    QT_TRANSLATE_NOOP("LightsPanel", "Point Light"),
+    QT_TRANSLATE_NOOP("LightsPanel", "Spot Light"),
+    QT_TRANSLATE_NOOP("LightsPanel", "Area Light"),
+    QT_TRANSLATE_NOOP("LightsPanel", "Sun"),
+};
+static_assert(sizeof(kKindNoops) / sizeof(kKindNoops[0]) == kLightKindCount,
+              "a LightKind is missing from kKindNoops (or the other way round)");
+
+/// A kind's name as the tab shows it: in the Add Light menu and the Kind picker.
 QString kindLabel(LightKind kind) {
-    switch (kind) {
-    case LightKind::Spot: return LightsPanel::tr("Spot Light");
-    case LightKind::Area: return LightsPanel::tr("Area Light");
-    case LightKind::Sun: return LightsPanel::tr("Sun");
-    default: return LightsPanel::tr("Point Light");
-    }
+    return QCoreApplication::translate("LightsPanel", lightKindName(kind));
 }
 
 } // namespace
@@ -118,17 +129,18 @@ bool LightsPanel::fieldApplies(LightKind kind, Field which) {
 
 void LightsPanel::addRow(QFormLayout* form, Field which, const QString& label, const QString& tip, double lo, double hi,
                          double step, int decimals) {
-    const propertyrows::ScrubRow built = propertyrows::makeScrubRow(label, tip, lo, hi, step, decimals);
-    Row&                         row = m_rows[static_cast<std::size_t>(which)];
+    Row& row = m_rows[static_cast<std::size_t>(which)];
+    row = propertyrows::makeScrubRow(label, tip, lo, hi, step, decimals);
     row.form = form;
-    row.label = built.label;
-    row.box = built.box;
-    row.restore = built.restore;
-    row.field = built.field;
+    m_labelColumn.add(row.label);
     if (which == PosX || which == PosY || which == PosZ) {
         row.box->setOrigin(0.0);
         row.box->setScrubSpan(400.0); // a sweep of the box is four metres: a light is placed, not flung
     } else if (which == Turn || which == Tilt) {
+        row.box->setOrigin(0.0);
+    } else if (which == Width || which == Height) {
+        // (The step grid on round numbers: from the rows' minimum of 1 cm a scrub in steps of 5
+        // walked 76, 81, 86 from the default 80. Anchored at 0: 75, 80, 85. The fill is unchanged.)
         row.box->setOrigin(0.0);
     }
     row.box->setProperty("testId", QStringLiteral("lights.field")); // (the scripted test's `ui`: the Field's number)
@@ -157,6 +169,24 @@ void LightsPanel::buildUi() {
     const propertyrows::ScrollColumn tab = propertyrows::makeScrollColumn(this, QStringLiteral("LightsContent"), 12);
     QVBoxLayout*                     col = tab.column;
 
+    buildList(col);
+
+    // --- The selected light: everything below the list, greyed with no light selected ---
+    m_details = new QWidget;
+    auto* details = new QVBoxLayout(m_details);
+    details->setContentsMargins(0, 0, 0, 0);
+    details->setSpacing(12);
+    // (The rows are BUILT in the Field enum's order — the Light group's, then the Placement
+    // group's: the scripted `ui set lights.field <n>` counts them as built.)
+    buildLightGroup(details);
+    buildPlacementGroup(details);
+
+    col->addWidget(m_details);
+    col->addStretch(1);
+    tab.finish();
+}
+
+void LightsPanel::buildList(QVBoxLayout* col) {
     // --- The list: which light, add, delete ---
     QFormLayout* list = propertyrows::addGroup(col, tr("Lights"));
     m_picker = new MenuPickerButton;
@@ -205,22 +235,30 @@ void LightsPanel::buildUi() {
     m_empty = new QLabel(tr("The scene has no light objects yet: it is lit by its environment and the key light "
                             "(the Environment tab). Add Light places a lamp, a spotlight, a softbox or a sun of "
                             "your own."));
-    m_empty->setObjectName(QStringLiteral("TransformHint"));
+    propertyrows::styleHint(m_empty);
     m_empty->setWordWrap(true);
     list->addRow(m_empty);
+}
 
-    // --- The selected light ---
-    m_details = new QWidget;
-    auto* details = new QVBoxLayout(m_details);
-    details->setContentsMargins(0, 0, 0, 0);
-    details->setSpacing(12);
-
+void LightsPanel::buildLightGroup(QVBoxLayout* details) {
     QFormLayout* light = propertyrows::addGroup(details, tr("Light"));
     m_name = new QLineEdit;
     m_name->setObjectName(QStringLiteral("LightNameEdit"));
     m_name->setToolTip(tr("The light's name"));
-    m_name->setProperty("inlineEdit", true); // (Esc while typing leaves the field, not the selection)
+    // (`inlineEdit`: an Esc typed here is the field's — the application's Esc-deselects filter
+    // leaves it alone, and the event filter below makes it drop what was typed.)
+    m_name->setProperty("inlineEdit", true);
+    m_name->setProperty("testId", QStringLiteral("lights.name"));
+    m_name->installEventFilter(this);
     connect(m_name, &QLineEdit::editingFinished, this, [this]() {
+        // The text is the name of the light it was typed FOR. With another light selected under
+        // the field since (a script, a VR controller, a platform that hands the viewport its
+        // click before the field hears of the focus loss), it is nobody's: dropped, never made
+        // the newly selected light's name.
+        if (!m_viewport || m_viewport->selectedLight() != m_nameLight) {
+            refresh();
+            return;
+        }
         const QString text = m_name->text().trimmed();
         if (!text.isEmpty()) {
             editSelected([text](SceneLight& l) { l.name = text.toStdString(); });
@@ -229,7 +267,7 @@ void LightsPanel::buildUi() {
         }
     });
     light->addRow(tr("Name"), m_name);
-    m_plainLabels.push_back(qobject_cast<QLabel*>(light->labelForField(m_name)));
+    m_labelColumn.add(qobject_cast<QLabel*>(light->labelForField(m_name)));
 
     m_kind = new MenuPickerButton;
     propertyrows::stylePickerField(m_kind);
@@ -250,7 +288,7 @@ void LightsPanel::buildUi() {
         editSelected([index](SceneLight& l) { l.kind = static_cast<LightKind>(std::clamp(index, 0, kLightKindCount - 1)); });
     });
     light->addRow(tr("Kind"), m_kind);
-    m_plainLabels.push_back(qobject_cast<QLabel*>(light->labelForField(m_kind)));
+    m_labelColumn.add(qobject_cast<QLabel*>(light->labelForField(m_kind)));
 
     m_enabled = new QCheckBox(tr("Switched on"));
     m_enabled->setToolTip(tr("Off, the light stays where it is and lights nothing"));
@@ -260,13 +298,14 @@ void LightsPanel::buildUi() {
 
     m_color = colorswatch::makeSwatch();
     m_color->setToolTip(tr("The light's color"));
+    m_color->setProperty("testId", QStringLiteral("lights.color"));
     connect(m_color, &QPushButton::clicked, this, &LightsPanel::pickColor);
     auto* colorRestore = propertyrows::makeRestoreButton();
     colorRestore->setToolTip(tr("Back to white"));
     connect(colorRestore, &QToolButton::clicked, this, [this]() { editSelected([](SceneLight& l) { l.color = SceneLight().color; }); });
     QWidget* colorField = propertyrows::rowWithRestore(m_color, colorRestore);
     light->addRow(tr("Color"), colorField);
-    m_plainLabels.push_back(qobject_cast<QLabel*>(light->labelForField(colorField)));
+    m_labelColumn.add(qobject_cast<QLabel*>(light->labelForField(colorField)));
 
     addRow(light, Intensity, tr("Intensity"),
            tr("How brightly the light lights a surface facing it, one metre away — in the units of the Environment "
@@ -289,9 +328,12 @@ void LightsPanel::buildUi() {
     m_shadow = new QCheckBox(tr("Casts shadows in a render"));
     m_shadow->setToolTip(tr("Whether the light casts shadows when the scene is rendered, and in the Rendered viewport mode. "
                             "The PBR Shaded mode draws shadows for the key light alone."));
+    m_shadow->setProperty("testId", QStringLiteral("lights.shadow"));
     connect(m_shadow, &QCheckBox::toggled, this, [this](bool on) { editSelected([on](SceneLight& l) { l.castShadow = on; }); });
     light->addRow(m_shadow);
+}
 
+void LightsPanel::buildPlacementGroup(QVBoxLayout* details) {
     QFormLayout* place = propertyrows::addGroup(details, tr("Placement"));
     addRow(place, PosX, tr("Left-Right (cm)"), tr("Where the light stands: to the figure's left (positive) or right"),
            -5000.0, 5000.0, 1.0, 0);
@@ -320,32 +362,16 @@ void LightsPanel::buildUi() {
                                "farther), right-click it for its menu. The PBR Shaded mode lights the scene with up to "
                                "eight lights and draws shadows for the key light alone; the Rendered mode and a render "
                                "trace every light, shadows and bounced light included."));
-    hint->setObjectName(QStringLiteral("TransformHint"));
+    propertyrows::styleHint(hint);
     hint->setWordWrap(true);
     details->addWidget(hint);
-
-    col->addWidget(m_details);
-    col->addStretch(1);
-    tab.finish();
 }
 
 void LightsPanel::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
-    if (!m_labelsAligned) {
-        m_labelsAligned = true;
-        alignLabelColumn();
-    }
-}
-
-void LightsPanel::alignLabelColumn() {
     // The Light and the Placement groups are two forms: one label column for both
     // (propertyrows::alignLabelColumn, which also says why this waits for the first show).
-    std::vector<QLabel*> labels;
-    for (const Row& row : m_rows) {
-        labels.push_back(row.label);
-    }
-    labels.insert(labels.end(), m_plainLabels.begin(), m_plainLabels.end());
-    propertyrows::alignLabelColumn(labels);
+    m_labelColumn.alignOnce();
 }
 
 void LightsPanel::refresh() {
@@ -385,9 +411,12 @@ void LightsPanel::refresh() {
     const SceneLight light = has ? lights[static_cast<std::size_t>(selected)] : SceneLight();
     {
         const QSignalBlocker b1(m_name), b2(m_kind), b3(m_enabled), b4(m_shadow);
-        if (!m_name->hasFocus()) {
+        // (A field being typed in is left alone — unless what it shows is ANOTHER light's now:
+        // text typed for the light shown before must not outlive it.)
+        if (!m_name->hasFocus() || selected != m_nameLight) {
             m_name->setText(has ? QString::fromStdString(light.name) : QString());
         }
+        m_nameLight = has ? selected : -1;
         m_kind->setCurrentIndex(static_cast<int>(light.kind));
         m_enabled->setChecked(light.enabled);
         m_shadow->setChecked(light.castShadow);
@@ -414,6 +443,20 @@ void LightsPanel::refresh() {
     if (m_colorPick.isOpen() && m_colorLight != selected) {
         m_colorPick.abandon(); // the color being picked was another light's: it stays as picked
     }
+}
+
+bool LightsPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_name && event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        // ESC DROPS WHAT WAS TYPED. A line edit has no cancel of its own: it ignored the key, kept
+        // the text, and committed it as the name the next time the field lost the focus.
+        const std::vector<SceneLight> lights = m_viewport ? m_viewport->lights() : std::vector<SceneLight>();
+        const int                     selected = m_viewport ? m_viewport->selectedLight() : -1;
+        const bool                    has = selected >= 0 && static_cast<std::size_t>(selected) < lights.size();
+        m_name->setText(has ? QString::fromStdString(lights[static_cast<std::size_t>(selected)].name) : QString());
+        m_name->clearFocus();
+        return true;
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void LightsPanel::setSelected(const std::function<void(SceneLight&)>& change) {
@@ -452,7 +495,11 @@ void LightsPanel::pickColor() {
     }
     const std::vector<SceneLight> lights = m_viewport->lights();
     m_colorLight = m_viewport->selectedLight();
-    const QColor atOpen = displayColor(lights[static_cast<std::size_t>(m_colorLight)].color);
+    // (Cancel puts back the light's own linear color, exactly — not the display color the dialog
+    // opened on taken back to linear, which differs in the last digits and would register an
+    // undo entry for a pick that changed nothing.)
+    const glm::vec3 linearAtOpen = lights[static_cast<std::size_t>(m_colorLight)].color;
+    const QColor    atOpen = displayColor(linearAtOpen);
     // The color is judged on the scene, behind the dialog, while it changes (colorswatch.h).
     const auto apply = [this](const QColor& c) {
         if (!m_viewport || !c.isValid() || m_viewport->selectedLight() != m_colorLight) {
@@ -460,9 +507,9 @@ void LightsPanel::pickColor() {
         }
         setSelected([c](SceneLight& l) { l.color = linearColor(c); });
     };
-    m_colorPick.open(this, tr("Light Color"), atOpen, apply, [this, apply, atOpen](colorswatch::ColorPick::Outcome outcome) {
-        if (outcome == colorswatch::ColorPick::Outcome::Cancelled) {
-            apply(atOpen); // Cancel: the color as it was when the dialog opened
+    m_colorPick.open(this, tr("Light Color"), atOpen, apply, [this, linearAtOpen](colorswatch::ColorPick::Outcome outcome) {
+        if (outcome == colorswatch::ColorPick::Outcome::Cancelled && m_viewport && m_viewport->selectedLight() == m_colorLight) {
+            setSelected([linearAtOpen](SceneLight& l) { l.color = linearAtOpen; }); // Cancel: the color as it was when the dialog opened
         }
         if (m_viewport) {
             m_viewport->endLightEdit(); // one undo entry for the whole pick

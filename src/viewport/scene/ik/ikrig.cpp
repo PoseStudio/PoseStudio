@@ -33,6 +33,8 @@
 #include <cmath>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace pose {
@@ -84,6 +86,35 @@ void IkRig::build(const std::vector<IkRigBone>& bones, const std::vector<BodyMes
             m_children[static_cast<std::size_t>(bones[i].parent)].push_back(static_cast<int>(i));
         }
     }
+    // The tree's DFS entry / exit numbers (isUnder): "does this joint hang below that one" is two
+    // comparisons for every rule that asks it, where each rule walked up the parents for itself.
+    // Iterative: figures nest a hundred bones deep. Every tree of the forest is numbered (the
+    // figure-node chain above the pelvis, a merged follower's scene node beside it).
+    m_treeIn.assign(n, 0);
+    m_treeOut.assign(n, 0);
+    {
+        int                                      clock = 0;
+        std::vector<std::pair<int, std::size_t>> stack; // (a node, the next of its children to enter)
+        for (std::size_t top = 0; top < n; ++top) {
+            if (bones[top].parent >= 0 && static_cast<std::size_t>(bones[top].parent) < n) {
+                continue; // (not a root)
+            }
+            m_treeIn[top] = clock++;
+            stack.push_back({static_cast<int>(top), 0});
+            while (!stack.empty()) {
+                const int                node = stack.back().first;
+                const std::vector<int>& kids = m_children[static_cast<std::size_t>(node)];
+                if (stack.back().second < kids.size()) {
+                    const int child = kids[stack.back().second++];
+                    m_treeIn[static_cast<std::size_t>(child)] = clock++;
+                    stack.push_back({child, 0});
+                } else {
+                    m_treeOut[static_cast<std::size_t>(node)] = clock;
+                    stack.pop_back();
+                }
+            }
+        }
+    }
     // The FBIK root ("the pelvis") is the first MULTI-CHILD descendant of the anatomical root,
     // not the anatomical root itself: real figures root at a FIGURE NODE sitting at the ORIGIN
     // (floor level) with the hip as its lone child a meter up. Rooting the solve there aimed
@@ -95,7 +126,7 @@ void IkRig::build(const std::vector<IkRigBone>& bones, const std::vector<BodyMes
     std::vector<int> childCount(n, 0);
     std::vector<int> onlyChild(n, -1);
     for (std::size_t i = 0; i < n; ++i) {
-        if (bones[i].parent >= 0) {
+        if (bones[i].parent >= 0 && static_cast<std::size_t>(bones[i].parent) < n) {
             ++childCount[static_cast<std::size_t>(bones[i].parent)];
             onlyChild[static_cast<std::size_t>(bones[i].parent)] = static_cast<int>(i);
         }
@@ -115,11 +146,12 @@ void IkRig::build(const std::vector<IkRigBone>& bones, const std::vector<BodyMes
     }
 
     // The pelvis's strict ancestors — the figure-node chain — are NOT body parts, and they are
-    // excluded from the rig wholesale: no graph edge (the hip→origin link is not a bone the
-    // solver may compress), no ground-contact eligibility (the figure node sits ON the floor, so
-    // contact detection planted it and pinned the whole figure to the origin — the solver's
-    // per-tick compromise between that phantom pin and the real leg pins ratcheted the hip
-    // floorward, the single-pull whole-body sink), and no balance mass.
+    // excluded from the rig wholesale: no graph edge (the hip→origin link is no bone of the body:
+    // it must never be on an active path), no ground-contact eligibility (the figure node sits ON
+    // the floor, so contact detection planted it and pinned the whole figure to the origin), and
+    // no balance mass. (History, under the position-space solver that was replaced on 2026-09-18:
+    // that solver could COMPRESS an edge, and its per-tick compromise between the phantom pin and
+    // the real leg pins ratcheted the hip floorward — the single-pull whole-body sink.)
     m_bodyNode.assign(n, 1);
     std::vector<int> graphParents = m_parents;
     if (m_pelvis >= 0) {
@@ -160,12 +192,22 @@ void IkRig::build(const std::vector<IkRigBone>& bones, const std::vector<BodyMes
     // the floor keeps its rest height (the ankle above the sole, the toes just off the ground);
     // any other joint gets a flesh radius. Relative to the bind floor — the per-drag ground
     // offset is added by the solve.
+    // THE THRESHOLD HERE IS THE CONTACT HEIGHT (kContactHeight, 15cm), NOT THE FOOT CLASS
+    // (kFootBindHeight, 20cm: isFootClass). The two agree on every rig seen — no bone of the
+    // reference rigs, the character sweep or the imported-rig dumps is bound between the two
+    // heights (counted over the 128 skeleton dumps of the development machine, 2026-12-01) — so
+    // "a foot-class joint's clearance is its bind height" holds for all of them; a
+    // joint bound in the 15-20cm band (an ankle on a figure bound in heels) would be foot-class
+    // with the flesh radius, or a mesh fit, for its clearance. Which of the two heights the foot
+    // model wants for such a joint has not been decided on a real file; until it is, the code
+    // keeps the contact height here and in fitFloorClearances (the same test, twice).
     m_floorClearance.assign(n, 0.0f);
     for (std::size_t i = 0; i < n; ++i) {
         if (!m_bodyNode[i]) {
             continue;
         }
-        // (A foot-class joint's clearance IS its bind height — below the floor too, 2026-11-03: a
+        // (A joint bound under the contact height — every foot-class joint of the rigs seen — has
+        // its BIND HEIGHT for its clearance, below the floor too, 2026-11-03: a
         // biped export binds its toe bone, the ball of the foot, 11cm under a sole that rests on
         // the floor, and clamped at 0 the ball's clearance stood 11cm over the joint's own place:
         // every floor reading of the rig began 111mm "through the floor", while the foot model,
@@ -223,18 +265,23 @@ void IkRig::build(const std::vector<IkRigBone>& bones, const std::vector<BodyMes
         // A standard name that TWO bones of the rig would carry (two riders of a side tagged
         // pectoral) is applied to neither by the conformer: such bones keep their file names and
         // do not unmake a standard-named rig (read strictly, three of five conformed rigs read
-        // as NOT standard-named for a day and fell back to the name table).
+        // as NOT standard-named for a day and fell back to the name table). The same for a
+        // standard name that ANOTHER bone of the rig carries as its own (2026-12-01: a bone of no
+        // role named so in the file, or a bone that kept its file name): the conformer does not
+        // hand that name out a second time, and the bone that could not take it keeps its own.
         std::unordered_map<std::string, int> uses;
+        std::unordered_set<std::string>      carried; // every name a bone of the rig carries
         for (std::size_t i = 0; i < n; ++i) {
             const std::string standard = RigRoles::standardName(m_roles.tag(static_cast<int>(i)));
             if (!standard.empty()) {
                 ++uses[standard];
             }
+            carried.insert(names[i]);
         }
         m_standardNamed = m_roles.built();
         for (std::size_t i = 0; i < n && m_standardNamed; ++i) {
             const std::string standard = RigRoles::standardName(m_roles.tag(static_cast<int>(i)));
-            m_standardNamed = standard.empty() || standard == names[i] || uses[standard] > 1;
+            m_standardNamed = standard.empty() || standard == names[i] || uses[standard] > 1 || carried.count(standard) != 0;
         }
         if (m_standardNamed) {
             assignMassesByRole();
@@ -527,7 +574,7 @@ void IkRig::fillMassesByRole() {
 }
 
 float IkRig::socketLeash(int node, const glm::vec3& target,
-                         const std::vector<glm::vec3>& positions, glm::vec3& offsetOut) const {
+                         const std::vector<glm::vec3>& positions) const {
     const glm::vec3& rootPos = positions[static_cast<std::size_t>(m_pelvis)];
     int socket = node;
     while (socket >= 0 && m_parents[static_cast<std::size_t>(socket)] >= 0 &&
@@ -536,11 +583,9 @@ float IkRig::socketLeash(int node, const glm::vec3& target,
     }
     if (socket < 0 || m_parents[static_cast<std::size_t>(socket)] != m_pelvis) {
         // The pin is the root itself (or above it): a plain root-centered ball.
-        offsetOut = glm::vec3(0.0f);
         return std::max(glm::length(rootPos - target), 0.9f * pathLenToRoot(node));
     }
     const glm::vec3& socketPos = positions[static_cast<std::size_t>(socket)];
-    offsetOut = socketPos - rootPos;
     const float limb = pathLenToRoot(node) - m_edgeRestLen[static_cast<std::size_t>(socket)];
     // Never beyond what the limb can SPAN (its straight rest path). (The cap dates from the
     // position-space solver, which projected the root into these balls: a leash measured from an
@@ -573,7 +618,8 @@ float IkRig::socketLeash(int node, const glm::vec3& target,
 // the joint bends, it held a sit 6cm in the air.) Kept per bone are the skin's EXTREME points
 // only, along 128 directions spread over the sphere (the hull's support to a percent); the rig is
 // handed the bones' rotations before a drag and at the top of every tick (setBoneRotations), so a
-// clearance is a constant of the tick. Foot-class joints keep their bind heights — the standing
+// clearance is a constant of the tick. The joints bound under the contact height (the feet's:
+// every foot-class joint of the rigs seen — build()'s note) keep their bind heights — the standing
 // contact model is what it was — and nothing is ever less than the old radius.
 void IkRig::fitFloorClearances(const std::vector<BodyMeshPoint>& mesh) {
     const std::size_t n = m_bindPos.size();
@@ -623,7 +669,7 @@ void IkRig::fitFloorClearances(const std::vector<BodyMeshPoint>& mesh) {
     constexpr float       kSegmentNear = 0.6f;
     for (std::size_t i = 0; i < n; ++i) {
         if (!m_bodyNode[i] || m_bindPos[i].y < kContactHeight * m_sizeScale || own[i].size() < kMinPoints) {
-            continue; // (foot-class: its bind height, as ever)
+            continue; // (bound under the CONTACT height — the feet's joints: its bind height, as ever; see build()'s note on the two heights)
         }
         int realChild = -1;
         int realChildren = 0;

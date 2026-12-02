@@ -19,13 +19,18 @@
  * - THE FILE OPERATIONS: rename, duplicate, move and delete take the icon and the textures
  *   along, keep every field of the file they do not know, and never remove a texture another
  *   asset of the folder still names.
+ * - A TEXTURE NAMED LIKE ITS MATERIAL: `Wood.jpg` sampled by `Wood.psm` is a texture, not an
+ *   icon — a rename, a move and a delete leave it where it is; an asset shown ONLY with such a
+ *   picture is not renamed, copied or moved to where no browser would list it.
  * - AN UNREADABLE NEIGHBOUR: beside an asset that cannot be read (it may name anything) a move and
  *   a delete remove no texture.
  * - ALL OR NOTHING: a rename or a move that cannot finish (a file is open elsewhere) leaves the
  *   asset, its icon and its textures as they were, and takes away what it had written.
  * - PACKAGES: an asset or a folder zipped with what it needs, installed elsewhere and whole
  *   there; a file that is in the way is kept or replaced as asked; an archive whose entry
- *   would leave the destination is refused before anything is written.
+ *   would leave the destination — `../`, a backslash, an absolute path, a drive letter, an empty
+ *   folder name — is refused for that entry, before anything is written.
+ * - NAMES BEYOND ASCII: a material, its texture and its package under accented names.
  *
  * Exit code = number of failed checks (0 = green).
  */
@@ -33,6 +38,8 @@
 #include "assetfileops.h"
 #include "assetpackage.h"
 #include "assetstore.h"
+
+#include "checktool_qt.h"
 
 #include <miniz.h>
 
@@ -47,24 +54,16 @@
 
 namespace {
 
-int failures = 0;
+using checktool::check;
 
-void check(bool ok, const char* name) {
-    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
-    if (!ok) {
-        ++failures;
-    }
-}
-
+/// A file of the test's own. One that cannot be written is a FAILED CHECK that names it
+/// (checktool_qt.h): every check that then reads it would fail too, and none would say why.
 bool write(const QString& path, const QByteArray& bytes) {
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QFile out(path);
-    return out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size();
+    return checktool::writeFile(path, bytes);
 }
 
 QByteArray read(const QString& path) {
-    QFile in(path);
-    return in.open(QIODevice::ReadOnly) ? in.readAll() : QByteArray();
+    return checktool::readFile(path);
 }
 
 bool exists(const QString& path) {
@@ -341,6 +340,71 @@ void checkOperations(const QString& root) {
           "a delete takes the textures the material names and nobody else does; an unlinked file in the store is never touched");
 }
 
+/// A TEXTURE CALLED LIKE ITS MATERIAL IS STILL A TEXTURE: `Wood.jpg`, sampled by `Wood.psm`, is
+/// not an icon — it stays where it is, and the source that names it stays true.
+void checkSampledPicture(const QString& root) {
+    const QString folder = root + QStringLiteral("/sampled/Wood");
+    const QString away = root + QStringLiteral("/sampled/Away");
+    QDir().mkpath(away);
+    write(folder + QStringLiteral("/Wood.jpg"), "wood-texture");
+    write(folder + QStringLiteral("/Wood.png"), "wood-icon");
+    write(folder + QStringLiteral("/Wood.psm"), material(QStringLiteral("Wood"), {QStringLiteral("baseColor"), QStringLiteral("Wood.jpg")}));
+    // (a neighbour that samples the same picture)
+    write(folder + QStringLiteral("/Plank.png"), "plank-icon");
+    write(folder + QStringLiteral("/Plank.psm"), material(QStringLiteral("Plank"), {QStringLiteral("baseColor"), QStringLiteral("Wood.jpg")}));
+
+    check(AssetStore::iconsOf(folder + QStringLiteral("/Wood.psm")) == QStringList{QDir::cleanPath(folder + QStringLiteral("/Wood.png"))},
+          "a picture the material samples is not its icon, though it carries its name");
+
+    AssetStore::Result r = AssetStore::renameAsset(folder + QStringLiteral("/Wood.psm"), QStringLiteral("Oak"));
+    bool               viaName = true;
+    check(r.ok && read(folder + QStringLiteral("/Oak.png")) == "wood-icon" && read(folder + QStringLiteral("/Wood.jpg")) == "wood-texture" &&
+              !exists(folder + QStringLiteral("/Oak.jpg")) &&
+              AssetStore::resolveTexture(QStringLiteral("Wood.jpg"), folder, QString(), &viaName).endsWith(QLatin1String("/Wood/Wood.jpg")) && !viaName,
+          "a rename takes the icon and leaves the sampled picture: the source still names a file that is there");
+
+    r = AssetStore::duplicateAsset(folder + QStringLiteral("/Oak.psm"));
+    check(r.ok && read(folder + QStringLiteral("/Oak copy.png")) == "wood-icon" && !exists(folder + QStringLiteral("/Oak copy.jpg")) &&
+              !exists(folder + QStringLiteral("/Wood copy.jpg")),
+          "a duplicate copies the icon, not the texture");
+
+    r = AssetStore::moveAsset(folder + QStringLiteral("/Oak.psm"), away);
+    check(r.ok && read(away + QStringLiteral("/Oak.png")) == "wood-icon" && read(away + QStringLiteral("/.textures/Oak/Wood.jpg")) == "wood-texture" &&
+              !exists(away + QStringLiteral("/Wood.jpg")) && read(folder + QStringLiteral("/Wood.jpg")) == "wood-texture" &&
+              AssetStore::materialOwnFiles(folder + QStringLiteral("/Plank.psm")).size() == 1,
+          "a move collects the sampled picture into the new folder's store and leaves the old folder its file (a neighbour samples it)");
+
+    r = AssetStore::deleteAsset(folder + QStringLiteral("/Oak copy.psm"), /*permanently=*/true);
+    check(r.ok && !exists(folder + QStringLiteral("/Oak copy.png")) && read(folder + QStringLiteral("/Wood.jpg")) == "wood-texture",
+          "a delete removes the asset and its icon; a file beside the asset that it samples is never touched");
+
+    // NO ICON OF ITS OWN: shown only with the texture it samples. Renamed, copied or moved it
+    // would be in no browser, so the three refuse and change nothing.
+    write(folder + QStringLiteral("/Bark.jpg"), "bark-texture");
+    write(folder + QStringLiteral("/Bark.psm"), material(QStringLiteral("Bark"), {QStringLiteral("baseColor"), QStringLiteral("Bark.jpg")}));
+    const QByteArray bark = read(folder + QStringLiteral("/Bark.psm"));
+    r = AssetStore::renameAsset(folder + QStringLiteral("/Bark.psm"), QStringLiteral("Cork"));
+    const bool renameRefused = !r.ok && !r.error.isEmpty();
+    r = AssetStore::duplicateAsset(folder + QStringLiteral("/Bark.psm"));
+    const bool copyRefused = !r.ok && !r.error.isEmpty();
+    r = AssetStore::moveAsset(folder + QStringLiteral("/Bark.psm"), away);
+    const bool moveRefused = !r.ok && !r.error.isEmpty();
+    check(renameRefused && copyRefused && moveRefused && read(folder + QStringLiteral("/Bark.psm")) == bark &&
+              read(folder + QStringLiteral("/Bark.jpg")) == "bark-texture" && !exists(folder + QStringLiteral("/Cork.psm")) &&
+              !exists(folder + QStringLiteral("/Bark copy.psm")) && !exists(away + QStringLiteral("/Bark.psm")) &&
+              !exists(away + QStringLiteral("/.textures/Bark")),
+          "an asset shown only with a texture it samples is not renamed, copied or moved out of the browser's sight");
+    // … but where the new name or the new folder HAS a picture for it, it is listed there and goes.
+    write(folder + QStringLiteral("/Cork.png"), "cork-picture");
+    r = AssetStore::renameAsset(folder + QStringLiteral("/Bark.psm"), QStringLiteral("Cork"));
+    check(r.ok && exists(folder + QStringLiteral("/Cork.psm")) && read(folder + QStringLiteral("/Bark.jpg")) == "bark-texture",
+          "… unless a picture of the new name is there: then it stays listed, and is renamed");
+    // A file no browser lists (no picture at all) has nothing to lose: the operations run.
+    write(folder + QStringLiteral("/Bare.psm"), material(QStringLiteral("Bare"), {}));
+    r = AssetStore::renameAsset(folder + QStringLiteral("/Bare.psm"), QStringLiteral("Plain"));
+    check(r.ok && exists(folder + QStringLiteral("/Plain.psm")), "a material with no picture at all is renamed as before");
+}
+
 /// AN ASSET THAT CANNOT BE READ MAY NAME ANYTHING: beside one, no texture is removed.
 void checkUnreadableSibling(const QString& root) {
     const QString folder = root + QStringLiteral("/unread/Fabric");
@@ -433,19 +497,28 @@ void checkAllOrNothing(const QString& root) {
 #endif
 }
 
-/// A zip with one entry that climbs out of where it is unpacked.
-QByteArray hostileZip() {
-    mz_zip_archive zip;
+/// A zip of two entries: `ok.txt`, and one NAMED @p name — whatever that is. The writer will
+/// not write most hostile names (a leading slash, a drive letter, a backslash), so the entry is
+/// written under a placeholder of the same length and the name's bytes are then replaced in the
+/// archive: in the entry's local header and in the central directory (no checksum covers a
+/// name). Empty, where the archive could not be made: the caller checks.
+QByteArray zipWithEntryNamed(const QByteArray& name) {
+    const QByteArray placeholder(name.size(), '~');
+    mz_zip_archive   zip;
     mz_zip_zero_struct(&zip);
-    mz_zip_writer_init_heap(&zip, 0, 0);
-    mz_zip_writer_add_mem(&zip, "ok.txt", "fine", 4, MZ_DEFAULT_LEVEL);
-    mz_zip_writer_add_mem(&zip, "../evil.txt", "evil", 4, MZ_DEFAULT_LEVEL);
+    bool made = mz_zip_writer_init_heap(&zip, 0, 0);
+    made = made && mz_zip_writer_add_mem(&zip, "ok.txt", "fine", 4, MZ_DEFAULT_LEVEL);
+    made = made && mz_zip_writer_add_mem(&zip, placeholder.constData(), "evil", 4, MZ_DEFAULT_LEVEL);
     void*  data = nullptr;
     size_t size = 0;
-    mz_zip_writer_finalize_heap_archive(&zip, &data, &size);
-    const QByteArray bytes(static_cast<const char*>(data), static_cast<qsizetype>(size));
+    made = made && mz_zip_writer_finalize_heap_archive(&zip, &data, &size);
+    QByteArray bytes = made ? QByteArray(static_cast<const char*>(data), static_cast<qsizetype>(size)) : QByteArray();
     mz_free(data);
     mz_zip_writer_end(&zip);
+    if (bytes.count(placeholder) != 2) { // (the local header's, the central directory's)
+        return {};
+    }
+    bytes.replace(placeholder, name);
     return bytes;
 }
 
@@ -513,20 +586,87 @@ void checkPackages(const QString& root) {
     write(root + QStringLiteral("/pack/not.zip"), "this is not an archive");
     r = AssetStore::installPackage(root + QStringLiteral("/pack/not.zip"), second, false);
     check(!r.ok && !r.error.isEmpty() && AssetStore::packageConflicts(root + QStringLiteral("/pack/not.zip"), second) == -1, "a file that is no archive is refused");
-    const QString hostile = root + QStringLiteral("/pack/hostile.zip");
-    write(hostile, hostileZip());
+    // THE HOSTILE ONES: an entry whose name would leave the destination. Each is refused FOR
+    // THAT ENTRY (the message names it: an archive that failed to install for any other reason
+    // — it was empty, or damaged — must not pass as "refused") and before anything is written.
     const QString third = root + QStringLiteral("/pack/victim/inner");
     QDir().mkpath(third);
-    r = AssetStore::installPackage(hostile, third, true);
-    check(!r.ok && !exists(root + QStringLiteral("/pack/victim/evil.txt")) && !exists(third + QStringLiteral("/ok.txt")),
-          "an archive with an entry that climbs out of the destination is refused before anything is written");
+    // (First that the archives made here are sound: the same two entries under a harmless name
+    // install. Without this every refusal below could be the patched archive's own fault.)
+    const QString harmless = root + QStringLiteral("/pack/harmless.zip");
+    const QByteArray harmlessBytes = zipWithEntryNamed("sub/fine.txt");
+    write(harmless, harmlessBytes);
+    r = AssetStore::installPackage(harmless, third, true);
+    check(!harmlessBytes.isEmpty() && r.ok && r.files == 2 && read(third + QStringLiteral("/sub/fine.txt")) == "evil" && read(third + QStringLiteral("/ok.txt")) == "fine",
+          "(an archive made by the test with a harmless entry name installs: both files)");
+    QFile::remove(third + QStringLiteral("/ok.txt"));
+    QDir(third + QStringLiteral("/sub")).removeRecursively();
+    struct Hostile {
+        const char* entry;  ///< the entry's name in the archive
+        const char* named;  ///< what of it the refusal must say
+        const char* what;
+    };
+    for (const Hostile& h : {Hostile{"../evil.txt", "evil.txt", "an entry that climbs out of the destination (`../`)"},
+                             Hostile{"..\\evil.txt", "evil.txt", "... written with a backslash (`..\\`)"},
+                             Hostile{"/abs.txt", "abs.txt", "an entry with an absolute path"},
+                             Hostile{"C:/abs.txt", "abs.txt", "an entry with a drive letter"},
+                             Hostile{"a//b.txt", "b.txt", "an entry with an empty folder name in its path"}}) {
+        const QString    hostile = root + QStringLiteral("/pack/hostile.zip");
+        const QByteArray archive = zipWithEntryNamed(h.entry);
+        write(hostile, archive);
+        r = AssetStore::installPackage(hostile, third, true);
+        const bool nothingWritten = !exists(third + QStringLiteral("/ok.txt")) && QDir(third).isEmpty() &&
+                                    !exists(root + QStringLiteral("/pack/victim/evil.txt")) && !exists(third + QStringLiteral("/abs.txt")) &&
+                                    !exists(third + QStringLiteral("/a/b.txt"));
+        check(!archive.isEmpty() && !r.ok && r.error.contains(QLatin1String(h.named)) && nothingWritten && AssetStore::packageConflicts(hostile, third) == -1,
+              (std::string("a package is refused, for that entry and before anything is written: ") + h.what).c_str());
+    }
     r = AssetStore::exportPackage({root + QStringLiteral("/pack/nothing-here.psm")}, root + QStringLiteral("/pack/empty.zip"));
     check(!r.ok && !exists(root + QStringLiteral("/pack/empty.zip")), "nothing to pack writes no package");
 }
 
+/// NAMES THAT ARE NOT ASCII: a material, its folder of textures and a texture named with
+/// accented letters go through a rename and through a package (whose entry names are UTF-8) and
+/// are the same names afterwards. (The literals are spelled as code points: the file compiles
+/// the same whatever a compiler takes its source to be written in.)
+void checkForeignNames(const QString& root) {
+    const QString cafe = QStringLiteral("Caf\u00e9 Cr\u00e8me");                      // "Café Crème"
+    const QString texture = QStringLiteral(".textures/Caf\u00e9/co\u00fcleur.png");  // ".textures/Café/coüleur.png"
+    const QString zoe = QStringLiteral("Zo\u00eb");                                   // "Zoë"
+    const QString folder = root + QStringLiteral("/names/Mat\u00e9riaux");            // "Matériaux"
+    write(folder + QLatin1Char('/') + texture, "couleur");
+    write(folder + QLatin1Char('/') + cafe + QStringLiteral(".psm"), material(cafe, {QStringLiteral("basecolor"), texture}));
+    write(folder + QLatin1Char('/') + cafe + QStringLiteral(".png"), "icon");
+
+    check(AssetStore::materialSources(folder + QLatin1Char('/') + cafe + QStringLiteral(".psm")) == QStringList{texture} &&
+              AssetStore::materialOwnFiles(folder + QLatin1Char('/') + cafe + QStringLiteral(".psm")).size() == 1,
+          "names beyond ASCII: a material names its texture, and the texture is found as its own");
+    AssetStore::Result r = AssetStore::renameAsset(folder + QLatin1Char('/') + cafe + QStringLiteral(".psm"), zoe);
+    const QString      renamed = folder + QLatin1Char('/') + zoe + QStringLiteral(".psm");
+    check(r.ok && exists(renamed) && read(folder + QLatin1Char('/') + zoe + QStringLiteral(".png")) == "icon" &&
+              read(renamed).contains(QStringLiteral("\"name\": \"%1\"").arg(zoe).toUtf8()) && AssetStore::materialOwnFiles(renamed).size() == 1,
+          "... renamed to another such name: the file, its icon, the name inside (as UTF-8), its texture still its own");
+
+    const QString zip = root + QStringLiteral("/names/zo\u00eb.zip");
+    r = AssetStore::exportPackage({renamed}, zip);
+    const QString there = root + QStringLiteral("/names/install\u00e9");
+    QDir().mkpath(there);
+    const AssetStore::Result installed = AssetStore::installPackage(zip, there, false);
+    check(r.ok && r.files == 3 && installed.ok && installed.files == 3 && read(there + QLatin1Char('/') + zoe + QStringLiteral(".psm")) == read(renamed) &&
+              read(there + QLatin1Char('/') + texture) == "couleur" && AssetStore::materialOwnFiles(there + QLatin1Char('/') + zoe + QStringLiteral(".psm")).size() == 1,
+          "... and packed and installed elsewhere, every file is there under the same name");
+}
+
+/// What the tool says of itself: for --help, and for an argument it does not know.
+const char* const kUsage =
+    "usage: PoseStudioAssetStoreCheck    the checks of the asset store: where a saved asset's files live (CTest asset-store-check); it takes no arguments\n";
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (const int code = checktool::argumentsExit(argc, argv, {}, kUsage); code >= 0) {
+        return code;
+    }
     QCoreApplication app(argc, argv);
     QTemporaryDir    temp;
     if (!temp.isValid()) {
@@ -538,10 +678,11 @@ int main(int argc, char** argv) {
     checkCollecting(root);
     checkFinding(root);
     checkOperations(root);
+    checkSampledPicture(root);
     checkUnreadableSibling(root);
     checkAllOrNothing(root);
     checkPackages(root);
+    checkForeignNames(root);
 
-    std::printf("%d failed\n", failures);
-    return failures;
+    return checktool::finish();
 }

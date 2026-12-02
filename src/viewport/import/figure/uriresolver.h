@@ -50,7 +50,8 @@ struct ResolvedUri {
  *
  * Single-threaded by contract: resolve() memoizes directory listings and loadDocument() fills the
  * document cache. One resolver serves a whole figure import, follower addons included — the roots
- * are the same and the cache is what keeps a shared base file from being inflated per addon.
+ * are the same and the cache is what keeps a shared base file from being inflated per addon. The
+ * cache holds every document until the resolver goes or releaseDocuments() is called.
  */
 class UriResolver {
 public:
@@ -63,6 +64,12 @@ public:
     /// every root first, then case-tolerantly per root (first existing wins); a relative path is
     /// resolved against @p referringFileDir (the directory of the file that contained the
     /// reference). The returned path is empty if nothing on disk matched.
+    ///
+    /// A root-relative path names a place UNDER a content root, and nothing else: however many
+    /// slashes it begins with it is never a network path ("///host/share/…" resolves to nothing:
+    /// no machine of the file's choosing is probed), and one that climbs out of the root with
+    /// ".." resolves to nothing. A drive path ("/C:/…", how a scene saved on the user's own
+    /// machine names its textures) is that local file.
     ResolvedUri resolve(const std::string& uri, const std::string& referringFileDir = "") const;
 
     /// Resolves @p uri and returns the (cached) parsed document it points at. Throws
@@ -81,6 +88,12 @@ public:
     /// resolver. Lets a scan that walks directories on its own reuse documents already inflated
     /// instead of re-reading them from disk.
     std::shared_ptr<const FigureDocument> cached(const std::string& path) const;
+
+    /// Lets go of every cached document (a caller's own shared_ptr keeps the one it holds). The
+    /// resolver stays usable — a document asked for again is read again — and its directory
+    /// listings stay. For a caller that knows it is done with what it has loaded so far: a parsed
+    /// document is megabytes, and a figure import loads hundreds.
+    void releaseDocuments() { m_cache.clear(); }
 
     /// Resolves every URI and loads the not-yet-cached documents in parallel across cores, filling
     /// the cache so subsequent loadDocument calls are instant. The per-document work (file read +

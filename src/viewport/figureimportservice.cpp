@@ -9,19 +9,17 @@
 #include "figureimportservice.h"
 
 #include "modeldata.h"
+#include "importprogress.h"     // importDialogParent: the window an import's boxes go over
 #include "modelimportservice.h" // ImportProgress + uploadModelData (shared with the model path)
 #include "import/figure/figuredata.h"
 #include "import/figure/figureimporter.h"
+#include "import/figure/figuremodel.h" // toModelData: units, materials, the figure on the floor
 #include "rendering/vulkanrenderer.h"
 
-#include "preferencesmanager.h" // user-configured content roots
-#include "shaderpresetfile.h"  // isShaderPresetFile: the failure message of a preset that is a material
-#include "constants.h"          // PREF_FIGURE_CONTENT_ROOTS
+#include "figurecontentroots.h" // the content folders the user has located (core/)
+#include "runmode.h"            // RunMode::scripted: no dialogs in a scripted run
+#include "shaderpresetfile.h"   // isShaderPresetFile: the failure message of a preset that is a material
 
-#include <limits>
-#include <glm/gtc/matrix_transform.hpp>
-
-#include <QApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFileDialog>
@@ -29,12 +27,12 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStringList>
+#include <QWidget>
 
-#include <algorithm>
+#include <cmath>
 #include <exception>
-#include <filesystem>
-#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pose {
@@ -52,211 +50,6 @@ std::vector<std::string> detectContentRoots(const QString& path) {
     return root.empty() ? std::vector<std::string>{} : std::vector<std::string>{root};
 }
 
-// Copies one zone's material into the renderer's mesh: every value, and every map as the path
-// the decode layer will read. Which detail map drives the mesh's normal slot is decided here.
-void copyZoneMaterial(const FigureMaterial& material, MeshData& mesh) {
-    mesh.baseColor = material.baseColor;
-    mesh.diffuse.path = material.diffuseMapPath;
-    mesh.opacityMask.path = material.opacityMapPath;
-    mesh.roughness = material.roughness;
-    mesh.specularWeight = material.specularWeight;
-    mesh.specularWeightWithMap = material.specularWeightWithMap;
-    mesh.metalness = material.metallic;
-    mesh.lobe1Roughness = material.lobe1Roughness;
-    mesh.lobe2Roughness = material.lobe2Roughness;
-    mesh.lobeRatio = material.lobeRatio;
-    mesh.topCoatWeight = material.topCoatWeight;
-    mesh.topCoatEnabled = material.topCoatEnabled;
-    mesh.topCoatRoughness = material.topCoatRoughness;
-    mesh.translucencyWeight = material.translucencyWeight;
-    mesh.roughnessMap.path = material.roughnessMapPath;
-    mesh.specMask.path = material.specMaskMapPath;
-    mesh.translucencyMap.path = material.translucencyMapPath;
-    mesh.translucencyWeightMap.path = material.translucencyWeightMapPath;
-    mesh.detailNormalMap.path = material.detailNormalMapPath;
-    mesh.detailWeight = material.detailWeight;
-    mesh.detailTiles = material.detailTiles;
-    mesh.detailTilesV = material.detailTilesV;
-    mesh.detailOffset = material.detailOffset;
-    mesh.detailRoughness = material.detailRoughness;
-    mesh.detailWeightMap.path = material.detailWeightMapPath;
-    mesh.detailRoughnessMap.path = material.detailRoughnessMapPath;
-    mesh.opacity = material.opacity;
-    // The canonical material's further channels (figuredata.h).
-    mesh.emissionColor = material.emissionColor;
-    mesh.emission = material.emission;
-    mesh.emissionMap.path = material.emissionMapPath;
-    mesh.ior = material.ior;
-    mesh.transmission = material.transmission;
-    mesh.transmissionColor = material.transmissionColor;
-    mesh.transmissionDepth = material.transmissionDepth;
-    mesh.transmissionRoughness = material.transmissionRoughness;
-    mesh.thinWalled = material.thinWalled;
-    mesh.subsurfaceColor = material.subsurfaceColor;
-    mesh.subsurfaceRadiusColor = material.subsurfaceRadiusColor;
-    mesh.subsurfaceRadius = material.subsurfaceRadius;
-    mesh.subsurfaceAnisotropy = material.subsurfaceAnisotropy;
-    mesh.anisotropy = material.anisotropy;
-    mesh.anisotropyRotation = material.anisotropyRotation;
-    mesh.diffuseRoughness = material.diffuseRoughness;
-    mesh.diffuseRoughnessMap.path = material.diffuseRoughnessMapPath;
-    mesh.coatColor = material.coatColor;
-    mesh.coatIor = material.coatIor;
-    mesh.coatWeightMap.path = material.coatWeightMapPath;
-    mesh.coatColorMap.path = material.coatColorMapPath;
-    mesh.coatRoughnessMap.path = material.coatRoughnessMapPath;
-    mesh.coatReflectivityMap.path = material.coatReflectivityMapPath;
-    mesh.coatBumpMap.path = material.coatBumpMapPath;
-    mesh.coatBumpStrength = material.coatBumpStrength;
-    mesh.specularColorSlotMap.path = material.specularColorMapPath;
-    mesh.displacementMap.path = material.displacementMapPath;
-    mesh.transmissionColorMap.path = material.transmissionColorMapPath;
-    mesh.transmissionWeightMap.path = material.transmissionWeightMapPath;
-    mesh.coatAnisotropy = material.coatAnisotropy;
-    mesh.coatAnisotropyRotation = material.coatAnisotropyRotation;
-    mesh.coatAnisotropyMap.path = material.coatAnisotropyMapPath;
-    mesh.coatAnisotropyRotationMap.path = material.coatAnisotropyRotationMapPath;
-    mesh.sheen = material.sheen;
-    mesh.sheenColor = material.sheenColor;
-    mesh.sheenRoughness = material.sheenRoughness;
-    mesh.sheenWeightMap.path = material.sheenWeightMapPath;
-    mesh.sheenColorMap.path = material.sheenColorMapPath;
-    mesh.sheenRoughnessMap.path = material.sheenRoughnessMapPath;
-    mesh.thinFilm = material.thinFilm;
-    mesh.thinFilmThickness = material.thinFilmThickness;
-    mesh.thinFilmIor = material.thinFilmIor;
-    mesh.thinFilmThicknessMap.path = material.thinFilmThicknessMapPath;
-    mesh.displacementStrength = material.displacementStrength;
-    mesh.displacementMidLevel = material.displacementMidLevel;
-    mesh.displacementSubdiv = material.displacementSubdiv;
-    mesh.anisotropyMap.path = material.anisotropyMapPath;
-    mesh.anisotropyRotationMap.path = material.anisotropyRotationMapPath;
-    mesh.lobe2RoughnessMap.path = material.lobe2RoughnessMapPath;
-    mesh.lobeRatioMap.path = material.lobeRatioMapPath;
-    mesh.uvTiling = material.uvTiling;
-    mesh.uvOffset = material.uvOffset;
-    // Detail map: prefer a true tangent-space normal map (mode 1); else the grayscale bump/height
-    // map (mode 2, applied via a texture-space central difference in the shader). The base figure
-    // ships bump maps, so this is what gives its skin surface grain. Either way the AUTHORED
-    // strength rides along — heavily-detailed skins dial e.g. Normal Map 2.5 / Bump 4, and
-    // rendering them at 1x left the surface too coherent (broad sheen read as wet plastic).
-    if (!material.normalMapPath.empty()) {
-        mesh.normal.path = material.normalMapPath;
-        mesh.normalMode = 1;
-        mesh.normalStrength = material.normalStrength;
-        // A bump map BESIDE the normal map rides its own slot (mesh.frag applies both): until
-        // 2026-11-09 a skin with both lost its bump's grain.
-        mesh.bumpMap.path = material.bumpMapPath;
-        mesh.bumpStrength = material.bumpStrength;
-    } else if (!material.bumpMapPath.empty()) {
-        mesh.normal.path = material.bumpMapPath;
-        mesh.normalMode = 2;
-        mesh.normalStrength = material.bumpStrength;
-    }
-}
-
-// Converts a FigureData into the renderer's ModelData, moving the geometry out of `fig`: one mesh
-// per material zone with its whole material (every value, every map's path — copyZoneMaterial), the
-// skeleton, and the pose correctives. Positions, bone origins and corrective deltas are scaled
-// from the figure's native centimetres to world units (÷100, times the character's own scale), so
-// a ~180 cm figure lands at a grid-friendly ~1.8 units; and the figure is put ON THE FLOOR, mesh
-// and skeleton together (see the end of the function).
-ModelData toModelData(FigureData&& fig) {
-    // cm -> world, times the character's overall scale (height). Applied to vertices AND bone
-    // origins so the skeleton stays consistent with the mesh.
-    const float kCmToWorld = 0.01f * fig.figureScale;
-    ModelData model;
-    model.meshes.reserve(fig.meshes.size());
-    for (FigureMesh& zone : fig.meshes) {
-        if (zone.indices.empty()) {
-            continue;
-        }
-        MeshData mesh;
-        mesh.name = zone.materialZone; // the Materials tab's zone name
-        mesh.vertices = std::move(zone.vertices);
-        mesh.indices = std::move(zone.indices);
-        mesh.baseVertex = std::move(zone.baseVertex); // source base index per vertex (for correctives)
-        for (Vertex& v : mesh.vertices) {
-            v.pos *= kCmToWorld;
-        }
-        copyZoneMaterial(zone.material, mesh);
-        model.meshes.push_back(std::move(mesh));
-    }
-
-    // Skeleton: apply the same cm->world scale to bone origins as to the vertices, so skin matrices
-    // operate in the figure's rendered space. The bind transform is deliberately translation-only
-    // (bind pose reproduces the rest geometry regardless of orientation); the orientation and
-    // rotation order travel separately, and the posing runtime applies pose rotations in the
-    // joint's oriented frame (see Model::setBoneRotation).
-    model.bones.reserve(fig.bones.size());
-    for (const FigureBone& bone : fig.bones) {
-        ModelBone modelBone;
-        modelBone.name = bone.name;
-        modelBone.parent = bone.parent;
-        // Rest transform is translation-only (the joint orientation cancels at rest); the orientation
-        // + rotation order travel separately so pose rotations act in the joint's true frame.
-        modelBone.bindGlobal = glm::translate(glm::mat4(1.0f), bone.origin * kCmToWorld);
-        modelBone.orientation = bone.orientation;
-        modelBone.rotationOrder = bone.rotationOrder;
-        // Rotation limits are angles (degrees), unit-independent — pass through unscaled.
-        modelBone.rotationMin = bone.rotationMin;
-        modelBone.rotationMax = bone.rotationMax;
-        modelBone.rotationLimited = bone.rotationLimited;
-        model.bones.push_back(modelBone);
-    }
-
-    // Pose correctives: their deltas are in the same native-centimetre base-vertex space as the
-    // geometry, so scale them by the same cm->world factor. The formulas (driven by joint angles in
-    // degrees) are unit-independent and pass through unchanged.
-    model.correctives = std::move(fig.correctives);
-    for (PoseCorrective& c : model.correctives) {
-        for (auto& [index, delta] : c.deltas) {
-            delta *= kCmToWorld;
-        }
-    }
-
-    // THE FIGURE STANDS ON THE FLOOR AT REST. A base figure's soles are at y = 0, and everything
-    // that reasons about the floor from the bind pose — the posing rig's foot contacts (a joint's
-    // standing height IS its bind height), the ball of the foot (found by its bind height against
-    // the ankle's), what counts as a foot at all — takes that for granted. A custom CHARACTER
-    // need not oblige: a morph that shortens the legs commonly does it by lifting the FEET, not
-    // by lowering the hips, and the character then rests a few centimetres in the air (3.9 on the
-    // one that showed it). She hovered over the grid; her toes, 5.8cm up against an ankle at
-    // 10.3, no longer read as the ball of a foot, so her ankles were pinned rigidly — no heel
-    // lift, no pivot — and she could not kneel, crouch deep, stride or walk by her hips (23 of
-    // the IK harness's 114 phases failed on her skeleton); and the knees, whose floor is the
-    // world's, had 4cm further to go than the feet they were kneeling beside. So the figure is
-    // put on the floor here, mesh and skeleton together: the lowest point of its skin at y = 0.
-    // (Only when it is more than a millimetre off: a figure that already stands there is left
-    // bit for bit as it was.)
-    float lowest = std::numeric_limits<float>::max();
-    for (const MeshData& mesh : model.meshes) {
-        for (const Vertex& v : mesh.vertices) {
-            lowest = std::min(lowest, v.pos.y);
-        }
-    }
-    if (lowest < std::numeric_limits<float>::max() && std::abs(lowest) > 0.001f) {
-        for (MeshData& mesh : model.meshes) {
-            for (Vertex& v : mesh.vertices) {
-                v.pos.y -= lowest;
-            }
-        }
-        for (ModelBone& bone : model.bones) {
-            bone.bindGlobal[3][1] -= lowest;
-        }
-        qInfo("[figure] rests %.1f mm %s the floor as authored: put on it (mesh and skeleton together)",
-              std::abs(lowest) * 1000.0f, lowest > 0.0f ? "above" : "below");
-    }
-    if (fig.zonesOnOwnUvSet > 0) {
-        qInfo("[figure] %d material zones read their maps through the UV set their material names, not the geometry's default",
-              fig.zonesOnOwnUvSet);
-    }
-    for (const std::string& skipped : fig.skipped) {
-        qWarning("[figure] left out: %s", skipped.c_str());
-    }
-    return model;
-}
-
 // --- Content-root resolution ---------------------------------------------------------------------
 //
 // A figure preset references its geometry/morphs/skin/UVs by root-relative URI ("/data/...#id"),
@@ -264,55 +57,38 @@ ModelData toModelData(FigureData&& fig) {
 // above finds that root by walking up from the imported file — which works for a self-contained
 // library, but fails when the browsed folder holds only presets and the "data/" library lives
 // elsewhere (a common content layout). To cover that, we also let the user configure/point at their
-// content root(s); those are unioned with the auto-detected one and persisted for future imports.
-
-// User-configured content roots (newline-separated in the preference), filtered to existing folders.
-std::vector<std::string> configuredContentRoots() {
-    std::vector<std::string> roots;
-    const QString stored =
-        PreferencesManager::instance().getValue(Constants::PREF_FIGURE_CONTENT_ROOTS).toString();
-    const QStringList parts = stored.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    for (const QString& p : parts) {
-        const QString trimmed = p.trimmed();
-        if (!trimmed.isEmpty() && QDir(trimmed).exists()) {
-            roots.push_back(trimmed.toStdString());
-        }
-    }
-    return roots;
-}
+// content root(s) — FigureContentRoots (core/), the one reader and writer of that preference;
+// those are unioned with the auto-detected one. A folder the "Locate Content Folder…" prompt
+// returns is stored there once an import has succeeded with it (see importInto).
 
 // The ordered candidate roots for a given file: the auto-detected co-located root first (most
-// authoritative for a self-contained library), then the user-configured roots. Deduplicated.
+// authoritative for a self-contained library), then the user-configured roots. Each folder ONCE
+// (FigureContentRoots::sameFolder): the detected root is spelled as the file system spells it
+// (backslashes on Windows) and a configured one cleaned (forward slashes) — compared as strings
+// the same folder was listed twice, and every reference that resolves nowhere walked it twice.
 std::vector<std::string> buildContentRoots(const QString& path) {
     std::vector<std::string> roots = detectContentRoots(path);
-    for (const std::string& r : configuredContentRoots()) {
-        if (std::find(roots.begin(), roots.end(), r) == roots.end()) {
-            roots.push_back(r);
+    for (const QString& configured : FigureContentRoots::configured()) {
+        bool listed = false;
+        for (const std::string& root : roots) {
+            listed = listed || FigureContentRoots::sameFolder(QString::fromStdString(root), configured);
+        }
+        if (!listed) {
+            roots.push_back(configured.toStdString());
         }
     }
     return roots;
 }
 
-// Appends a content root to the persisted list (deduplicated, case-insensitive).
-void persistContentRoot(const QString& dir) {
-    const QString norm = QDir::cleanPath(dir);
-    const QString stored =
-        PreferencesManager::instance().getValue(Constants::PREF_FIGURE_CONTENT_ROOTS).toString();
-    QStringList parts = stored.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    for (const QString& p : parts) {
-        if (QDir::cleanPath(p.trimmed()).compare(norm, Qt::CaseInsensitive) == 0) {
-            return; // already present
-        }
-    }
-    parts.append(norm);
-    PreferencesManager::instance().setValue(Constants::PREF_FIGURE_CONTENT_ROOTS,
-                                            parts.join(QLatin1Char('\n')));
-}
+// (The window the service's boxes stand over is importDialogParent() — importprogress.h, the
+// rule every import service's boxes share: the active window, or the application's main window
+// while nothing is active, which is the case right after the import's progress dialog closed.)
 
 // Interactive recovery: explain that the figure's "data" folder wasn't found and offer to browse
-// for it. Returns the chosen folder (persisted by the caller), or empty if the user declined.
+// for it. Returns the chosen folder, or empty if the user declined. The folder is NOT stored
+// here: the caller tries the import with it and remembers it only when that import succeeds.
 QString promptLocateContentFolder(const QString& path) {
-    QMessageBox box(QApplication::activeWindow());
+    QMessageBox box(importDialogParent());
     box.setIcon(QMessageBox::Warning);
     box.setWindowTitle(QObject::tr("Content Folder Needed"));
     box.setText(QObject::tr("PoseStudio couldn't find the geometry and morph data for:\n%1")
@@ -321,7 +97,7 @@ QString promptLocateContentFolder(const QString& path) {
         QObject::tr("The folder you imported from contains the figure's presets but not its \"data\" folder "
                     "(where the mesh, skeleton, morphs and skin weights live).\n\n"
                     "Point PoseStudio at the figure's content folder — the folder that directly contains the "
-                    "\"data\" folder — and it will be remembered for future imports."));
+                    "\"data\" folder — and it will be remembered for future imports once this one succeeds."));
     QPushButton* locateBtn =
         box.addButton(QObject::tr("Locate Content Folder…"), QMessageBox::AcceptRole);
     box.addButton(QMessageBox::Cancel);
@@ -332,19 +108,20 @@ QString promptLocateContentFolder(const QString& path) {
 
     // Browse starting near the imported file (the library root is often an ancestor of the presets).
     const QString dir = QFileDialog::getExistingDirectory(
-        QApplication::activeWindow(),
+        importDialogParent(),
         QObject::tr("Select the Content Folder (the one containing \"data\")"),
         QFileInfo(path).absolutePath());
     if (dir.isEmpty()) {
         return QString();
     }
     if (!QDir(dir).exists(QStringLiteral("data"))) {
-        // Not fatal — accept it anyway, but warn so a still-failing retry isn't a mystery.
+        // Not fatal — try it anyway, but warn so a still-failing retry isn't a mystery.
         QMessageBox::information(
-            QApplication::activeWindow(), QObject::tr("No \"data\" Folder"),
+            importDialogParent(), QObject::tr("No \"data\" Folder"),
             QObject::tr("The selected folder doesn't directly contain a \"data\" folder, so the "
-                        "figure's geometry may still not be found. It has been added anyway — "
-                        "pick the folder that directly contains \"data\" if the import fails."));
+                        "figure's geometry may still not be found. It is tried for this import, and "
+                        "remembered only if the import succeeds — pick the folder that directly "
+                        "contains \"data\" if it fails."));
     }
     return dir;
 }
@@ -371,7 +148,7 @@ void showImportFailureMessage(const QString& path, const QString& detail, bool n
         body = QObject::tr("Could not import a character figure from:\n%1\n\nDetails: %2")
             .arg(QFileInfo(path).fileName(), detail);
     }
-    QMessageBox::warning(QApplication::activeWindow(), QObject::tr("Import Failed"), body);
+    QMessageBox::warning(importDialogParent(), QObject::tr("Import Failed"), body);
 }
 
 // What became of the character's dialed shape, in the log: the morphs that were applied, and — a
@@ -400,7 +177,7 @@ void logShape(const ShapeReport& shape) {
 }
 
 // One import attempt with a fixed set of content roots: roots -> FigureImporter::load ->
-// toModelData -> the shared post-parse pipeline (ModelImportService::uploadModelData: texture
+// toModelData (import/figure/figuremodel) -> the shared post-parse pipeline (ModelImportService::uploadModelData: texture
 // decode, AO + tangents, GPU upload, timing log). Throws std::runtime_error on failure; drives
 // the modal staged progress dialog when showProgress is set.
 void runFigureImport(VulkanRenderer& renderer, const QString& path,
@@ -418,7 +195,24 @@ void runFigureImport(VulkanRenderer& renderer, const QString& path,
     progress.parsed();
     logShape(figure.shape);
 
-    ModelData data = toModelData(std::move(figure));
+    // (Read before the geometry is moved out of the figure.)
+    const int                      zonesOnOwnUvSet = figure.zonesOnOwnUvSet;
+    const std::vector<std::string> skippedParts = std::move(figure.skipped);
+
+    FigureModelReport modelReport;
+    ModelData         data = toModelData(std::move(figure), &modelReport);
+    if (modelReport.grounded) {
+        const float lowest = modelReport.restedAboveFloor;
+        qInfo("[figure] rests %.1f mm %s the floor as authored: put on it (mesh and skeleton together)",
+              std::abs(lowest) * 1000.0f, lowest > 0.0f ? "above" : "below");
+    }
+    if (zonesOnOwnUvSet > 0) {
+        qInfo("[figure] %d material zones read their maps through the UV set their material names, not the geometry's default",
+              zonesOnOwnUvSet);
+    }
+    for (const std::string& skipped : skippedParts) {
+        qWarning("[figure] left out: %s", skipped.c_str());
+    }
     // (A suffix of the import's LOG line, not interface text: never translated.)
     const QString counts = QStringLiteral(", %1 zones, %2 pose correctives")
                                .arg(data.meshes.size())
@@ -431,42 +225,67 @@ void runFigureImport(VulkanRenderer& renderer, const QString& path,
 bool FigureImportService::importInto(VulkanRenderer& renderer, const QString& path,
                                      bool showProgress) {
     // Candidate content roots: auto-detected from the file's location, plus any the user has
-    // configured or located before. Rebuilt after a successful "locate" so the retry sees the new root.
+    // configured or located before — and, for the second attempt, the folder located just now.
     std::vector<std::string> roots = buildContentRoots(path);
+    // A folder the user pointed at for THIS import. The second attempt looks under it too, and it
+    // is remembered only once that attempt has succeeded: stored at once, as it used to be, a mis-click stayed
+    // among the content folders for good (no page lists or removes them) and every later figure
+    // import, script link and shader-preset lookup searched it.
+    QString located;
 
     for (int attempt = 0; attempt < 2; ++attempt) {
+        // What went wrong, and of which kind. The KIND is the importer's own statement
+        // (FigureImportError), never read out of the message: a `.duf` that isn't a figure
+        // (pose / material / light presets share the extension and all appear in the asset grid)
+        // is NotAFigure; a real figure whose "data/" library isn't on any known root is
+        // ContentNotFound — the recoverable case. Everything else (a file that cannot be read or
+        // parsed, a malformed geometry) is neither, whatever folders were or were not found: a
+        // content folder cannot mend it, so none is asked for.
+        QString detail;
+        bool    notAFigure = false;
+        bool    missingContent = false;
         try {
             runFigureImport(renderer, path, roots, showProgress); // throws on failure
+            if (!located.isEmpty()) {
+                FigureContentRoots::add(located); // it has proven itself: remembered for future imports
+            }
             return true;
+        } catch (const FigureImportError& e) {
+            detail = QString::fromUtf8(e.what());
+            notAFigure = e.kind() == FigureImportError::Kind::NotAFigure;
+            missingContent = e.kind() == FigureImportError::Kind::ContentNotFound;
         } catch (const std::exception& e) {
-            const QString detail = QString::fromUtf8(e.what());
-            qWarning() << "[viewport] Figure import failed:" << path << "-" << e.what();
-            if (!showProgress) {
-                return false; // startup/command-line drain: no dialogs (avoids re-entering expose)
-            }
-
-            // Classify the failure so we respond usefully. A `.duf` that isn't a figure (pose/material/
-            // light presets share the extension and all appear in the asset grid) throws "no geometry
-            // reference"; a real figure whose "data/" library isn't on any known root throws a resolve
-            // error (or we never found a root at all) — that's the recoverable case.
-            const bool notAFigure = detail.contains(QStringLiteral("no geometry reference"),
-                                                    Qt::CaseInsensitive);
-            const bool missingContent =
-                !notAFigure &&
-                (roots.empty() || detail.contains(QStringLiteral("resolve"), Qt::CaseInsensitive));
-
-            if (missingContent && attempt == 0) {
-                const QString located = promptLocateContentFolder(path);
-                if (!located.isEmpty()) {
-                    persistContentRoot(located);
-                    roots = buildContentRoots(path); // fold in the newly located root, then retry
-                    continue;
-                }
-                // User declined — fall through to the explanatory message below.
-            }
-            showImportFailureMessage(path, detail, notAFigure, missingContent);
+            detail = QString::fromUtf8(e.what());
+        }
+        // (The import's progress dialog lived inside runFigureImport: it is gone by here.)
+        qWarning() << "[viewport] Figure import failed:" << path << "-" << qUtf8Printable(detail);
+        // No dialog for the startup / command-line drain (a modal box's event loop could
+        // re-enter the expose path it is called from), and none in a SCRIPTED run: nobody is
+        // there to answer "Locate Content Folder…", and the box — raised over a window that
+        // opened behind the user's other windows — held the script until someone found it
+        // (a scripted `openproject` imports interactively). The log line above is the report.
+        if (!showProgress || RunMode::scripted()) {
             return false;
         }
+
+        if (missingContent && attempt == 0) {
+            located = promptLocateContentFolder(path);
+            if (!located.isEmpty()) {
+                // The located folder joins this attempt's roots (unless it is one of them already,
+                // spelled another way), then retry.
+                bool listed = false;
+                for (const std::string& root : roots) {
+                    listed = listed || FigureContentRoots::sameFolder(QString::fromStdString(root), located);
+                }
+                if (!listed) {
+                    roots.push_back(QDir::cleanPath(located).toStdString());
+                }
+                continue;
+            }
+            // User declined — fall through to the explanatory message below.
+        }
+        showImportFailureMessage(path, detail, notAFigure, missingContent);
+        return false;
     }
     return false;
 }

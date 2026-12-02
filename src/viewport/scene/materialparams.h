@@ -5,8 +5,8 @@
  * @file materialparams.h
  * @brief THE CANONICAL MATERIAL (2026-11-09): one zone's surface as a complete, renderer-neutral
  *        parameter set — what the Materials tab edits by slider, what every importer fills, what
- *        a project file carries, and what a rendering engine will consume — plus which maps the
- *        zone carries and what the tab shows for the selected object.
+ *        a project file carries, and what a rendering engine consumes (renderexport.h) — plus
+ *        which maps the zone carries and what the tab shows for the selected object.
  *
  * The model is OpenPBR Surface's: base (color, metalness, diffuse roughness), specular (weight,
  * color, roughness, index of refraction, anisotropy), transmission (weight, color, depth,
@@ -23,7 +23,15 @@
  *
  * This header is the DATA and what is trivial about it; the name tables, the fields' display
  * values and setters and the comparisons are defined in materialparams.cpp (most of the viewport
- * includes this header, and a table edited here rebuilt all of it).
+ * includes this header, and a table edited here rebuilt all of it). Two of its functions are
+ * defined elsewhere, beside what they belong with: materialWithNamedValues in materialjson.cpp
+ * (the codec), overlayAffects and overlaySignature in materialoverlay.cpp (the overlay's own).
+ *
+ * A VALUE ADDED TO MaterialParams is written by hand in several places — the codec's reader and
+ * writer (materialjson.cpp), sameValues, nearlyEqual and clampMaterialParams (materialparams.cpp)
+ * — and, where the tab or a script is to reach it, a MaterialField or MaterialColor. The check
+ * tool PoseStudioMaterialFileCheck walks those tables and fails on a value one of the lists
+ * forgot; its static_assert trips on a member added here and nowhere else.
  */
 
 #ifndef MATERIALPARAMS_H
@@ -182,6 +190,11 @@ inline bool materialMapIsRendered(MaterialMap map) {
 /// The inverse of materialMapName; false for an unknown name.
 bool materialMapByName(const std::string& name, MaterialMap& out);
 
+/// The luminance, in candelas per square metre, that is MaterialParams::emission 1: the ONE
+/// scale between a file's physical emission (a MaterialX `emission_luminance`, a shader
+/// preset's or a figure material's luminance) and the material's luminance factor.
+inline constexpr float kNitsPerEmissionUnit = 1000.0f;
+
 /// The editable material values of one zone. Colors are LINEAR; weights are 0..1 unless said.
 struct MaterialParams {
     // --- Base ---
@@ -229,7 +242,7 @@ struct MaterialParams {
     float     thinFilmIor = 1.4f;
     // --- Emission ---
     glm::vec3 emissionColor{1.0f};
-    float     emission = 0.0f;      ///< Luminance factor: 0 = none, 1 = the color at full radiance.
+    float     emission = 0.0f;      ///< Luminance factor: 0 = none, 1 = the color at full radiance (kNitsPerEmissionUnit cd/m²).
     // --- Geometry ---
     float     opacity = 1.0f;       ///< < 1 draws the zone in the alpha-blended pass.
     float     normalStrength = 1.0f; ///< The normal map's strength; nothing without a map.
@@ -252,8 +265,9 @@ struct MaterialParams {
     float     detailTilesV = 0.0f;  ///< Its vertical tiling (0 = the horizontal count). Rendered.
     glm::vec2 detailOffset{0.0f};   ///< Its UV offset in repeats. Rendered.
     float     detailRoughness = 1.0f; ///< A roughness multiplier by the layer's weight (rendered; nothing without the layer).
-    // --- Displacement (stored; a renderer's tessellation): the map's white less its black in cm,
-    // the map value that is no displacement, and how finely to subdivide before displacing ---
+    // --- Displacement (not drawn by the rasterized viewport; applied to the mesh a render and
+    // the Rendered viewport mode are handed — meshdisplace.h): the map's white less its black in
+    // cm, the map value that is no displacement, and how finely to subdivide before displacing ---
     float     displacementStrength = 0.2f; ///< Centimetres from the map's black to its white (the source app's 0.2 cm default range).
     float     displacementMidLevel = 0.5f; ///< The map value at zero displacement (0.5: black sinks, white rises).
     float     displacementSubdiv = 0.0f;   ///< Subdivision levels applied before displacing (0..5).
@@ -345,8 +359,9 @@ void clampMaterialParams(MaterialParams& p);
 MaterialParams materialWithNamedValues(const MaterialParams& base, const MaterialParams& values, const std::vector<std::string>& named);
 
 /// Whether overlay @p o changes the image the viewport binds for slot @p map — its color the
-/// base color map, its gloss the roughness map, its bump and normal images theirs. (The
-/// displacement image is a renderer's: Displacement answers for an export, nothing is bound.)
+/// base color map, its gloss the roughness map, its metal the metalness map, its bump and normal
+/// images theirs. (The displacement image is a renderer's: Displacement answers for an export,
+/// nothing is bound.) Defined in materialoverlay.cpp, like overlaySignature below.
 bool overlayAffects(const MaterialOverlay& o, MaterialMap map);
 
 /// The slots an overlay stack is composited into FOR THE VIEWPORT, in the order they are rebound:
@@ -434,7 +449,7 @@ enum class MaterialField {
     DetailTilesV,
     DetailOffsetU,
     DetailOffsetV,
-    // Displacement (2026-11-10; stored for renderers).
+    // Displacement (2026-11-10; a render's and the Rendered viewport mode's: meshdisplace.h).
     DisplacementStrength,
     DisplacementMidLevel,
     DisplacementSubdiv,
@@ -460,6 +475,7 @@ enum class MaterialField {
     FlipNormal, ///< 0 / 1: the Geometry section's Flip Normal box (a DirectX-style normal map)
     SmoothByAngle, ///< 0 / 1: the Geometry section's Smooth by Angle box (THE SMOOTHING)
     SmoothAngle,   ///< … and its angle, degrees
+    DoubleSided,   ///< 0 / 1: the Geometry section's Double Sided box (stored: the viewport always draws both faces)
     Count
 };
 
@@ -468,6 +484,16 @@ float materialFieldValue(const MaterialParams& p, MaterialField field);
 
 /// The change a display value makes to @p p (clamped to what makes sense).
 void setMaterialField(MaterialParams& p, MaterialField field, float v);
+
+/// @p field of @p dst made what it is in @p src EXACTLY — the member copied, not put through the
+/// row's display units and range: what a row's "restore to imported" wants. An importer may hold
+/// what no row can set (a normal strength of 8 where the row ends at 7.9, a mirrored map's
+/// tiling of -1, a detail tile count of 0: clampMaterialParams lists them), and restored through
+/// setMaterialField such a value came back as the row's nearest — the zone then still differed
+/// from its import. The Roughness row stands for the dual lobe too and takes the two lobes and
+/// their ratio along; a lobe's own row leaves the blended roughness as setMaterialField does —
+/// re-blended, or the source's own once the three lobe values are the source's.
+void copyMaterialField(MaterialParams& dst, const MaterialParams& src, MaterialField field);
 
 /// The field's name in the scripted test (`material <name> <value>`, `mat.<name>`).
 const char* materialFieldName(MaterialField field);

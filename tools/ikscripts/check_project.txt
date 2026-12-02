@@ -37,3 +37,60 @@ expect dirty == 1
 openproject not-a-project.pss
 expect figures == 1
 expect euler.lShin.x > 30
+
+# THE SHADE MODE IS SAVED WITH THE SCENE (2026-12-02; the file's `view`, by the shading picker
+# row's NAME): a scene set up as a cartoon opens as a cartoon, where it used to open in PBR Shaded
+# with its cartoon settings waiting. `shademode` reads the picker's row (0 = PBR Shaded, 4 =
+# Cartoon Shaded, 6 = Clay Shaded, 9 = Wireframe). Each mode is saved, ANOTHER mode is put up, and
+# the project opened: the mode is the saved one again and the picture is the one from before the
+# save. (Nothing is selected in these shots: an Open selects nothing, and a selected joint's tint
+# would be the difference.)
+select -1
+shade 0
+wait 3
+saveproject mode_pbr.pss
+shot 10_pbr
+shotref
+shade 9
+wait 3
+expect shademode == 9
+# A VIEW setting, like the camera's place: the mode alone does not make the document unsaved.
+expect dirty == 0
+openproject mode_pbr.pss
+wait 5
+expect figures == 1
+expect shademode == 0
+expect dirty == 0
+shot 11_pbr_opened
+expect shot.fromref < 0.01
+# The Cartoon Shaded mode — and File -> New in between returns to the default mode.
+shade 4
+wait 3
+expect shademode == 4
+expect dirty == 0
+saveproject mode_cartoon.pss
+shot 12_cartoon
+shotref
+new
+expect shademode == 0
+openproject mode_cartoon.pss
+wait 5
+expect shademode == 4
+expect dirty == 0
+expect euler.lShin.x > 30
+shot 13_cartoon_opened
+expect shot.fromref < 0.01
+# A stylized mode, opened from the cartoon one.
+shade 6
+wait 3
+saveproject mode_clay.pss
+shot 14_clay
+shotref
+shade 4
+wait 3
+openproject mode_clay.pss
+wait 5
+expect shademode == 6
+shot 15_clay_opened
+expect shot.fromref < 0.01
+shade 0

@@ -1,6 +1,6 @@
 # The Interface
 
-PoseStudio has one main window: a menu bar, the 3D viewport with its floating control strip, and a side panel with seven tabs. Everything else — Preferences, the manual, the import progress dialogs — opens on top of it.
+PoseStudio has one main window: a menu bar, the 3D viewport with its floating control strip, and a side panel with eight tabs. Everything else — Preferences, the manual, the import progress dialogs — opens on top of it.
 
 ## The main window
 
@@ -12,7 +12,7 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 
 | Entry | What it does |
 | --- | --- |
-| New (`Ctrl+N`) | Resets the scene to a fresh launch: removes every model, returns the camera to home, restores the startup lighting and HDRI, the default shade mode and the skeleton overlay off, and clears the undo history. With unsaved changes it asks first: Save, Discard Changes or Cancel. |
+| New (`Ctrl+N`) | Resets the scene to a fresh launch: removes every model and every light you added, returns the camera to home, restores the startup lighting and HDRI, the Cartoon tab's defaults, the default shading mode and the skeleton overlay off, and clears the undo history. With unsaved changes it asks first: Save, Discard Changes or Cancel. |
 | Open… (`Ctrl+O`) | Opens a `.pss` project — the whole scene. See [Project Files](project-files.md). |
 | Save (`Ctrl+S`) / Save As… (`Ctrl+Shift+S`) | Saves the whole scene as a `.pss` project. See [Project Files](project-files.md). |
 | Import → .OBJ (Wavefront) | Imports a static mesh. See [Importing Content](importing.md#static-models-obj). |
@@ -28,11 +28,11 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 | Entry | What it does |
 | --- | --- |
 | Undo (`Ctrl+Z`) / Redo (`Ctrl+Y` or `Ctrl+Shift+Z`) | One history for pose, lighting, material and light edits alike. See [Posing](posing.md#undo-and-redo). |
-| Delete Selected Object | Removes the outlined model from the scene — or the selected light. The `Delete` key does the same while the viewport has focus. Deleting a model also clears the undo history; deleting a light is an undo step. |
+| Delete Selected Object | Removes the outlined model from the scene — or the selected light. The `Delete` key does the same while the viewport has focus. Deleting a model cannot be undone, and its own pose and material steps leave the undo history with it — every other step stays; deleting a light is an undo step. |
 | Add Light → Point Light / Spot Light / Area Light / Sun | Adds a light to the scene, two metres from the figure and aimed at it. See [Lights](lights.md). |
 | Turn Joint with Mouse → Bend (`B`) / Side-Side (`S`) / Twist (`T`) | Turns the selected joint by moving the mouse; see [Posing](posing.md#turning-a-joint-with-the-mouse-b-s-t). |
-| Reset Selected Joint / Reset Limb / Reset Pose | Return the selected joint, the joint and everything below it, or the whole figure to the rest pose. |
-| Mirror Pose / Mirror Limb to Other Side | Swap the pose's sides, or copy the selected limb's pose to the other side. |
+| Reset Selected Joint / Reset Limb / Reset Pose | Return the selected joint, the joint and everything below it, or the whole figure to the rest pose. The first two are greyed until a joint is selected, Reset Pose until there is a figure to pose. |
+| Mirror Pose / Mirror Limb to Other Side | Swap the pose's sides, or copy the selected limb's pose to the other side. Greyed the same way: Mirror Limb needs a selected joint, Mirror Pose a figure. |
 | Preferences | Opens the Preferences dialog. |
 
 **View** — Show Skeleton (the skeleton overlay), the camera views (each with a keyboard shortcut; see [Navigating the Viewport](navigation.md#the-camera-views)), and VR Mode with Recenter VR View (see [VR Mode](vr.md)).
@@ -52,20 +52,20 @@ A row of controls floats in the viewport's top-right corner. From left to right:
 | **View picker** (reads *Home View* by default) | Snaps the camera to a named view; reads *Perspective View* once you orbit away from one. |
 | **VR** (right of the view picker) | Enter or leave VR Mode — see [VR Mode](vr.md); lit in blue while the headset has the scene. The view picker's last entry, VR Mode, does the same, and `Esc` leaves. |
 | **Home** | Returns the camera to the default framing (also `5`). |
-| **Ground** | Drops the active figure so its lowest point rests on the floor; landing on her feet, she absorbs the drop with her knees. See [Posing](posing.md#the-ground-button). |
+| **Ground** | Drops the active figure so its lowest point rests on the floor; landing on her feet, she absorbs the drop with her knees. With a prop or a Gaussian splat scene selected, it sets that object on the floor instead. See [Posing](posing.md#the-ground-button). |
 | **Skeleton** | Toggles the bone overlay. Joints can be grabbed with it on or off. |
 | **Selection** | Opens [Preferences → Selection](preferences.md#selection): the selection outline and the joint highlight, each switched on or off and given its color and opacity. |
 
-While the mouse is turning a joint (`B`, `S` or `T` with a joint selected: see [Posing](posing.md#turning-a-joint-with-the-mouse-b-s-t)), a small badge under the strip names the motion: Bend, Side-Side or Twist. In the **Rendered** shading mode a line there says how far the traced picture is: *Rendered: 37 / 128 samples*, then *Rendered*.
+While the mouse is turning a joint (`B`, `S` or `T` with a joint selected: see [Posing](posing.md#turning-a-joint-with-the-mouse-b-s-t)), a small badge under the strip names the motion: Bend, Side-Side or Twist. In the **Rendered** shading mode a line there says how far the traced picture is: *Rendered: 37 / 128 samples*, then *Rendered*. In the **Cartoon Shaded** mode the same line says when the textures are being redrawn as a cartoon's — *Cartoon maps: preview*, then *Cartoon maps: 3 of 12* — and goes when the last one is ready (see [How textures are cartooned](cartoon.md#how-textures-are-cartooned)).
 
 ## The side panel
 
 The eight tabs sit on the panel's left edge.
 
-- **Asset Manager** — a tree of your asset libraries, Favorites and Collections above a thumbnail grid, with a search field at the top. Double-clicking an asset imports it. See [The Asset Manager](asset-manager.md).
+- **Asset Manager** — a tree of your asset libraries, Favorites and Collections above a thumbnail grid, with a search field at the top. Double-clicking an asset opens it as what it is: a model or a figure is imported, a material goes on the selected surface, a pose onto the figure. See [The Asset Manager](asset-manager.md).
 - **Transform** — the figure's place and turn (or a selected object's, with its size), and the selected joint's rotation as three dials: Bend, Side-Side and Twist. See [The Transform tab](posing.md#the-transform-tab).
 - **Materials** — the selected object's material zones as sliders: color, roughness, metallic, specular, opacity, the skin layers — and the overlays layered over the skin: tattoos, marks, makeup; its **Save** button saves a material to your library. See [Materials](materials.md).
-- **Materials Library** — the Asset Manager over one folder, the *Materials* folder of your PoseStudio library: the materials you saved from the Materials tab, by category, with search, Favorites and collections of their own; double-click one to put it on the selected object. See [The Materials Library](asset-manager.md#the-materials-library).
+- **Materials Library** — the Asset Manager over the *Materials* folders of two libraries: the stock materials that ship with PoseStudio (*Built-In*) and the ones you saved from the Materials tab (*My PoseStudio Library*), by category, with search, Favorites and collections of their own; double-click one to put it on the selected object. See [The Materials Library](asset-manager.md#the-materials-library).
 - **Soft Body Physics** — the switches and dials for the breasts', the buttocks' and the thighs' motion — on and off, their softness, the breasts' bounce — and the switch and amount for flesh pressing together at folded knees and elbows. See [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab).
 - **Environment** — the lighting controls: the HDRI picker, the backdrop, exposure and tone, image-based lighting, the key light, shadows, and skin and rim accents. See [Lighting and Environment](environment.md).
 - **Lights** — the scene's light objects: point, spot, area and sun lights, added, placed and set. See [Lights](lights.md).

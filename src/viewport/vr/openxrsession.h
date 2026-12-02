@@ -75,7 +75,7 @@ public:
     /// recommended per-eye resolution; @p wantDepth adds a depth swapchain per eye and submits
     /// the frame's depth with it (hasDepth() says whether that came together — the runtime
     /// must offer the depth-layer extension and a depth format). Null with @p failReason set on
-    /// failure.
+    /// failure — EVERY failure, a Vulkan one included: nothing is thrown.
     static std::unique_ptr<OpenXrSession> create(const OpenXrSystem& system, const VulkanBinding& binding,
                                                  float renderScale, bool wantDepth, std::string& failReason);
     ~OpenXrSession();

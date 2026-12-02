@@ -4,7 +4,8 @@
 /**
  * @file projectfile.h
  * @brief The `.pss` project file: the whole working scene — figures with their poses, model
- *        transforms, the lighting environment and the camera framing — written out and read back.
+ *        transforms, the lighting environment, the camera framing and the shade mode it was
+ *        looked at in — written out and read back.
  *
  * A project file is a small (kilobyte-scale) versioned JSON document that REFERENCES every
  * imported model by its source path — a figure (`.duf`/`.dsf`), a rigged character (FBX, glTF,
@@ -17,7 +18,8 @@
  * guess). This file owns the codec only — it never touches a figure — and is Qt-free (<fstream> +
  * nlohmann alone), so the Scene's save/load are thin forwarders and the format has exactly one
  * reader and one writer, mirroring posefile.h's discipline: a bad file is rejected WHOLE, never
- * half-applied.
+ * half-applied — and a save replaces the file in one step, whole or not at all (textfile.h).
+ * Paths are UTF-8. Its guard is tools/projectfile (CTest `project-file-check`).
  */
 
 #ifndef PROJECTFILE_H
@@ -95,8 +97,31 @@ struct ProjectCamera {
     bool      ortho = false;            ///< Orthographic projection (an axis view) or perspective.
 };
 
+/// HOW THE SCENE WAS LOOKED AT when it was saved (the file's `view` object) — what is no part of
+/// the scene itself but belongs to the picture the user left: a scene set up as a cartoon is
+/// opened as a cartoon. Today that is the viewport's SHADE MODE.
+struct ProjectView {
+    /// The shade mode, BY THE NAME of its row in the shading picker (scene/shademode.h:
+    /// "PBR Shaded", "Cartoon Shaded", …) — never the row's index: rows have been inserted
+    /// before, and an index would then name another mode. "" = the file names none (a project
+    /// saved before there was the key, or a document made without it): THE SCENE THEN OPENS IN
+    /// THE DEFAULT MODE (kDefaultShadeMode, PBR Shaded), as every project did before the key —
+    /// and so does one that names a mode this build has no row for (projectShadeModeRow: a
+    /// newer build's mode — the reader keeps the name as written; whoever opens the document
+    /// shows the default and says so). Never the mode the viewport was in before the Open.
+    std::string shadeMode;
+};
+
+/// The name a project stores the shade mode of picker row @p row by ("" for a row there is
+/// none of), and the row a stored @p name means (-1: no row of this build has that name; ASCII
+/// case is not told apart). The names are scene/shademode.h's, so a row that is ever RENAMED
+/// must keep its old name here as a second spelling, or the projects saved under it forget
+/// their mode (and open in the default one).
+std::string projectShadeModeName(int row);
+int         projectShadeModeRow(const std::string& name);
+
 /// The whole `.pss` document: every figure in scene order, the environment, the light objects,
-/// the camera.
+/// the camera, the cartoon settings and the view.
 struct ProjectDocument {
     std::vector<ProjectFigure>  figures; ///< In scene order — the Nth entry becomes the Nth figure.
     ProjectEnvironment          environment;
@@ -105,15 +130,25 @@ struct ProjectDocument {
     /// THE CARTOON RENDERER's settings (toonsettings.h; the file's `cartoon` object: every value
     /// by its key, absent = the default — a project from before the renderer has none of it).
     ToonSettings                toon;
+    /// How the scene was looked at: the shade mode (the file's `view` object; absent = nothing
+    /// said, and the scene opens in the default mode).
+    ProjectView                 view;
 };
 
-/// Writes @p doc to @p path as versioned JSON (`"format": "posestudio.project"`, `"version": 1`).
-/// Returns false if the file can't be opened or written.
-bool writeProjectFile(const std::string& path, const ProjectDocument& doc);
+/// Writes @p doc to @p path (UTF-8) as versioned JSON (`"format": "posestudio.project"`,
+/// `"version": 1`). Returns false if the file can't be written — and then the file that was
+/// there is LEFT AS IT WAS: the document is saved in one step, whole or not at all (textfile.h).
+/// False, too, for a document that holds a number which is not finite (a NaN in a pose, a
+/// transform or a material): written, the reader would refuse the whole file; where the number
+/// is goes to stderr, under `[project]` — and into @p reason (optional), which says why the
+/// DOCUMENT was refused before any file was touched, and stays empty where it is the FILE that
+/// could not be written (the folder, the drive: the caller knows the path).
+bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::string* reason = nullptr);
 
-/// Reads @p path into @p doc (leaving it empty on failure). Returns false — with a human-readable
-/// @p error — if the file can't be opened, is not valid JSON, carries a different format marker,
-/// a higher/unknown version, or a non-finite value; unknown fields are ignored. Rotation rows are
+/// Reads @p path (UTF-8) into @p doc (leaving it empty on failure). Returns false — with a
+/// human-readable @p error that says WHERE: the entry's number and name, the value's key — if the
+/// file can't be opened, is not valid JSON, carries a different format marker, a higher/unknown
+/// version, or a malformed or non-finite value; unknown fields are ignored. Rotation rows are
 /// wrapped into [-360, 360] as in posefile.h.
 bool readProjectFile(const std::string& path, ProjectDocument& doc, std::string& error);
 

@@ -64,8 +64,15 @@ bool readMaterialFileText(const std::string& text, MaterialDocument& doc, std::s
     }
     const auto material = root.find("material");
     MaterialDocument read;
-    if (material == root.end() || !materialFromJson(*material, read.params, read.textures)) {
-        error = "The material file holds a value that cannot be read.";
+    if (material == root.end()) {
+        error = "The material file holds no material.";
+        return false;
+    }
+    std::string badKey;
+    if (!materialFromJson(*material, read.params, read.textures, &badKey)) {
+        // (Which value: a hand-edited file is mended by its key, not by a search.)
+        error = badKey.empty() ? "The material file holds a value that cannot be read."
+                               : "The material file holds a value that cannot be read (\"" + badKey + "\").";
         return false;
     }
     read.params.overlays.clear();

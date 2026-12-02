@@ -10,6 +10,8 @@ First off, thank you for considering contributing to PoseStudio! It's people lik
   - [Pull Requests](#pull-requests)
 - [Local Development Setup](#local-development-setup)
 - [Styleguides](#styleguides)
+  - [Git Commit Messages](#git-commit-messages)
+  - [Code](#code)
 - [Code of Conduct](#code-of-conduct)
 
 ## Contributor License Agreement (CLA)
@@ -48,20 +50,36 @@ Before creating bug reports, please check the existing issues list to see if the
 
 ### Pull Requests
 1. Fork the repo and create your branch from `main`.
-2. Build the project and verify your change works in the running application. Then run the
-   automated checks: `ctest -C Release` from the build folder (on Windows with a CMake older
-   than 3.22, put Qt's `bin` folder on your `PATH` first: some of the checks link Qt, and only
-   CMake 3.22 and later lets the tests find it by themselves). The sixteen tests are the
-   full-body-IK harness (`PoseStudioIkHarness`; its unit phases always run, as `ik-harness-unit`;
-   its real-figure phases need a skeleton dump, passed in the `POSESTUDIO_IK_SKELETON`
-   environment variable — see the FBIK section of `CLAUDE.md` — and the `ik-harness` test is
-   reported as skipped without one) and a check tool each for the project and material file
-   formats, the MaterialX reader, the overlay compositor, the import's smoothing and texture
-   fill, mesh displacement, the splat composite, the asset database and texture store, the
-   script-link reader, the figure importer, the user manual (registered when CMake finds
-   Python) and the render engine (skipped in a build without it). What no check covers — how posing feels, the
-   viewport's picture, the panels — is verified in the running application;
-   `tools/ikscripts/` holds scripted in-app runs for that.
+2. Build the project and verify your change works in the running application.
+   - **The build must be clean.** The project's own code is compiled at warning level 4
+     (`/W4` with MSVC, `-Wall -Wextra` elsewhere) and builds without a warning; a pull request
+     keeps it so. Fix a warning where it is — read it first: a shadowed name can hide a real
+     mistake — and do not silence it. (Third-party code keeps its own level:
+     `cmake/CompilerSettings.cmake` has the rule.)
+   - **Run the automated tests**: `ctest -C Release` from the build folder; `ctest -N` lists
+     them. (On Windows with a CMake older than 3.22, put Qt's `bin` folder on your `PATH`
+     first: some of the tests link Qt, and only CMake 3.22 and later lets them find it by
+     themselves.) [`tools/README.md`](../tools/README.md) says what each test guards, how to
+     run one by itself, and what the two tests that may read *Skipped* need (a skeleton dump
+     for the full-body-IK harness, a build with the render engine for its check).
+   - **A change to posing needs the harness run for real.** Make a skeleton dump by starting
+     the application once with `POSESTUDIO_DUMP_SKELETON=<file>` set and a figure on its
+     command line (it writes `<file>` and `<file>.mesh`), then run the tests with
+     `POSESTUDIO_IK_SKELETON=<file>` set. The harness's gates are calibrated on one reference
+     base figure's rig, so a dump of another character can fail gates on unchanged code: compare
+     a run before your change with one after. A dump is rig data of a figure's vendor — never
+     commit one. [`tools/ikharness/README.md`](../tools/ikharness/README.md) has the rest.
+   - **What no test covers — how posing feels, the viewport's picture, the panels — is looked
+     at in the running application.** [`tools/ikscripts/`](../tools/ikscripts/README.md) holds
+     scripted in-app runs for that: they drive the real application and save pictures to look
+     at. The posing galleries want a rigged figure (`POSESTUDIO_TEST_FIGURE`); the stock
+     *Reflex* figures are placeholders and will not do, but any rigged character you have the
+     right to use will, in the native figure format or as FBX, glTF / GLB, VRM or USD
+     (`check_rigged.txt` is the import-and-pose check for any such file). The galleries'
+     numeric gates are sized for the reference figure, so on another body read the pictures
+     and compare before with after. `run_extra.sh` runs the material, library, soft-body, splat
+     and render scripts, and makes the stand-in assets they load with the repository's own
+     generators — no outside content but the figure.
 3. If you've changed APIs or user-facing features, update the documentation: the user manual
    in `docs/manual/` (a user-visible change is not finished until the manual says so; the
    folder's `README.md` is the writing guide), README.md, and CHANGELOG.md under an
@@ -74,14 +92,48 @@ Before creating bug reports, please check the existing issues list to see if the
 See **[Building from Source](../README.md#building-from-source)** in the README for
 prerequisites (Qt 6, CMake 3.21+ — 3.22+ with Qt 6.11 — the LunarG Vulkan SDK) and build
 commands. All other dependencies are fetched automatically by CMake at configure time
-(`cmake/Dependencies.cmake`). Only the Windows/MSVC build has been exercised so far —
-macOS/Linux build reports and fixes are very welcome.
+(`cmake/Dependencies.cmake`).
+
+**[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) is the map of the code**: what each folder
+of the source tree holds, the rules of the code base, and where a new piece goes. Read it
+before your first change. (`CLAUDE.md` at the repository root is the long design record — over
+a megabyte: search it for a name, do not read it through.)
+
+Windows with MSVC is the build the maintainer develops and releases on. A Linux build with GCC
+has been made to work by contributors; it is not built automatically, so expect to fix the odd
+compile error. macOS is unbuilt. Build reports and fixes for both are very welcome.
 
 ## Styleguides
 ### Git Commit Messages
 * Use the present tense ("Add feature" not "Added feature")
 * Use the imperative mood ("Move cursor to..." not "Moves cursor to...")
 * Limit the first line to 72 characters or less
+
+### Code
+The rules a pull request is held to. [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) explains
+each and says where things go.
+
+* **The engine core is Qt-free.** Nothing under `src/viewport/rendering`, `scene`, `import` or
+  `util` includes a Qt header (the test tools link that code without Qt), and `rendering/`
+  does not include `scene/`.
+* **A new code file starts with the three-line license notice** the other files carry (the
+  SPDX identifier, the copyright line, the pointer to `LICENSE-ADDITIONAL-TERMS.txt`), in the
+  comment style of its language.
+* **Every text a user reads goes through `tr()`, one call for one message** — a long sentence
+  is adjacent string literals inside one call, never two calls joined.
+* **No names of third-party content**: no product, figure-line, shader or company name of
+  content made for other applications — in code, comments, documents, test data or commit
+  messages. The native figure format is "`.duf` / `.dsf`"; a figure is "a base figure", "an
+  older generation".
+* **Content that is not ours stays out of the repository**: figures, skeleton dumps, reference
+  renders, test characters.
+* **The viewport draws only when asked.** A change of anything it shows ends with
+  `requestUpdate()`, or the picture does not follow.
+* **A number that tunes behaviour has a name and a reason**, beside the others of its kind (a
+  subsystem's tuning header, `src/constants.h` for what the interface shares), not inline.
+* **Comments say why**, and what a function promises; the code says how.
+* **A user-visible change updates the manual and the changelog** in the same pull request
+  (step 3 above).
 
 ## Code of Conduct
 This project and everyone participating in it is governed by the [PoseStudio OSP Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code.

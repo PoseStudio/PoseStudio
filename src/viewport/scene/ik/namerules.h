@@ -24,6 +24,17 @@
 namespace pose {
 namespace namerules {
 
+// ASCII-ONLY character classes: a bone name is read byte for byte, whatever the process locale.
+// (<cctype>'s isalpha / islower / tolower follow the C locale, which an application toolkit may
+// set from the environment on some platforms and the test harness never does: a name with a
+// byte over 0x7F would then read one way in the application and another in the harness. In the
+// "C" locale these are the same functions.)
+inline bool isAsciiUpper(char c) { return c >= 'A' && c <= 'Z'; }
+inline bool isAsciiLower(char c) { return c >= 'a' && c <= 'z'; }
+inline bool isAsciiLetter(char c) { return isAsciiUpper(c) || isAsciiLower(c); }
+inline bool isAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+inline char asciiLower(char c) { return isAsciiUpper(c) ? static_cast<char>(c - 'A' + 'a') : c; }
+
 /// The name's letters alone, lowercased (`lShldrBend` -> `lshldrbend`, `thigh_twist_01_l` ->
 /// `thightwistl`): the form the token readers compare — a token is found whatever the separators.
 std::string lettersLower(const std::string& name);

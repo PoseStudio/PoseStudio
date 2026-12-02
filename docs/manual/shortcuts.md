@@ -49,7 +49,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | `Esc`, right click, or the same key again | while `B` / `S` / `T` is on | Put the joint back as it was |
 | `Esc` | in VR Mode (anywhere in the window) | Leave VR Mode — see [VR Mode](vr.md) |
 | `Esc` | otherwise, anywhere in the window | Deselect whatever is selected — the model and its joint, or the light |
-| `Delete` or `Backspace` | viewport focus, a model selected | Delete the selected model (clears the undo history) |
+| `Delete` or `Backspace` | viewport focus, a model selected | Delete the selected model (not undoable; its own steps leave the undo history, the rest stay) |
 | `Delete` or `Backspace` | viewport focus, a light selected | Delete the selected light (an undo step) |
 | `Ctrl+Z` | | Undo |
 | `Ctrl+Y` or `Ctrl+Shift+Z` | | Redo |
@@ -74,7 +74,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | --- | --- |
 | `Enter` in the search field | Search |
 | `F2` on a collection | Rename it |
-| Double-click an asset | Import it (a model, a figure, a Gaussian splat scene), put it on the selected zone (a saved or MaterialX material, a shader preset), follow it (a script link), or open it with its application |
+| Double-click an asset | Import it (a model, a figure, a Gaussian splat scene), put it on the selected zone (a saved or MaterialX material, a shader preset), apply it to the figure (a `.pose` file), open it (a `.pss` project), make it the environment (an `.hdr` or `.exr` panorama), follow it (a script link), or open it with its application |
 | Double-click a folder | Open the folder |
 | Drag a thumbnail | Reorder (in Favorites and Collections), or drop onto Favorites / a Collection in the tree |
 
@@ -102,6 +102,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | Drag across a value | Scrub the selected light's setting; `Shift` + drag for fine steps |
 | Click a value | Type it; `Enter` confirms, `Esc` cancels |
 | Click the Color swatch | Open the color picker; `Cancel` puts the color back |
+| `Esc` in the **Name** field | Drop what was typed and leave the field (the light stays selected) |
 | The small button beside a row | Restore that setting's default |
 | **Aim at Subject** | Turn the light to shine at the figure from where it stands |
 
@@ -126,12 +127,45 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | **+ Add Overlay** | Add an empty overlay over the zone's skin, to make into a tattoo, a mark or makeup on its card (see [Overlays](materials.md#overlays-tattoos-marks-and-makeup)) |
 | Click a small square on an overlay's card | Choose that row's image — the picture on Base Color, the mask on Opacity, the Metallic map, a Bump, Normal or Displacement image; right-click to remove the image or open its folder |
 | Right-click an overlay's name | **Rename…** it (Enter keeps the new name, Esc drops it) |
+| **Save** / **Import** (top right) | Save the zone's material to your library with its icon / put a saved material (`.psm`), a MaterialX material (`.mtlx`) or a shader preset (`.duf`) on the zone |
+| **Reset Zone** / **Reset All Zones** | Return the zone — or every zone — to the imported material, values and texture maps, as one undo step; overlays stay |
+
+## Materials Library tab
+
+The [Asset Manager](#asset-manager)'s keys and gestures all work here. In addition:
+
+| Gesture | Action |
+| --- | --- |
+| Double-click a material | Put it on the zone the Materials tab shows (one undo step) |
+| Right-click a material you saved | Rename…, Duplicate, Move To Folder…, Export Package…, Delete (a stock material: Export Package… only) |
+
+## Soft Body Physics tab
+
+| Gesture | Action |
+| --- | --- |
+| **Enable soft body physics** | The master switch for everything on the tab |
+| A group's checkbox | Switch that part on or off: the breasts, the buttocks, the thighs, the contact at folded knees and elbows |
+| Drag across a dial | Change it in steps of 5; `Shift` + drag in single steps; click to type |
+| The small button beside a dial | Return it to 100, the calibrated amount |
+| **Restore Defaults** | Everything on, every dial at 100 |
+
+## Cartoon tab
+
+| Gesture | Action |
+| --- | --- |
+| The **Style** picker | Set every value of the tab at once, except the Eyes group; reads *Custom* once a value is changed |
+| **Show in Viewport** | Switch the viewport to the Cartoon Shaded mode |
+| **Render** | Open the Render window and make a Cartoon render |
+| Drag across a value | Scrub it; `Shift` + drag for fine steps; click to type |
+| Click a color swatch | Open the color picker; `Cancel` changes nothing |
+| The small button beside a row | Restore that setting's default |
+| **Restore Defaults** | The whole tab back to its defaults |
 
 ## Render window
 
 | Key or gesture | Action |
 | --- | --- |
-| `F12` (in the main window) | Open the window and start a render |
+| `F12` (in the main window or the Render window) | Open the window and start a render |
 | `Esc` | Stop the render; with nothing rendering, close the window |
 | `Ctrl+S` | Save Image… |
 | Drag across **Samples** | Change it in steps of 8; `Shift` + drag in single steps; click to type |
