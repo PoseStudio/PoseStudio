@@ -70,17 +70,20 @@ library's own repository.
 | [stb_image](https://github.com/nothings/stb) | Radiance `.hdr` panorama decoding | MIT or public domain |
 | [tinyexr](https://github.com/syoyo/tinyexr) | OpenEXR `.exr` panorama decoding | BSD 3-Clause |
 
-The **render engine** is a separate, optional part of the application — a plugin built only when
-asked for (`-DPOSESTUDIO_WITH_CYCLES=ON`), not linked into PoseStudio itself:
+The **render engine** is a separate part of the application — a plugin in the `engines\cycles`
+folder beside it, not linked into PoseStudio itself. The installer and the portable zip include
+it; a build from source has it when configured with `-DPOSESTUDIO_WITH_CYCLES=ON`:
 
 | Library | Used for | License |
 | --- | --- | --- |
 | [Cycles](https://www.cycles-renderer.org/) (Blender Foundation) | The path tracer behind Render → Render Image | Apache 2.0 |
-| Cycles's precompiled libraries, as Blender builds them: OpenImageIO, OpenEXR / Imath, OpenJPH, OpenColorIO, Embree, Open Image Denoise, oneTBB, the SYCL runtime Embree loads, pugixml, {fmt}, zlib, Zstandard, libpng, libjpeg-turbo, libwebp, OpenJPEG, libaom, pthreads-win32 | Image input and output, color management, ray acceleration, denoising, threading | Each under its own permissive license (BSD, Apache 2.0, MIT, zlib and similar; pthreads-win32 LGPL) |
+| Cycles's precompiled libraries, as Blender builds them: OpenImageIO, OpenEXR / Imath, OpenJPH, OpenColorIO (with yaml-cpp, Expat, pystring and minizip-ng), Embree, Open Image Denoise, oneTBB, the SYCL runtime Embree loads (with the Unified Memory Framework, oneAPI Level Zero and the SPIR-V headers), pugixml, {fmt}, robin-map, zlib, Zstandard, libdeflate, libpng, libjpeg-turbo, libwebp, OpenJPEG, libaom, pthreads4w | Image input and output, color management, ray acceleration, denoising, threading | Each under its own permissive license — Apache 2.0 (some with the LLVM exception), BSD, MIT, zlib and libpng; the package's `licenses\Cycles-third-party.txt` lists every one with its copyright notice and license text |
 
 The engine's GPU kernels are compiled with NVIDIA's CUDA compiler, and its OptiX device against
 NVIDIA's OptiX headers; neither is redistributed as such, but both come under NVIDIA's own license
-terms rather than an open-source license. PoseStudio's license carries an additional permission
+terms rather than an open-source license. The OptiX device ships in binary form under NVIDIA's
+Software Developer Kits, Samples and Tools License Agreement, whose text is in the package's
+`licenses\NVIDIA-OptiX-SDK-LICENSE.txt`. PoseStudio's license carries an additional permission
 for exactly this combination ([LICENSE-ADDITIONAL-TERMS.txt](LICENSE-ADDITIONAL-TERMS.txt), part A); what NVIDIA's terms
 ask of a release is in [docs/RELEASING.md](docs/RELEASING.md).
 

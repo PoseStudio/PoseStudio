@@ -44,7 +44,7 @@ With **Denoise** on, 64 to 256 samples are usually enough for a clean picture, a
 
 A graphics card renders many times faster than the processor. The list shows what the engine found:
 
-- An **NVIDIA** card appears twice. **(OptiX)** uses the card's ray-tracing hardware (RTX cards) and is the fastest; **(CUDA)** works on every supported NVIDIA card. Both need a current NVIDIA driver.
+- An **NVIDIA** card appears twice. **(OptiX)** uses the card's ray-tracing hardware (RTX cards) and is the fastest; **(CUDA)** works on every NVIDIA card from the GeForce GTX 16 and RTX 20 series on. Both need a current NVIDIA driver. An older NVIDIA card, or a card of another make, is not listed: render on the processor.
 - The **processor** entry always works, on any computer.
 
 PoseStudio starts on the fastest device it finds. If a render on the graphics card fails to start, update the card's driver, or pick the processor.
@@ -111,7 +111,7 @@ The file's kind goes by its extension. A name typed without one gets the extensi
 
 ## If this copy has no render engine
 
-The Cycles render engine is a separate part of PoseStudio: a plugin in the `engines` folder beside the application, loaded the first time you make a Cycles render or choose the **Rendered** shading mode — a Cartoon render never loads it. A copy built from the source code has it only if it was built with the engine turned on (the repository's README says how).
+The Cycles render engine is a separate part of PoseStudio: a plugin in the `engines` folder beside the application, loaded the first time you make a Cycles render or choose the **Rendered** shading mode — a Cartoon render never loads it. The installer and the portable zip include it; a copy built from the source code has it only if it was built with the engine turned on (the repository's README says how).
 
 Without it everything else works as usual. The Render window opens all the same; its **Engine** picker reads *Cycles (not installed)* and starts on **Cartoon**, which is part of the application itself and renders in every copy. With **Cycles** chosen there, the window's Render button is greyed, and `F12` or **Render → Render Image** brings the message *This copy of PoseStudio has no Cycles render engine*. Choosing the Rendered shading mode brings a message that it is not available, and the viewport stays in PBR Shaded.
 

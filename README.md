@@ -22,7 +22,7 @@ PoseStudio is in early development, and we'd love for you to **try it and tell u
 2. **Run the installer.** If Windows shows a *"Windows protected your PC"* warning, click **More info → Run anyway** — that's expected for a young open-source project without a paid code-signing certificate; every build is compiled in public by [GitHub Actions](https://github.com/PoseStudio/PoseStudio/actions) straight from this repository.
 3. **Launch PoseStudio** from the Start Menu, import a figure, and start posing.
 
-Needs 64-bit Windows 10/11 and a Vulkan-capable GPU (virtually any graphics card from 2016 onward). A portable no-install zip is also available on the release page. **Full instructions and troubleshooting: [Installation Guide](docs/INSTALL.md)**. macOS and Linux builds are planned.
+Needs 64-bit Windows 10/11 and a Vulkan-capable GPU (virtually any graphics card from 2016 onward). Photoreal renders with Cycles run on the graphics card with an NVIDIA GeForce GTX 16 or RTX 20 series card or newer, and on the processor of any computer. A portable no-install zip is also available on the release page. **Full instructions and troubleshooting: [Installation Guide](docs/INSTALL.md)**. macOS and Linux builds are planned.
 
 **Privacy:** each time it starts, the app sends a small anonymous ping to posestudio.io — a random install ID, the version, your OS and CPU type, whether it was installed or runs portable, the Qt version it was built with, and the time of the ping — so we can count active installs and see which versions are in use. No names, no files, no usage data. You can switch it off in Edit → Preferences → General; details in the [Installation Guide](docs/INSTALL.md#privacy--the-install-ping). A few seconds after it starts, the app also asks GitHub whether a newer release exists (the request alone; a switch on the same page turns it off).
 
@@ -243,7 +243,7 @@ The build also makes the automated tests: after a Release build, `ctest -C Relea
 
 **The render engine (optional)**
 
-The Cycles render engine is not part of the default build — PoseStudio builds and runs without it: the Render window then offers the Cartoon engine alone, and asking for a Cycles render, or for the Rendered shading mode, says that this copy has no Cycles render engine. To build it too:
+The Cycles render engine is in every release download, but not part of the default build from source — PoseStudio builds and runs without it: the Render window then offers the Cartoon engine alone, and asking for a Cycles render, or for the Rendered shading mode, says that this copy has no Cycles render engine. To build it too:
 
 ```bash
 cmake -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.11.1/msvc2022_64" -DPOSESTUDIO_WITH_CYCLES=ON

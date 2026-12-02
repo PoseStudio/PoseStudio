@@ -30,7 +30,7 @@ Full step-by-step instructions, including what the SmartScreen warning says and 
 | A no-install folder you can put anywhere | `PoseStudio-{{VERSION}}-Windows-Portable.zip` |
 | To verify your download | `SHA256SUMS.txt` |
 
-**System requirements:** 64-bit Windows 10 or 11, and a Vulkan-capable GPU (virtually any graphics card from 2016 onward) with reasonably current drivers.
+**System requirements:** 64-bit Windows 10 or 11, and a Vulkan-capable GPU (virtually any graphics card from 2016 onward) with reasonably current drivers. Photoreal renders with Cycles use an NVIDIA GeForce GTX 16 or RTX 20 series card or newer when there is one (RTX cards fastest), and the processor otherwise.
 
 **Privacy:** each time it starts, the app sends a small anonymous ping (a random install ID, the version, your OS/CPU type, installed-vs-portable, the Qt version, and the time — nothing else) so we can count active installs. A few seconds after it starts it also asks GitHub whether a newer release exists (the request alone). Switch either off any time in Edit → Preferences → General.
 
@@ -46,6 +46,7 @@ Full step-by-step instructions, including what the SmartScreen warning says and 
 - ⬇️ **Ground button** — drops a floating figure onto the floor. In actual free fall.
 - 💾 **Poses** — File → Save Pose / Load Pose. **Ctrl+Z / Ctrl+Y** undo and redo — poses, lighting, material and light edits alike.
 - 🌅 **Lighting** — Environment tab (right side) → click the environment name for the thumbnail picker: the stock environments come with the app. Drop your own `.hdr`/`.exr` files into `Documents\My PoseStudio Library\HDRIs` — subfolders become categories. And any number field: drag left/right to scrub, click to type.
+- 📸 **Photoreal renders** — press **F12** (or the Render button at the left of the viewport's strip) and Cycles path-traces the scene as the viewport frames it, on an NVIDIA card if there is one. Pick *Rendered* in the shading picker to watch the path-traced picture live while you work.
 - 🖍️ **Cartoon** — pick *Cartoon Shaded* in the shading picker and press **F12**: the scene as a cartoon or a line drawing, rendered at any size in a moment, with nothing to install. The **Cartoon** tab sets the style.
 - 🎨 **Shade modes** — the picker at the viewport's top-right: photoreal PBR, textured, cartoon, matcap, clay, lighting-only, silhouette, wireframes (including a hidden-line one), and data views for albedo, ambient occlusion, roughness, specular, normals, and UVs. View → Show Skeleton overlays the bone cage.
 

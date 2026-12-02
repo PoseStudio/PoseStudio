@@ -6,6 +6,7 @@ This page takes you from a fresh install to your first posed figure.
 
 - **Windows 10 or 11** (64-bit). Builds for macOS and Linux are planned; the code is cross-platform, but only the Windows build is currently tested and shipped.
 - A graphics card and driver with **Vulkan** support. Any GPU from the last several years qualifies — if PoseStudio cannot create a Vulkan instance, the application still starts but the 3D viewport is replaced by a message asking you to update your graphics driver (see [Troubleshooting](troubleshooting.md#the-viewport-says-vulkan-is-unavailable)).
+- For photoreal renders on the graphics card (optional): an NVIDIA GeForce GTX 16 or RTX 20 series card or newer. Every computer can render on its processor; see [Rendering](rendering.md#the-device).
 - Enough memory for your content: a fully textured character figure can use several hundred megabytes of graphics memory, as its textures are decoded at up to 4096 × 4096 pixels.
 
 ## Installing
@@ -15,7 +16,7 @@ Releases come in two forms, both from the project's [GitHub releases page](https
 - **The installer** — a per-user install that needs no administrator rights. It installs the application with its stock content (the *Built-In* library: the base figures, materials and lighting environments), adds Start Menu entries and an uninstaller, and lets a later version upgrade in place. Nothing is written into your Documents folder.
 - **The portable zip** — unzip anywhere and run `PoseStudio.exe`. Nothing is written outside your user profile.
 
-Both bundle everything the application needs, including the Visual C++ runtime and the Vulkan loader. The installer is not code-signed yet, so Windows SmartScreen may warn on first launch; choose *More info → Run anyway* if you downloaded it from the releases page.
+Both bundle everything the application needs, including the Visual C++ runtime, the Vulkan loader and the Cycles render engine. The installer is not code-signed yet, so Windows SmartScreen may warn on first launch; choose *More info → Run anyway* if you downloaded it from the releases page.
 
 ## First launch
 
