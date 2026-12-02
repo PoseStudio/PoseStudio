@@ -97,6 +97,31 @@ license; the text named after each is in this folder.
     tinyexr-LICENSE.txt
 
 
+The render engine (engines\cycles)
+----------------------------------
+The engines\cycles folder is PoseStudio's photoreal render engine, a plugin
+the application loads when a Cycles render or the Rendered shading mode is
+asked for. It is built from Cycles, Copyright (C) Blender Foundation,
+https://www.cycles-renderer.org - Apache License 2.0: Apache-2.0.txt, and the
+texts of Cycles's own code in engines\cycles\license. The libraries it
+carries (OpenImageIO, OpenEXR, OpenColorIO, Embree, Open Image Denoise,
+oneTBB, the SYCL runtime and others), with their copyright notices and
+license texts: Cycles-third-party.txt.
+
+NVIDIA OptiX and CUDA. The engine's GPU devices were built with NVIDIA
+software: its CUDA kernels (engines\cycles\lib\*.cubin.zst) with NVIDIA's
+CUDA compiler, and its OptiX device against the NVIDIA OptiX SDK's headers.
+The OptiX device incorporates NVIDIA software in binary form only, for use
+on NVIDIA graphics hardware, and is distributed under NVIDIA's Software
+Developer Kits, Samples and Tools License Agreement (with distribution
+rights): NVIDIA-OptiX-SDK-LICENSE.txt. Your use of those parts of the engine
+is subject to that agreement's terms. No NVIDIA SDK, header or tool is in
+this package. PoseStudio's license permits this combination: part A of
+LICENSE-ADDITIONAL-TERMS.txt, one folder up.
+
+Without an NVIDIA graphics card the engine renders on the processor.
+
+
 User-interface icons (in PoseStudio.exe)
 ----------------------------------------
 PoseStudio's user-interface icons, which are built into the executable, are

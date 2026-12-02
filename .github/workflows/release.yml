@@ -4,8 +4,9 @@
 # ==============================================================================
 # PoseStudio Open Source Project
 # File: .github/workflows/release.yml
-# Description: Builds the Windows installer + portable zip, runs the automated
-#              checks, and publishes the packages to a GitHub Release.
+# Description: Builds the Windows installer + portable zip — the application and
+#              its Cycles render engine — runs the automated checks, and
+#              publishes the packages to a GitHub Release.
 #
 # How a release happens (see docs/RELEASING.md for the full guide):
 #   1. Bump the version in CMakeLists.txt and CHANGELOG.md, merge to main.
@@ -62,6 +63,10 @@ env:
 jobs:
   build-windows:
     runs-on: windows-latest
+    # The render engine's first build — Cycles, its CPU kernels and a CUDA kernel per GPU
+    # generation — is most of this job's time; with the engine cache below restored, only its
+    # bridge is compiled again.
+    timeout-minutes: 330
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -143,6 +148,41 @@ jobs:
             throw "The Vulkan SDK installer left no C:\VulkanSDK\$env:VULKAN_SDK_VERSION\Bin\glslc.exe."
           }
 
+      # THE RENDER ENGINE'S CACHE. Configuring with -DPOSESTUDIO_WITH_CYCLES=ON fetches Cycles,
+      # Blender's precompiled libraries for it (git-lfs, about 0.55 GB), NVIDIA's CUDA compiler
+      # archives and the OptiX headers into build/_deps (cmake/CyclesEngine.cmake), and the build
+      # compiles Cycles and its GPU kernels there — the long part of this job. All of it is kept
+      # between runs: a manual pipeline-test run on main fills the cache, and the tag's run
+      # (which may read the default branch's caches) restores it and compiles the engine's bridge
+      # alone. The key is the C++ toolset (objects of one compiler version are not linked by
+      # another) and cmake/CyclesEngine.cmake, which names the Cycles, CUDA and OptiX versions:
+      # a change of either is a fresh fetch and build. There is deliberately no fallback key —
+      # a tree fetched for another Cycles release would stop the configure (its stamps say so).
+      - name: Find the C++ toolset version (the engine cache's key)
+        id: toolset
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $file = Join-Path $vs 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+          if (-not (Test-Path $file)) { throw "No C++ toolset version file at $file." }
+          $msvc = (Get-Content $file -Raw).Trim()
+          "msvc=$msvc" >> $env:GITHUB_OUTPUT
+          Write-Host "C++ toolset $msvc"
+
+      - name: Restore the render engine's build (cache)
+        id: engine-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/_deps/cycles-src
+            build/_deps/cycles-build
+            build/_deps/cycles-install
+            build/_deps/cuda13
+            build/_deps/optix
+            build/_deps/cycles-options.cmake
+          key: cycles-engine-msvc${{ steps.toolset.outputs.msvc }}-${{ hashFiles('cmake/CyclesEngine.cmake') }}
+
       - name: Configure and build (Release)
         shell: pwsh
         env:
@@ -158,16 +198,50 @@ jobs:
           if ('${{ github.ref_type }}' -eq 'tag' -and -not $key) {
             Write-Warning 'POSESTUDIO_PING_KEY secret is not set: this release will never send an install ping.'
           }
-          cmake -B build "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DPOSESTUDIO_PING_KEY=$key"
-          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
+          # The render engine is built with the application (cmake/CyclesEngine.cmake): CUDA
+          # kernels for every NVIDIA generation CUDA 13 supports, and the OptiX device. Its own
+          # build is a nested `cmake --build`, which takes its parallelism from this variable.
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = [Environment]::ProcessorCount
+          git lfs version
+          if ($LASTEXITCODE -ne 0) { throw 'git-lfs is not on this runner: the render engine cannot fetch its libraries.' }
+          cmake -B build "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DPOSESTUDIO_PING_KEY=$key" -DPOSESTUDIO_WITH_CYCLES=ON
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path build\_deps\cycles-configure.log) { Get-Content build\_deps\cycles-configure.log -Tail 60 }
+            throw 'CMake configure failed.'
+          }
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+          # The engine, beside the application, as the build mirrors it: its library and a GPU
+          # kernel for each NVIDIA generation, plus the OptiX device's kernel. A build that
+          # quietly left one out must not be packaged.
+          $engine = 'build\Release\engines\cycles'
+          if (-not (Test-Path "$engine\PoseStudioCycles.dll")) { throw "The render engine was not built: no $engine\PoseStudioCycles.dll." }
+          $cubins = @(Get-ChildItem "$engine\lib" -Filter 'kernel_sm_*.cubin.zst').Count
+          $optix = @(Get-ChildItem "$engine\lib" -Filter 'kernel_optix*.ptx.zst').Count
+          if ($cubins -lt 4 -or $optix -lt 1) { throw "The render engine's GPU kernels are incomplete: $cubins CUDA kernels, $optix OptiX kernels." }
+          Write-Host "Render engine built: $cubins CUDA kernels, $optix OptiX kernels."
+
+      # Saved as soon as the engine is built, not at the end of the job: a later step that fails
+      # (a check, the packaging) must not cost the next run the engine's build.
+      - name: Save the render engine's build (cache)
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/_deps/cycles-src
+            build/_deps/cycles-build
+            build/_deps/cycles-install
+            build/_deps/cuda13
+            build/_deps/optix
+            build/_deps/cycles-options.cmake
+          key: ${{ steps.engine-cache.outputs.cache-primary-key }}
 
       # The build above made every test tool (cmake/Tools.cmake); here they run, and
       # a failed check packages nothing. None of them needs vendor data or a graphics
-      # card: ik-harness (no skeleton dump on the runner) and render-engine-check (no
-      # render engine in this build) report themselves SKIPPED, which is no failure;
-      # the tools that link Qt find its DLLs through their tests' PATH.
+      # card: ik-harness (no skeleton dump on the runner) reports itself SKIPPED, which
+      # is no failure, and render-engine-check renders with the engine just built, on the
+      # processor (the runner has no graphics card); the tools that link Qt find its DLLs
+      # through their tests' PATH.
       - name: Run the automated checks
         shell: pwsh
         run: |
@@ -221,11 +295,37 @@ jobs:
           foreach ($plugin in 'platforms\qwindows.dll', 'sqldrivers\qsqlite.dll', 'tls\qschannelbackend.dll', 'imageformats\qjpeg.dll') {
             if (-not (Test-Path "dist\app\$plugin")) { throw "windeployqt did not deploy $plugin." }
           }
+          # THE RENDER ENGINE, as the build mirrored it beside the exe (engines\cycles: the
+          # plugin PoseStudioCycles.dll, the libraries Cycles carries, its GPU kernels in lib\,
+          # its shaders' sources in source\, the license texts of Cycles's own code in license\).
+          # Cycles's install rules add what a package does not need, which is taken out:
+          # - debug builds of two libraries that nothing loads (each has its release twin);
+          # - Cycles's standalone renderer, cycles.exe (PoseStudio loads the library);
+          # - the Visual C++ runtime: the copy beside PoseStudio.exe serves the whole process
+          #   (a DLL a process has loaded once is the one every module gets), and the scan
+          #   below copies there whatever the engine imports that the exe does not;
+          # - the Universal CRT (ucrtbase.dll and the api-ms-win-* forwarders), which is part
+          #   of Windows 10 and 11.
+          # After the scan, every DLL the engine imports is checked to resolve.
+          Copy-Item -Recurse build\Release\engines dist\app\engines
+          $engine = 'dist\app\engines\cycles'
+          $pruned = @()
+          foreach ($dll in Get-ChildItem $engine -File -Filter *.dll) {
+            $twin = $null
+            if ($dll.Name -match '^(?<base>.+)_d(?<ver>_[\d_]+)\.dll$') { $twin = "$($Matches.base)$($Matches.ver).dll" }
+            elseif ($dll.Name -match '^(?<base>.+\d)d\.dll$') { $twin = "$($Matches.base).dll" }
+            if ($twin -and (Test-Path (Join-Path $engine $twin))) { $pruned += $dll }
+          }
+          $pruned += @(Get-ChildItem $engine -File | Where-Object {
+            $_.Name -eq 'cycles.exe' -or $_.Name -eq 'ucrtbase.dll' -or $_.Name -like 'api-ms-win-*.dll' -or
+            $_.Name -like 'msvcp140*.dll' -or $_.Name -like 'vcruntime140*.dll' -or $_.Name -like 'concrt140*.dll' })
+          $pruned | Remove-Item
+          Write-Host "Render engine staged; left out: $(($pruned | ForEach-Object Name | Sort-Object) -join ', ')"
           # The installer empties the folders that are the application's alone before an
           # upgrade writes them again (packaging\PoseStudio.iss, [InstallDelete]), so that a
           # plugin an older Qt shipped does not stay beside the new ones. A folder this Qt
           # deploys that the list does not know would not be emptied: say so.
-          $known = 'shaders', $builtIn, 'generic', 'iconengines', 'imageformats', 'networkinformation', 'platforms', 'sqldrivers', 'styles', 'tls'
+          $known = 'shaders', 'engines', $builtIn, 'generic', 'iconengines', 'imageformats', 'networkinformation', 'platforms', 'sqldrivers', 'styles', 'tls'
           foreach ($folder in Get-ChildItem dist\app -Directory) {
             if ($known -notcontains $folder.Name) {
               Write-Warning "windeployqt made a folder the installer's [InstallDelete] list does not name: $($folder.Name). Add it to packaging\PoseStudio.iss."
@@ -287,6 +387,32 @@ jobs:
             Copy-Item $src dist\app\
           }
           Write-Host "Bundled Visual C++ runtime $($crtDir.Parent.Parent.Name): $($crtNeeded -join ', ')"
+          # Every DLL the render engine's binaries import must be found when the engine is
+          # loaded: beside it, beside the exe (the VC runtime above), in System32, or an API
+          # set of Windows (api-ms-win-*, ext-ms-*). A library the pruning above took away
+          # from something that needs it — or one Cycles's install left out — fails here,
+          # where it would otherwise fail on a user's machine with "no render engine".
+          # Three GPU drivers' own runtimes are the exception: Open Image Denoise's GPU device
+          # modules and the SYCL runtime's Level Zero adapters import NVIDIA's (nvcuda.dll),
+          # AMD's (amdhip64_*.dll) and Intel's (ze_loader.dll), which come with those cards'
+          # drivers. Those modules are loaded only to try a device, and a machine without the
+          # driver simply has no such device (the runner has none of the three).
+          $driverRuntimes = 'nvcuda.dll', 'amdhip64*.dll', 'ze_loader.dll'
+          $system32 = Join-Path $env:SystemRoot 'System32'
+          $unresolved = @()
+          foreach ($binary in Get-ChildItem dist\app\engines -Recurse -Include *.dll, *.exe) {
+            foreach ($line in & $dumpbin.FullName /nologo /dependents $binary.FullName) {
+              if ($line -notmatch '^\s+(\S+\.dll)\s*$') { continue }
+              $dll = $Matches[1]
+              if ($dll -like 'api-ms-win-*' -or $dll -like 'ext-ms-*') { continue }
+              if (@($driverRuntimes | Where-Object { $dll -like $_ }).Count) { continue }
+              if ((Test-Path (Join-Path $binary.DirectoryName $dll)) -or (Test-Path (Join-Path 'dist\app' $dll)) -or
+                  (Test-Path (Join-Path $system32 $dll))) { continue }
+              $unresolved += "$($binary.Name) -> $dll"
+            }
+          }
+          if ($unresolved) { throw "The render engine imports DLLs the package does not have: $($unresolved -join '; ')" }
+          Write-Host 'Every DLL the render engine imports is in the package or in Windows.'
           # PoseStudio.exe must be a WINDOWED program (the Windows GUI subsystem): built as a
           # console program it opened a console window beside the application when started
           # from the Start menu, and closing that window ended it without the unsaved-changes
@@ -318,6 +444,18 @@ jobs:
           $qtMajorMinor = $env:QT_VERSION -replace '\.\d+$', ''
           (Get-Content packaging\licenses\NOTICES.txt -Raw).Replace('{{QT_VERSION}}', $env:QT_VERSION).Replace('{{QT_MAJOR_MINOR}}', $qtMajorMinor) |
             Out-File dist\app\licenses\NOTICES.txt -Encoding utf8
+
+      # Does the STAGED render engine render? The automated checks above rendered with the
+      # engine as the build left it; this renders again with the engine as it is packaged —
+      # pruned — so that a library the package needs but the staging left out (one that is
+      # loaded at run time, which the import check cannot see) fails here and not on a user's
+      # machine. The check renders on the processor; Qt's DLLs come from the Qt installation.
+      - name: Render with the staged render engine
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
+          & build\Release\PoseStudioRenderCheck.exe --engine "$PWD\dist\app\engines\cycles"
+          if ($LASTEXITCODE -ne 0) { throw 'The staged render engine failed its check: nothing is packaged.' }
 
       # Does the staged folder START? The application is run once from it with the
       # developer lever that opens the License window, saves a picture of it and exits

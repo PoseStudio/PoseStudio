@@ -12,7 +12,7 @@ This describes how downloadable Windows builds are produced and published. The s
    git push origin v0.3.9
    ```
 
-3. **Watch the [Actions tab](https://github.com/PoseStudio/PoseStudio/actions)** — the *Build Release* workflow takes roughly 15–20 minutes. When it finishes, the release is live on the [releases page](https://github.com/PoseStudio/PoseStudio/releases) with:
+3. **Watch the [Actions tab](https://github.com/PoseStudio/PoseStudio/actions)** — the *Build Release* workflow takes about half an hour when the render engine's build is in its cache, and much longer when it is not (see *The render engine* below: run the workflow by hand on `main` before tagging, and the tag's run finds the engine built). When it finishes, the release is live on the [releases page](https://github.com/PoseStudio/PoseStudio/releases) with:
    - `PoseStudio-x.y.z-Windows-Setup.exe` — the Inno Setup installer (per-user, no admin needed)
    - `PoseStudio-x.y.z-Windows-Portable.zip` — the same build as a no-install folder
    - `SHA256SUMS.txt` — checksums for both
@@ -22,44 +22,62 @@ This describes how downloadable Windows builds are produced and published. The s
 
 ### Testing the pipeline without releasing
 
-Run the workflow manually: **Actions → Build Release → Run workflow**. A manual run does everything a tag's run does — the build, the tests, the installer and the zip — and uploads the packages as a *workflow artifact* named `PoseStudio-windows-<version>` (downloadable from the run page), but publishes nothing: publishing is a job of its own that runs for a tag only. Do this after any change to the workflow, the Inno script, or a Qt/Vulkan version bump.
+Run the workflow manually: **Actions → Build Release → Run workflow**. A manual run does everything a tag's run does — the build, the tests, the installer and the zip — and uploads the packages as a *workflow artifact* named `PoseStudio-windows-<version>` (downloadable from the run page), but publishes nothing: publishing is a job of its own that runs for a tag only. Do this after any change to the workflow, the Inno script, or a Qt/Vulkan version bump — and before every release: a manual run on `main` builds the render engine and saves it in the workflow's cache, which the tag's run then restores (a tag's run may read the default branch's caches), so the release itself compiles only the engine's bridge.
 
 ## What the workflow does
 
 `.github/workflows/release.yml`, on a `windows-latest` runner, in two jobs. **`build-windows`** runs on a tag and on a manual run and may only read the repository; it does steps 1 to 4 below and uploads the packages as an artifact. **`publish`** runs for a tag only, is the one job allowed to write, and makes the GitHub Release from that artifact.
 
 1. Installs Qt (version pinned in the workflow's `QT_VERSION` env — includes the `qtimageformats` module for webp/tiff thumbnail support) and the LunarG Vulkan SDK at the version pinned in the workflow's `VULKAN_SDK_VERSION` (silent install; CMake finds it through the `C:/VulkanSDK/*` fallback glob in `cmake/Dependencies.cmake`). Bump that version together with the SDK on the development machines, so a release is compiled with the shader compiler it was tested with.
-2. Builds Release with CMake/MSVC, passing the install-ping signing key from the `POSESTUDIO_PING_KEY` repository secret (see below). The build puts the compiled `shaders/` next to the exe. (The built-in library is NOT mirrored: a build only writes `Built-In.location` beside the exe, which points a developer's build at the source tree's `resources/assets` — see *The stock content* below.) Then the workflow **runs the automated tests** (`ctest`, with a 15-minute limit a test): a failed test stops the run and nothing is packaged. The two tests that need what the runner does not have — a skeleton dump for the IK harness's figure phases, the render engine for its check — are reported as Skipped there, so run those on a development machine before tagging (`tools/README.md`).
-3. Stages a deployable folder: exe + shaders + the built-in asset library — the source tree's `resources\assets`, copied as the folder `Built-In` (the name is read from `src/constants.h`) with its `Reflex`, `Materials` and `HDRIs` folders (the step fails if one is missing, or if the copy holds fewer than a hundred materials or twenty panoramas — a checkout that brought the folders without their content; the location file is never copied) — then `windeployqt --release --no-translations --no-compiler-runtime` adds the Qt runtime and plugins (platforms, sqldrivers, imageformats, styles, and `tls` — the Schannel backend the install ping's and the update check's HTTPS requests need). The step fails unless the four plugins the application cannot do without are there — the platform plugin, the SQLite driver, the Schannel backend and the JPEG decoder — and warns when windeployqt has made a plugin folder the installer's `[InstallDelete]` list does not name (see *The installer*). Then the **Visual C++ runtime**, app-local: every staged binary is scanned with `dumpbin /dependents` and exactly the `msvcp140*`/`vcruntime140*` DLLs they import are copied from the same Visual Studio's `VC\Redist\MSVC\<ver>\x64\Microsoft.VC14x.CRT` — windeployqt's `--compiler-runtime` was a no-op on the runner (no `VCINSTALLDIR`) and would only have yielded `vc_redist.x64.exe`, an admin-rights installer the per-user setup can't run; the UCRT is part of Windows 10/11 and isn't shipped. Then the **Vulkan loader**: `vulkan-1.dll` is copied from the runner's `System32` — the SDK installer's VulkanRT helper installs it there, version-matched to the SDK the app was built against — together with its license as `licenses\VulkanRT-License.txt` (`packaging/licenses/`). The exe imports the loader, and a machine whose display driver has no Vulkan support has none; without a bundled copy Windows refused to start the app before `main()`, so such users never saw the viewport's "no Vulkan" fallback and never sent an install ping. The step fails if the DLL is missing or isn't the Khronos loader; should a future SDK stop installing the runtime, take `x64\vulkan-1.dll` from LunarG's `https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip` instead (it carries the same license file). Last, the **license texts**: the repo's `LICENSE` (AGPL v3) goes next to the exe as `LICENSE.txt`, with `LICENSE-ADDITIONAL-TERMS.txt` (the additional permission and terms, part of PoseStudio's license), `TRADEMARKS.md` and `LICENSING.md` beside it, and `packaging/licenses/*.txt` into `licenses\` — the GPL v3 (`GPL-3.0.txt`, which the LGPL supplements) and LGPL v3 for Qt, the ICU and Mesa notices for the runtimes windeployqt ships beside it, the Vulkan loader's, the licenses of the open-source libraries compiled into the exe (GLM, VMA, the OpenXR loader with its JsonCpp, tinyobjloader, ufbx, cgltf, LightUSD with `LightUSD-third-party.txt` for the code it carries, nlohmann/json, miniz, stb, tinyexr), the license of the Lucide icon set the UI icons built into the exe are based on (`Lucide-LICENSE.txt`, the file as the Lucide project publishes it), and `NOTICES.txt`, the index, rendered with `QT_VERSION` (and its major.minor) so it names the exact Qt shipped and its source archive. LGPL v3 §4 asks for that prominent notice, the LGPL and GPL texts, and a way to relink against a modified Qt — the separate Qt DLLs are that mechanism — and Help → About Qt (`QApplication::aboutQt()`) is the runtime notice §4(c) asks for. Add a file to `packaging/licenses/` (and a line to `NOTICES.txt`) whenever a new redistributable joins the package, a new library is compiled into the exe, or third-party artwork is built into it. Two checks close the step: `PoseStudio.exe` must be a Windows GUI program (a console program would open a console window beside the application), and the staged application is **started once** as a smoke test (it is asked for a picture of its License window and should exit by itself). The smoke test only *warns* for now: once a manual run has shown the picture arriving on a runner, turn its two `Write-Warning` lines into `throw`.
+2. Builds Release with CMake/MSVC — **with the Cycles render engine** (`-DPOSESTUDIO_WITH_CYCLES=ON`; see *The render engine* below) — passing the install-ping signing key from the `POSESTUDIO_PING_KEY` repository secret (see below). The build puts the compiled `shaders/` next to the exe. (The built-in library is NOT mirrored: a build only writes `Built-In.location` beside the exe, which points a developer's build at the source tree's `resources/assets` — see *The stock content* below.) Then the workflow **runs the automated tests** (`ctest`, with a 15-minute limit a test): a failed test stops the run and nothing is packaged. The test that needs what the runner does not have — a skeleton dump for the IK harness's figure phases — is reported as Skipped there, so run it on a development machine before tagging (`tools/README.md`); `render-engine-check` renders with the engine just built, on the processor (the runner has no graphics card).
+3. Stages a deployable folder: exe + shaders + the built-in asset library — the source tree's `resources\assets`, copied as the folder `Built-In` (the name is read from `src/constants.h`) with its `Reflex`, `Materials` and `HDRIs` folders (the step fails if one is missing, or if the copy holds fewer than a hundred materials or twenty panoramas — a checkout that brought the folders without their content; the location file is never copied) — and the **render engine**, `engines\cycles` as the build mirrored it beside the exe, less what a package does not need (two debug libraries nothing loads, Cycles's standalone `cycles.exe`, its copies of the Visual C++ runtime — the copy beside the exe serves the whole process — and the Universal CRT, which is part of Windows) — then `windeployqt --release --no-translations --no-compiler-runtime` adds the Qt runtime and plugins (platforms, sqldrivers, imageformats, styles, and `tls` — the Schannel backend the install ping's and the update check's HTTPS requests need). The step fails unless the four plugins the application cannot do without are there — the platform plugin, the SQLite driver, the Schannel backend and the JPEG decoder — and warns when windeployqt has made a plugin folder the installer's `[InstallDelete]` list does not name (see *The installer*). Then the **Visual C++ runtime**, app-local: every staged binary — the engine's included — is scanned with `dumpbin /dependents` and exactly the `msvcp140*`/`vcruntime140*` DLLs they import are copied from the same Visual Studio's `VC\Redist\MSVC\<ver>\x64\Microsoft.VC14x.CRT` — windeployqt's `--compiler-runtime` was a no-op on the runner (no `VCINSTALLDIR`) and would only have yielded `vc_redist.x64.exe`, an admin-rights installer the per-user setup can't run; the UCRT is part of Windows 10/11 and isn't shipped. Then the **Vulkan loader**: `vulkan-1.dll` is copied from the runner's `System32` — the SDK installer's VulkanRT helper installs it there, version-matched to the SDK the app was built against — together with its license as `licenses\VulkanRT-License.txt` (`packaging/licenses/`). The exe imports the loader, and a machine whose display driver has no Vulkan support has none; without a bundled copy Windows refused to start the app before `main()`, so such users never saw the viewport's "no Vulkan" fallback and never sent an install ping. The step fails if the DLL is missing or isn't the Khronos loader; should a future SDK stop installing the runtime, take `x64\vulkan-1.dll` from LunarG's `https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip` instead (it carries the same license file). After that, every DLL the engine's binaries import must resolve — beside it, beside the exe, in System32 or as a Windows API set; the GPU drivers' own runtimes (`nvcuda.dll`, `amdhip64_*.dll`, `ze_loader.dll`), which only the optional GPU device modules import, are the exception — and a step of its own renders with the staged engine (`PoseStudioRenderCheck --engine dist\app\engines\cycles`), so a library loaded at run time that the staging dropped fails the run. Last, the **license texts**: the repo's `LICENSE` (AGPL v3) goes next to the exe as `LICENSE.txt`, with `LICENSE-ADDITIONAL-TERMS.txt` (the additional permission and terms, part of PoseStudio's license), `TRADEMARKS.md` and `LICENSING.md` beside it, and `packaging/licenses/*.txt` into `licenses\` — the GPL v3 (`GPL-3.0.txt`, which the LGPL supplements) and LGPL v3 for Qt, the ICU and Mesa notices for the runtimes windeployqt ships beside it, the Vulkan loader's, the licenses of the open-source libraries compiled into the exe (GLM, VMA, the OpenXR loader with its JsonCpp, tinyobjloader, ufbx, cgltf, LightUSD with `LightUSD-third-party.txt` for the code it carries, nlohmann/json, miniz, stb, tinyexr), the render engine's — Cycles and the libraries it carries (`Cycles-third-party.txt`) and NVIDIA's OptiX SDK agreement (`NVIDIA-OptiX-SDK-LICENSE.txt`), see below — the license of the Lucide icon set the UI icons built into the exe are based on (`Lucide-LICENSE.txt`, the file as the Lucide project publishes it), and `NOTICES.txt`, the index, rendered with `QT_VERSION` (and its major.minor) so it names the exact Qt shipped and its source archive. LGPL v3 §4 asks for that prominent notice, the LGPL and GPL texts, and a way to relink against a modified Qt — the separate Qt DLLs are that mechanism — and Help → About Qt (`QApplication::aboutQt()`) is the runtime notice §4(c) asks for. Add a file to `packaging/licenses/` (and a line to `NOTICES.txt`) whenever a new redistributable joins the package, a new library is compiled into the exe, or third-party artwork is built into it. Two checks close the step: `PoseStudio.exe` must be a Windows GUI program (a console program would open a console window beside the application), and the staged application is **started once** as a smoke test (it is asked for a picture of its License window and should exit by itself). The smoke test only *warns* for now: once a manual run has shown the picture arriving on a runner, turn its two `Write-Warning` lines into `throw`.
 4. Compiles `packaging/PoseStudio.iss` with Inno Setup (preinstalled on the GitHub runner image; the workflow falls back to `choco install innosetup` if it is missing), zips the portable variant, generates `SHA256SUMS.txt`, and uploads all three as the run's artifact; for a tag, the `publish` job then makes the GitHub Release from them. Only a tag build carries the install-ping signing key — a manual pipeline-test build ships keyless, so downloading and running its artifacts never counts as an install.
 
-## The render engine (not in the release pipeline yet)
+## The render engine
 
-The Cycles render engine (`cmake/CyclesEngine.cmake`, `engines/cycles/`) is an opt-in part of the
-build — `-DPOSESTUDIO_WITH_CYCLES=ON` — and **the release workflow does not build it yet**: a
-released PoseStudio renders with its built-in Cartoon engine, its Render window's Engine picker
-reads *Cycles (not installed)*, and asking for a Cycles render or for the Rendered shading mode
-says that this copy has no Cycles render engine. Shipping it means, in the workflow and in
-`packaging/`:
+The Cycles render engine (`cmake/CyclesEngine.cmake`, `engines/cycles/`) is an opt-in part of a
+build — `-DPOSESTUDIO_WITH_CYCLES=ON` — and **the release workflow builds it** (since 0.5.0):
+a released PoseStudio renders with Cycles on the processor, on NVIDIA cards through CUDA, and on
+RTX cards through OptiX, beside its built-in Cartoon engine. What that takes, in the workflow and
+in `packaging/`:
 
-- **Building it**: git-lfs on the runner (it has it), `-DPOSESTUDIO_WITH_CYCLES=ON` at configure
-  — the fetch is about 0.6 GB, plus the CUDA compiler archives — and time for Cycles and its GPU
-  kernels (a `cache` step keyed on the Cycles tag for `build/_deps/cycles-*` is worth its setup).
-  The fetched folders each carry a completion stamp, `.posestudio-fetched`: a fetch that was
-  interrupted is made again at the next configure (the CUDA archives are unpacked into
-  `<folder>.partial` and renamed when whole), while a folder fetched for ANOTHER Cycles tag or
-  CUDA version stops the configure with the name of the folder to delete — nothing is deleted
-  for you. The downloads verify the server's certificate.
-  Decide the kernel list (`POSESTUDIO_CYCLES_CUDA_ARCH`): the default covers the NVIDIA
-  generations CUDA 13 supports, Turing and later; older cards need kernels built with an older
-  CUDA release, which wants an older MSVC than the newest.
-- **Staging it**: the mirrored `engines/cycles` folder goes into the package as it is (the app
-  finds it next to the executable). It is about 160 MB; the debug-suffixed DLLs and the
-  `api-ms-win-*` forwarders Cycles's install rules add can be pruned. The VC-runtime scan must
-  read the engine's binaries too.
-- **Licenses**: a `licenses/` entry and a `NOTICES.txt` section for Cycles (Apache 2.0) and for
-  every precompiled library the engine folder carries — the list is in ATTRIBUTIONS.md; Blender's
-  own `release/license` folder has the texts as Blender ships them.
+- **Building it.** The configure fetches Cycles at `POSESTUDIO_CYCLES_TAG`, a sparse git-lfs
+  checkout of Blender's precompiled libraries for it (about 0.55 GB; the runner has git-lfs),
+  NVIDIA's CUDA compiler as its redistributable archives and the OptiX headers, all into
+  `build/_deps`; the build compiles Cycles, a CUDA kernel for every NVIDIA generation in
+  `POSESTUDIO_CYCLES_CUDA_ARCH` (by default Turing and later: the generations CUDA 13 supports;
+  older cards need kernels from an older CUDA release, which wants an older MSVC) and the OptiX
+  kernels, then mirrors the engine beside the exe as `engines\cycles`. The fetched folders each
+  carry a completion stamp, `.posestudio-fetched`: a fetch that was interrupted is made again at
+  the next configure (the CUDA archives are unpacked into `<folder>.partial` and renamed when
+  whole), while a folder fetched for ANOTHER Cycles tag or CUDA version stops the configure with
+  the name of the folder to delete — nothing is deleted for you. The downloads verify the
+  server's certificate. The build step fails unless the engine's library, four CUDA kernels and
+  the OptiX kernels are there.
+- **Its cache.** Most of the job's time is the engine's first build, so `build/_deps/cycles-*`,
+  the CUDA compiler and the OptiX headers are kept in the workflow's cache, keyed on the C++
+  toolset's version and on `cmake/CyclesEngine.cmake` (which names the Cycles, CUDA and OptiX
+  versions). It is saved right after the build — a later step that fails does not cost the next
+  run the engine — and restored at the next run, which then compiles only the engine's bridge. A
+  manual run on `main` fills it; a tag's run reads the default branch's caches. Bumping the Cycles
+  tag (or a new toolset on the runner image) is a fresh fetch and a full build. There is no
+  fallback key on purpose: a tree fetched for another Cycles release would stop the configure.
+- **Staging it**: `engines\cycles` goes into the package as the build mirrored it (the
+  application finds it next to the executable), about 150 MB, less what Cycles's install rules
+  add that a package does not need (the debug-suffixed DLLs, `cycles.exe`, the VC runtime and
+  the UCRT forwarders); the VC-runtime scan reads the engine's binaries too; every DLL the engine
+  imports is checked to resolve; and the staged engine renders once (`PoseStudioRenderCheck
+  --engine`). The installer's `[InstallDelete]` empties `{app}\engines` before an upgrade
+  writes it, so a kernel or a library an older engine had does not stay.
+- **Licenses**: Cycles itself is Apache 2.0 (`Apache-2.0.txt`, and the license texts of
+  Cycles's own code travel inside the engine folder, `engines\cycles\license`).
+  `packaging/licenses/Cycles-third-party.txt` lists the libraries the engine carries — the
+  DLLs in its folder and what is compiled into them and into `PoseStudioCycles.dll` — with their
+  versions, copyright notices and license texts, as Blender's own third-party license document
+  for the same release states them (`release/license/license.md` of the Blender source at the
+  Cycles tag; Blender's GitHub mirror serves it). **When the Cycles tag changes, regenerate it
+  from that file at the new tag**, and check the engine folder for a library that is new or gone.
+  `NOTICES.txt` has the engine's section.
 - **NVIDIA's terms — releases ship the OptiX device (decided 2026-11-12).** The CUDA compiler
   is used at build time only (its redistributable archives; nothing of it is shipped but what a
   compiled kernel contains). The OptiX device is compiled against the OptiX SDK's headers, which
@@ -82,8 +100,11 @@ says that this copy has no Cycles render engine. Shipping it means, in the workf
     was submitted for PoseStudio with "NVIDIA OptiX SDK 9.0.0 (used through the OptiX device of
     the Cycles 5.3.0 renderer); CUDA Toolkit 13.5.0 (build-time compiler for the GPU kernels)"
     and a planned release date of December 1, 2026; the confirmation is kept with the project's
-    records. File it again if the engine moves to another OptiX major version. **(2) Ship NVIDIA's license text** in
-    `licenses/` with a `NOTICES.txt` section saying that the engine's OptiX device incorporates
+    records. File it again if the engine moves to another OptiX major version.
+    **(2) Ship NVIDIA's license text — DONE since 0.5.0**: `NVIDIA-OptiX-SDK-LICENSE.txt` in
+    `packaging/licenses/` (the LICENSE file of `NVIDIA/optix-dev` at the OptiX tag the engine is
+    built against: replace it when that tag changes) goes into the package's `licenses/` with a
+    `NOTICES.txt` section saying that the engine's OptiX device incorporates
     NVIDIA software, in binary form, for use on NVIDIA hardware, under that agreement — section
     1.1(ii) allows distribution in binary form only and asks that recipients be bound to terms
     consistent with it. **(3) Never ship the OptiX headers or SDK themselves** (the build fetches
@@ -94,11 +115,14 @@ says that this copy has no Cycles render engine. Shipping it means, in the workf
   **The license.** PoseStudio is AGPL v3 from the release after 0.4.4 (GPL v3 before). The
   package carries `LICENSE.txt` (the AGPL), `LICENSE-ADDITIONAL-TERMS.txt`, and in `licenses/`
   the GPL v3 text (`GPL-3.0.txt`), which the LGPL v3 that Qt is used under supplements.
-  `-DPOSESTUDIO_CYCLES_OPTIX=OFF` remains the way to build without it (CUDA and the processor
-  remain); such a build needs none of the above. This is a maintainer's reading, not legal
-  advice — have counsel look at it once.
+  `-DPOSESTUDIO_CYCLES_OPTIX=OFF` remains the way to build without the OptiX device (CUDA and the
+  processor remain); such a build needs none of the above. This is a maintainer's reading, not
+  legal advice — have counsel look at it once.
 
-Use a `workflow_dispatch` run to prove the pipeline with the engine before a tagged release has it.
+A copy built WITHOUT the engine (a build from source with the option off) still works: it renders
+with the Cartoon engine, its Render window's Engine picker reads *Cycles (not installed)*, and
+asking for a Cycles render or the Rendered shading mode says that this copy has no Cycles render
+engine.
 
 ## The install-ping signing key
 
@@ -131,7 +155,7 @@ The app sends an anonymous install ping on every launch (`src/core/installping.h
 - **Per-user install** (`PrivilegesRequired=lowest` → `%LOCALAPPDATA%\Programs\PoseStudio`): no UAC prompt, friendliest for testers.
 - **`AppId` is a fixed GUID — never change it**, or upgrades will stop replacing existing installs.
 - **The stock content installs with the application** — `{app}\Built-In`, with its `Reflex`, `Materials` and `HDRIs` folders, part of the one `[Files]` entry for the staged folder — so an update replaces it and an uninstall removes it. **Nothing is written into the user's Documents**: `My PoseStudio Library` is the user's, and Windows may be syncing that folder to the cloud. (Up to 0.4.4 the stock panoramas were installed into `{userdocs}\My PoseStudio Library\hdri` with `onlyifdoesntexist uninsneveruninstall`. Those copies are the user's now: the installer neither updates nor removes them, and the HDRI menu lists a panorama that is in both places once.)
-- **An upgrade adds and replaces; it does not remove — except what `[InstallDelete]` names.** That section empties the folders that are the application's alone before the new files go in: `{app}\shaders` and the Qt plugin folders windeployqt makes (`generic`, `iconengines`, `imageformats`, `networkinformation`, `platforms`, `sqldrivers`, `styles`, `tls`), so a shader the build dropped, or a plugin a newer Qt renamed, does not stay beside the new ones — the new Qt would load a stale plugin it found there. When a Qt version makes another plugin folder, add a line for it (the workflow warns when it sees one the list does not name). The stock content is NOT emptied: a stock file that a later version renames or drops stays in `{app}\Built-In` on a machine that had the earlier version, beside the new one. If stock content is ever renamed or withdrawn, add the old names to `[InstallDelete]`, as was done for `Maquettes` (never a wildcard over the folder: a file a user put there is theirs).
+- **An upgrade adds and replaces; it does not remove — except what `[InstallDelete]` names.** That section empties the folders that are the application's alone before the new files go in: `{app}\shaders`, `{app}\engines` (the render engine) and the Qt plugin folders windeployqt makes (`generic`, `iconengines`, `imageformats`, `networkinformation`, `platforms`, `sqldrivers`, `styles`, `tls`), so a shader the build dropped, or a plugin a newer Qt renamed, does not stay beside the new ones — the new Qt would load a stale plugin it found there. When a Qt version makes another plugin folder, add a line for it (the workflow warns when it sees one the list does not name). The stock content is NOT emptied: a stock file that a later version renames or drops stays in `{app}\Built-In` on a machine that had the earlier version, beside the new one. If stock content is ever renamed or withdrawn, add the old names to `[InstallDelete]`, as was done for `Maquettes` (never a wildcard over the folder: a file a user put there is theirs).
 - **The built-in library's old folder is cleared on upgrade** (`[InstallDelete]`): the library was a folder `Maquettes` up to 0.4.4 and is `Built-In` since (with the base figures in its `Reflex` folder), and an installer only adds and replaces files — so the five files PoseStudio shipped in `{app}\Maquettes` are deleted, and the folder if that leaves it empty. Anything a user put there stays. The installed folder's name is said once, in `Constants::BUILTIN_LIBRARY_DIRNAME` (`src/constants.h`): CMake and the workflow's staging step read it from that line, and both stop with a message if they cannot find it. A portable zip unpacked over an older copy keeps the old folder, unused.
 - No file associations are registered — `.duf`/`.obj` belong to other tools too; hijacking them would be hostile.
 

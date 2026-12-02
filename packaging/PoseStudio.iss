@@ -90,7 +90,8 @@ Type: files; Name: "{app}\Maquettes\Maquette 1M.png"
 Type: files; Name: "{app}\Maquettes\Maquette 1M.psj"
 Type: dirifempty; Name: "{app}\Maquettes"
 ; THE FOLDERS THAT ARE THE APPLICATION'S ALONE are emptied before the new files go in: the
-; compiled shaders and the Qt plugin folders windeployqt makes. An upgrade only adds and
+; compiled shaders, the render engine (engines\cycles: its libraries and GPU kernels change
+; with every Cycles release) and the Qt plugin folders windeployqt makes. An upgrade only adds and
 ; replaces, so a file the new version no longer has would otherwise stay — a shader dropped
 ; from the build (harmless), and, when the Qt version moves, a plugin the new Qt renamed or
 ; dropped, which the new Qt would find beside its own and LOAD. Nothing a user keeps can be
@@ -98,6 +99,7 @@ Type: dirifempty; Name: "{app}\Maquettes"
 ; are written again, whole, by this very installation.
 ; When windeployqt begins to make another plugin folder, add it here.
 Type: filesandordirs; Name: "{app}\shaders"
+Type: filesandordirs; Name: "{app}\engines"
 Type: filesandordirs; Name: "{app}\generic"
 Type: filesandordirs; Name: "{app}\iconengines"
 Type: filesandordirs; Name: "{app}\imageformats"
@@ -109,7 +111,8 @@ Type: filesandordirs; Name: "{app}\tls"
 
 [Files]
 ; The fully-deployed application: PoseStudio.exe, Qt runtime + plugins, the
-; compiled SPIR-V shaders, and the built-in asset library ({app}\Built-In).
+; compiled SPIR-V shaders, the Cycles render engine ({app}\engines\cycles), and the
+; built-in asset library ({app}\Built-In).
 ;
 ; THE STOCK CONTENT IS PART OF IT: the base figures ({app}\Built-In\Reflex), the
 ; stock materials (...\Materials) and the stock lighting environments (...\HDRIs) are

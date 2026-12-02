@@ -1,0 +1,265 @@
+The Cycles render engine - third-party software
+===============================================
+
+The render engine in the engines\cycles folder is built from Cycles v5.3.0,
+Copyright (C) Blender Foundation, https://www.cycles-renderer.org - Apache
+License 2.0 (Apache-2.0.txt in this folder; the license texts of Cycles's own
+code are also in engines\cycles\license).
+
+It carries the libraries listed below, in the precompiled form the Blender
+project builds them for that Cycles release - as separate DLLs in
+engines\cycles, or compiled into them and into PoseStudioCycles.dll. The list,
+the versions and the copyright notices are taken from Blender's own third-
+party license document for the same release (release/license/license.md of the
+Blender source at tag v5.3.0).
+
+libjpeg-turbo: this software is based in part on the work of the Independent
+JPEG Group.
+
+
+Apache License 2.0
+------------------
+  - Cuda Wrangler, cbf465b - https://github.com/CudaWrangler/cuew
+      Copyright 2011-2014 Blender Foundation
+  - DPC++, v7.1.0 - https://github.com/intel/llvm#oneapi-dpc-compiler
+      Copyright (C) 2021-2026 Intel Corporation
+  - Embree, 4.4.1 - https://github.com/RenderKit/embree
+      Copyright 2009-2024 Intel Corporation
+  - oneTBB, v2022.3.0 - https://software.intel.com/en-us/oneapi/onetbb
+      Copyright (c) 2005-2020 Intel Corporation
+  - OpenImageDenoise, 2.5.0 - https://www.openimagedenoise.org/
+      Copyright 2018-2026 Intel Corporation
+  - OpenImageIO, v3.1.16.0 - https://github.com/AcademySoftwareFoundation/OpenImageIO
+      Copyright Contributors to the OpenImageIO project.
+  - Pthreads, 3.0.0 - https://github.com/fwbuilder/pthreads4w
+      Copyright 1998 John E. Bossom Copyright 1999-2018, Pthreads4w
+      contributors  This product includes software developed through the
+      collaborative effort of several individuals, each of whom is listed in
+      the file CONTRIBUTORS included with this software.  The following files
+      are not covered under the Copyrights listed above:      [1]
+      tests/rwlock7.c     [1] tests/rwlock7_1.c     [1] tests/rwlock8.c
+      [1] tests/rwlock8_1.c     [2] tests/threestage.c  [1] The file
+      tests/rwlock7.c and those similarly named are derived from code written
+      by Dave Butenhof for his book 'Programming With POSIX(R) Threads'. The
+      original code was obtained by free download from his website
+      http://home.earthlink.net/~anneart/family/Threads/source.html  [2] The
+      file tests/threestage.c is taken directly from examples in the book
+      "Windows System Programming, Edition 4" by Johnson (John) Hart Session
+      6, Chapter 10. ThreeStage.c Several required additional header and
+      source files from the book examples have been included inline to
+      simplify compilation. The only modification to the code has been to
+      provide default values when run without arguments.
+  - Unified Memory Framework (with the LLVM exception), v1.1.0 - https://github.com/oneapi-src/unified-memory-framework
+      Copyright (C) 2023-2024 Intel Corporation
+
+  The LLVM exception to the Apache License 2.0:
+
+LLVM Exceptions to the Apache 2.0 License
+
+As an exception, if, as a result of your compiling your source code, portions of this Software are embedded into an Object form of such source code, you may redistribute such embedded portions in such Object form without complying with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with software that is licensed under the GPLv2 ("Combined Software") and if a court of competent jurisdiction determines that the patent provision (Section 3), the indemnity provision (Section 9) or other Section of the License conflicts with the conditions of the GPLv2, you may retroactively and prospectively choose to deem waived or otherwise exclude such Section(s) of the License, but only in their entirety and only with respect to the Combined Software.
+
+
+BSD 2-Clause "Simplified" License
+---------------------------------
+  - Aom, 3.13.1 - https://aomedia.googlesource.com/aom/
+      Copyright (c) 2016, Alliance for Open Media. All rights reserved.
+  - OpenJPEG, 2.5.3 - https://github.com/uclouvain/openjpeg
+      Copyright (c) 2002-2014, Universite catholique de Louvain (UCL),
+      Belgium. Copyright (c) 2002-2014, Professor Benoit Macq. Copyright (c)
+      2003-2014, Antonin Descampe. Copyright (c) 2003-2009, Francois-Olivier
+      Devaux. Copyright (c) 2005, Herve Drolon, FreeImage Team. Copyright (c)
+      2002-2003, Yannick Verschueren. Copyright (c) 2001-2003, David Janssens.
+      Copyright (c) 2011-2012, Centre National d'Etudes Spatiales (CNES),
+      France. Copyright (c) 2012, CS Systemes d'Information, France.
+  - OpenJPH, 0.25.2 - https://github.com/aous72/OpenJPH
+      Copyright (c) 2019, Aous Naman Copyright (c) 2019, Kakadu Software Pty
+      Ltd, Australia Copyright (c) 2019, The University of New South Wales,
+      Australia
+
+The 2-Clause BSD License
+------------------------
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+BSD 3-Clause "New" or "Revised" License
+---------------------------------------
+  - Imath, 3.2.2 - https://github.com/AcademySoftwareFoundation/Imath
+      Copyright Contributors to the OpenEXR Project. All rights reserved.
+  - libjpeg-turbo, 2.1.3 - https://github.com/libjpeg-turbo/libjpeg-turbo/
+      Copyright (C)2009-2020 D. R. Commander. All Rights Reserved. Copyright
+      (C)2015 Viktor Szathmáry. All Rights Reserved.
+  - OpenColorIO, 2.5.0 - https://github.com/AcademySoftwareFoundation/OpenColorIO
+      Copyright Contributors to the OpenColorIO Project.
+  - Openexr, 3.4.10 - https://github.com/AcademySoftwareFoundation/openexr
+      Copyright Contributors to the OpenEXR Project. All rights reserved.
+  - Pystring, v1.1.3 - https://github.com/imageworks/pystring
+      Copyright (c) 2008-2010, Sony Pictures Imageworks Inc; All rights
+      reserved.
+  - Webp, 1.6.0 - https://developers.google.com/speed/webp
+      Copyright (c) 2010, Google Inc. All rights reserved.
+  - Zstd, 1.5.7 - https://github.com/facebook/zstd
+      Copyright (c) 2016-present, Facebook, Inc. All rights reserved.
+
+The 3-Clause BSD License
+------------------------
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice,
+  this list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its contributors may be
+  used to endorse or promote products derived from this software without
+  specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+
+libpng 2.0 License
+------------------
+  - libpng, 1.6.58 - http://www.libpng.org/pub/png/libpng.html
+      Copyright (c) 1995-2026 The PNG Reference Library Authors. Copyright (c)
+      2018-2026 Cosmin Truta. Copyright (c) 2000-2002, 2004, 2006-2018 Glenn
+      Randers-Pehrson. Copyright (c) 1996-1997 Andreas Dilger. Copyright (c)
+      1995-1996 Guy Eric Schalnat, Group 42, Inc.
+
+PNG Reference Library License version 2
+---------------------------------------
+
+The software is supplied "as is", without warranty of any kind,
+express or implied, including, without limitation, the warranties
+of merchantability, fitness for a particular purpose, title, and
+non-infringement.  In no event shall the Copyright owners, or
+anyone distributing the software, be liable for any damages or
+other liability, whether in contract, tort or otherwise, arising
+from, out of, or in connection with the software, or the use or
+other dealings in the software, even if advised of the possibility
+of such damage.
+
+Permission is hereby granted to use, copy, modify, and distribute
+this software, or portions hereof, for any purpose, without fee,
+subject to the following restrictions:
+
+ 1. The origin of this software must not be misrepresented; you
+    must not claim that you wrote the original software.  If you
+    use this software in a product, an acknowledgment in the product
+    documentation would be appreciated, but is not required.
+
+ 2. Altered source versions must be plainly marked as such, and must
+    not be misrepresented as being the original software.
+
+ 3. This Copyright notice may not be removed or altered from any
+    source or altered source distribution.
+
+
+MIT
+---
+  - Deflate, 1.18 - https://github.com/ebiggers/libdeflate
+      Copyright 2016 Eric Biggers
+  - Expat, 2_7_5 - https://github.com/libexpat/libexpat/
+      Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark
+      Cooper. Copyright (c) 2001-2025 Expat maintainers.
+  - Fmt, 12.1.0 - https://github.com/fmtlib/fmt
+      Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
+  - oneAPI Level Zero, v1.29.0 - https://github.com/oneapi-src/level-zero
+      Copyright (C) 2019-2024 Intel Corporation
+  - Pugixml, 1.10 - https://pugixml.org/
+      Copyright (c) 2006-2020 Arseny Kapoulkine
+  - Robinmap, v1.3.0 - https://github.com/Tessil/robin-map
+      Copyright (c) 2017 Thibaut Goetghebuer-Planchon <tessil@gmx.com>
+  - Yamlcpp, 0.8.0
+      Copyright (c) 2008-2015 Jesse Beder
+
+The MIT License
+---------------
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+
+
+MIT Khronos - old variant
+-------------------------
+  - Dpcpp Spirv Headers, 9268f305735 - https://github.com/KhronosGroup/SPIRV-Headers
+      Copyright (c) 2015-2024 The Khronos Group Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and/or associated documentation files (the "Materials"), to deal in the Materials without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Materials, and to permit persons to whom the Materials are furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Materials.
+
+MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS KHRONOS STANDARDS. THE UNMODIFIED, NORMATIVE VERSIONS OF KHRONOS SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT https://www.khronos.org/registry/
+
+THE MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,OUT OF OR IN CONNECTION WITH THE MATERIALS OR THE USE OR OTHER DEALINGS IN THE MATERIALS.
+
+
+Zlib License
+------------
+  - minizip-ng, 4.2.2 - https://github.com/zlib-ng/minizip-ng
+      Copyright (C) Nathan Moinvaziri https://github.com/zlib-ng/minizip-ng.
+      Copyright (C) 1998-2010 Gilles Vollant
+      https://www.winimage.com/zLibDll/minizip.html.
+  - Zlib, 1.3.1 - https://zlib.net
+      Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+
+                    zlib License
+
+Copyright (c) <year> <copyright holders>
+
+This software is provided 'as-is', without any express or implied warranty. In no event will the authors be held liable for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial applications, and to alter it and redistribute it freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
