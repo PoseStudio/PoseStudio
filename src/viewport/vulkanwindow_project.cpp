@@ -78,6 +78,8 @@ void VulkanWindow::resetToEmptyScene() {
     if (skeletonWasShown != m_deferred.showSkeleton) {
         emit showSkeletonChanged(m_deferred.showSkeleton);
     }
+    //    … and the cartoon renderer's settings, back at their defaults: the Cartoon tab follows.
+    emit toonRestored(m_deferred.toon);
     syncTracedMode();
     // 7. History cleared LAST — nothing inside New registers an entry (the pre-edit bracket is
     //    closed at step 1), and Ctrl+Z must not undo a New.
@@ -149,6 +151,7 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
     out.environment.hdri = m_deferred.environmentPath.toStdString();
     out.environment.settings = m_deferred.lighting;
     out.lights = m_deferred.lights;
+    out.toon = m_deferred.toon;
 
     const Camera& cam = m_renderer->camera();
     out.camera.target = cam.target();
@@ -298,6 +301,7 @@ int VulkanWindow::loadProjectFile(const QString& path,
     //    HDRI menu lists: the stock set lay in the user's library up to 0.4.4 and ships in the
     //    built-in one since, and the application itself may have been moved.
     m_deferred.lighting = doc.environment.settings;
+    m_deferred.toon = doc.toon; // (the cartoon renderer's settings: applied with the dials below)
     QString savedHdri = QString::fromStdString(doc.environment.hdri);
     if (!savedHdri.isEmpty() && !QFileInfo::exists(savedHdri)) {
         const QString found = LibraryPaths::hdriNamed(QFileInfo(savedHdri).fileName());
@@ -315,6 +319,7 @@ int VulkanWindow::loadProjectFile(const QString& path,
     m_deferred.applyTo(*m_renderer);
     applyLights(doc.lights); // the light objects (the frame's notify tells the Lights tab)
     emit lightingRestored(m_deferred.lighting);
+    emit toonRestored(m_deferred.toon);
     emit environmentRestored(m_deferred.environmentPath.isEmpty() ? defaultEnvironmentPath()
                                                                    : m_deferred.environmentPath);
 

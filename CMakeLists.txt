@@ -367,6 +367,8 @@ add_executable(
     src/properties/softbodypanel.h
     src/properties/lightspanel.cpp       # the Lights tab: the scene's light objects (point / spot / area / sun)
     src/properties/lightspanel.h
+    src/properties/toonpanel.cpp         # the Cartoon tab: the cartoon renderer's style, shading, lines and paper
+    src/properties/toonpanel.h
 
     # --- Production rendering (the Render window; the engine itself is a plugin: engines/cycles) ---
     src/render/renderengineapi.h          # THE ENGINE INTERFACE: the plain-data contract with an engine library
@@ -406,6 +408,7 @@ add_executable(
     src/viewport/vulkanwindow_materialfile.cpp # a material saved (.psm), its ball icon rendered, a saved one applied
     src/viewport/vulkanwindow_lights.cpp  # the light objects: the list as an undoable edit, a marker's drag
     src/viewport/vulkanwindow_traced.cpp  # the Rendered mode: the render engine's picture kept in step with the scene
+    src/viewport/vulkanwindow_toon.cpp    # the cartoon renderer: its settings as an undoable edit, a Cartoon render
     src/viewport/rendersnapshot.h         # that capture: the description and the storage behind it
     src/viewport/vulkanwindow_bench.cpp   # POSESTUDIO_IK_PERF / _BENCH diagnostics
     src/viewport/vulkanwindow_vr.cpp      # VR Mode: the OpenXR session's lifecycle, wait thread, stereo frame
@@ -540,6 +543,10 @@ add_executable(
     src/viewport/scene/environment.cpp   # procedural studio env + IBL bakes (SH, prefilter, BRDF LUT)
     src/viewport/scene/environment.h
     src/viewport/scene/lightingsettings.h # live lighting dials shared with the Environment panel
+    src/viewport/scene/toonsettings.cpp  # THE CARTOON RENDERER's settings: the field tables, the styles, the ranges
+    src/viewport/scene/toonsettings.h
+    src/viewport/scene/toonmap.cpp       # THE CARTOON MAP: a base color map repainted in flat areas with sharp borders (what the Cartoon Level shows of a texture)
+    src/viewport/scene/toonmap.h
     src/viewport/scene/grid.cpp
     src/viewport/scene/grid.h
     src/viewport/scene/textureuploadcache.cpp # per-model dedup of texture uploads (shared atlases)

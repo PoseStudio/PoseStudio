@@ -120,6 +120,27 @@ public:
     /// VulkanError when the device cannot hold targets of that size.
     bool renderSplatLayers(uint32_t width, uint32_t height, bool cutAtFloor, float floorHeight, SplatLayers& out);
 
+    /// A CARTOON RENDER (toonsettings.h): the scene as the cartoon renderer draws it — the
+    /// "Cartoon Shaded" mode's own passes, whatever mode the viewport shows — as a PICTURE:
+    /// no grid lines, no overlays, no selection marks. Tightly packed LINEAR RGBA floats, top
+    /// row first; with a transparent background the color is premultiplied by the coverage in
+    /// alpha (the backdrop left out; the floor's shadow kept as coverage), else alpha is 1.
+    struct CartoonImage {
+        uint32_t           width = 0;
+        uint32_t           height = 0;
+        int                supersample = 1; ///< the factor it was drawn at (may be less than asked: see renderCartoon)
+        std::vector<float> rgba;
+    };
+    /// Draws it, offscreen, through the viewport camera as a picture of @p width × @p height
+    /// frames it (the camera's height kept), at @p supersample times that size each way and
+    /// averaged down in linear light — the lines' and the cut cards' antialiasing; blocks until
+    /// the GPU has. Everything sized "in pixels of a 1080-pixel-high picture" (the lines, the
+    /// shadow's pattern) scales with the picture, so a render has the viewport's proportions at
+    /// any size. Where the device cannot hold targets of the supersampled size the factor is
+    /// lowered (@p out.supersample says to what); throws VulkanError when it cannot at 1 either.
+    /// False for an empty size.
+    bool renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out);
+
     /// Records the new physical-pixel size; the actual swapchain rebuild is deferred to
     /// the next drawFrame() so a burst of resize events coalesces into one rebuild.
     void notifyResize(VkExtent2D newExtent);
@@ -234,9 +255,18 @@ private:
     /// mask, the HDR scene pass, the photo pass, SSS + bloom) for @p camera into the given
     /// targets, writing frame slot @p frameSlot's UBOs. Shared by the desktop frame and each VR
     /// eye. Returns whether the outline mask was drawn (the composite paints no outline otherwise).
+    /// @p picture: a clean frame of a render — no outline mask, no grid lines (the floor's shadow
+    /// alone), no GPU timing; @p clearOverride: the scene pass's clear color in place of the
+    /// mode's own (a transparent render draws the scene over black and over white).
     bool recordScenePasses(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot, HdrTarget& hdr,
                            OutlineMask& outline, PostProcess& post, VkExtent2D extent,
-                           bool postEffects = true, bool asyncSplatSort = false);
+                           bool postEffects = true, bool asyncSplatSort = false, bool picture = false,
+                           const glm::vec3* clearOverride = nullptr);
+    /// renderCartoon at one supersampling factor (throws where the device cannot hold it).
+    void renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out);
+    /// Whether this frame's composite adds the bloom target, and by how much: the PBR mode's
+    /// bloom, or the cartoon renderer's Glow (recordScenePasses rendered it under the same rule).
+    bool sceneBloom(bool postEffects, float& strength) const;
     /// THE RENDERED MODE's half of the frame graph, in place of recordScenePasses: the outline
     /// mask, then the HDR scene pass holding the path-traced picture and the line overlays over
     /// it, then the photo pass (no shadow map, no meshes, no grid, no subsurface blur, no bloom —
@@ -246,7 +276,7 @@ private:
     /// @p hdr's photo layer, bracketed by the GPU timer's splat stamps — or, with no splat scene,
     /// the pass run empty, which clears the layer (the composite samples it either way).
     void recordPhotoLayer(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot, HdrTarget& hdr,
-                          bool asyncSplatSort);
+                          bool asyncSplatSort, bool timed = true);
 
     VulkanContext& m_context;
 

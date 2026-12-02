@@ -67,11 +67,17 @@ public:
     /// Asset Manager's "Manage Asset Folders" context menu action).
     void openPreferencesDialog(const QString &initialTab = QString());
 
+    /// Which engine a render is asked with: the one that draws what the viewport shows (the
+    /// Cartoon engine in the Cartoon Shaded mode, Cycles in a photoreal one, else the Render
+    /// window's own choice), or the Cartoon engine whatever the viewport shows.
+    enum class RenderWith { ViewportMode, Cartoon };
+    /// Render → Render Image / Show Render Window, F12, the strip's Render button and the Cartoon
+    /// tab's: opens the Render window (src/render/) on the viewport's scene and, with @p start,
+    /// begins a render. Explains itself where a Cycles render is asked of a copy without the
+    /// Cycles engine.
+    void renderImage(bool start, RenderWith with = RenderWith::ViewportMode);
+
 private:
-    /// Render → Render Image / Show Render Window: opens the Render window (src/render/) on the
-    /// viewport's scene and, with @p start, begins a render. Explains itself in a build without
-    /// the render engine.
-    void renderImage(bool start);
 
     /// One File → Import entry: asks for a file under @p title and @p filter, starting in the
     /// folder the last import came from, and hands it to the viewport through @p route —

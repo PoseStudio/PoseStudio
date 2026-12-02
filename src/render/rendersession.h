@@ -109,6 +109,15 @@ public:
     bool start(std::shared_ptr<RenderSceneHolder> scene, const RenderOptions& options, QString* error = nullptr);
     /// Stops the render (the image so far stays).
     void stop();
+    /// Shows a picture that was made WITHOUT an engine — a Cartoon render, drawn by the viewport's
+    /// own renderer (renderscene.h: CartoonPicture) — as a finished render: the image, the status
+    /// (Finished, the picture's seconds), ended(). A render this session is running is stopped
+    /// first. The picture's colors are display-referred: shown through the sRGB curve alone.
+    void showPicture(CartoonPicture picture);
+    /// Whether the picture shown is a Cartoon render's (showPicture), not an engine's.
+    bool cartoon() const { return m_cartoon; }
+    /// … and the factor it was drawn at and averaged down from.
+    int cartoonSupersample() const { return m_cartoonSupersample; }
 
     bool                     running() const { return m_running; }
     const renderapi::Status& status() const { return m_status; }
@@ -149,6 +158,8 @@ private:
     renderapi::Status                  m_status;
     bool                               m_running = false;
     bool                               m_tonemap = true;
+    bool                               m_cartoon = false; // the picture is showPicture's
+    int                                m_cartoonSupersample = 1;
     quint64                            m_shownVersion = 0;
     std::vector<float>                 m_linear; // the picture's linear pixels: RGBA, row 0 = top
     QImage                             m_image;

@@ -66,7 +66,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | `Ctrl+S` | File → Save — save the scene to its `.pss` file (asks for a place first if it has none) |
 | `Ctrl+Shift+S` | File → Save As… — save the scene under a new `.pss` name |
 | `Ctrl+Q` | Quit |
-| `F12` | Render → Render Image — render the scene as the viewport shows it |
+| `F12` | Render → Render Image — render the scene as the viewport shows it (a [Cartoon render](cartoon.md) while the viewport is in the Cartoon Shaded mode) |
 
 ## Asset Manager
 

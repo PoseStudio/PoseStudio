@@ -6,6 +6,9 @@
  * @brief The post-processing chain over the HDR scene target: screen-space subsurface
  *        scattering, bloom, and the fullscreen composite that tonemaps into the swapchain.
  *
+ * (And the CARTOON RENDERER'S LINES — recordToonLines: three more fullscreen passes that find
+ * the lines in what the cartoon mode's scene pass recorded and blend them into the HDR resolve.)
+ *
  * Six fullscreen passes share one fullscreen-triangle vertex shader (fullscreen.vert) and one
  * six-sampler descriptor layout: the SSS blur (two full-resolution masked passes, H into a
  * scratch target and V back INTO the HDR resolve, so everything downstream sees diffused skin —
@@ -61,6 +64,39 @@ struct PostProcessCompositeOptions {
     /// with (composite.frag) — 1 with the photo layer at the scene's size, 2 with it scaled
     /// down. Never with fromMirror: the mirror samples between texels.
     int   edgeMode = 0;
+    /// How much of the bloom target is added (recordBloom's output; the PBR mode's 0.35, the
+    /// cartoon renderer's Glow).
+    float bloomStrength = 0.35f;
+};
+
+/// THE CARTOON RENDERER'S LINES as recordToonLines draws them (toonedge.frag / toonline.frag;
+/// the renderer fills this from the scene's ToonSettings and the target's size). Sizes are in
+/// the TARGET's own pixels.
+struct PostProcessToonLines {
+    float color[3] = {0.0f, 0.0f, 0.0f}; ///< linear
+    float tint = 0.0f;                   ///< 0..1: how far a line takes its surface's (darkened) color
+    float outline = 0.0f;                ///< 0..1 sensitivity of each kind of line; 0 = none
+    float crease = 0.0f;
+    float texture = 0.0f;
+    float widthPx = 1.0f;                ///< the line's width
+    float tapPx = 1.0f;                  ///< how far apart the neighbours compared stand: a pixel of a 1080-pixel-high picture
+    float opacity = 1.0f;
+    /// THE SCENE CAMERA'S DEPTH TERMS, for the outlines found in the scene's own depth buffer
+    /// sample by sample (toonedge.frag, a multisampled device): the projection's [2][2] and
+    /// [3][2], and — an ORTHOGRAPHIC view — one over the camera's distance (0 = perspective).
+    /// From them a stored depth becomes the same "runs straight across the screen" quantity the
+    /// scene pass records per pixel.
+    float depthA = -1.0f;
+    float depthB = -1.0f;
+    float orthoScale = 0.0f;
+    /// THE FEATURE LINES (toonfeature.frag / toonthin.frag): a second family with a width of its
+    /// own — the eyes' openings, the folds of a form (an ear, the wing of a nose, under a breast,
+    /// a navel), the fainter painted borders (lips, an areola). One sensitivity for the three
+    /// (0 = none), and the size of a pixel IN THE SCENE at a distance of one (a perspective
+    /// view) or at any (an orthographic one): a fold is told by its curvature per metre.
+    float feature = 0.0f;
+    float featureWidthPx = 1.0f;
+    float pixelWorld = 0.0f;
 };
 
 class PostProcess {
@@ -78,6 +114,11 @@ public:
     ///                            photo layer and per pixel (HdrTarget::coverageInfo /
     ///                            coverageFullInfo), read by the composite's edge blend
     ///                            (CompositeOptions::edgeMode).
+    /// @param hdrDepth            The HDR target's DEPTH (HdrTarget::depthInfo, at the context's
+    ///                            sample count), read sample by sample by the cartoon renderer's
+    ///                            outlines on a multisampled device — @p toonEdgeFragSpirv is
+    ///                            then the toonedgems.frag variant (re-fed on resize).
+    /// @param toonFeatureFragSpirv, toonThinFragSpirv  The feature lines' two passes.
     /// @param outlineMask         The selection-outline coverage mask (OutlineMask) the composite
     ///                            dilates into the outline (re-fed on resize).
     PostProcess(VulkanContext& context, VkRenderPass swapchainRenderPass,
@@ -86,11 +127,16 @@ public:
                 const VkDescriptorImageInfo& hdrPhotoResolve,
                 const VkDescriptorImageInfo& hdrCoverage,
                 const VkDescriptorImageInfo& hdrCoverageFull,
+                const VkDescriptorImageInfo& hdrDepth,
                 const VkDescriptorImageInfo& outlineMask, VkExtent2D extent,
                 const std::vector<char>& fullscreenVertSpirv,
                 const std::vector<char>& brightFragSpirv, const std::vector<char>& blurFragSpirv,
                 const std::vector<char>& compositeFragSpirv,
-                const std::vector<char>& sssBlurFragSpirv);
+                const std::vector<char>& sssBlurFragSpirv,
+                const std::vector<char>& toonEdgeFragSpirv,
+                const std::vector<char>& toonLineFragSpirv,
+                const std::vector<char>& toonFeatureFragSpirv,
+                const std::vector<char>& toonThinFragSpirv);
     ~PostProcess(); // out of line: VulkanPipeline is incomplete here
 
     PostProcess(const PostProcess&) = delete;
@@ -103,6 +149,7 @@ public:
                 const VkDescriptorImageInfo& hdrPhotoResolve,
                 const VkDescriptorImageInfo& hdrCoverage,
                 const VkDescriptorImageInfo& hdrCoverageFull,
+                const VkDescriptorImageInfo& hdrDepth,
                 const VkDescriptorImageInfo& outlineMask);
 
     /// The selection outline's color (LINEAR rgb) and opacity (0 = no outline, 1 = the color
@@ -116,8 +163,19 @@ public:
     void recordSss(VkCommandBuffer cmd);
 
     /// Records the bloom chain (bright -> blur H -> blur V), three small render passes at half
-    /// resolution. Call between the HDR scene pass and the swapchain pass, PBR mode only.
-    void recordBloom(VkCommandBuffer cmd);
+    /// resolution. Call between the HDR scene pass and the swapchain pass — the PBR mode, and the
+    /// cartoon renderer's Glow. @p threshold is the luminance where the bloom starts: 1.0 for
+    /// the PBR mode's linear radiance, lower for the cartoon mode's display-referred colors.
+    void recordBloom(VkCommandBuffer cmd, float threshold = 1.0f);
+
+    /// THE CARTOON RENDERER'S LINES (see PostProcessToonLines): found in the scene pass's record
+    /// (the second attachment's resolve and the color's alpha, as mesh.frag's cartoon mode
+    /// writes them), widened, and blended INTO the HDR resolve — so the bloom and the composite
+    /// see the scene with its lines. Three passes: where the lines belong (into the scratch
+    /// target), the band blurred across (into a second scratch), and blurred down, cut and laid
+    /// over the scene (the overlay pass). Call right after the scene pass, cartoon mode only.
+    using ToonLines = PostProcessToonLines;
+    void recordToonLines(VkCommandBuffer cmd, const ToonLines& lines);
 
     /// The composite's optional inputs: see PostProcessCompositeOptions above.
     using CompositeOptions = PostProcessCompositeOptions;
@@ -167,10 +225,20 @@ private:
                            const VkDescriptorImageInfo& hdrPhotoResolve,
                            const VkDescriptorImageInfo& hdrCoverage,
                            const VkDescriptorImageInfo& hdrCoverageFull,
+                           const VkDescriptorImageInfo& hdrDepth,
                            const VkDescriptorImageInfo& outlineMask);
     void runFullscreenPass(VkCommandBuffer cmd, VkFramebuffer framebuffer, VkExtent2D extent,
                            const VulkanPipeline& pipeline, VkDescriptorSet set,
                            const float params[4]);
+    /// The pass every fullscreen draw here is: @p renderPass begun on @p framebuffer, the
+    /// viewport set, @p pipeline and @p set bound, @p pushSize bytes of @p push pushed, one
+    /// triangle drawn.
+    void runPass(VkCommandBuffer cmd, VkRenderPass renderPass, VkFramebuffer framebuffer, VkExtent2D extent,
+                 const VulkanPipeline& pipeline, VkDescriptorSet set, const void* push, uint32_t pushSize);
+    /// THE WIDTH of a family of cartoon lines (toonline.frag): the band a finding pass left —
+    /// in the first scratch target (@p bandInFirst) or in the second — widened to @p widthPx
+    /// and laid over the scene's color. @p tapPx is how wide the band is.
+    void layToonBand(VkCommandBuffer cmd, bool bandInFirst, float widthPx, float tapPx, float opacity);
 
     // Declaration order = reverse destruction order: the pipelines and sets go first, the
     // targets/framebuffers before the pass they were built for.
@@ -180,6 +248,7 @@ private:
     VkImageView    m_hdrResolveView = VK_NULL_HANDLE; // for the SSSSS V pass's framebuffer
 
     UniqueRenderPass m_bloomPass; // single RGBA16F attachment -> SHADER_READ_ONLY
+    UniqueRenderPass m_overlayPass; // the same attachment LOADED and blended over (the cartoon lines into the HDR resolve)
     VkSampler        m_sampler = VK_NULL_HANDLE; // clamp+linear, borrowed from the SamplerCache
     Target           m_bloomA; // bright output, then final (post blur-V) bloom
     Target           m_bloomB; // blur-H intermediate
@@ -189,6 +258,10 @@ private:
     // same format/structure, size-agnostic).
     Target            m_sssScratch;   // full resolution
     UniqueFramebuffer m_sssResolveFb; // targets the HDR resolve view
+    // The cartoon lines: the scratch target above takes where they belong, this second one the
+    // band blurred across, and the overlay pass's framebuffer ON the HDR resolve the lines.
+    Target            m_toonScratch;   // full resolution
+    UniqueFramebuffer m_toonResolveFb; // the HDR resolve view, for the overlay pass
 
     // One six-sampler set layout serves every pass (a pass's unused bindings = its binding-0
     // image again, so every declared binding is valid).
@@ -207,6 +280,10 @@ private:
     VkDescriptorImageInfo     m_mirrorInfos[6]{};              // hdr, bloom, outline, photo, the two coverages
                                                                // (re-written on resize)
     VkDescriptorSet           m_depthResolveSet = VK_NULL_HANDLE; // 0 = the MSAA depth (enableDepthResolve)
+    VkDescriptorSet           m_toonEdgeSet = VK_NULL_HANDLE;     // 0 = HDR resolve, 1 = spec resolve (the cartoon record), 2 = the scene's depth (per sample)
+    VkDescriptorSet           m_toonBlurSet = VK_NULL_HANDLE;     // 0 = SSS scratch (where the lines belong)
+    VkDescriptorSet           m_toonLineSet = VK_NULL_HANDLE;     // 0 = toon scratch (the band blurred across)
+    VkDescriptorSet           m_toonThinSet = VK_NULL_HANDLE;     // 0 = SSS scratch (the feature lines' field), 1 = HDR resolve
     VkRenderPass              m_depthResolvePass = VK_NULL_HANDLE; // borrowed (the session's)
     uint32_t                  m_depthSamples = 1;
 
@@ -222,6 +299,11 @@ private:
     std::unique_ptr<VulkanPipeline> m_sssPipeline;    // SSSSS masked blur (bloom pass, full res)
     std::unique_ptr<VulkanPipeline> m_compositePipeline; // swapchain pass
     std::unique_ptr<VulkanPipeline> m_depthResolvePipeline; // the session's depth pass (VR, optional)
+    std::unique_ptr<VulkanPipeline> m_toonEdgePipeline; // toonedge.frag (bloom pass, full res)
+    std::unique_ptr<VulkanPipeline> m_toonBlurPipeline; // toonline.frag, the pass across (bloom pass, full res)
+    std::unique_ptr<VulkanPipeline> m_toonLinePipeline; // toonline.frag, the pass down: blended (overlay pass)
+    std::unique_ptr<VulkanPipeline> m_toonFeaturePipeline; // toonfeature.frag (bloom pass, full res)
+    std::unique_ptr<VulkanPipeline> m_toonThinPipeline;    // toonthin.frag (bloom pass, full res)
 };
 
 } // namespace pose

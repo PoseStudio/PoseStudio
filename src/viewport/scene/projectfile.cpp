@@ -271,6 +271,31 @@ bool readLight(const json& j, SceneLight& light) {
            readJsonBool(j, "castShadow", light.castShadow);
 }
 
+/// The `cartoon` object (toonsettings.h): every scalar and color by its key from the settings'
+/// own tables, the three switches by name. Absent keeps the default; a value of the wrong type
+/// or a non-finite one rejects the file; one out of its range is brought into it.
+bool readToon(const json& j, ToonSettings& toon) {
+    if (!j.is_object()) {
+        return false;
+    }
+    for (const ToonField& field : kToonFields) {
+        if (!readSetting(j, field.key, toon.*field.member)) {
+            return false;
+        }
+    }
+    for (const ToonColor& color : kToonColors) {
+        if (const auto it = j.find(color.key); it != j.end() && !readJsonVec3(*it, toon.*color.member)) {
+            return false;
+        }
+    }
+    if (!readSetting(j, "pattern", toon.pattern) || !readJsonBool(j, "lines", toon.lines) ||
+        !readJsonBool(j, "paperBackground", toon.paperBackground) || !readJsonBool(j, "irisCustom", toon.irisCustom)) {
+        return false;
+    }
+    toon = clampedToonSettings(toon);
+    return true;
+}
+
 /// The `camera` object: target + yaw/pitch/distance/ortho.
 bool readCamera(const json& j, ProjectCamera& cam) {
     if (!j.is_object()) {
@@ -380,6 +405,21 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc) {
     }
     root["lights"] = std::move(lights);
 
+    // The cartoon renderer's settings: every value by its key.
+    json cartoon = json::object();
+    for (const ToonField& field : kToonFields) {
+        cartoon[field.key] = doc.toon.*field.member;
+    }
+    for (const ToonColor& color : kToonColors) {
+        const glm::vec3& c = doc.toon.*color.member;
+        cartoon[color.key] = json::array({c.x, c.y, c.z});
+    }
+    cartoon["pattern"] = doc.toon.pattern;
+    cartoon["lines"] = doc.toon.lines;
+    cartoon["paperBackground"] = doc.toon.paperBackground;
+    cartoon["irisCustom"] = doc.toon.irisCustom;
+    root["cartoon"] = std::move(cartoon);
+
     const ProjectCamera& cam = doc.camera;
     root["camera"] = {
         {"target",   json::array({cam.target.x, cam.target.y, cam.target.z})},
@@ -484,6 +524,11 @@ bool readProjectFile(const std::string& path, ProjectDocument& doc, std::string&
     const auto cameraIt = root.find("camera");
     if (cameraIt != root.end() && !readCamera(*cameraIt, read.camera)) {
         error = "malformed camera entry";
+        return false;
+    }
+    const auto cartoonIt = root.find("cartoon");
+    if (cartoonIt != root.end() && !readToon(*cartoonIt, read.toon)) {
+        error = "malformed cartoon entry";
         return false;
     }
 

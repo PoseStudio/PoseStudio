@@ -13,7 +13,8 @@ layout(push_constant) uniform PC {
     vec4 lightRow0;    // key light's ortho view-projection, math rows 0..2 (the bottom row of an
     vec4 lightRow1;    // ortho·rigid transform is always (0,0,0,1), so it's dropped to make room
     vec4 lightRow2;    // for the shadow dials within the 128-byte push budget)
-    vec4 shadowParams; // x = intensity (0..1), y = softness (0..1), z = reach (world), w unused
+    vec4 shadowParams; // x = intensity (0..1), y = softness (0..1), z = reach (world),
+                       // w = 1: no grid lines, the shadow alone (a picture, not the viewport)
 } pc;
 
 // The scene's shadow map (set 3 bindings 2/3 in the mesh path; the grid's pipeline binds that
@@ -167,7 +168,7 @@ void main() {
     // shows the PCSS soft shadow — dark and crisp at the figure's contact points, widening and
     // dissolving with caster height — which is what visually grounds the figure on the plane.
     // Composite the grid lines OVER the shadow patch; both share the distance fade.
-    float lineA = clamp(coverage, 0.0, 1.0) * fade;
+    float lineA = pc.shadowParams.w > 0.5 ? 0.0 : clamp(coverage, 0.0, 1.0) * fade;
     float shadowA = groundShadow(fragPos) * kShadowOpacity * fade;
     float outA = lineA + shadowA * (1.0 - lineA);
     if (outA < 0.003) {

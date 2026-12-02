@@ -151,6 +151,10 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     if (name.startsWith(QLatin1String("traced."), Qt::CaseInsensitive)) {
         return scriptTracedMetric(name, value);
     }
+    // THE CARTOON RENDERER: toon.<key>, toon.<color>.<r|g|b>, toon.style … (scriptToonMetric).
+    if (name.startsWith(QLatin1String("toon."), Qt::CaseInsensitive)) {
+        return scriptToonMetric(name, value);
+    }
     // THE LIGHT OBJECTS: lamps, lampselected, lamp.<n>.<field> (scriptLampMetric).
     if (name.startsWith(QLatin1String("lamp"), Qt::CaseInsensitive)) {
         return scriptLampMetric(name, value);
@@ -290,11 +294,22 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
         return true;
     }
     // THE LAST `render`: render.ok (1 = it finished), render.seconds, render.mean (the picture's
-    // mean display value, 0-255), render.covered (percent of pixels that are not the backdrop).
+    // mean display value, 0-255), render.covered (percent of pixels that are not the backdrop),
+    // render.chroma (the most COLOR any of its pixels has: its largest channel less its smallest,
+    // 0-255 — 0 is a grey picture).
     if (name.startsWith(QLatin1String("render."), Qt::CaseInsensitive)) {
         const QString what = name.mid(7).toLower();
         if (what == QLatin1String("ok")) {
             value = s.renderOk;
+        } else if (what == QLatin1String("chroma")) {
+            int most = 0;
+            for (int y = 0; y < s.renderImage.height(); ++y) {
+                for (int x = 0; x < s.renderImage.width(); ++x) {
+                    const QRgb p = s.renderImage.pixel(x, y);
+                    most = std::max(most, std::max({qRed(p), qGreen(p), qBlue(p)}) - std::min({qRed(p), qGreen(p), qBlue(p)}));
+                }
+            }
+            value = most;
         } else if (what == QLatin1String("seconds")) {
             value = s.renderSeconds;
         } else if (what == QLatin1String("mean")) {

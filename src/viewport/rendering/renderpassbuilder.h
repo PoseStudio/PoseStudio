@@ -51,6 +51,12 @@ public:
     RenderPassBuilder& color(VkFormat format, VkSampleCountFlagBits samples, VkAttachmentLoadOp loadOp,
                              VkAttachmentStoreOp storeOp, VkImageLayout finalLayout);
 
+    /// Appends a single-sample color attachment this pass draws OVER: loaded, kept, and both
+    /// entered and left in @p layout — a pass that blends into an image an earlier pass made
+    /// (the cartoon renderer's lines over the scene's color). The image's contents are defined
+    /// on entry, so initialLayout is @p layout, not UNDEFINED.
+    RenderPassBuilder& colorLoaded(VkFormat format, VkImageLayout layout);
+
     /// Appends a single-sample resolve target for the color attachment most recently added
     /// (loadOp DONT_CARE — the resolve overwrites it — storeOp STORE).
     RenderPassBuilder& resolve(VkFormat format, VkImageLayout finalLayout);

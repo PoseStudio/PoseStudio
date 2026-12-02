@@ -5,7 +5,7 @@
 // and the environment-rotation helper that goes with its params2.z dial.
 //
 // ONE declaration for every stage that binds the block. It mirrors Scene's CameraUbo (cameraubo.h,
-// 1072 bytes std140) member for member; a stage that needs only the view-projection still declares
+// 1168 bytes std140) member for member; a stage that needs only the view-projection still declares
 // the whole block through this include — a partial-but-misordered subset (e.g. skipping `view`)
 // would put later fields at the wrong std140 offsets, and a full declaration costs nothing.
 //
@@ -45,6 +45,17 @@ layout(set = 0, binding = 0) uniform CameraUbo {
                     // LINEAR; a = its opacity at a full skin weight
     vec4 lightInfo; // x = how many of `lights` are in use
     SceneLightUbo lights[kSceneLights]; // the scene's light objects (the PBR mode shades with them)
+    // THE CARTOON RENDERER (toonsettings.h; mesh.frag's mode 5):
+    vec4 toonA; // x = the cartoon level (0..1), y = tone steps (1..5), z = shadow size, w = softness
+    vec4 toonB; // rgb = the shadow tint (linear), a = shadow strength
+    vec4 toonC; // x = cast shadows, y = highlights, z = rim, w = saturation
+    vec4 toonD; // x = fill (1 = the colors, 0 = the paper), y = the shadow's pattern (0 solid,
+                // 1 halftone, 2 hatching, 3 pencil), z = the pattern's cell in pixels, w = the depth the
+                // line passes are given: 0 = a perspective view's (1 / distance, gl_FragCoord.w),
+                // else an orthographic view's scale (1 / the camera's distance)
+    vec4 toonE; // rgb = the paper (linear), a = the scene pass's sample count (a cut card's coverage)
+    vec4 toonF; // rgb = the line color (linear: the ink a pattern or an unfilled shadow is drawn in),
+                // a = the pattern's turn from 45 degrees, in radians
 } cam;
 
 // Rotates a direction about the vertical (Y) axis — used to spin the lighting environment (its SH

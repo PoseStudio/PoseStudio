@@ -147,6 +147,7 @@ ViewportWidget::ViewportWidget(QWidget* parent) : QWidget(parent) {
     // Signal-to-signal forward: undo/redo restoring a lighting state surfaces on the facade,
     // where the Environment panel listens.
     connect(m_window, &VulkanWindow::lightingRestored, this, &ViewportWidget::lightingRestored);
+    connect(m_window, &VulkanWindow::toonRestored, this, &ViewportWidget::toonRestored);
     // ... and likewise the selected joint's transform changing, for the Transform tab.
     connect(m_window, &VulkanWindow::jointTransformChanged, this, &ViewportWidget::jointTransformChanged);
     // ... and the Materials tab's view of the selected object changing.
@@ -489,6 +490,44 @@ void ViewportWidget::redo() {
 
 void ViewportWidget::registerLightingUndo(const LightingSettings& preEdit) {
     withWindow([&](VulkanWindow& w) { w.registerLightingUndo(preEdit); });
+}
+
+ToonSettings ViewportWidget::toonSettings() const {
+    return m_window ? m_window->toonSettings() : ToonSettings();
+}
+
+void ViewportWidget::setToonSettings(const ToonSettings& settings) {
+    withWindow([&](VulkanWindow& w) { w.setToonSettings(settings); });
+}
+
+void ViewportWidget::registerToonUndo(const ToonSettings& preEdit) {
+    withWindow([&](VulkanWindow& w) { w.registerToonUndo(preEdit); });
+}
+
+bool ViewportWidget::renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error) {
+    if (!m_window) {
+        if (error != nullptr) {
+            *error = tr("The viewport is not available.");
+        }
+        return false;
+    }
+    return m_window->renderCartoon(width, height, transparent, out, error);
+}
+
+QSize ViewportWidget::viewportPixelSize() const {
+    if (!m_window) {
+        return QSize();
+    }
+    const qreal dpr = m_window->devicePixelRatio();
+    return QSize(qRound(m_window->width() * dpr), qRound(m_window->height() * dpr));
+}
+
+bool ViewportWidget::showsCartoon() const {
+    return m_window && shadeModeAt(m_window->shadeMode()).fragMode == kFragModeToon;
+}
+
+bool ViewportWidget::showsPhotoreal() const {
+    return m_window && fragModeIsHdr(shadeModeAt(m_window->shadeMode()).fragMode);
 }
 
 bool ViewportWidget::setVrMode(bool on) {

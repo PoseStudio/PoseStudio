@@ -828,6 +828,12 @@ ScriptFlow VulkanWindow::scriptPictureCommand(const QString& cmd, const QStringL
     } else if (cmd == QLatin1String("shot") && w.size() > 1) {
         s.shotPath = QDir(s.outDir).filePath(w[1] + QStringLiteral(".png"));
         s.awaitingShot = true;
+        // (In the Cartoon Shaded mode a shot is of the textures as the settings draw them: the
+        // cartoon maps still in the making are waited for — a shot must not depend on how fast
+        // a worker thread was.)
+        if (m_renderer->scene().isCartoon()) {
+            makeToonMapsNow();
+        }
         m_renderer->requestCapture();
         requestUpdate();
         // A window that is MINIMIZED (or hidden) draws no frame, and the shot would wait for
@@ -893,6 +899,11 @@ ScriptFlow VulkanWindow::scriptLightingCommand(const QString& cmd, const QString
         // <n> <field> <value>: the LIGHT OBJECTS (the Lights tab), each as its control or the
         // mouse does it — see scriptLamp.
         scriptLamp(w);
+    } else if (cmd == QLatin1String("toon") && w.size() > 1) {
+        // toon <key> <value> | <color key> <r> <g> <b> | style <index|name> | lines <0|1> |
+        // paper <0|1> | pattern <0|1|2> | undo: THE CARTOON RENDERER's settings (the Cartoon
+        // tab), as the tab sets them — see scriptToon.
+        scriptToon(w);
     } else if (cmd == QLatin1String("environment") && w.size() > 1) {
         // environment <file.hdr|.exr>: the Environment tab's panorama pick (a relative path
         // resolves like `texture`'s). The bake runs off-thread: `wait` for it.

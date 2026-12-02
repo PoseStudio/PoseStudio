@@ -52,7 +52,8 @@ inline constexpr int kFragModeTextured   = 0;  // "Texture Shaded": textured Bli
                                                //   (mesh.frag's "Rendered" — not the picker's path-traced row)
 inline constexpr int kFragModePbr        = 1;  // image-based-lit; the HDR post chain (SSS/bloom/ACES) runs here
 inline constexpr int kFragModeMatcap     = 2;  // the studio matcap (procedural, view-space normal)
-inline constexpr int kFragModeToon       = 5;
+inline constexpr int kFragModeToon       = 5;  // THE CARTOON RENDERER's surface (toonsettings.h): stepped light,
+                                               //   tinted shadows, and the record its line passes read
 inline constexpr int kFragModeClay       = 6;
 inline constexpr int kFragModeLighting   = 7;  // shading on a neutral white surface
 inline constexpr int kFragModeFlat       = 8;  // textured, per-triangle normal
@@ -85,6 +86,8 @@ inline constexpr ShadeMode kShadeModes[] = {
     {"Rendered",                 kFragModePbr,        FillKind::Shaded,     false, 0.0f,        false, true},
     {"Texture Shaded",           kFragModeTextured,   FillKind::Shaded,     false, 0.0f,        false},
     {"Flat Texture Shaded",      kFragModeFlat,       FillKind::Shaded,     false, 0.0f,        false},
+    // THE CARTOON RENDERER (toonsettings.h): stepped light, tinted or printed shadows and drawn
+    // lines, in the style the Cartoon tab sets — the live preview of a Cartoon render.
     {"Cartoon Shaded",           kFragModeToon,       FillKind::Shaded,     false, 0.0f,        true},
     // Untextured form studies. "Lighting Only" is the standard name for a white-material lighting
     // check (a neutral surface WITH a specular highlight); Clay is lit too — matte and diffuse-only
@@ -111,6 +114,17 @@ inline constexpr ShadeMode kShadeModes[] = {
 inline constexpr int kShadeModeCount =
     static_cast<int>(sizeof(kShadeModes) / sizeof(kShadeModes[0]));
 inline constexpr int kDefaultShadeMode = 0; // PBR Shaded
+
+/// The picker row of THE CARTOON RENDERER ("Cartoon Shaded": the row whose surface is
+/// kFragModeToon) — what a Cartoon render draws the scene as, whatever the viewport shows.
+inline constexpr int cartoonShadeMode() {
+    for (int i = 0; i < kShadeModeCount; ++i) {
+        if (kShadeModes[i].fragMode == kFragModeToon && !kShadeModes[i].wireframe) {
+            return i;
+        }
+    }
+    return kDefaultShadeMode;
+}
 
 /// The table row for picker index @p index (clamped into range, so a stale index can't read
 /// past the table).

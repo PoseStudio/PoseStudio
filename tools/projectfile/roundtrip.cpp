@@ -174,6 +174,20 @@ ProjectDocument makeDoc() {
     sun.sunAngleDeg = 0.5f;
     doc.lights = {spot, soft, sun, pose::SceneLight()};
 
+    // The cartoon renderer's settings: a style with every kind of value moved off its default.
+    doc.toon = pose::toonPreset(7); // (Pencil Sketch: a pattern, the paper background, three colors)
+    doc.toon.cartoon = 0.625f;
+    doc.toon.steps = 3.0f;
+    doc.toon.lineWidth = 2.5f;
+    doc.toon.glow = 0.25f;
+    doc.toon.lines = false;
+    doc.toon.boldFeatures = 0.25f;
+    doc.toon.featureLines = 0.75f;
+    doc.toon.featureWidth = 2.5f;
+    doc.toon.patternAngle = 120.0f;
+    doc.toon.irisCustom = true;
+    doc.toon.irisColor = glm::vec3(0.125f, 0.5f, 0.25f);
+
     doc.camera.target = glm::vec3(0.1f, 1.2f, -0.3f);
     doc.camera.yaw = 0.61f;
     doc.camera.pitch = -0.22f;
@@ -253,6 +267,13 @@ void checkRoundTrip() {
     check(ls.exposure == 0.9f && ls.keyIntensity == 1.4f && !ls.tonemap && ls.shadowsEnabled,
           "environment settings (incl. the bool dials)");
 
+    check(out.toon == in.toon && out.toon != pose::ToonSettings() && out.toon.pattern == 2 && out.toon.paperBackground &&
+              !out.toon.lines && out.toon.steps == 3.0f && out.toon.lineWidth == 2.5f,
+          "the cartoon renderer's settings (every scalar, the three colors, the pattern, both switches)");
+    check(out.toon.boldFeatures == 0.25f && out.toon.featureLines == 0.75f && out.toon.featureWidth == 2.5f &&
+              out.toon.patternAngle == 120.0f,
+          "... the feature lines, their width, the bold features and the pattern's angle among them");
+    check(out.toon.irisCustom && out.toon.irisColor == glm::vec3(0.125f, 0.5f, 0.25f), "... and the iris's set color, with its switch");
     check(out.lights.size() == 4 && out.lights == in.lights && out.lights[0].kind == pose::LightKind::Spot &&
               out.lights[0].name == "Key, camera left" && out.lights[0].position == glm::vec3(-1.25f, 2.5f, 1.75f) &&
               out.lights[0].turnDeg == -37.5f && out.lights[0].tiltDeg == 22.25f &&
@@ -294,6 +315,47 @@ void checkRejections() {
     d = ProjectDocument();
     check(pose::readProjectFile(path("bare.json"), d, error) && d.figures.empty(),
           "absent sections fall back to defaults");
+    check(d.toon == pose::ToonSettings(), "a project without cartoon settings has the defaults");
+
+    // The cartoon settings: a value out of its range is brought into it, a key this version does
+    // not know is passed over, a value of the wrong type rejects the file.
+    writeText(path("cartoon.json"),
+              R"({"format":"posestudio.project","version":1,"cartoon":{"cartoon":7.5,"steps":2.4,"lineWidth":-3,"someLaterSetting":1,"paper":[0.25,0.5,0.75]}})");
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("cartoon.json"), d, error) && d.toon.cartoon == 1.0f && d.toon.steps == 2.0f &&
+              d.toon.lineWidth == 0.25f && d.toon.paper == glm::vec3(0.25f, 0.5f, 0.75f) &&
+              d.toon.shadowStrength == pose::ToonSettings().shadowStrength,
+          "cartoon settings: out-of-range values brought in, unknown keys ignored, the rest at their defaults");
+    writeText(path("cartoonpencil.json"),
+              R"({"format":"posestudio.project","version":1,"cartoon":{"pattern":3,"patternAngle":400,"featureWidth":0.01,"featureLines":0.5}})");
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("cartoonpencil.json"), d, error) && d.toon.pattern == 3 && d.toon.patternAngle == 180.0f &&
+              d.toon.featureWidth == 0.25f && d.toon.featureLines == 0.5f,
+          "cartoon settings: the pencil pattern is read, its angle and the feature width kept in range");
+    writeText(path("cartoonpattern.json"), R"({"format":"posestudio.project","version":1,"cartoon":{"pattern":9}})");
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("cartoonpattern.json"), d, error) && d.toon.pattern >= 0 && d.toon.pattern <= 3,
+          "... and a pattern this version does not know is brought to one it does");
+    {
+        // The Pencil Drawing style, whole, through a file.
+        ProjectDocument pencil;
+        pencil.toon = pose::toonPreset(10);
+        ProjectDocument back;
+        check(pose::writeProjectFile(path("pencil.pss"), pencil) && pose::readProjectFile(path("pencil.pss"), back, error) &&
+                  back.toon == pencil.toon && back.toon.pattern == 3 && back.toon != pose::ToonSettings(),
+              "the Pencil Drawing style survives a round trip");
+    }
+    writeText(path("cartooniris.json"), R"({"format":"posestudio.project","version":1,"cartoon":{"irisCustom":true,"irisColor":[2.0,0.5,-1.0]}})");
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("cartooniris.json"), d, error) && d.toon.irisCustom && d.toon.irisColor == glm::vec3(1.0f, 0.5f, 0.0f),
+          "cartoon settings: a set iris color is read, kept in range");
+    check(pose::toonPresetOf(d.toon) == 0 && pose::toonStyle(5, d.toon).irisCustom &&
+              pose::toonStyle(5, d.toon).irisColor == d.toon.irisColor && pose::toonPresetOf(pose::toonStyle(5, d.toon)) == 5,
+          "... and is the character's, not a style's: a style keeps it, and is still that style");
+    writeText(path("cartoonirisbad.json"), R"({"format":"posestudio.project","version":1,"cartoon":{"irisCustom":"yes"}})");
+    check(!pose::readProjectFile(path("cartoonirisbad.json"), d, error), "... and a malformed switch rejects the file");
+    writeText(path("cartoonbad.json"), R"({"format":"posestudio.project","version":1,"cartoon":{"cartoon":"very"}})");
+    check(!pose::readProjectFile(path("cartoonbad.json"), d, error) && !error.empty(), "a malformed cartoon entry rejects the file");
 }
 
 void checkForwardCompatibility() {

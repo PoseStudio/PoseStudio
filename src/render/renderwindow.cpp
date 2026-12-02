@@ -25,6 +25,7 @@
 #include <QPainter>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QApplication>
 #include <QStandardPaths>
 #include <QVBoxLayout>
 
@@ -65,8 +66,11 @@ QString minutesSeconds(double seconds) {
 
 /// What the picture area says while there is nothing to show and nothing rendering.
 QString idleHint() {
-    return RenderWindow::tr("Press Render (F12) to render the scene as the viewport shows it.");
+    return RenderWindow::tr("Press Render (F12) to render the scene as the viewport frames it.");
 }
+
+/// The engines' names in the preferences.
+const char* const kEngineKeys[] = {"cycles", "cartoon"};
 
 QString pickerStyle(const QString& objectName, int minWidthPx) {
     // (The viewport strip's field: the menus it opens are the application's own.)
@@ -174,6 +178,22 @@ RenderWindow::RenderWindow(QWidget* owner)
         bar->addWidget(label);
     };
 
+    caption(tr("Engine"));
+    m_engine = new MenuPickerButton(toolbar);
+    m_engine->setObjectName(QStringLiteral("RenderEngineButton"));
+    m_engine->setStyleSheet(pickerStyle(QStringLiteral("RenderEngineButton"), 96));
+    m_engine->setToolTip(tr("What renders the picture. Cycles traces light as it travels: a photograph of the scene. "
+                            "Cartoon draws it as the viewport's Cartoon Shaded mode does — flat colors, stepped light "
+                            "and ink lines, set on the Cartoon tab — at any size, in a moment."));
+    m_engine->setProperty("testId", QStringLiteral("render.engine"));
+    m_engine->setItems({
+        {RenderSession::engineInstalled() ? tr("Cycles") : tr("Cycles (not installed)"), false,
+         tr("Path traced: photoreal light, shadows and materials")},
+        {tr("Cartoon"), false, tr("Cartoon and line-drawing styles: the Cartoon tab's settings")},
+    });
+    m_engine->setCaptionPrefix(QStringLiteral("  "));
+    bar->addWidget(m_engine);
+
     caption(tr("Size"));
     m_size = new MenuPickerButton(toolbar);
     m_size->setObjectName(QStringLiteral("RenderSizeButton"));
@@ -259,6 +279,10 @@ RenderWindow::RenderWindow(QWidget* owner)
     connect(m_render, &QPushButton::clicked, this, &RenderWindow::startRender);
     connect(m_stop, &QPushButton::clicked, this, &RenderWindow::stopRender);
     connect(m_save, &QPushButton::clicked, this, &RenderWindow::saveImage);
+    connect(m_engine, &MenuPickerButton::currentChanged, this, [this](int) {
+        storeSettings();
+        showStatus(); // (what the engine does not use greys; the status line names the engine)
+    });
     connect(m_size, &MenuPickerButton::currentChanged, this, [this](int) { storeSettings(); });
     connect(m_device, &MenuPickerButton::currentChanged, this, [this](int) { storeSettings(); });
     connect(m_samples, &DragNumberBox::editingFinished, this, [this] { storeSettings(); });
@@ -291,8 +315,18 @@ void RenderWindow::buildDevices() {
         items.append({tr("No render engine"), false, QString()});
     }
     m_device->setItems(items);
-    const QString engine = RenderSession::engineName();
-    m_engineText->setText(engine);
+}
+
+void RenderWindow::setEngine(Engine engine) {
+    if (m_engine->currentIndex() != static_cast<int>(engine)) {
+        m_engine->setCurrentIndex(static_cast<int>(engine)); // (silent: no currentChanged)
+        storeSettings();
+        showStatus();
+    }
+}
+
+RenderWindow::Engine RenderWindow::engine() const {
+    return m_engine->currentIndex() == static_cast<int>(Engine::Cartoon) ? Engine::Cartoon : Engine::Cycles;
 }
 
 void RenderWindow::loadSettings() {
@@ -304,6 +338,10 @@ void RenderWindow::loadSettings() {
     m_samples->setValue(ok ? qBound(1, samples, 4096) : kDefaultSamples);
     m_denoise->setChecked(prefs.getValue(Constants::PREF_RENDER_DENOISE, QStringLiteral("1")).toString() != QStringLiteral("0"));
     m_transparent->setChecked(prefs.getValue(Constants::PREF_RENDER_TRANSPARENT).toString() == QStringLiteral("1"));
+    // The engine chosen last; a copy without Cycles starts on the engine it has.
+    const QString engineKey = prefs.getValue(Constants::PREF_RENDER_ENGINE).toString();
+    const bool    cartoon = engineKey == QLatin1String(kEngineKeys[1]) || (engineKey.isEmpty() && !RenderSession::engineInstalled());
+    m_engine->setCurrentIndex(cartoon ? 1 : 0);
 
     // The device chosen last, if it is still there; else the best one there is.
     QString wanted = prefs.getValue(Constants::PREF_RENDER_DEVICE).toString();
@@ -326,6 +364,7 @@ void RenderWindow::storeSettings() {
     prefs.setValue(Constants::PREF_RENDER_SAMPLES, QString::number(static_cast<int>(m_samples->value())));
     prefs.setValue(Constants::PREF_RENDER_DENOISE, m_denoise->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
     prefs.setValue(Constants::PREF_RENDER_TRANSPARENT, m_transparent->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
+    prefs.setValue(Constants::PREF_RENDER_ENGINE, QString::fromLatin1(kEngineKeys[engine() == Engine::Cartoon ? 1 : 0]));
     const int device = m_device->currentIndex();
     if (device >= 0 && device < m_devices.size()) {
         prefs.setValue(Constants::PREF_RENDER_DEVICE, m_devices[device].id);
@@ -341,11 +380,51 @@ QSize RenderWindow::renderSize(const RenderSceneHolder::View& view) const {
     return QSize(qMax(16, view.width & ~1), qMax(16, view.height & ~1));
 }
 
+void RenderWindow::startCartoonRender() {
+    if (!m_cartoonSource) {
+        QMessageBox::information(this, tr("Render"), tr("The viewport is not ready to be rendered yet."));
+        return;
+    }
+    RenderSceneHolder::View view;
+    const QSize             viewport = m_viewportSize ? m_viewportSize() : QSize();
+    view.width = viewport.width();
+    view.height = viewport.height();
+    const QSize size = renderSize(view);
+    storeSettings();
+    m_skippedSplats = 0;
+
+    // The picture is made in one go by the viewport's renderer (a moment, a few seconds at the
+    // largest sizes): the busy pointer says so, and the window's own controls take no click
+    // meanwhile.
+    m_view->setImage(QImage());
+    m_view->setHint(tr("Rendering…"));
+    m_view->repaint();
+    QApplication::setOverrideCursor(Qt::BusyCursor);
+    CartoonPicture picture;
+    QString        error;
+    const bool     made = m_cartoonSource(size.width(), size.height(), m_transparent->isChecked(), picture, &error);
+    QApplication::restoreOverrideCursor();
+    if (!made) {
+        m_view->setHint(tr("The render could not be made."));
+        QMessageBox::warning(this, tr("Render"), tr("The Cartoon render could not be made.\n\n%1").arg(error));
+        showStatus();
+        return;
+    }
+    m_session.showPicture(std::move(picture));
+    showStatus();
+}
+
 void RenderWindow::startRender() {
+    if (engine() == Engine::Cartoon) {
+        startCartoonRender();
+        return;
+    }
     QString error;
     if (RenderSession::engine(&error) == nullptr) {
         QMessageBox::information(this, tr("Render"),
-                                 tr("This copy of PoseStudio has no render engine.\n\n%1").arg(error));
+                                 tr("This copy of PoseStudio has no Cycles render engine.\n\n%1\n\n"
+                                    "The Cartoon engine needs none: choose it in the Engine picker.")
+                                     .arg(error));
         return;
     }
     const std::shared_ptr<RenderSceneHolder> scene = m_source ? m_source() : nullptr;
@@ -413,12 +492,17 @@ void RenderWindow::saveImage() {
 
 void RenderWindow::syncControls() {
     const bool running = m_session.running();
-    const bool engine = !m_devices.isEmpty();
-    m_render->setEnabled(engine);
+    const bool cartoon = engine() == Engine::Cartoon;
+    const bool cycles = !m_devices.isEmpty();
+    m_render->setEnabled(cartoon || cycles);
     m_render->setText(running ? tr("Render Again") : tr("Render"));
     m_stop->setEnabled(running);
     m_save->setEnabled(m_session.hasImage());
-    m_device->setEnabled(engine);
+    // What the path tracer is chosen by means nothing to the cartoon renderer: greyed, kept.
+    m_device->setEnabled(cycles && !cartoon);
+    m_samples->setEnabled(!cartoon);
+    m_denoise->setEnabled(!cartoon);
+    m_engineText->setText(cartoon ? tr("PoseStudio Cartoon") : RenderSession::engineName());
 }
 
 void RenderWindow::showStatus() {
@@ -426,7 +510,7 @@ void RenderWindow::showStatus() {
     QString                  text;
     switch (status.state) {
     case renderapi::State::Idle:
-        text = m_devices.isEmpty() ? tr("No render engine is installed.") : tr("Ready");
+        text = (m_devices.isEmpty() && engine() == Engine::Cycles) ? tr("The Cycles render engine is not installed.") : tr("Ready");
         break;
     case renderapi::State::Starting:
     case renderapi::State::Rendering: {
@@ -437,6 +521,13 @@ void RenderWindow::showStatus() {
         break;
     }
     case renderapi::State::Finished:
+        if (m_session.cartoon()) {
+            text = tr("Cartoon render   ·   %1 × %2   ·   %3 s")
+                       .arg(m_session.options().width)
+                       .arg(m_session.options().height)
+                       .arg(status.seconds, 0, 'f', 1);
+            break;
+        }
         text = tr("Finished in %1   ·   %2 × %3   ·   %4 samples")
                    .arg(minutesSeconds(status.seconds))
                    .arg(m_session.options().width)

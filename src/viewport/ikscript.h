@@ -29,6 +29,8 @@
 
 #include <glm/glm.hpp>
 
+#include "scene/toonsettings.h" // ToonSettings (the `toon` command's undo bracket)
+
 #include <memory>
 #include <vector>
 
@@ -59,6 +61,7 @@ struct IkScript {
     double      renderCovered = 0.0;
     double      renderSplats = 0.0;  ///< 1 if the last render had the scene's Gaussian splats composited into it
     QImage      renderImage;         ///< The last render's picture (the `probe`'s reading)
+    ToonSettings toonBefore;         ///< The cartoon settings before the last `toon` line (`toon undo` registers them)
     QImage      shotImage;           ///< The last `shot`'s picture (`shot.darkest`, `shot.below.<n>`)
     QImage      shotReference;       ///< The shot kept by `shotref`: what `shot.fromref` / `shot.likeref` measure the last shot against
     QImage      shotBase;            ///< … and the shot kept by `shotbase`: the picture WITHOUT the thing compared (`shot.likeref`)

@@ -1,6 +1,6 @@
 # Project Files
 
-A project file (`.pss`) saves the whole scene — every figure with its pose and position, every model and Gaussian splat scene with its placement, the environment, your lights, and the camera — as one small document you can reopen later or share. It is the way to keep a work in progress: close the app, come back, open the project, and the scene is exactly where you left it.
+A project file (`.pss`) saves the whole scene — every figure with its pose and position, every model and Gaussian splat scene with its placement, the environment, your lights, the [Cartoon tab](cartoon.md)'s settings, and the camera — as one small document you can reopen later or share. It is the way to keep a work in progress: close the app, come back, open the project, and the scene is exactly where you left it.
 
 ## Saving and opening
 
@@ -78,6 +78,7 @@ The file is versioned JSON and can be read by hand:
       "castShadow": true
     }
   ],
+  "cartoon": { "cartoon": 0.85, "steps": 2.0, "lineWidth": 1.8, "lines": true },
   "camera": {
     "target": [0.0, 1.0, 0.0],
     "yaw": 0.61,
@@ -88,4 +89,4 @@ The file is versioned JSON and can be read by hand:
 }
 ```
 
-Each figure row carries its pose the same way a `.pose` file does (bone rotations, the root's `@trans:` offset, pins), plus its transform — translation, rotation as a quaternion `[x, y, z, w]`, scale. A light's `kind` is `point`, `spot`, `area` or `sun`; its `position` and sizes are in metres, its angles in degrees, its `color` in linear values; an area light also has `width` and `height`, a sun `sunAngleDeg`. The camera's `yaw` and `pitch` are in radians. Figure and panorama paths are absolute: a project opened on another computer, or after the files were moved, asks where each figure, model or capture file is (above), and a panorama that is no longer there leaves the default environment in its place. Unknown fields are ignored on load, so files written by a newer version open in an older one; a file from a newer major version is rejected with an explanation rather than guessed at. A damaged file — bad JSON, a missing section, a non-numeric value, a number too large to be one — is rejected whole: the current scene is never half-replaced. A material or overlay value that a hand edit has put outside the range its setting can take — an index of refraction below 1, say — is held to that range rather than refused.
+The `cartoon` object holds the [Cartoon tab](cartoon.md)'s settings by name — the example shows four of them; a value that is absent keeps its default, and a project saved before the cartoon renderer has none. Each figure row carries its pose the same way a `.pose` file does (bone rotations, the root's `@trans:` offset, pins), plus its transform — translation, rotation as a quaternion `[x, y, z, w]`, scale. A light's `kind` is `point`, `spot`, `area` or `sun`; its `position` and sizes are in metres, its angles in degrees, its `color` in linear values; an area light also has `width` and `height`, a sun `sunAngleDeg`. The camera's `yaw` and `pitch` are in radians. Figure and panorama paths are absolute: a project opened on another computer, or after the files were moved, asks where each figure, model or capture file is (above), and a panorama that is no longer there leaves the default environment in its place. Unknown fields are ignored on load, so files written by a newer version open in an older one; a file from a newer major version is rejected with an explanation rather than guessed at. A damaged file — bad JSON, a missing section, a non-numeric value, a number too large to be one — is rejected whole: the current scene is never half-replaced. A material or overlay value that a hand edit has put outside the range its setting can take — an index of refraction below 1, say — is held to that range rather than refused.

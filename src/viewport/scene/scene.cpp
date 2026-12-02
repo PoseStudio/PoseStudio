@@ -173,6 +173,11 @@ void Scene::buildSplatOccluderPipeline(VkRenderPass renderPass, const std::vecto
     m_pipelines->buildDepthCutout(m_context, renderPass, vertSpirv, fragSpirv);
 }
 
+void Scene::buildCartoonCutoutPipeline(VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+                                       const std::vector<char>& fragSpirv) {
+    m_pipelines->buildToonCutout(m_context, renderPass, vertSpirv, fragSpirv);
+}
+
 void Scene::writeCameraUbo(const Camera& camera, uint32_t frameIndex) {
     writeCameraUbo(camera, frameIndex, shadeModeSpec());
 }
@@ -183,6 +188,7 @@ void Scene::writeCameraUbo(const Camera& camera, uint32_t frameIndex, const Shad
     fillCameraUbo(ubo, camera, m_lighting, spec, m_environmentSH, m_shadowPass->lightViewProj(), m_keyLightDir,
                   m_selectionStyle);
     fillCameraUboLights(ubo, m_lights);
+    fillCameraUboToon(ubo, m_toon, camera, static_cast<int>(m_context.sampleCount()));
     std::memcpy(m_pipelines->cameraUboData(frameIndex), &ubo, sizeof(ubo));
 }
 
@@ -447,10 +453,24 @@ void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameInde
             // Opaque pass first.
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque.handle());
             for (const std::unique_ptr<Model>& model : m_models) {
-                model->recordOpaque(cmd, opaque.layout(), frameIndex);
+                model->recordOpaque(cmd, opaque.layout(), frameIndex, !m_cleanFrame);
+            }
+            // THE CARTOON RENDERER draws the MASKED CARDS — hair, lashes, brows — as solid
+            // surfaces cut along their masks, here, with the opaque meshes: blended, a card
+            // writes no depth and records nothing for the line passes, so the lines drawn over
+            // a head of hair would be those of the scalp under it.
+            const VulkanPipeline* cutout = spec.fragMode == kFragModeToon ? m_pipelines->toonCutout() : nullptr;
+            // ... and leaves an eye's DRESSING out (Mesh::isEyeDressing: the lids' shadow shell,
+            // the tear line) once the picture is a cartoon: a drawn eye's white is white.
+            const bool noEyeDressing = spec.fragMode == kFragModeToon && m_toon.cartoon >= 0.3f;
+            if (cutout != nullptr) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cutout->handle());
+                for (const std::unique_ptr<Model>& model : m_models) {
+                    model->recordCutoutCards(cmd, cutout->layout(), frameIndex, !m_cleanFrame, noEyeDressing);
+                }
             }
             // ... then every model's see-through meshes, sorted together.
-            recordTransparent(cmd, camera, frameIndex);
+            recordTransparent(cmd, camera, frameIndex, /*skipCutoutCards=*/cutout != nullptr, noEyeDressing);
         } else if (spec.fill == FillKind::HiddenLine) {
             // Depth only (color writes masked): the surface hides what's behind it and shows the
             // viewport's clear color; the wire pass then draws only the edges facing the camera.
@@ -474,6 +494,9 @@ void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameInde
     // The skeleton follows the ACTIVE figure (the posing target), not figureModel(): Show
     // Skeleton is a view toggle, so selecting a plain model beside a figure must not blank the
     // figure's bones — only the posing utilities go quiet in that state (see figureModel()).
+    if (m_cleanFrame) {
+        return; // a picture, not the viewport: no overlay
+    }
     const int overlayFigure = activeFigureIndex();
     m_lineOverlay->record(cmd, camera, cameraSet, m_models,
                           overlayFigure >= 0 ? m_models[static_cast<std::size_t>(overlayFigure)].get()
@@ -481,7 +504,8 @@ void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameInde
                           m_lights, selectedLight(), frameIndex);
 }
 
-void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex) {
+void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex, bool skipCutoutCards,
+                              bool skipEyeDressing) {
     // Transparent pass: alpha-blended, depth-write off, drawn after all opaque geometry so
     // it blends over what's behind it (e.g. the eye's moisture/cornea over the iris).
     // EVERY model's transparent meshes are sorted back-to-front TOGETHER, by their posed
@@ -492,6 +516,9 @@ void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_
     m_transparentScratch.clear();
     for (const std::unique_ptr<Model>& model : m_models) {
         for (const Mesh* mesh : model->transparentMeshes()) {
+            if ((skipCutoutCards && mesh->isCutoutCard()) || (skipEyeDressing && mesh->isEyeDressing())) {
+                continue;
+            }
             const glm::vec3 d = model->posedCentroid(*mesh) - camPos;
             m_transparentScratch.push_back({glm::dot(d, d), model.get(), mesh});
         }
@@ -517,21 +544,21 @@ void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_
             draw.model->bindPose(cmd, layout, 2, frameIndex);
             bound = draw.model;
         }
+        // (A clean frame — a picture, not the viewport — tints no selected joint.)
+        const int highlight = m_cleanFrame ? -1 : draw.model->highlightBone();
+        const int twin = m_cleanFrame ? -1 : draw.model->selectedHighlightTwin();
         if (draw.mesh->isTransmissive()) {
             // TRANSMISSION: two draws — the frame behind the zone multiplied by what it
             // lets through (a per-channel tint), then its own reflection and what is
             // left of its diffuse added (ScenePipelines::transmitMultiply / transmitAdd).
             bindPipeline(transmitMultiply);
-            draw.mesh->record(cmd, layout, draw.model->transform(), MeshDrawKind::TransmitMultiply,
-                              draw.model->highlightBone(), draw.model->selectedHighlightTwin());
+            draw.mesh->record(cmd, layout, draw.model->transform(), MeshDrawKind::TransmitMultiply, highlight, twin);
             bindPipeline(transmitAdd);
-            draw.mesh->record(cmd, layout, draw.model->transform(), MeshDrawKind::TransmitAdd,
-                              draw.model->highlightBone(), draw.model->selectedHighlightTwin());
+            draw.mesh->record(cmd, layout, draw.model->transform(), MeshDrawKind::TransmitAdd, highlight, twin);
             continue;
         }
         bindPipeline(transparent);
-        draw.mesh->record(cmd, layout, draw.model->transform(), MeshDrawKind::Transparent,
-                          draw.model->highlightBone(), draw.model->selectedHighlightTwin());
+        draw.mesh->record(cmd, layout, draw.model->transform(), MeshDrawKind::Transparent, highlight, twin);
     }
 }
 

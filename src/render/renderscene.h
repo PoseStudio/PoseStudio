@@ -36,6 +36,20 @@ struct RenderSplatLayers {
     std::vector<float> backdrop;
 };
 
+/// A CARTOON RENDER's picture (VulkanWindow::renderCartoon): made by the viewport's own cartoon
+/// renderer — no engine, no scene description — and handed to the render side as an engine's
+/// pixels are. LINEAR RGBA floats, top row first, display-referred (the cartoon renderer's colors
+/// are the colors shown: no tonemap); with a transparent background the color is premultiplied
+/// by the coverage in alpha.
+struct CartoonPicture {
+    int                width = 0;
+    int                height = 0;
+    int                supersample = 1; ///< the factor it was drawn at and averaged down from
+    bool               transparent = false;
+    double             seconds = 0.0;   ///< how long it took
+    std::vector<float> linear;
+};
+
 class RenderSceneHolder {
 public:
     virtual ~RenderSceneHolder() = default;

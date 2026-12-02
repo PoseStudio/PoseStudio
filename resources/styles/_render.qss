@@ -32,6 +32,10 @@
     spacing: 6px;
     padding-left: 6px;
 }
+/* (A control the chosen engine has no use for — Denoise with the Cartoon engine — reads as off.) */
+#RenderToolbar QCheckBox:disabled {
+    color: #6f7073;
+}
 
 #RenderStartButton, #RenderStopButton, #RenderSaveButton {
     background-color: #2a2d30;
@@ -49,6 +53,9 @@
 }
 
 #RenderStartButton {
+    /* (Wide enough for "Render Again", its caption while a render runs: a style sheet's
+     * min-width is the widget's whole minimum, and at 56 the layout cut the caption at both ends.) */
+    min-width: 96px;
     background-color: #314d7a;
     border-color: #5b87cc;
     color: #ffffff;

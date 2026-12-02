@@ -99,6 +99,7 @@ posestudio_check_tool(PoseStudioProjectFileCheck project-file-check
         src/viewport/scene/projectfile.cpp
         src/viewport/scene/materialjson.cpp
         src/viewport/scene/materialparams.cpp
+        src/viewport/scene/toonsettings.cpp
     INCLUDES
         src/viewport/scene
         ${nlohmann_json_SOURCE_DIR}/single_include
@@ -169,6 +170,24 @@ posestudio_check_tool(PoseStudioFoldContactCheck fold-contact-check
         src/viewport/scene
     LIBRARIES
         posestudio_glm
+)
+
+# The guard of THE CARTOON MAP (tools/toonmap): scene/toonmap alone — on images made in the tool:
+# a skin's grain gone, a feature that fades into the skin made one color with a border a texel or
+# two wide, a thin line kept, a faint blotch melted, a slow gradient left a gradient, a tiling map
+# seamless, the working size, the Color Merge setting. `--bake` cartoonizes a raw RGBA file. The
+# Vulkan HEADERS only — no Qt, no device.
+posestudio_check_tool(PoseStudioToonMapCheck toon-map-check
+    SOURCES
+        tools/toonmap/check_toonmap.cpp
+        src/viewport/scene/toonmap.cpp
+    INCLUDES
+        src/viewport/scene
+        src/viewport/import
+        src/viewport/util
+    LIBRARIES
+        posestudio_glm
+        Vulkan::Headers
 )
 
 # The guard of import/texturegutters (tools/gutters): the import's gutter fill leaves every texel

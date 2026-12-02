@@ -540,6 +540,14 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     s.renderCovered = 0.0;
     s.renderSplats = 0.0;
     s.renderImage = QImage();
+    // `render <name> cartoon …`: the CARTOON renderer — the viewport's own, no engine
+    // (vulkanwindow_toon.cpp).
+    for (int i = 2; i < words.size(); ++i) {
+        if (words[i].compare(QLatin1String("cartoon"), Qt::CaseInsensitive) == 0) {
+            scriptRenderCartoon(words);
+            return;
+        }
+    }
     const auto note = [](const QString& text) {
         std::fprintf(stderr, "[ikscript]   render: %s\n", qPrintable(text));
         std::fflush(stderr);

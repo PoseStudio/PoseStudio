@@ -163,6 +163,7 @@ void VulkanWindow::DeferredSceneState::applyTo(VulkanRenderer& renderer) const {
     scene.setShadeMode(shadeMode);       // a mode chosen before first expose
     scene.setShowSkeleton(showSkeleton); // a skeleton toggle chosen before first expose
     scene.setLightingSettings(lighting); // any dials set before first expose
+    scene.setToonSettings(toon);         // … and the cartoon renderer's settings
     scene.setLights(lights);             // … and any light objects
 }
 
@@ -497,6 +498,7 @@ void VulkanWindow::renderFrame() {
     // drawFrame() returns true only when the swapchain was just rebuilt (or the frame skipped
     // mid-rebuild) and one follow-up frame is needed to reflect the new size.
     tracedTick();           // the Rendered mode: what changed goes to the engine; its picture or the PBR shading shows
+    syncToonMaps();         // the Cartoon Shaded mode: the cartoon maps the scene lacks are put in the making
     notifyJointTransform(); // the Transform tab follows whatever this frame is about to show
     notifyMaterialView();   // ... and the Materials tab (the selection, the zone, a material edit)
     notifyLights();         // ... and the Lights tab (the list, the selected light)

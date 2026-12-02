@@ -68,7 +68,11 @@ struct SlotUploads {
 /// Per-draw push-constant block for the mesh shaders. Must stay byte-identical to the
 /// `push_constant` block in mesh.vert / mesh.frag: the model matrix and `meta` — x the mesh's
 /// index into its model's MATERIAL BUFFER (MaterialGpu below), y the draw kind (MeshDrawKind)
-/// packed with the selected joint + its highlight twin as kind + 8·(joint+1) + 8192·(twin+1) —
+/// packed with the selected joint + its highlight twin as kind + 8·(joint+1) + 8192·(twin+1),
+/// z = what the cartoon renderer draws its own way: 1 a surface of an eyeball
+/// (Mesh::isEyeSurface), 2 a zone outlined as a feature (isOutlinedZone), 3 lashes (isLashZone),
+/// 4 a brow (isBrowZone); w = which part of the eyeball an eye surface is (Mesh::eyePart: 1 the
+/// white, 2 the iris, 3 the pupil, 0 not said) —
 /// see Mesh::record. The material values rode in this block until 2026-11-09, when it was full
 /// (128 bytes, the guaranteed minimum); they live in the buffer now, with room to grow.
 struct MeshPushConstants {
@@ -155,11 +159,12 @@ enum MaterialBinding : uint32_t {
     kBindEmission = 7,
     kBindLayer = 8,       // the LAYER map: coat weight (R), coat roughness (G), sheen weight (B), thin-film thickness (A)
     kBindSheenColor = 9,  // sRGB sheen color map
-    kMaterialBindingCount = 10
+    kBindToonColor = 10,  // sRGB CARTOON MAP of the base color map (scene/toonmap.h); the base color map itself until one is made
+    kMaterialBindingCount = 11
 };
 
 /// One material group of a model: device-local vertex/index buffers, its canonical material and
-/// texture slots, and its ten texture maps bound through its own set-1 descriptor.
+/// texture slots, and its eleven texture maps bound through its own set-1 descriptor.
 class Mesh {
 public:
     /// @param materialSetLayout  The shared set-1 layout (Scene owns it).
@@ -213,6 +218,56 @@ public:
     /// lash/brow card, an older figure's eye-shell fade. Material-less passes can't honour the
     /// mask, so they skip such meshes (their solid card geometry is not the shape the user sees).
     bool hasOpacityMask() const { return m_hasOpacityMask; }
+    /// True for a MASKED CARD — a mesh whose shape is its opacity mask (hair, lashes, brows, a
+    /// leaf), whatever else its material says: hair is often exported half transparent, or as a
+    /// transmitting surface, to soften it in a photoreal render. The cartoon renderer draws these
+    /// as solid surfaces cut along the mask (meshcutout.frag), so they write depth and take lines
+    /// — and are there at all in a line drawing; every other see-through mesh it blends as ever.
+    /// NOT a card whose mask is a GRADIENT (m_softMask: an eye's occlusion shadow, a tear line, a
+    /// faded hem): cut along a level, such a mask is a blot — it stays blended. And NOT an eye's
+    /// CLEAR SHELL (an eye surface that transmits, or is mostly transparent: a cornea whose
+    /// texture carries a mask): cut solid it is an opaque lid over the eye, showing its own
+    /// photographed iris in place of the drawn eye under it — it stays the clear shell it is.
+    bool isCutoutCard() const {
+        return m_hasOpacityMask && !m_softMask && !(m_eyeSurface && (m_transmissive || m_opacity < 0.9f));
+    }
+    /// True for a surface of an EYEBALL — the white, the iris, the pupil, the clear shells over
+    /// them (the Model says which: Model's constructor, by the rig's Eye role and the zone's
+    /// name). The cartoon renderer draws an eye as a drawing has it: its white is white (the
+    /// cartoon map of an eye, toonmap.h), it is lit flat — no cast shadow under the lid, which
+    /// under two tones is a grey eye — and its border with the lids is a feature line.
+    bool isEyeSurface() const { return m_eyeSurface; }
+    void setEyeSurface(bool eye) { m_eyeSurface = eye; }
+    /// WHICH PART of the eyeball an eye surface is, where the model has a zone for each (the
+    /// Model says, by the zone's name): 1 the white, 2 the iris, 3 the pupil — ToonEyeParts'
+    /// constants — and 0 where it does not say (one zone for the whole eyeball, a clear shell).
+    /// The cartoon renderer draws the white white and the pupil black whatever their maps paint,
+    /// and takes the texels the iris zone draws from for the iris (Model::eyePartsOf): on a map
+    /// that keeps the iris apart from the white, its picture alone does not say which is which.
+    int  eyePart() const { return m_eyePart; }
+    void setEyePart(int part) { m_eyePart = part; }
+    /// True for a zone a drawing OUTLINES as a feature of its own — lips, a nipple — where the
+    /// model's materials set it apart from the skin round it (the Model says which, by the
+    /// zone's name). The cartoon renderer draws a feature line along its border, as round an
+    /// eye's opening; it is shaded like any surface.
+    bool isOutlinedZone() const { return m_outlinedZone; }
+    void setOutlinedZone(bool outlined) { m_outlinedZone = outlined; }
+    /// True for a figure's LASHES, and for a BROW that is a mesh of its own (cards or strands;
+    /// the Model says which, by the zone's name). A drawing does not draw them hair by hair: the
+    /// cartoon renderer gathers a lash card's strands into one stroke along the lid and draws
+    /// it in the line color, and gathers a brow into one shape of a darker shade of its own.
+    /// True for an eye's DRESSING: the see-through shells a photoreal eye wears beside its clear
+    /// ones — the shadow the lids cast on the eyeball (an "occlusion" shell), the wet line along
+    /// the lower lid (a "tear line"); the Model says which, by the zone's name. A drawn eye has
+    /// neither — its white is white to the lid — so the cartoon renderer leaves them out once the
+    /// picture is a cartoon (Scene::record). Also: a painted reflection's shell, and a cornea
+    /// that is a masked card and not a clear shell (older figures').
+    bool isEyeDressing() const { return m_eyeDressing; }
+    void setEyeDressing(bool dressing) { m_eyeDressing = dressing; }
+    bool isLashZone() const { return m_lashZone; }
+    void setLashZone(bool lashes) { m_lashZone = lashes; }
+    bool isBrowZone() const { return m_browZone; }
+    void setBrowZone(bool brow) { m_browZone = brow; }
 
     /// The material zone's name (MeshData::name) — the Materials tab's label and a project's key.
     const std::string& name() const { return m_name; }
@@ -274,6 +329,28 @@ public:
     /// caller binds the slot again when the zone's Flip Normal moves off it.
     void setNormalFlipBaked(int flip) { m_normalFlipBaked = flip; }
     int  normalFlipBaked() const { return m_normalFlipBaked; }
+
+    // --- THE CARTOON MAP (scene/toonmap.h; the cartoon renderer's reading of a texture) ---
+    // The base color map repainted in flat areas with sharp borders, made on the CPU by the Qt
+    // layer (off the GUI thread) and bound BESIDE the base color map (kBindToonColor): mesh.frag
+    // mixes the two by the Cartoon Level. Until one is made the binding shows the base color map
+    // itself, so the mix is the map as painted.
+    /// The image a cartoon map is to be made OF: the image the base color binding uploads (the
+    /// map with the zone's overlays painted in). Null for a zone with no base color map and for
+    /// a masked card (isCutoutCard: drawn by the cut-out shader, which reads the base color
+    /// alone). Kept alive here for the bake — for a zone with overlays that is the composite,
+    /// which nothing else holds.
+    const std::shared_ptr<const DecodedImage>& toonSource() const { return m_toonSource; }
+    /// True if what is bound was made of toonSource() with the settings @p key (toonMapKey) —
+    /// or was TRIED and came to nothing: asked again every frame, a source no map can be made of
+    /// would be baked for ever.
+    bool toonMapCurrent(std::int64_t key) const { return m_toonKey == key && m_toonMadeOf == m_toonSource.get() && m_toonMadeOf != nullptr; }
+    /// Binds @p map (null: none could be made) as the cartoon map of @p source, made with
+    /// @p key. Uploads on its own submit and rewrites the descriptor set: THE CALLER HAS WAITED
+    /// FOR THE DEVICE. Ignored if @p source is no longer toonSource() (the base color changed
+    /// while the map was being made). @p uploads lets the zones of one map share one texture.
+    void setToonMap(const std::shared_ptr<const DecodedImage>& source, const std::shared_ptr<const DecodedImage>& map, std::int64_t key,
+                    SlotUploads* uploads = nullptr);
 
     /// Bind-pose centroid (local space) — the transparent pass's back-to-front sort key, carried
     /// through the dominant joint's pose by Model::posedCentroid.
@@ -356,6 +433,15 @@ private:
     uint32_t                       m_dominantJoint = 0; // see dominantJoint()
     float                          m_opacity = 1.0f;
     bool                           m_hasOpacityMask = false;
+    // The mask is a soft gradient, not a shape with edges (maskIsGradient, on the image the base
+    // color binding uploads: the base color with the cutout in its alpha) — see isCutoutCard.
+    bool                           m_softMask = false;
+    bool                           m_eyeSurface = false; // see isEyeSurface()
+    bool                           m_outlinedZone = false; // see isOutlinedZone()
+    int                            m_eyePart = 0;          // see eyePart()
+    bool                           m_eyeDressing = false;  // see isEyeDressing()
+    bool                           m_lashZone = false;     // see isLashZone()
+    bool                           m_browZone = false;     // see isBrowZone()
     // The IMPORT's cutout is the alpha of its base color image itself (a glTF alpha mode, a USD
     // opacity read off the diffuse map) and no Opacity slot holds it: the zone is cut out while
     // that image is its base color, and no longer once another is chosen (setSlotImage).
@@ -380,6 +466,16 @@ private:
     std::array<int, kMaterialMapCount>                                 m_importedSlotChannel{};
     std::array<std::string, kMaterialMapCount>                         m_importedSlotPath{};
     std::array<std::shared_ptr<VulkanTexture>, kMaterialMapCount>      m_slotTexture{};
+    // THE CARTOON MAP: what it is to be made of (toonSource), the texture bound (null: the base
+    // color map stands in), and of which image and with which settings that one was made — a
+    // texture made of an EARLIER image stays bound until the new one lands (the base color map
+    // flashing through at every step of an overlay's scrub is worse than a map a moment old).
+    std::shared_ptr<const DecodedImage> m_toonSource;
+    std::shared_ptr<VulkanTexture>      m_toonTexture;
+    const DecodedImage*                 m_toonMadeOf = nullptr; // (an identity, never read through)
+    std::int64_t                        m_toonKey = -1;   // (a ToonMapKey; -1 = none)
+    /// m_toonSource from the base color binding's image as it stands (see toonSource).
+    void refreshToonSource(const std::shared_ptr<const DecodedImage>& boundBaseColor);
     VkDescriptorSet                m_materialSet = VK_NULL_HANDLE; // set 1; owned by the Model's pool
 };
 

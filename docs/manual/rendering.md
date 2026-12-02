@@ -4,6 +4,8 @@
 
 The viewport's **PBR Shaded** mode is the quick preview of this picture: the same framing, the same colors, the same brightness. Its **[Rendered](shading.md#the-rendered-mode)** mode is the exact one — the same renderer, running in the viewport and following the camera, the lights and the scene as you work. Set the picture up there; render it here, at any size and as clean as you like.
 
+A second engine draws the scene as a **cartoon** or a line drawing instead of a photograph, in a moment and at any size, and needs nothing installed: see [Cartoon Rendering](cartoon.md). The rest of this page is about the photoreal render.
+
 ## Making a render
 
 1. Set up the picture in the viewport: pose, frame the camera, choose the lighting on the Environment tab and place any [lights](lights.md) of your own.
@@ -19,6 +21,7 @@ The render is of the scene *as it was when you pressed Render*. The window is se
 | Control | What it does |
 | --- | --- |
 | **Render** | Renders the scene as the viewport shows it now. |
+| **Engine** | What draws the picture: **Cycles**, the path tracer this page describes, or **Cartoon**, the [cartoon renderer](cartoon.md). `F12`, **Render → Render Image** and the strip's Render button choose it for you: Cartoon while the viewport is in the Cartoon Shaded mode, Cycles while it is in PBR Shaded or Rendered, and otherwise the engine chosen last. With Cartoon chosen, Samples, Device and Denoise have nothing to set and are greyed. |
 | **Stop** | Stops the render and keeps the picture so far (`Esc` does the same; with nothing rendering, `Esc` closes the window). |
 | **Size** | The picture's size in pixels. **Viewport Size** renders exactly what the viewport frames; the other entries are common sizes — HD to 4K, square, and portrait. |
 | **Samples** | How many light paths are traced for each pixel. More is cleaner and takes longer. Drag to change it, `Shift` + drag for single steps, or click and type. |
@@ -106,4 +109,4 @@ The **Rendered** shading mode shows a capture too, laid over the traced picture 
 
 ## If this copy has no render engine
 
-The render engine is a separate part of PoseStudio: a plugin in the `engines` folder beside the application, loaded the first time you render or choose the **Rendered** shading mode. A copy built from the source code has it only if it was built with the engine turned on (the repository's README says how). Without it, **Render → Render Image** and the Rendered mode tell you so and everything else works as usual.
+The render engine is a separate part of PoseStudio: a plugin in the `engines` folder beside the application, loaded the first time you render or choose the **Rendered** shading mode. A copy built from the source code has it only if it was built with the engine turned on (the repository's README says how). Without it, a Cycles render and the Rendered mode tell you so and everything else works as usual — including the Render window's **Cartoon** engine, which is part of the application itself and starts out chosen in such a copy.

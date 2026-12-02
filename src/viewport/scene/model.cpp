@@ -14,6 +14,7 @@
 #include "splatimporter.h"
 
 #include "descriptorutil.h"
+#include "ikrig.h"
 #include "modeldata.h"
 #include "ray.h"
 #include "smoothnormals.h"
@@ -26,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -36,6 +38,154 @@ namespace {
 
 /// The joint that weighs most on vertex @p v — whose skin it is, for the body mesh sample and
 /// the soft-body fields — or -1 for an unweighted vertex or a joint index past @p boneCount.
+// A zone's name as lowercase words: cut at everything that is no letter and where a lowercase
+// letter meets an uppercase one ("Std_Eye_L" -> std eye l, "EyeMoisture" -> eye moisture,
+// "Eyelashes" -> eyelashes).
+std::vector<std::string> wordsOf(const std::string& name) {
+    std::vector<std::string> words;
+    std::string              word;
+    char                     previous = 0;
+    for (const char c : name) {
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        const bool upper = c >= 'A' && c <= 'Z';
+        if (!letter || (upper && previous >= 'a' && previous <= 'z')) {
+            if (!word.empty()) {
+                words.push_back(word);
+                word.clear();
+            }
+        }
+        if (letter) {
+            word.push_back(upper ? static_cast<char>(c - 'A' + 'a') : c);
+        }
+        previous = c;
+    }
+    if (!word.empty()) {
+        words.push_back(word);
+    }
+    return words;
+}
+
+// WHICH MESHES ARE AN EYEBALL'S SURFACES (Mesh::isEyeSurface): a zone whose skin rides an EYE
+// bone (the rig standard's role: @p ridesEyeBone) — the white, the iris, the pupil, the clear
+// shells — unless its name says it is something BESIDE the eye that a rig may hang on the same
+// bone (lashes, a tear line); or, where no rig says (a static model, a rig with no eye bones), a
+// zone NAMED as one: an anatomical word of the eye, or "eye" itself with no word that makes it
+// something else (an eye socket's skin, an eyelid, eye shadow, a pair of glasses).
+bool isEyeSurfaceZone(const std::string& name, bool ridesEyeBone) {
+    static const char* const kBeside[] = {"lash", "lashes", "eyelash", "eyelashes", "brow", "brows", "eyebrow", "eyebrows", "lid", "lids",
+                                          "eyelid", "eyelids", "socket", "sockets", "shadow", "liner", "occlusion", "tear", "tearline",
+                                          "glass", "glasses", "wear", "patch", "makeup", "bag", "bags", "reflection", "reflections"};
+    static const char* const kOfTheEye[] = {"sclera", "scleras", "iris", "irises", "pupil", "pupils", "cornea", "corneas", "eyeball",
+                                            "eyeballs"};
+    const std::vector<std::string> words = wordsOf(name);
+    const auto has = [&](const char* const* list, std::size_t count) {
+        for (const std::string& word : words) {
+            for (std::size_t i = 0; i < count; ++i) {
+                if (word == list[i]) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    if (has(kBeside, std::size(kBeside))) {
+        return false;
+    }
+    if (ridesEyeBone || has(kOfTheEye, std::size(kOfTheEye))) {
+        return true;
+    }
+    static const char* const kEye[] = {"eye", "eyes"};
+    return has(kEye, std::size(kEye));
+}
+
+// WHICH PART OF THE EYEBALL A ZONE IS (Mesh::eyePart), by the zone's name: ToonEyeParts'
+// kWhite / kIris / kPupil, or kUnknown.
+int eyePartZone(const std::string& name) {
+    static const char* const kWhite[] = {"sclera", "scleras", "sclerae"};
+    static const char* const kIris[] = {"iris", "irises"};
+    static const char* const kPupil[] = {"pupil", "pupils"};
+    for (const std::string& word : wordsOf(name)) {
+        for (const char* iris : kIris) {
+            if (word == iris) {
+                return ToonEyeParts::kIris;
+            }
+        }
+        for (const char* pupil : kPupil) {
+            if (word == pupil) {
+                return ToonEyeParts::kPupil;
+            }
+        }
+        for (const char* white : kWhite) {
+            if (word == white) {
+                return ToonEyeParts::kWhite;
+            }
+        }
+    }
+    return ToonEyeParts::kUnknown;
+}
+
+// WHICH ZONES ARE AN EYE'S DRESSING (Mesh::isEyeDressing), by the zone's name: the lids' shadow
+// on the eyeball and the tear line.
+bool isEyeDressingZone(const std::string& name) {
+    // (... and a painted REFLECTION: older figures wear a shell over the eye with a window's
+    // reflection painted on it — cut solid in a cartoon it is white blots across the iris, and a
+    // drawn eye has its catchlight.)
+    static const char* const kDressing[] = {"occlusion", "tearline", "tear", "tears", "reflection", "reflections"};
+    for (const std::string& word : wordsOf(name)) {
+        for (const char* dressing : kDressing) {
+            if (word == dressing) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// A zone named as the eye's clear front: a cornea.
+bool isCorneaZone(const std::string& name) {
+    for (const std::string& word : wordsOf(name)) {
+        if (word == "cornea" || word == "corneas") {
+            return true;
+        }
+    }
+    return false;
+}
+
+// WHICH ZONES ARE LASHES, AND WHICH A BROW (Mesh::isLashZone / isBrowZone), by the zone's name:
+// 0 neither, 1 lashes, 2 a brow.
+int drawnHairZone(const std::string& name) {
+    static const char* const kLashes[] = {"lash", "lashes", "eyelash", "eyelashes"};
+    static const char* const kBrows[] = {"brow", "brows", "eyebrow", "eyebrows"};
+    for (const std::string& word : wordsOf(name)) {
+        for (const char* lash : kLashes) {
+            if (word == lash) {
+                return 1;
+            }
+        }
+        for (const char* brow : kBrows) {
+            if (word == brow) {
+                return 2;
+            }
+        }
+    }
+    return 0;
+}
+
+// WHICH ZONES A DRAWING OUTLINES AS FEATURES (Mesh::isOutlinedZone): the ones a figure's
+// materials set apart from the skin and a pen goes round — lips, a nipple. By the zone's name:
+// where a model has no such zone the feature is found in the texture instead, if at all.
+bool isOutlinedZone(const std::string& name) {
+    static const char* const kOutlined[] = {"lip", "lips", "nipple", "nipples", "areola", "areolae", "areolas"};
+    for (const std::string& word : wordsOf(name)) {
+        for (const char* outlined : kOutlined) {
+            if (word == outlined) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 int dominantJointOf(const Vertex& v, std::size_t boneCount) {
     int best = 0;
     for (int j = 1; j < 4; ++j) {
@@ -315,6 +465,48 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     m_correctives.createBuffers(context, correctiveEntries, batch);
     batch.submitAndWait();
 
+    // The eyeballs' surfaces, the zones outlined as features, the lashes and the brows, for the
+    // cartoon renderer (isEyeSurfaceZone, isOutlinedZone and drawnHairZone above).
+    const IkRig* rig = m_armature.ikRig();
+    for (Mesh& mesh : m_meshes) {
+        const int  joint = static_cast<int>(mesh.dominantJoint());
+        const bool ridesEyeBone = skinned && rig != nullptr && joint < static_cast<int>(data.bones.size()) &&
+                                  rig->roles().tag(joint).role == RigRole::Eye;
+        mesh.setEyeSurface(isEyeSurfaceZone(mesh.name(), ridesEyeBone));
+        mesh.setOutlinedZone(!mesh.isEyeSurface() && isOutlinedZone(mesh.name()));
+        const int drawnHair = mesh.isEyeSurface() ? 0 : drawnHairZone(mesh.name());
+        mesh.setLashZone(drawnHair == 1);
+        mesh.setBrowZone(drawnHair == 2);
+        mesh.setEyeDressing(!mesh.isEyeSurface() && mesh.isTransparent() && isEyeDressingZone(mesh.name()));
+        // (... and a CORNEA that is a masked card and no clear shell — older figures lay one over
+        // the iris, opaque where its mask says, for a photoreal highlight: cut solid in a cartoon
+        // it shows the photographed iris over the drawn one. It is left out with the dressing.)
+        if (mesh.isEyeSurface() && mesh.hasOpacityMask() && !mesh.isTransmissive() && isCorneaZone(mesh.name())) {
+            mesh.setEyeDressing(true);
+        }
+        // An eyeball's PART, where the zone names one — a solid surface's only (a clear shell
+        // over the eye is no part of what is drawn under it).
+        const bool solidEye = mesh.isEyeSurface() && !mesh.isTransmissive() && mesh.material().opacity >= 0.9f;
+        mesh.setEyePart(solidEye ? eyePartZone(mesh.name()) : static_cast<int>(ToonEyeParts::kUnknown));
+    }
+    // (THE WHITE is taken at its zone's word only where the model also has a zone for the IRIS:
+    // a model with a "sclera" and no iris zone may well paint the iris on the sclera.)
+    const bool namesIris = std::any_of(m_meshes.begin(), m_meshes.end(), [](const Mesh& mesh) { return mesh.eyePart() == ToonEyeParts::kIris; });
+    for (Mesh& mesh : m_meshes) {
+        if (!namesIris && mesh.eyePart() == ToonEyeParts::kWhite) {
+            mesh.setEyePart(ToonEyeParts::kUnknown);
+        }
+        // POSESTUDIO_TOON_TRACE=1: what the cartoon renderer takes each zone for.
+        if (std::getenv("POSESTUDIO_TOON_TRACE")) {
+            static const char* const kParts[] = {"", "the-white ", "the-iris ", "the-pupil "};
+            std::fprintf(stderr, "[toon] zone '%s': %s%s%s%s%s%s%s%s%s opacity %.2f\n", mesh.name().c_str(),
+                         mesh.isEyeSurface() ? "eye " : "", kParts[std::clamp(mesh.eyePart(), 0, 3)], mesh.isOutlinedZone() ? "outlined " : "",
+                         mesh.isLashZone() ? "lashes " : "", mesh.isBrowZone() ? "brow " : "", mesh.isEyeDressing() ? "eye-dressing " : "",
+                         mesh.isCutoutCard() ? "cut-card " : "", mesh.isTransmissive() ? "transmissive " : "",
+                         mesh.isTransparent() ? "see-through" : "solid", static_cast<double>(mesh.material().opacity));
+        }
+    }
+
     // Partition the meshes for the record paths (m_meshes is complete and never reallocates
     // again, so the pointers stay valid).
     repartitionMeshes();
@@ -463,7 +655,7 @@ void Model::bindPose(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t setI
 }
 
 void Model::recordShaded(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex,
-                         MeshDrawKind kind, MeshFilter filter) {
+                         MeshDrawKind kind, MeshFilter filter, bool highlight) {
     if (m_meshes.empty()) {
         return;
     }
@@ -471,8 +663,8 @@ void Model::recordShaded(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t 
     // the slot hasn't seen the pose (a no-op when the shadow pass already did this frame).
     bindPose(cmd, layout, 2, frameIndex);
     const glm::mat4& transform = m_armature.transform();
-    const int selected = m_armature.highlightBone();
-    const int twin = m_armature.selectedHighlightTwin();
+    const int selected = highlight ? m_armature.highlightBone() : -1;
+    const int twin = highlight ? m_armature.selectedHighlightTwin() : -1;
     if (filter == MeshFilter::Opaque) {
         for (const Mesh* mesh : m_opaqueMeshes) {
             mesh->record(cmd, layout, transform, kind, selected, twin);
@@ -511,8 +703,26 @@ void Model::recordPositionOnly(VkCommandBuffer cmd, VkPipelineLayout layout,
     }
 }
 
-void Model::recordOpaque(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex) {
-    recordShaded(cmd, layout, frameIndex, MeshDrawKind::Opaque, MeshFilter::Opaque);
+void Model::recordOpaque(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, bool highlight) {
+    recordShaded(cmd, layout, frameIndex, MeshDrawKind::Opaque, MeshFilter::Opaque, highlight);
+}
+
+void Model::recordCutoutCards(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, bool highlight,
+                              bool skipEyeDressing) {
+    bool bound = false;
+    const int selected = highlight ? m_armature.highlightBone() : -1;
+    const int twin = highlight ? m_armature.selectedHighlightTwin() : -1;
+    for (const Mesh* mesh : m_transparentMeshes) {
+        if (!mesh->isCutoutCard() || (skipEyeDressing && mesh->isEyeDressing())) {
+            continue;
+        }
+        if (!bound) {
+            bindPose(cmd, layout, 2, frameIndex);
+            bound = true;
+        }
+        // (An OPAQUE draw to the shader: the cut is the cutout variant's own.)
+        mesh->record(cmd, layout, m_armature.transform(), MeshDrawKind::Opaque, selected, twin);
+    }
 }
 
 void Model::recordWire(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex) {
@@ -772,6 +982,92 @@ bool Model::setMeshMaterial(std::size_t i, const MaterialParams& params) {
     }
     ++m_materialRevision;
     return true;
+}
+
+int Model::eyeSurfaceCount() const {
+    int count = 0;
+    for (const Mesh& mesh : m_meshes) {
+        count += mesh.isEyeSurface() ? 1 : 0;
+    }
+    return count;
+}
+
+ToonEyeParts Model::eyePartsOf(const std::shared_ptr<const DecodedImage>& source) const {
+    ToonEyeParts parts;
+    if (!source) {
+        return parts;
+    }
+    const int   size = kToonEyePartCells;
+    const float scale = static_cast<float>(size);
+    // The white first, the iris over it, the pupil over both: where two zones' triangles share
+    // a texel the inner part has it.
+    for (int part = ToonEyeParts::kWhite; part <= ToonEyeParts::kPupil; ++part) {
+        for (const Mesh& mesh : m_meshes) {
+            if (!mesh.isEyeSurface() || mesh.eyePart() != part || mesh.toonSource() != source) {
+                continue;
+            }
+            const MaterialParams& material = mesh.material();
+            if (material.uvTiling != glm::vec2(1.0f) || material.uvOffset != glm::vec2(0.0f) || material.uvRotation != 0.0f) {
+                continue; // (a layout the material moves: its texels are not where its UVs say)
+            }
+            if (parts.cells.empty()) {
+                parts.size = size;
+                parts.cells.assign(static_cast<std::size_t>(size) * static_cast<std::size_t>(size), ToonEyeParts::kUnknown);
+            }
+            const std::vector<Vertex>&   vertices = mesh.cpuVertices();
+            const std::vector<uint32_t>& indices = mesh.cpuIndices();
+            for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
+                if (indices[t] >= vertices.size() || indices[t + 1] >= vertices.size() || indices[t + 2] >= vertices.size()) {
+                    continue;
+                }
+                glm::vec2 a = vertices[indices[t]].uv;
+                glm::vec2 b = vertices[indices[t + 1]].uv;
+                glm::vec2 c = vertices[indices[t + 2]].uv;
+                // (A tile of its own — an atlas numbered by tiles — is the image all the same: the
+                // triangle is taken back as a whole by the tile its least corner lies in.)
+                const glm::vec2 tile = glm::floor(glm::min(a, glm::min(b, c)));
+                a = (a - tile) * scale;
+                b = (b - tile) * scale;
+                c = (c - tile) * scale;
+                const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                if (!std::isfinite(area) || std::abs(area) < 1.0e-9f) {
+                    continue;
+                }
+                const int x0 = std::clamp(static_cast<int>(std::floor(std::min(a.x, std::min(b.x, c.x)))), 0, size - 1);
+                const int x1 = std::clamp(static_cast<int>(std::ceil(std::max(a.x, std::max(b.x, c.x)))), 0, size - 1);
+                const int y0 = std::clamp(static_cast<int>(std::floor(std::min(a.y, std::min(b.y, c.y)))), 0, size - 1);
+                const int y1 = std::clamp(static_cast<int>(std::ceil(std::max(a.y, std::max(b.y, c.y)))), 0, size - 1);
+                // A cell is the triangle's if its middle lies in it, or within half a cell of it
+                // (the edge functions over the edge's length: a distance in cells).
+                const float sign = area > 0.0f ? 1.0f : -1.0f;
+                const auto  edge = [sign](const glm::vec2& p, const glm::vec2& q, float x, float y) {
+                    const float length = std::max(glm::length(q - p), 1.0e-6f);
+                    return sign * ((q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x)) / length;
+                };
+                for (int y = y0; y <= y1; ++y) {
+                    for (int x = x0; x <= x1; ++x) {
+                        const float px = static_cast<float>(x) + 0.5f;
+                        const float py = static_cast<float>(y) + 0.5f;
+                        if (edge(a, b, px, py) >= -0.5f && edge(b, c, px, py) >= -0.5f && edge(c, a, px, py) >= -0.5f) {
+                            parts.cells[static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x)] = static_cast<uint8_t>(part);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return parts;
+}
+
+int Model::setToonMap(const std::shared_ptr<const DecodedImage>& source, bool eye, const std::shared_ptr<const DecodedImage>& map, std::int64_t key) {
+    int taken = 0;
+    for (Mesh& mesh : m_meshes) {
+        if (source && mesh.toonSource() == source && mesh.isEyeSurface() == eye) {
+            mesh.setToonMap(source, map, key, &m_slotUploads);
+            ++taken;
+        }
+    }
+    return taken;
 }
 
 bool Model::setMeshTexture(std::size_t i, MaterialMap map, const std::shared_ptr<const DecodedImage>& plain, int channel,

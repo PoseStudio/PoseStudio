@@ -489,6 +489,10 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
         // The light objects back to the snapshot (the frame's notify tells the Lights tab).
         counter.lights = m_deferred.lights;
         applyLights(entry.lights);
+    } else if (entry.kind == UndoEntry::Kind::Toon) {
+        counter.toon = m_deferred.toon; // the current cartoon settings
+        setToonSettings(entry.toon);
+        emit toonRestored(m_deferred.toon); // the Cartoon tab syncs its widgets
     } else {
         counter.lighting = m_deferred.lighting; // the current dials
         setLightingSettings(entry.lighting);

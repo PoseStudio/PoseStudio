@@ -60,7 +60,7 @@ While the mouse is turning a joint (`B`, `S` or `T` with a joint selected: see [
 
 ## The side panel
 
-The seven tabs sit on the panel's left edge.
+The eight tabs sit on the panel's left edge.
 
 - **Asset Manager** — a tree of your asset libraries, Favorites and Collections above a thumbnail grid, with a search field at the top. Double-clicking an asset imports it. See [The Asset Manager](asset-manager.md).
 - **Transform** — the figure's place and turn (or a selected object's, with its size), and the selected joint's rotation as three dials: Bend, Side-Side and Twist. See [The Transform tab](posing.md#the-transform-tab).
@@ -69,6 +69,7 @@ The seven tabs sit on the panel's left edge.
 - **Soft Body Physics** — the switches and dials for the breasts', the buttocks' and the thighs' motion — on and off, their softness, the breasts' bounce — and the switch and amount for flesh pressing together at folded knees and elbows. See [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab).
 - **Environment** — the lighting controls: the HDRI picker, the backdrop, exposure and tone, image-based lighting, the key light, shadows, and skin and rim accents. See [Lighting and Environment](environment.md).
 - **Lights** — the scene's light objects: point, spot, area and sun lights, added, placed and set. See [Lights](lights.md).
+- **Cartoon** — the cartoon renderer's style, shading, lines and paper: what the viewport's Cartoon Shaded mode shows and a Cartoon render draws. See [Cartoon Rendering](cartoon.md).
 
 Drag the divider between the tree and the grid inside the Asset Manager or the Materials Library to give either more room.
 

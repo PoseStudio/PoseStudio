@@ -29,6 +29,8 @@
 #include "lightingsettings.h"
 #include "selectionstyle.h"
 #include "shademode.h"
+#include "toonmap.h"      // ToonMapOptions, ToonMapOf (the cartoon maps)
+#include "toonsettings.h" // ToonSettings (the cartoon renderer)
 #include "armature.h" // IkScope
 #include "foldcontact.h" // foldcontact::Report (foldOverlap)
 #include "jointtransform.h"
@@ -123,6 +125,18 @@ public:
     /// is just a cached value read into the next frame's UBO — no re-bake.
     void                   setLightingSettings(const LightingSettings& settings) { m_lighting = settings; }
     const LightingSettings& lightingSettings() const { return m_lighting; }
+    /// THE CARTOON RENDERER's settings (toonsettings.h; the Cartoon tab drives them): read into
+    /// the next frame's camera block, and by the renderer for the line passes.
+    void                setToonSettings(const ToonSettings& settings) { m_toon = settings; }
+    const ToonSettings& toonSettings() const { return m_toon; }
+    /// Whether the current shade mode is the cartoon renderer's (its surface is mesh.frag's
+    /// cartoon mode): the renderer then runs the line passes and, with a Glow, the bloom.
+    bool isCartoon() const { return shadeModeSpec().fragMode == kFragModeToon && shadeModeSpec().fill == FillKind::Shaded; }
+    /// A CLEAN FRAME is a picture, not the viewport: record() then draws no line overlay
+    /// (skeleton, pins, light markers, the floor line) and no selected-joint tint. Set around an
+    /// offscreen render (VulkanRenderer::renderCartoon) and cleared after it.
+    void setCleanFrame(bool clean) { m_cleanFrame = clean; }
+    bool cleanFrame() const { return m_cleanFrame; }
 
     // --- The LIGHT OBJECTS (scenelight.h): point, spot, area and sun lights the user places ---
     /// The scene's light objects, in the order they were added. The PBR mode shades with the
@@ -236,6 +250,9 @@ public:
     void recordSplatOccluders(VkCommandBuffer cmd, uint32_t frameIndex, bool opaque, bool fine);
     /// The occluder pipeline's shaders (the renderer hands them over once the scene exists).
     void buildSplatOccluderPipeline(VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+                                    const std::vector<char>& fragSpirv);
+    /// The cartoon renderer's cut-card pipeline (ScenePipelines::toonCutout), likewise.
+    void buildCartoonCutoutPipeline(VkRenderPass renderPass, const std::vector<char>& vertSpirv,
                                     const std::vector<char>& fragSpirv);
     /// The ORDER buffer's slot of a splat scene for this frame: the desktop frames alternate theirs
     /// with the frame in flight; VR Mode's two eyes (one VR frame in flight, waited for before the
@@ -471,6 +488,16 @@ public:
     bool setMeshTexture(int model, int mesh, MaterialMap map, const std::shared_ptr<const DecodedImage>& plain, int channel,
                         const std::shared_ptr<const DecodedImage>& gpuImage, const std::string& source);
     int  selectedZoneIndex() const;
+    /// THE CARTOON MAPS (scene/toonmap.h; the Qt layer makes them off the GUI thread, this says
+    /// which are wanted and binds what comes back). toonMapSources: every image some mesh's base
+    /// color binding shows whose cartoon map is not the one made with @p options — each once per
+    /// KIND of surface showing it (an eyeball's surfaces have a map of their own: ToonMapOf::eye;
+    /// @p options' own eye flag is not read). setToonMaps: binds each made map to every mesh of
+    /// its kind showing its source, after ONE device wait; a null map records that none could be
+    /// made. Returns how many meshes took one. eyeSurfaceCount: the scene's eyeball surfaces.
+    std::vector<ToonMapOf> toonMapSources(const ToonMapOptions& options) const;
+    int setToonMaps(const std::vector<ToonMapOf>& maps, const ToonMapOptions& options);
+    int eyeSurfaceCount() const;
     /// THE OVERLAYS (materialoverlay.h; the Qt layer decodes and composites, this stores): mesh
     /// @p mesh's stack as it stands, its replacement (the values — the slots the stack is painted
     /// into are then rebound through setMeshTexture), the zone's material source for slot
@@ -513,7 +540,10 @@ private:
     bool unionBounds(glm::vec3& outMin, glm::vec3& outMax) const;
     /// record()'s transparent pass: every model's see-through meshes, sorted back-to-front
     /// together and drawn after the opaque pass (the caller has bound the camera and IBL sets).
-    void recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex);
+    /// @p skipCutoutCards leaves the masked cards out (the cartoon renderer has drawn them as cut
+    /// surfaces: Model::recordCutoutCards).
+    void recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex, bool skipCutoutCards = false,
+                           bool skipEyeDressing = false);
     /// writeCameraUbo for the shade-mode row @p spec — record() passes the row it draws with,
     /// which is not always the picker's (a wire mode on a device without wire pipelines).
     void writeCameraUbo(const Camera& camera, uint32_t frameIndex, const ShadeMode& spec);
@@ -561,6 +591,8 @@ private:
     EnvironmentSH    m_environmentSH;
     BrdfLut          m_brdfLut;
     LightingSettings m_lighting; // live exposure/diffuse/specular/fill/key/rotation/tonemap dials (Environment panel)
+    ToonSettings     m_toon;     // the cartoon renderer's settings (Cartoon tab)
+    bool             m_cleanFrame = false; // see setCleanFrame
     std::vector<SceneLight> m_lights;          // the light objects (see lights())
     std::uint64_t           m_lightsRevision = 1;
     int                     m_selectedLight = -1;

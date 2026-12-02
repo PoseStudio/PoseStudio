@@ -58,6 +58,8 @@ struct OverlayImage;
 enum class OverlayImageKind;
 class JointModalInput;
 struct LightingSettings;
+struct ToonSettings;
+struct CartoonPicture; // a Cartoon render's pixels (render/renderscene.h)
 
 /**
  * @class ViewportWidget
@@ -255,6 +257,22 @@ public:
     /// stack (see VulkanWindow::registerLightingUndo). No-op if the viewport degraded.
     void registerLightingUndo(const LightingSettings& preEdit);
 
+    /// THE CARTOON RENDERER (scene/toonsettings.h; the Cartoon tab): its settings as they stand,
+    /// set live, and a committed gesture's undo entry (VulkanWindow::setToonSettings /
+    /// registerToonUndo). No-ops if the viewport degraded (the settings then read as defaults).
+    ToonSettings toonSettings() const;
+    void         setToonSettings(const ToonSettings& settings);
+    void         registerToonUndo(const ToonSettings& preEdit);
+    /// A Cartoon render of the scene (VulkanWindow::renderCartoon): the Render window's Cartoon
+    /// engine. False with @p error when it cannot be made.
+    bool renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error = nullptr);
+    /// The viewport's pixel size (a render's "Viewport Size"), and whether it shows the cartoon
+    /// renderer's mode or one of the photoreal ones (PBR Shaded, Rendered) — which engine a
+    /// render "of what the viewport shows" is made with.
+    QSize viewportPixelSize() const;
+    bool  showsCartoon() const;
+    bool  showsPhotoreal() const;
+
     /// VR Mode (View → VR Mode): the scene in the headset found at startup, live, with the window
     /// mirroring the headset's left eye. Returns whether VR is on afterwards; a start that fails
     /// explains itself through vrError. Whether it CAN start is VrSettings::ready() — the shell
@@ -287,6 +305,9 @@ signals:
     /// Re-emitted from the viewport when undo/redo restores a lighting state, so the Environment
     /// panel can sync its widgets. The settings are already applied renderer-side.
     void lightingRestored(const LightingSettings& settings);
+    /// Re-emitted from the viewport when the cartoon renderer's settings were set by something
+    /// other than the Cartoon tab (undo / redo, a project opened, File → New, a script).
+    void toonRestored(const ToonSettings& settings);
     /// Emitted whenever the skeleton overlay's visibility changes (from the strip's Skeleton
     /// button or the View menu, or because a scene reset — File → New, File → Open — turned it
     /// off), so the two controls stay in sync. The renderer state is already updated by the time

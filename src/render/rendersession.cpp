@@ -180,6 +180,7 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     const RenderSceneHolder::View view = scene->view();
     m_scene = std::move(scene);
     m_options = options;
+    m_cartoon = false; // (an engine's render from here on)
     m_options.width = std::clamp(options.width, 16, 16384);
     m_options.height = std::clamp(options.height, 16, 16384);
     m_options.samples = std::clamp(options.samples, 1, 1 << 20);
@@ -237,6 +238,48 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     m_timer.start();
     emit statusChanged();
     return true;
+}
+
+void RenderSession::showPicture(CartoonPicture picture) {
+    stop();
+    if (picture.width <= 0 || picture.height <= 0 ||
+        picture.linear.size() < static_cast<std::size_t>(picture.width) * static_cast<std::size_t>(picture.height) * 4u) {
+        return;
+    }
+    m_composite.reset();
+    m_cartoon = true;
+    m_cartoonSupersample = picture.supersample;
+    m_options.width = picture.width;
+    m_options.height = picture.height;
+    m_options.transparent = picture.transparent;
+    m_linear = std::move(picture.linear);
+    m_image = QImage(picture.width, picture.height, QImage::Format_RGBA8888);
+    const int       w = picture.width;
+    const bool      keepAlpha = picture.transparent;
+    uchar*          bits = m_image.bits();
+    const qsizetype stride = m_image.bytesPerLine();
+    const float*    linear = m_linear.data();
+    parallelFor(picture.height, [&](int y) {
+        const float* in = linear + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u;
+        uchar*       out = bits + static_cast<qsizetype>(y) * stride;
+        for (int x = 0; x < w; ++x, in += 4, out += 4) {
+            // (Premultiplied by its coverage, as an engine's transparent render: straight alpha
+            // for the 8-bit picture. No tonemap: the cartoon renderer's colors are the colors shown.)
+            const float alpha = keepAlpha ? std::clamp(in[3], 0.0f, 1.0f) : 1.0f;
+            const float inv = (keepAlpha && alpha > 1.0e-4f) ? 1.0f / alpha : 1.0f;
+            out[0] = displayToByte(displayEncode(in[0] * inv, /*tonemap=*/false));
+            out[1] = displayToByte(displayEncode(in[1] * inv, /*tonemap=*/false));
+            out[2] = displayToByte(displayEncode(in[2] * inv, /*tonemap=*/false));
+            out[3] = displayToByte(alpha);
+        }
+    });
+    m_status = renderapi::Status{};
+    m_status.state = renderapi::State::Finished;
+    m_status.progress = 1.0f;
+    m_status.seconds = picture.seconds;
+    emit imageChanged();
+    emit statusChanged();
+    emit ended();
 }
 
 void RenderSession::stop() {

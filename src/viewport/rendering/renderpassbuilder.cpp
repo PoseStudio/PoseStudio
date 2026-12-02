@@ -41,6 +41,17 @@ RenderPassBuilder& RenderPassBuilder::color(VkFormat format, VkSampleCountFlagBi
     return *this;
 }
 
+RenderPassBuilder& RenderPassBuilder::colorLoaded(VkFormat format, VkImageLayout layout) {
+    const uint32_t          index = attachmentCount();
+    VkAttachmentDescription a =
+        describe(format, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, layout);
+    a.initialLayout = layout;
+    m_attachments.push_back(a);
+    m_colorRefs.push_back({index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL});
+    m_resolveRefs.push_back({VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL});
+    return *this;
+}
+
 RenderPassBuilder& RenderPassBuilder::resolve(VkFormat format, VkImageLayout finalLayout) {
     if (m_colorRefs.empty()) {
         throw VulkanError("RenderPassBuilder::resolve() needs a preceding color attachment.");

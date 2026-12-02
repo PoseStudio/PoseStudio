@@ -41,6 +41,9 @@
  *   - vulkanwindow_render.cpp       the scene captured for a render engine (captureRenderScene).
  *   - vulkanwindow_traced.cpp       the Rendered shade mode: the render engine's picture kept in
  *                                   step with the camera, the lighting and the scene.
+ *   - vulkanwindow_toon.cpp         the cartoon renderer: its settings (remembered, undoable), the
+ *                                   cartoon maps made in the background, a Cartoon render, the
+ *                                   scripts' `toon`.
  *   - vulkanwindow_vr.cpp           VR Mode: the OpenXR session (vr/) — its state machine, the
  *                                   frame-wait thread, and the per-frame stereo render + mirror.
  *   - vulkanwindow_bench.cpp        the POSESTUDIO_IK_PERF / POSESTUDIO_IK_BENCH diagnostics.
@@ -75,6 +78,7 @@
 #include "scene/materialparams.h"  // MaterialView / MaterialParams (the Materials tab's view of the selected object)
 #include "scene/projectfile.h"      // ProjectDocument (the .pss save/load state)
 #include "scene/shademode.h"        // kDefaultShadeMode
+#include "scene/toonsettings.h"     // ToonSettings (the cartoon renderer: stored by value, like the lighting)
 #include "projectstate.h"           // ProjectState (the .pss document's runtime state)
 #include "viewpreset.h"
 
@@ -103,6 +107,7 @@ namespace pose {
 
 class OpenXrSystem;
 class RenderSceneHolder;     // a scene frozen for a render engine (render/renderscene.h)
+struct CartoonPicture;       // a Cartoon render's pixels (render/renderscene.h)
 class RenderSnapshot;        // … and the viewport's own kind of one (rendersnapshot.h)
 struct RenderSplatLayers;    // a scene's Gaussian splats as layers of a render (render/renderscene.h)
 namespace renderapi {
@@ -199,6 +204,8 @@ public:
     /// Sets the viewport shade mode (an index into the picker's table, scene/shademode.h).
     /// Remembered and applied once the renderer exists if it isn't built yet.
     void setShadeMode(int mode);
+    /// The shade mode as it stands (the picker's row).
+    int  shadeMode() const { return m_deferred.shadeMode; }
 
     /// Deletes the SELECTED object (the outlined one) — the Delete key and Edit → Delete. No-op
     /// without a selection or before the renderer exists; a drag in flight is ended first, and
@@ -429,6 +436,26 @@ public:
     /// gesture; undoing the entry emits lightingRestored so the panel's widgets follow.
     void registerLightingUndo(const LightingSettings& preEdit);
 
+    // --- THE CARTOON RENDERER (vulkanwindow_toon.cpp; scene/toonsettings.h; the Cartoon tab) -----
+    /// Applies the cartoon renderer's settings — what the "Cartoon Shaded" mode shows and a
+    /// Cartoon render draws. Remembered and applied once the renderer exists if it isn't built
+    /// yet; brought into their ranges. Never registers undo itself (as setLightingSettings).
+    void                setToonSettings(const ToonSettings& settings);
+    const ToonSettings& toonSettings() const { return m_deferred.toon; }
+    /// Pushes a cartoon-settings undo entry: @p preEdit is what they were before a committed
+    /// gesture of the Cartoon tab. Undoing it emits toonRestored so the tab follows.
+    void registerToonUndo(const ToonSettings& preEdit);
+    /// A CARTOON RENDER: the scene as the cartoon renderer draws it, whatever mode the viewport
+    /// shows, as a picture of @p width × @p height pixels through the viewport's camera — drawn
+    /// offscreen by the viewport's own renderer (VulkanRenderer::renderCartoon), supersampled,
+    /// without the grid, the overlays or the selection marks; @p transparent leaves the backdrop
+    /// out. Blocks for the moment it takes. False with @p error when it cannot be made.
+    bool renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error = nullptr);
+    /// THE CARTOON MAPS (scene/toonmap.h): how many base color maps of the scene still wait for
+    /// the cartoon map the settings ask for — being made, or about to be. 0 outside the Cartoon
+    /// Shaded mode, where none is made until a Cartoon render asks.
+    int toonMapsPending() const;
+
     // --- VR Mode (vulkanwindow_vr.cpp) ----------------------------------------------------------
     /// Registers the headset found at startup (an OpenXrSystem owned by ViewportWidget, which
     /// created the Vulkan instance to its requirements). Must precede the renderer's creation
@@ -460,6 +487,10 @@ signals:
     /// Emitted when undo/redo restores a lighting state. The settings are already applied to the
     /// renderer; the Environment panel listens (via ViewportWidget) to sync its widgets.
     void lightingRestored(const LightingSettings& settings);
+    /// Emitted when the cartoon renderer's settings were set by something other than the Cartoon
+    /// tab — an undo or redo, a project opened, File → New, a script: already applied; the tab
+    /// listens (via ViewportWidget) to sync its widgets.
+    void toonRestored(const ToonSettings& settings);
     /// Emitted whenever the camera enters or leaves a named view (an axis view, Home, a flip, or
     /// an orbit drag away from one) — the View picker's button follows it.
     void viewPresetChanged(ViewPreset view);
@@ -600,6 +631,7 @@ private:
         int              shadeMode = kDefaultShadeMode; // picker-table index
         bool             showSkeleton = false;
         LightingSettings lighting;        // the live dials (also what undo restores from)
+        ToonSettings     toon;            // the cartoon renderer's settings (scene/toonsettings.h)
         std::vector<SceneLight> lights;   // the light objects (scene/scenelight.h)
         QString          environmentPath; // chosen HDRI (empty = the default at init)
         std::vector<PendingImport> imports; // in request order
@@ -894,13 +926,14 @@ private:
     // order the user made them. Joint PIN toggles are pose edits too: the snapshot carries the
     // pins ("@pin:" rows), so undoing a pin or a drag restores the pins of that moment.
     struct UndoEntry {
-        enum class Kind { Pose, Lighting, Material, Lights };
+        enum class Kind { Pose, Lighting, Material, Lights, Toon };
         Kind             kind = Kind::Pose;
         PoseSnapshot     pose;        // the pre-edit pose  (kind == Pose)
         int              figure = -1; // which model the pose / materials belong to (kind == Pose / Material)
         LightingSettings lighting;    // the pre-edit dials (kind == Lighting)
         std::vector<MaterialParams> materials; // the pre-edit zone materials, in mesh order (kind == Material)
         std::vector<SceneLight>     lights;    // the pre-edit light objects (kind == Lights)
+        ToonSettings                toon;      // the pre-edit cartoon settings (kind == Toon)
     };
     /// The one undo/redo body: pops @p from, re-applies it, and pushes the state it replaced
     /// onto @p to. undo() and redo() are mirror images of each other through it.
@@ -1253,6 +1286,19 @@ private:
     void scriptSaveMaterial(const QStringList& words);  ///< `savematerial`: the zone's material and its icon (vulkanwindow_materialfile.cpp).
     void scriptApplyMaterial(const QStringList& words); ///< `applymaterial`: a saved material onto the selected zone.
     void scriptLamp(const QStringList& words);   ///< `lamp`: the light objects, driven as the Lights tab and the mouse drive them (vulkanwindow_lights.cpp).
+    // THE CARTOON MAPS (vulkanwindow_toon.cpp). syncToonMaps, from every rendered frame of the
+    // Cartoon Shaded mode: has the maps the scene lacks made on a worker thread (one batch at a
+    // time; what it shows meanwhile is the map as painted, or the cartoon map of a moment ago).
+    // makeToonMapsNow: the same, done before returning — a Cartoon render's and a scripted
+    // `shot`'s, whose picture must be of the scene as the settings say.
+    void syncToonMaps();
+    void makeToonMapsNow();
+    void finishToonMaps(QObject* watcher);
+    QObject* m_toonMapWatcher = nullptr; ///< the batch in the making (a QFutureWatcher), null = none
+    int      m_toonMapsInMaking = 0;     ///< how many maps that batch holds
+    void scriptToon(const QStringList& words);   ///< `toon`: the cartoon renderer's settings, set as the Cartoon tab sets them (vulkanwindow_toon.cpp).
+    bool scriptToonMetric(const QString& name, double& value) const; ///< `toon.<key>`, `toon.<color>.<r|g|b>`, `toon.style` …
+    void scriptRenderCartoon(const QStringList& words); ///< `render <name> cartoon …`: a Cartoon render, saved (vulkanwindow_toon.cpp).
     bool scriptLampMetric(const QString& name, double& value) const; ///< `lamps`, `lampselected`, `lamp.<n>.<field>`.
     /// A number `expect` can assert on (vulkanwindow_script_metrics.cpp): false for a name nothing
     /// knows. It hands the name to the family that owns it — each sets @p mine false for a name

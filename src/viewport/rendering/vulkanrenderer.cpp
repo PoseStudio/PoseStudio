@@ -16,7 +16,9 @@
 #include "hdrtarget.h"
 #include "outlinemask.h"
 #include "postprocess.h"
+#include "renderpassbuilder.h"
 #include "shaderlibrary.h"
+#include "toonsettings.h"
 #include "viewportcolors.h"
 #include "vulkancontext.h"
 #include "vulkanbuffer.h"
@@ -51,9 +53,50 @@ const float kDesktopSplatScale = std::getenv("POSESTUDIO_SPLAT_SCALE") != nullpt
 /// A/B: the scene's silhouette in front of a Gaussian splat scene as it was drawn until
 /// 2026-11-12, blended with the backdrop and not with the capture behind it.
 const bool kSplatEdgeBlend = std::getenv("POSESTUDIO_SPLAT_NO_EDGE") == nullptr;
+
+/// THE CARTOON RENDERER'S GLOW: the luminance (of its display-referred colors) where the bloom
+/// starts, and how much of the bloom target a Glow of 1 adds.
+constexpr float kCartoonGlowThreshold = 0.45f;
+constexpr float kCartoonGlowStrength = 0.9f;
+
+/// The cartoon lines as the post chain draws them into a target @p heightPx pixels high: the
+/// scene's settings, with what is sized in pixels of a 1080-pixel-high picture scaled to this one.
+PostProcess::ToonLines toonLinesFor(const ToonSettings& toon, float heightPx, const Camera& camera) {
+    const float            scale = toonPixelScale(heightPx);
+    PostProcess::ToonLines lines;
+    // (The camera's depth terms: the outlines are found in the scene's depth, sample by sample,
+    // and a stored depth has to become the distance again — toonedge.frag's lineDepth.)
+    lines.depthA = camera.projection()[2][2];
+    lines.depthB = camera.projection()[3][2];
+    lines.orthoScale = camera.orthographic() ? 1.0f / std::max(camera.distance(), 1.0e-3f) : 0.0f;
+    const glm::vec3        ink = toonInk(toon); // (greyed with a Saturation under 1)
+    lines.color[0] = ink.x;
+    lines.color[1] = ink.y;
+    lines.color[2] = ink.z;
+    lines.tint = toon.lineTint;
+    lines.outline = toon.outline;
+    lines.crease = toon.crease;
+    lines.texture = toon.textureLines;
+    lines.widthPx = toon.lineWidth * scale;
+    lines.tapPx = scale;
+    lines.opacity = 1.0f;
+    // The feature lines: their own width, and a pixel's size in the scene — the view's height
+    // at a distance of one (a perspective view; the height itself in an orthographic one) over
+    // the picture's.
+    lines.feature = toon.featureLines;
+    lines.featureWidthPx = toon.featureWidth * scale;
+    lines.pixelWorld = 2.0f / (std::max(std::abs(camera.projection()[1][1]), 1.0e-6f) * std::max(heightPx, 1.0f));
+    return lines;
+}
 } // namespace
 
 namespace {
+
+/// The cartoon renderer's line finder for this device: the variant that reads the scene's depth
+/// sample by sample wherever the scene is multisampled (toonedge.frag has why).
+const char* toonEdgeShader(const VulkanContext& context) {
+    return context.sampleCount() > VK_SAMPLE_COUNT_1_BIT ? "toonedgems.frag" : "toonedge.frag";
+}
 
 UniqueSemaphore makeSemaphore(VkDevice device) {
     VkSemaphoreCreateInfo info{};
@@ -91,9 +134,11 @@ void setFullViewport(VkCommandBuffer cmd, VkExtent2D extent) {
 /// to the viewport's background with alpha 0 — the HDR target's alpha is the SSS mask, and empty
 /// pixels are not skin; the depth to the far plane; the SPECULAR attachments to zero (no specular
 /// where nothing draws). The caller records the pass's content and ends it.
-void beginScenePass(VkCommandBuffer cmd, const HdrTarget& hdr, VkExtent2D extent) {
+void beginScenePass(VkCommandBuffer cmd, const HdrTarget& hdr, VkExtent2D extent,
+                    const glm::vec3& clearColor = glm::vec3(kViewportGreyLinear[0], kViewportGreyLinear[1],
+                                                            kViewportGreyLinear[2])) {
     std::array<VkClearValue, 5> clears{}; // (zero-initialised: the specular slots stay zero)
-    clears[0].color = {{kViewportGreyLinear[0], kViewportGreyLinear[1], kViewportGreyLinear[2], 0.0f}};
+    clears[0].color = {{clearColor.x, clearColor.y, clearColor.z, 0.0f}};
     clears[1].depthStencil = {1.0f, 0};
 
     VkRenderPassBeginInfo scenePass{};
@@ -174,6 +219,7 @@ VulkanRenderer::VulkanRenderer(VulkanContext& context, VkExtent2D initialExtent,
                                       shaders.get("splat.vert"), shaders.get("splat.frag"),
                                       shaders.get("splatmask.frag"));
     m_scene->buildSplatOccluderPipeline(m_hdrTarget->renderPass(), shaders.get("mesh.vert"), shaders.get("depthcutout.frag"));
+    m_scene->buildCartoonCutoutPipeline(m_hdrTarget->renderPass(), shaders.get("mesh.vert"), shaders.get("meshcutout.frag"));
 
     // The grid samples the scene's shadow map (ground/contact shadow) through the scene-wide
     // set 3, so its pipeline is built against that layout — Scene must exist first.
@@ -188,10 +234,11 @@ VulkanRenderer::VulkanRenderer(VulkanContext& context, VkExtent2D initialExtent,
     m_postProcess = std::make_unique<PostProcess>(
         m_context, m_swapchain->renderPass(), m_hdrTarget->resolveInfo(),
         m_hdrTarget->specResolveInfo(), m_hdrTarget->photoInfo(), m_hdrTarget->coverageInfo(),
-        m_hdrTarget->coverageFullInfo(), m_outlineMask->descriptorInfo(), m_swapchain->extent(),
+        m_hdrTarget->coverageFullInfo(), m_hdrTarget->depthInfo(), m_outlineMask->descriptorInfo(), m_swapchain->extent(),
         shaders.get("fullscreen.vert"), shaders.get("bloombright.frag"),
         shaders.get("bloomblur.frag"), shaders.get("composite.frag"),
-        shaders.get("sssblur.frag"));
+        shaders.get("sssblur.frag"), shaders.get(toonEdgeShader(m_context)), shaders.get("toonline.frag"),
+        shaders.get("toonfeature.frag"), shaders.get("toonthin.frag"));
 
     createCommandPool();
     createCommandBuffers();
@@ -247,10 +294,11 @@ void VulkanRenderer::beginVr(VkRenderPass eyeRenderPass, VkExtent2D eyeExtent, b
     vr->outline = std::make_unique<OutlineMask>(m_context, eyeExtent);
     vr->post = std::make_unique<PostProcess>(
         m_context, eyeRenderPass, vr->hdr->resolveInfo(), vr->hdr->specResolveInfo(),
-        vr->hdr->photoInfo(), vr->hdr->coverageInfo(), vr->hdr->coverageFullInfo(), vr->outline->descriptorInfo(),
-        eyeExtent, shaders.get("fullscreen.vert"),
+        vr->hdr->photoInfo(), vr->hdr->coverageInfo(), vr->hdr->coverageFullInfo(), vr->hdr->depthInfo(),
+        vr->outline->descriptorInfo(), eyeExtent, shaders.get("fullscreen.vert"),
         shaders.get("bloombright.frag"), shaders.get("bloomblur.frag"), shaders.get("composite.frag"),
-        shaders.get("sssblur.frag"));
+        shaders.get("sssblur.frag"), shaders.get(toonEdgeShader(m_context)), shaders.get("toonline.frag"),
+        shaders.get("toonfeature.frag"), shaders.get("toonthin.frag"));
     vr->post->setOutlineStyle(m_selectionStyle.outlineColor, m_selectionStyle.outlineOpacity);
     if (depthResolve) {
         vr->post->enableDepthResolve(eyeDepthRenderPass, vr->hdr->depthInfo(),
@@ -353,9 +401,10 @@ void VulkanRenderer::drawVrFrame(const VrEyeView views[2], const VkFramebuffer e
         m_vr->hdr->photoUvScale(options.photoUvScale);
         options.outlineFromSplats = m_scene->selectedIsSplat();
         options.edgeMode = kSplatEdgeBlend ? m_vr->hdr->coverageMode() : 0;
-        // Bloom is added only where recordScenePasses rendered it (PBR, full effects, no lever).
-        m_vr->post->recordComposite(cmd, tonemap, pbr && post && !kNoBloom,
-                                    outlined ? m_vr->outlineWidthPx : 0.0f, options);
+        // Bloom is added only where recordScenePasses rendered it (PBR or a cartoon Glow, full
+        // effects, no lever).
+        const bool eyeBloom = sceneBloom(post, options.bloomStrength);
+        m_vr->post->recordComposite(cmd, tonemap, eyeBloom, outlined ? m_vr->outlineWidthPx : 0.0f, options);
         vkCmdEndRenderPass(cmd);
 
         // The eye's depth, for the runtime's reprojection (XR_KHR_composition_layer_depth).
@@ -499,7 +548,7 @@ void VulkanRenderer::recreateSwapchain() {
     m_hdrTarget->resize(extent);
     m_outlineMask->resize(extent);
     m_postProcess->resize(extent, m_hdrTarget->resolveInfo(), m_hdrTarget->specResolveInfo(), m_hdrTarget->photoInfo(),
-                          m_hdrTarget->coverageInfo(), m_hdrTarget->coverageFullInfo(),
+                          m_hdrTarget->coverageInfo(), m_hdrTarget->coverageFullInfo(), m_hdrTarget->depthInfo(),
                           m_outlineMask->descriptorInfo());
     m_camera.setViewportSize(static_cast<float>(extent.width), static_cast<float>(extent.height));
     m_framebufferResized = false;
@@ -695,6 +744,192 @@ bool VulkanRenderer::renderSplatLayers(uint32_t width, uint32_t height, bool cut
     return true;
 }
 
+bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out) {
+    if (width == 0 || height == 0) {
+        return false;
+    }
+    // No frame is in flight while this runs: frame slot 0's camera block and pose buffers are this
+    // picture's for its length, and the next frame writes its own again.
+    vkDeviceWaitIdle(m_context.device());
+
+    // The scene as a PICTURE in the cartoon mode, whatever the viewport shows — put back when the
+    // picture is made (or could not be).
+    struct PictureState {
+        Scene& scene;
+        int    mode;
+        ~PictureState() {
+            scene.setCleanFrame(false);
+            scene.setShadeMode(mode);
+        }
+    } restore{*m_scene, m_scene->shadeMode()};
+    m_scene->setShadeMode(cartoonShadeMode());
+    m_scene->setCleanFrame(true);
+
+    // The supersampling the device can hold: never over its largest image, nor over 40 million
+    // samples a picture (a 4K picture at 2x is 33) — and one lower again wherever the targets
+    // themselves cannot be had.
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(m_context.physicalDevice(), &properties);
+    const uint32_t largest = properties.limits.maxImageDimension2D;
+    if (width > largest || height > largest) {
+        throw VulkanError("The picture is larger than this graphics device can draw.");
+    }
+    int factor = std::clamp(supersample, 1, 4);
+    while (factor > 1 && (width * static_cast<uint32_t>(factor) > largest || height * static_cast<uint32_t>(factor) > largest ||
+                          static_cast<double>(width) * height * factor * factor > 40.0e6)) {
+        --factor;
+    }
+    for (;; --factor) {
+        try {
+            renderCartoonAt(width, height, factor, transparent, out);
+            return true;
+        } catch (const VulkanError&) {
+            if (factor <= 1) {
+                throw;
+            }
+            vkDeviceWaitIdle(m_context.device()); // (nothing of the failed attempt is left in flight)
+        }
+    }
+}
+
+void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent,
+                                     CartoonImage& out) {
+    const uint32_t   slot = 0;
+    const uint32_t   factor = static_cast<uint32_t>(supersample);
+    const VkExtent2D extent{width * factor, height * factor};
+    const VkDevice   device = m_context.device();
+    ShaderLibrary&   shaders = *m_shaders;
+
+    // The picture's own targets, for this render alone: the scene targets every scene pipeline is
+    // render-pass-compatible with (as VR Mode's and the splat layers' are), a post chain over
+    // them, and — where the viewport composites into its swapchain — one linear RGBA16F image
+    // the composite draws into and a copy reads back.
+    HdrTarget target(m_context, extent, shaders.get("fullscreen.vert"), shaders.get("photoresolve.frag"), 1.0f);
+    std::array<VkSubpassDependency, 2> deps{};
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL; // an earlier copy out of the image, before it is drawn again
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].srcSubpass = 0; // … and the drawing, before the copy reads it
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    const UniqueRenderPass picturePass = RenderPassBuilder()
+                                             .color(HdrTarget::kColorFormat, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                                                    VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                                             .dependencies(deps)
+                                             .build(device);
+    AttachmentImage picture(m_context, HdrTarget::kColorFormat, extent, VK_SAMPLE_COUNT_1_BIT,
+                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    const VkImageView       pictureView = picture.view();
+    const UniqueFramebuffer pictureFb = createFramebuffer(device, picturePass.get(), &pictureView, 1, extent);
+    // (The outline mask is the viewport's: a valid image the composite never reads here — a
+    // picture has no selection outline.)
+    PostProcess post(m_context, picturePass.get(), target.resolveInfo(), target.specResolveInfo(), target.photoInfo(),
+                     target.coverageInfo(), target.coverageFullInfo(), target.depthInfo(), m_outlineMask->descriptorInfo(),
+                     extent, shaders.get("fullscreen.vert"), shaders.get("bloombright.frag"), shaders.get("bloomblur.frag"),
+                     shaders.get("composite.frag"), shaders.get("sssblur.frag"), shaders.get(toonEdgeShader(m_context)),
+                     shaders.get("toonline.frag"), shaders.get("toonfeature.frag"), shaders.get("toonthin.frag"));
+
+    // The viewport's view through the picture's shape (the camera's height is the render's).
+    Camera camera = m_camera;
+    camera.setViewportSize(static_cast<float>(extent.width), static_cast<float>(extent.height));
+
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(extent.width) * extent.height * 4u * sizeof(uint16_t);
+    const auto         readback = [&]() {
+        return VulkanBuffer(m_context, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO,
+                            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    };
+    // A TRANSPARENT picture is the scene drawn twice, over black and over white: what the two
+    // differ by is what of the backdrop shows through — exactly, for every kind of drawing there
+    // is (an antialiased edge, a line, the floor's shadow, glass, a blended lash).
+    VulkanBuffer first = readback();
+    VulkanBuffer second;
+    if (transparent) {
+        second = readback();
+    }
+
+    submitImmediate(m_context, [&](VkCommandBuffer cmd) {
+        m_scene->recordShadowPass(cmd, slot);
+        const auto draw = [&](const glm::vec3* backdrop, VkBuffer into) {
+            recordScenePasses(cmd, camera, slot, target, *m_outlineMask, post, extent, /*postEffects=*/true,
+                              /*asyncSplatSort=*/false, /*picture=*/true, backdrop);
+            VkRenderPassBeginInfo pass{};
+            pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            pass.renderPass = picturePass.get();
+            pass.framebuffer = pictureFb.get();
+            pass.renderArea.extent = extent;
+            vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
+            setFullViewport(cmd, extent);
+            PostProcess::CompositeOptions options; // (no sRGB encode: the picture is read back linear)
+            target.photoUvScale(options.photoUvScale);
+            options.edgeMode = kSplatEdgeBlend ? target.coverageMode() : 0;
+            const bool bloom = sceneBloom(true, options.bloomStrength);
+            post.recordComposite(cmd, /*tonemap=*/false, bloom, /*outlineWidthPx=*/0.0f, options);
+            vkCmdEndRenderPass(cmd);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {extent.width, extent.height, 1};
+            vkCmdCopyImageToBuffer(cmd, picture.image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, into, 1, &region);
+        };
+        if (transparent) {
+            const glm::vec3 black(0.0f);
+            const glm::vec3 white(1.0f);
+            draw(&black, first.handle());
+            draw(&white, second.handle());
+        } else {
+            draw(nullptr, first.handle());
+        }
+    });
+
+    // Half floats to floats, averaged down over each pixel's block of samples in linear light —
+    // the rows across the cores.
+    out.width = width;
+    out.height = height;
+    out.supersample = supersample;
+    out.rgba.assign(static_cast<std::size_t>(width) * height * 4u, 0.0f);
+    const auto* overBlack = static_cast<const uint16_t*>(first.mappedData());
+    const auto* overWhite = transparent ? static_cast<const uint16_t*>(second.mappedData()) : nullptr;
+    if (overBlack == nullptr || (transparent && overWhite == nullptr)) {
+        throw VulkanError("The picture could not be read back from the graphics device.");
+    }
+    const float       share = 1.0f / static_cast<float>(factor * factor);
+    const std::size_t stride = static_cast<std::size_t>(extent.width) * 4u;
+    parallelFor(static_cast<int>(height), [&](int y) {
+        float* row = out.rgba.data() + static_cast<std::size_t>(y) * width * 4u;
+        for (uint32_t x = 0; x < width; ++x) {
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            float through = 0.0f; // how much of the backdrop shows (a transparent picture)
+            for (uint32_t sy = 0; sy < factor; ++sy) {
+                const std::size_t at = (static_cast<std::size_t>(y) * factor + sy) * stride +
+                                       static_cast<std::size_t>(x) * factor * 4u;
+                for (uint32_t sx = 0; sx < factor; ++sx) {
+                    const uint16_t* p = overBlack + at + static_cast<std::size_t>(sx) * 4u;
+                    const float     r = glm::unpackHalf1x16(p[0]);
+                    const float     g = glm::unpackHalf1x16(p[1]);
+                    const float     b = glm::unpackHalf1x16(p[2]);
+                    sum[0] += r;
+                    sum[1] += g;
+                    sum[2] += b;
+                    if (overWhite != nullptr) {
+                        const uint16_t* q = overWhite + at + static_cast<std::size_t>(sx) * 4u;
+                        through += (glm::unpackHalf1x16(q[0]) - r + glm::unpackHalf1x16(q[1]) - g + glm::unpackHalf1x16(q[2]) - b) /
+                                   3.0f;
+                    }
+                }
+            }
+            row[x * 4u + 0] = sum[0] * share;
+            row[x * 4u + 1] = sum[1] * share;
+            row[x * 4u + 2] = sum[2] * share;
+            row[x * 4u + 3] = overWhite != nullptr ? std::clamp(1.0f - through * share, 0.0f, 1.0f) : 1.0f;
+        }
+    });
+}
+
 void VulkanRenderer::setSelectionStyle(const SelectionStyle& style) {
     m_selectionStyle = style;
     if (m_postProcess) {
@@ -708,26 +943,53 @@ void VulkanRenderer::setSelectionStyle(const SelectionStyle& style) {
     }
 }
 
+bool VulkanRenderer::sceneBloom(bool postEffects, float& strength) const {
+    if (kNoBloom || !postEffects) {
+        return false;
+    }
+    if (m_scene->isPbr()) {
+        return true; // (the composite's own strength)
+    }
+    if (m_scene->isCartoon() && m_scene->toonSettings().glow > 0.0f) {
+        strength = m_scene->toonSettings().glow * kCartoonGlowStrength;
+        return true;
+    }
+    return false;
+}
+
 bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot,
                                        HdrTarget& hdr, OutlineMask& outline, PostProcess& post,
-                                       VkExtent2D extent, bool postEffects, bool asyncSplatSort) {
+                                       VkExtent2D extent, bool postEffects, bool asyncSplatSort, bool picture,
+                                       const glm::vec3* clearOverride) {
     // Selection-outline mask (its own small pass, skipped when nothing is selected — or when the
     // outline's opacity is 0: Preferences → Selection): the composite dilates it into the outline,
-    // so it too must precede the composite's pass.
-    const bool outlined = m_selectionStyle.outlineOpacity > 0.0f &&
+    // so it too must precede the composite's pass. (A picture has no selection marks.)
+    const bool outlined = !picture && m_selectionStyle.outlineOpacity > 0.0f &&
                           m_scene->recordOutlinePass(cmd, camera, frameSlot, outline, asyncSplatSort);
 
     // --- Offscreen HDR scene pass: backdrop + meshes + grid, in LINEAR HDR. --------------------
-    beginScenePass(cmd, hdr, extent);
+    // The clear color is the viewport's grey — or, in the cartoon mode with a paper background,
+    // the paper (toonsettings.h) — unless the caller names one.
+    const bool          cartoon = m_scene->isCartoon();
+    const ToonSettings& toon = m_scene->toonSettings();
+    glm::vec3           clearColor(kViewportGreyLinear[0], kViewportGreyLinear[1], kViewportGreyLinear[2]);
+    if (cartoon && toon.paperBackground) {
+        clearColor = toonPaper(toon);
+    }
+    if (clearOverride != nullptr) {
+        clearColor = *clearOverride;
+    }
+    beginScenePass(cmd, hdr, extent, clearColor);
 
     // Imported meshes first (opaque, depth test+write), then the grid — a transparent overlay
     // that depth-tests against scene geometry and blends; the scene's set 3 + light matrix +
     // shadow dials feed its PCSS ground shadow.
     m_scene->record(cmd, camera, frameSlot);
     const LightingSettings& lighting = m_scene->lightingSettings();
+    // (A picture's floor is its shadow alone: the grid's lines are the viewport's.)
     m_grid->record(cmd, camera, m_scene->iblSet(), m_scene->lightViewProj(),
                    glm::vec4(lighting.shadowIntensity, lighting.shadowSoftness,
-                             lighting.shadowReach, 0.0f));
+                             lighting.shadowReach, picture ? 1.0f : 0.0f));
     // With a Gaussian splat scene in the picture, the SEE-THROUGH meshes — hair cards, lashes, a
     // pane — write the depth they have, last of all (nothing drawn above is changed by it): the
     // splats are tested against the scene's depth, and a capture behind a head of hair cards was
@@ -738,7 +1000,20 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
     vkCmdEndRenderPass(cmd);
 
     // --- The PHOTO pass: the Gaussian splats, over the resolved scene depth. --------------------
-    recordPhotoLayer(cmd, camera, frameSlot, hdr, asyncSplatSort);
+    recordPhotoLayer(cmd, camera, frameSlot, hdr, asyncSplatSort, /*timed=*/!picture);
+
+    // --- THE CARTOON RENDERER: its lines, found in what the scene pass recorded and blended into
+    // the scene's color (postprocess.h: recordToonLines), then its Glow — the bloom chain over
+    // the display-referred picture, from a lower threshold. ----------------------------------
+    if (cartoon) {
+        if (toon.lines && m_scene->hasMeshes()) {
+            post.recordToonLines(cmd, toonLinesFor(toon, static_cast<float>(extent.height), camera));
+        }
+        float glow = 0.0f;
+        if (sceneBloom(postEffects, glow)) {
+            post.recordBloom(cmd, kCartoonGlowThreshold);
+        }
+    }
 
     // --- SSSSS then bloom (PBR mode only — the stylized modes author display-ready values;
     // VR Mode's reduced-effects preference skips both). -------------------------------------
@@ -757,13 +1032,15 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
 }
 
 void VulkanRenderer::recordPhotoLayer(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot,
-                                      HdrTarget& hdr, bool asyncSplatSort) {
+                                      HdrTarget& hdr, bool asyncSplatSort, bool timed) {
     // The splats are drawn single-sample over the resolved scene depth (hdrtarget.h) — far-first,
     // alpha-blended, depth-tested against the meshes and the grid's floor line alike; the
     // composite lays the layer over the tonemapped scene. Their pixel footprints are sized
     // against the LAYER's viewport, which may be smaller than the scene's: a camera of the same
     // view through that size (an explicit view keeps its projection through setViewportSize).
-    m_timer.beginSplats(cmd); // the splat pass's GPU time, for the perf readouts
+    if (timed) {
+        m_timer.beginSplats(cmd); // the splat pass's GPU time, for the perf readouts
+    }
     if (m_scene->hasSplats()) {
         Camera photoCamera;
         photoCamera.setExplicitView(camera.view(), camera.projection());
@@ -774,7 +1051,9 @@ void VulkanRenderer::recordPhotoLayer(VkCommandBuffer cmd, const Camera& camera,
         // (Run empty: cleared, so nothing of an earlier frame's is laid over the picture.)
         hdr.recordPhotoPass(cmd, {});
     }
-    m_timer.endSplats(cmd);
+    if (timed) {
+        m_timer.endSplats(cmd);
+    }
 }
 
 float* VulkanRenderer::beginTracedImage(uint32_t width, uint32_t height) {
@@ -853,10 +1132,11 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
     const VkExtent2D extent = m_swapchain->extent();
     const bool pbr = m_scene->isPbr();
     const bool tonemap = pbr && m_scene->lightingSettings().tonemap;
-    // The mirror shows the eye frame as rendered: with reduced effects there is no bloom in it.
-    bool bloom = pbr && !kNoBloom && !(m_vr && m_vr->hasFrame && m_vr->reducedEffects);
     float outlineWidthPx = 0.0f;
     PostProcess::CompositeOptions composite;
+    // The bloom the composite adds: the PBR mode's, or a cartoon Glow. (The mirror shows the eye
+    // frame as rendered: with reduced effects there is no bloom in it.)
+    bool bloom = sceneBloom(!(m_vr && m_vr->hasFrame && m_vr->reducedEffects), composite.bloomStrength);
     // The engine writes linear values and relies on the swapchain's sRGB STORE for the gamma
     // encode. A surface that offers no sRGB format (vulkanswapchain.cpp's fallback) stores them
     // as they are, so there the composite encodes in the shader — as it does for a UNORM headset.

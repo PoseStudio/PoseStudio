@@ -101,6 +101,12 @@ public:
     /// Builds it against the scene pass (the mesh pipelines' layout, every color write masked).
     void buildDepthCutout(VulkanContext& context, VkRenderPass renderPass, const std::vector<char>& vertSpirv,
                           const std::vector<char>& fragSpirv);
+    /// THE CARTOON RENDERER's masked cards (meshcutout.frag — mesh.frag compiled with
+    /// MESH_CUTOUT): the opaque pipeline's state, both attachments written, over a fragment
+    /// stage that cuts the card along its mask. Null until buildToonCutout.
+    const VulkanPipeline* toonCutout() const { return m_toonCutout.get(); }
+    void buildToonCutout(VulkanContext& context, VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+                         const std::vector<char>& fragSpirv);
     const VulkanPipeline& background() const { return *m_background; }   // HDRI backdrop (PBR mode)
     const VulkanPipeline& splat() const { return *m_splat; }             // Gaussian splats, far-first alpha-blended (splatcloud.h)
 
@@ -110,7 +116,7 @@ private:
     // Declaration order = reverse destruction order: layouts outlive the pools and pipelines
     // built against them, pools outlive the buffers their sets describe.
     UniqueDescriptorSetLayout m_cameraSetLayout;
-    // Set 1: kMaterialBindingCount (ten) combined image samplers read in the fragment stage, in
+    // Set 1: kMaterialBindingCount (eleven) combined image samplers read in the fragment stage, in
     // mesh.h's MaterialBinding order — 0 = diffuse (the cutout in its alpha), 1 = detail
     // (normal/bump) map, 2 = the parameter map (roughness, metalness, ambient occlusion,
     // transmission weight), 3 = spec-mask map, 4 = translucency map, 5 = micro-detail (pore)
@@ -151,6 +157,7 @@ private:
     std::unique_ptr<VulkanPipeline> m_wire;
     std::unique_ptr<VulkanPipeline> m_hiddenLine;
     std::unique_ptr<VulkanPipeline> m_depthCutout;
+    std::unique_ptr<VulkanPipeline> m_toonCutout;
     std::unique_ptr<VulkanPipeline> m_splat;
     std::unique_ptr<VulkanPipeline> m_background;
 };

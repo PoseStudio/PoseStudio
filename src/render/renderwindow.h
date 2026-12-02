@@ -41,12 +41,28 @@ class RenderWindow : public QWidget {
 
 public:
     using SceneSource = std::function<std::shared_ptr<RenderSceneHolder>()>;
+    /// A Cartoon render of the scene at a size (ViewportWidget::renderCartoon), and the viewport's
+    /// own size in pixels (the Size picker's "Viewport Size").
+    using CartoonSource = std::function<bool(int width, int height, bool transparent, CartoonPicture& out, QString* error)>;
+    using ViewportSizeSource = std::function<QSize()>;
+
+    /// WHAT RENDERS (the Engine picker): Cycles — the path tracer, a plugin a copy may be without
+    /// — or Cartoon — the viewport's own cartoon renderer, always there.
+    enum class Engine { Cycles = 0, Cartoon = 1 };
 
     /// The process's Render window, created on first call (owned by @p owner), shown and raised.
     static RenderWindow* open(QWidget* owner);
 
     /// Where a render's scene comes from. Set once, before the first render.
     void setSceneSource(SceneSource source) { m_source = std::move(source); }
+    /// Where a Cartoon render comes from, and the viewport's size. Set once, with the scene's.
+    void setCartoonSource(CartoonSource source, ViewportSizeSource viewportSize) {
+        m_cartoonSource = std::move(source);
+        m_viewportSize = std::move(viewportSize);
+    }
+    /// The engine the next render is made with (the picker follows; remembered).
+    void   setEngine(Engine engine);
+    Engine engine() const;
 
 public slots:
     /// Captures the scene and starts a render with the window's settings (a running render is
@@ -70,12 +86,18 @@ private:
     /// The size a render is made at: the chosen preset, or the viewport's own (@p view).
     QSize renderSize(const RenderSceneHolder::View& view) const;
 
-    SceneSource   m_source;
-    RenderSession m_session;
+    /// A Cartoon render: made at once by the viewport's renderer and shown.
+    void startCartoonRender();
+
+    SceneSource        m_source;
+    CartoonSource      m_cartoonSource;
+    ViewportSizeSource m_viewportSize;
+    RenderSession      m_session;
 
     QPushButton*      m_render = nullptr;
     QPushButton*      m_stop = nullptr;
     QPushButton*      m_save = nullptr;
+    MenuPickerButton* m_engine = nullptr;
     MenuPickerButton* m_size = nullptr;
     MenuPickerButton* m_device = nullptr;
     DragNumberBox*    m_samples = nullptr;

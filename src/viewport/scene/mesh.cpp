@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstddef>
 #include <iterator>
 
@@ -36,6 +37,40 @@ bool slotIsSrgb(MaterialMap map) {
 
 std::size_t idx(MaterialMap map) {
     return static_cast<std::size_t>(map);
+}
+
+/// Whether an image's alpha — an opacity mask — is a GRADIENT (an eye's occlusion shadow, a tear
+/// line, a faded hem) and not a shape with edges (hair, lashes, a leaf). Read off a grid of at
+/// most 256 x 256 texels: a gradient is mostly neither clear nor solid where it covers at all,
+/// AND changes by little from one texel to the next; a strand mask, however fine, jumps.
+bool maskIsGradient(const DecodedImage* image) {
+    if (image == nullptr || image->width < 2 || image->height < 2 ||
+        image->pixels.size() < static_cast<std::size_t>(image->width) * image->height * 4u) {
+        return false;
+    }
+    const uint32_t stepX = std::max<uint32_t>(image->width / 256u, 1u);
+    const uint32_t stepY = std::max<uint32_t>(image->height / 256u, 1u);
+    std::size_t    covered = 0;
+    std::size_t    between = 0;
+    double         change = 0.0;
+    for (uint32_t y = 0; y < image->height; y += stepY) {
+        const uint8_t* row = image->pixels.data() + static_cast<std::size_t>(y) * image->width * 4u;
+        for (uint32_t x = 0; x + 1 < image->width; x += stepX) {
+            const int a = row[static_cast<std::size_t>(x) * 4u + 3u];
+            if (a < 8) {
+                continue;
+            }
+            ++covered;
+            if (a > 25 && a < 230) {
+                ++between;
+            }
+            change += std::abs(a - static_cast<int>(row[static_cast<std::size_t>(x + 1) * 4u + 3u]));
+        }
+    }
+    if (covered < 16) {
+        return false;
+    }
+    return static_cast<double>(between) > 0.5 * static_cast<double>(covered) && change / static_cast<double>(covered) < 6.0;
 }
 
 } // namespace
@@ -175,8 +210,10 @@ Mesh::Mesh(VulkanContext& context, const MeshData& data, VkDescriptorSetLayout m
 
     // The uploads (or reuses — see TextureUploadCache).
     const std::shared_ptr<VulkanTexture> diffuse = uploadShared(context, uploads, data.diffuseImage, /*srgb=*/true, batch);
+    m_softMask = m_hasOpacityMask && maskIsGradient(data.diffuseImage.get());
     m_slotTexture[idx(MaterialMap::BaseColor)] = diffuse;
     m_slotTexture[idx(MaterialMap::Opacity)] = diffuse;
+    refreshToonSource(diffuse ? data.diffuseImage : nullptr);
     const std::shared_ptr<VulkanTexture> detail = uploadShared(context, uploads, data.normalImage, /*srgb=*/false, batch);
     if (normalMode == 1) {
         m_slotTexture[idx(MaterialMap::Normal)] = detail;
@@ -298,6 +335,9 @@ void Mesh::rebindAll() {
     const VulkanTexture& emission = tex(MaterialMap::Emission, *m_fallbackDiffuse);
     const VulkanTexture& layer = tex(MaterialMap::CoatWeight, *m_fallbackDiffuse); // (the four packed slots share it)
     const VulkanTexture& sheenColor = tex(MaterialMap::SheenColor, *m_fallbackDiffuse);
+    // The cartoon map — or, until one is made, the base color map itself (mesh.frag mixes the
+    // two: the map as painted).
+    const VulkanTexture& toonColor = m_toonTexture ? *m_toonTexture : diffuse;
     const std::array<VkDescriptorImageInfo, kMaterialBindingCount> imageInfos = {
         sampledImageInfo(diffuse.imageView(), diffuse.sampler()),
         sampledImageInfo(detail.imageView(), detail.sampler()),
@@ -309,6 +349,7 @@ void Mesh::rebindAll() {
         sampledImageInfo(emission.imageView(), emission.sampler()),
         sampledImageInfo(layer.imageView(), layer.sampler()),
         sampledImageInfo(sheenColor.imageView(), sheenColor.sampler()),
+        sampledImageInfo(toonColor.imageView(), toonColor.sampler()),
     };
     writeCombinedImageSamplers(m_context->device(), m_materialSet, 0, imageInfos.data(),
                                static_cast<uint32_t>(imageInfos.size()));
@@ -501,6 +542,22 @@ bool Mesh::setOverlays(const std::vector<MaterialOverlay>& overlays) {
     return true;
 }
 
+namespace {
+
+/// Records @p texture as the upload of @p image, so the next zone handed the same image shares
+/// it. (Entries whose image or texture has gone are dead weight: dropped once there are many.)
+void rememberUpload(SlotUploads& uploads, const std::shared_ptr<const DecodedImage>& image, const std::shared_ptr<VulkanTexture>& texture,
+                    bool srgb) {
+    if (uploads.entries.size() >= 64) {
+        for (auto e = uploads.entries.begin(); e != uploads.entries.end();) {
+            e = (e->second.image.expired() || e->second.texture.expired()) ? uploads.entries.erase(e) : std::next(e);
+        }
+    }
+    uploads.entries[image.get()] = SlotUploads::Entry{image, texture, srgb};
+}
+
+} // namespace
+
 void Mesh::setSlotImage(MaterialMap map, const std::shared_ptr<const DecodedImage>& plain, int channel,
                         const std::shared_ptr<const DecodedImage>& gpuImage, const std::string& source, SlotUploads* uploads) {
     m_slotPlain[idx(map)] = plain;
@@ -522,13 +579,7 @@ void Mesh::setSlotImage(MaterialMap map, const std::shared_ptr<const DecodedImag
         if (!texture) {
             texture = std::make_shared<VulkanTexture>(*m_context, gpuImage->pixels.data(), gpuImage->width, gpuImage->height, srgb);
             if (uploads != nullptr) {
-                if (uploads->entries.size() >= 64) {
-                    // (Entries whose image or texture has gone are dead weight: drop them.)
-                    for (auto e = uploads->entries.begin(); e != uploads->entries.end();) {
-                        e = (e->second.image.expired() || e->second.texture.expired()) ? uploads->entries.erase(e) : std::next(e);
-                    }
-                }
-                uploads->entries[gpuImage.get()] = SlotUploads::Entry{gpuImage, texture, srgb};
+                rememberUpload(*uploads, gpuImage, texture, srgb);
             }
         }
     }
@@ -543,6 +594,8 @@ void Mesh::setSlotImage(MaterialMap map, const std::shared_ptr<const DecodedImag
         m_hasOpacityMask = m_slotPlain[idx(MaterialMap::Opacity)] != nullptr ||
                            (m_importedAlphaCutout && m_slotPlain[idx(MaterialMap::BaseColor)] != nullptr &&
                             m_slotPlain[idx(MaterialMap::BaseColor)] == m_importedSlotPlain[idx(MaterialMap::BaseColor)]);
+        m_softMask = m_hasOpacityMask && maskIsGradient(gpuImage.get());
+        refreshToonSource(texture ? gpuImage : nullptr);
         break;
     case MaterialMap::Roughness:
     case MaterialMap::Metalness:
@@ -573,6 +626,42 @@ void Mesh::setSlotImage(MaterialMap map, const std::shared_ptr<const DecodedImag
     packGpu();
 }
 
+void Mesh::refreshToonSource(const std::shared_ptr<const DecodedImage>& boundBaseColor) {
+    m_toonSource = isCutoutCard() ? nullptr : boundBaseColor;
+    if (!m_toonSource) {
+        // Nothing to make a cartoon map of any more: the one bound was another image's.
+        m_toonTexture.reset();
+        m_toonMadeOf = nullptr;
+        m_toonKey = -1;
+    }
+}
+
+void Mesh::setToonMap(const std::shared_ptr<const DecodedImage>& source, const std::shared_ptr<const DecodedImage>& map, std::int64_t key,
+                      SlotUploads* uploads) {
+    if (!source || source != m_toonSource) {
+        return;
+    }
+    std::shared_ptr<VulkanTexture> texture;
+    if (map && map->width > 0 && map->height > 0 && !map->pixels.empty()) {
+        if (uploads != nullptr) {
+            const auto it = uploads->entries.find(map.get());
+            if (it != uploads->entries.end() && it->second.srgb && it->second.image.lock() == map) {
+                texture = it->second.texture.lock();
+            }
+        }
+        if (!texture) {
+            texture = std::make_shared<VulkanTexture>(*m_context, map->pixels.data(), map->width, map->height, /*srgb=*/true);
+            if (uploads != nullptr) {
+                rememberUpload(*uploads, map, texture, true);
+            }
+        }
+    }
+    m_toonTexture = texture;
+    m_toonMadeOf = source.get();
+    m_toonKey = key;
+    rebindAll();
+}
+
 void Mesh::record(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& model,
                   MeshDrawKind kind, int highlightJoint, int highlightTwin) const {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &m_materialSet, 0,
@@ -580,13 +669,17 @@ void Mesh::record(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4&
 
     // meta.x = this mesh's material entry; meta.y packs the draw kind with the selected joint +
     // its highlight twin (see the declaration): kind + 8·(joint+1) + 8192·(twin+1), every field
-    // a small exact integer.
+    // a small exact integer; meta.z = 1 for a surface of an eyeball (isEyeSurface), 2 for a zone
+    // outlined as a feature (isOutlinedZone), 3 for lashes, 4 for a brow, and meta.w an eye
+    // surface's part (eyePart): read by the cartoon renderer's shading alone.
     const int packedKind = static_cast<int>(kind) +
                            8 * (std::clamp(highlightJoint, -1, 1022) + 1) +
                            8192 * (std::clamp(highlightTwin, -1, 1022) + 1);
     MeshPushConstants push;
     push.model = model;
-    push.meta = glm::vec4(static_cast<float>(m_materialIndex), static_cast<float>(packedKind), 0.0f, 0.0f);
+    push.meta = glm::vec4(static_cast<float>(m_materialIndex), static_cast<float>(packedKind),
+                          m_eyeSurface ? 1.0f : (m_outlinedZone ? 2.0f : (m_lashZone ? 3.0f : (m_browZone ? 4.0f : 0.0f))),
+                          m_eyeSurface ? static_cast<float>(m_eyePart) : 0.0f);
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(push), &push);
 

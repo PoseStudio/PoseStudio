@@ -588,24 +588,41 @@ void MenuManager::explainVrUnavailable() {
     }
 }
 
-void MenuManager::renderImage(bool start) {
-    // A build without the engine says so here, where a render is asked for — and nowhere else:
-    // the application is whole without one.
-    if (!pose::RenderSession::engineInstalled()) {
-        QMessageBox::information(
-            mainWindow, tr("Render"),
-            tr("This copy of PoseStudio has no render engine, so there is nothing to render with.\n\n"
-               "The Cycles engine is a separate part of the application — the engines folder beside it. A copy built "
-               "from the source code has it when it was built with POSESTUDIO_WITH_CYCLES turned on."));
-        return;
-    }
+void MenuManager::renderImage(bool start, RenderWith with) {
     pose::RenderWindow *window = pose::RenderWindow::open(mainWindow);
     window->setSceneSource([this]() -> std::shared_ptr<pose::RenderSceneHolder> {
         return viewportWidget ? viewportWidget->captureRenderScene() : nullptr;
     });
-    if (start) {
-        window->startRender();
+    window->setCartoonSource(
+        [this](int width, int height, bool transparent, pose::CartoonPicture &out, QString *error) {
+            return viewportWidget && viewportWidget->renderCartoon(width, height, transparent, out, error);
+        },
+        [this]() { return viewportWidget ? viewportWidget->viewportPixelSize() : QSize(); });
+    // WHICH ENGINE. A render "of what the viewport shows" is made with the engine that draws what
+    // the viewport shows: the Cartoon engine while it is in the Cartoon Shaded mode, Cycles while
+    // it is in a photoreal one (PBR Shaded, Rendered); in any other mode the window's own choice
+    // stands. The Cartoon tab's Render button asks for the Cartoon engine whatever the mode.
+    if (with == RenderWith::Cartoon || (with == RenderWith::ViewportMode && viewportWidget && viewportWidget->showsCartoon())) {
+        window->setEngine(pose::RenderWindow::Engine::Cartoon);
+    } else if (with == RenderWith::ViewportMode && viewportWidget && viewportWidget->showsPhotoreal() &&
+               pose::RenderSession::engineInstalled()) {
+        window->setEngine(pose::RenderWindow::Engine::Cycles);
     }
+    if (!start) {
+        return;
+    }
+    // A copy without the Cycles engine says so where a Cycles render is asked for — and nowhere
+    // else: the application is whole without one, and its Cartoon engine renders all the same.
+    if (window->engine() == pose::RenderWindow::Engine::Cycles && !pose::RenderSession::engineInstalled()) {
+        QMessageBox::information(
+            window, tr("Render"),
+            tr("This copy of PoseStudio has no Cycles render engine, so a photoreal render cannot be made.\n\n"
+               "The Cycles engine is a separate part of the application — the engines folder beside it. A copy built "
+               "from the source code has it when it was built with POSESTUDIO_WITH_CYCLES turned on.\n\n"
+               "The Cartoon engine is always there: choose Cartoon in the Render window's Engine picker."));
+        return;
+    }
+    window->startRender();
 }
 
 void MenuManager::importWithDialog(const QString &title, const QString &filter, ImportRoute route) {

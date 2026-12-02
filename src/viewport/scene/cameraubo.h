@@ -32,6 +32,7 @@ struct LightingSettings;
 struct SceneLight;
 struct SelectionStyle;
 struct ShadeMode;
+struct ToonSettings;
 
 /// One LIGHT OBJECT as the shaders read it (scenelight.h; camera_ubo.glsl's SceneLightUbo).
 struct LightUbo {
@@ -72,11 +73,19 @@ struct CameraUbo {
                            // a = its opacity at a full skin weight
     glm::vec4 lightInfo;   // x = how many of `lights` are in use; yzw spare
     LightUbo  lights[kCameraUboLights]; // the scene's light objects (the first enabled ones)
+    // THE CARTOON RENDERER (toonsettings.h; fillCameraUboToon): see camera_ubo.glsl for each.
+    glm::vec4 toonA;       // x = cartoon level, y = steps, z = shadow size, w = softness
+    glm::vec4 toonB;       // rgb = shadow tint, a = shadow strength
+    glm::vec4 toonC;       // x = cast shadows, y = highlights, z = rim, w = saturation
+    glm::vec4 toonD;       // x = fill, y = pattern, z = the pattern's cell (pixels), w = orthographic depth scale
+    glm::vec4 toonE;       // rgb = paper, a = the scene pass's sample count
+    glm::vec4 toonF;       // rgb = line color
 };
 // The sizes camera_ubo.glsl's block has under std140 (every member is a mat4 or a vec4, so the
 // C++ layout is the same with no padding): a member added on one side alone fails here.
-static_assert(sizeof(CameraUbo) == 1072, "CameraUbo must match camera_ubo.glsl");
+static_assert(sizeof(CameraUbo) == 1168, "CameraUbo must match camera_ubo.glsl");
 static_assert(offsetof(CameraUbo, lights) == 560, "CameraUbo::lights must match camera_ubo.glsl");
+static_assert(offsetof(CameraUbo, toonA) == 1072, "CameraUbo::toonA must match camera_ubo.glsl");
 
 /// The normalized world-space direction TO the key light from the Environment panel's
 /// azimuth/elevation dials (world-fixed relative to the subject; the defaults reproduce the old
@@ -110,6 +119,12 @@ void fillCameraUbo(CameraUbo& ubo, const Camera& camera, const LightingSettings&
 /// The scene's LIGHT OBJECTS into @p ubo: the first kCameraUboLights enabled ones of @p lights,
 /// each as the PBR mode shades with it (mesh.frag) — unshadowed; a render traces them all.
 void fillCameraUboLights(CameraUbo& ubo, const std::vector<SceneLight>& lights);
+
+/// THE CARTOON RENDERER's values into @p ubo (mesh.frag's mode 5 reads them; every other mode
+/// ignores them). @p camera says how the picture's depth is recorded for the line passes and how
+/// big a "pixel of a 1080-pixel-high picture" is in this one (the pattern's cell).
+/// @p sampleCount is the scene pass's multisample count (the cut cards' coverage: meshcutout.frag).
+void fillCameraUboToon(CameraUbo& ubo, const ToonSettings& toon, const Camera& camera, int sampleCount);
 
 } // namespace pose
 

@@ -212,6 +212,62 @@ bool Scene::setMeshTexture(int model, int mesh, MaterialMap map, const std::shar
     return m->setMeshTexture(static_cast<std::size_t>(mesh), map, plain, channel, gpuImage, source);
 }
 
+namespace {
+
+/// The key of the cartoon map a surface of the given kind is to have under @p options.
+ToonMapKey toonKeyFor(ToonMapOptions options, bool eye) {
+    options.eye = eye;
+    return toonMapKey(options);
+}
+
+} // namespace
+
+std::vector<ToonMapOf> Scene::toonMapSources(const ToonMapOptions& options) const {
+    const ToonMapKey       keys[2] = {toonKeyFor(options, false), toonKeyFor(options, true)};
+    std::vector<ToonMapOf> wanted;
+    for (const auto& model : m_models) {
+        for (std::size_t i = 0; i < model->meshCount(); ++i) {
+            const Mesh&                                mesh = model->mesh(i);
+            const std::shared_ptr<const DecodedImage>& source = mesh.toonSource();
+            const bool                                 eye = mesh.isEyeSurface();
+            if (!source || mesh.toonMapCurrent(keys[eye ? 1 : 0])) {
+                continue;
+            }
+            const bool listed = std::any_of(wanted.begin(), wanted.end(),
+                                            [&](const ToonMapOf& w) { return w.source == source && w.eye == eye; });
+            if (!listed) {
+                // (An eye's map is made with what the model says is where: its iris zone's texels.)
+                wanted.push_back(ToonMapOf{source, eye, nullptr, eye ? model->eyePartsOf(source) : ToonEyeParts()});
+            }
+        }
+    }
+    return wanted;
+}
+
+int Scene::setToonMaps(const std::vector<ToonMapOf>& maps, const ToonMapOptions& options) {
+    if (maps.empty()) {
+        return 0;
+    }
+    // The meshes' descriptor sets may be referenced by a frame in flight: wait it out once.
+    vkDeviceWaitIdle(m_context.device());
+    int taken = 0;
+    for (const ToonMapOf& made : maps) {
+        const ToonMapKey key = toonKeyFor(options, made.eye);
+        for (const auto& model : m_models) {
+            taken += model->setToonMap(made.source, made.eye, made.map, key);
+        }
+    }
+    return taken;
+}
+
+int Scene::eyeSurfaceCount() const {
+    int count = 0;
+    for (const auto& model : m_models) {
+        count += model->eyeSurfaceCount();
+    }
+    return count;
+}
+
 std::vector<MaterialOverlay> Scene::meshOverlays(int model, int mesh) const {
     const Mesh* zone = meshAt(*this, model, mesh);
     return zone != nullptr ? zone->material().overlays : std::vector<MaterialOverlay>();

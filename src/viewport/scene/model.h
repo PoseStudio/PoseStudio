@@ -32,6 +32,7 @@
 #include "groundsampler.h" // the surface on the CPU: the ground scan and the picks' casts
 #include "mesh.h"
 #include "posedmesh.h"     // PosedMesh: a mesh as posed, for a render engine
+#include "toonmap.h"       // ToonEyeParts: what an eye's map holds where (the cartoon renderer)
 #include "vulkanbuffer.h"
 #include "vulkancommon.h"  // kMaxFramesInFlight (per-frame pose buffers)
 #include "vulkanhandles.h" // UniqueDescriptorPool
@@ -96,7 +97,12 @@ public:
     /// Records the OPAQUE meshes at the current transform (the caller has bound the opaque
     /// pipeline). The transparent meshes are drawn by the Scene, sorted back-to-front across
     /// every model (see transparentMeshes / posedCentroid).
-    void recordOpaque(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex);
+    /// @p highlight false leaves the selected joint's tint out (a picture, not the viewport).
+    void recordOpaque(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, bool highlight = true);
+    /// THE CARTOON RENDERER's masked cards (Mesh::isCutoutCard: hair, lashes, brows), drawn as
+    /// solid surfaces cut along their masks — the caller has bound ScenePipelines::toonCutout.
+    void recordCutoutCards(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, bool highlight = true,
+                           bool skipEyeDressing = false);
 
     /// Records EVERY mesh as wireframe edges (the caller has bound the wire pipeline): the
     /// wireframe shade modes' edge overlay, or their whole drawing when there is no surface.
@@ -164,6 +170,19 @@ public:
     /// changed the mesh's transparency; bumps materialRevision(). False for a bad index.
     bool setMeshTexture(std::size_t i, MaterialMap map, const std::shared_ptr<const DecodedImage>& plain, int channel,
                         const std::shared_ptr<const DecodedImage>& gpuImage, const std::string& source);
+    /// THE CARTOON MAPS (scene/toonmap.h, Mesh::setToonMap): binds @p map as the cartoon map of
+    /// every mesh whose base color binding shows @p source and that is (@p eye) or is not a
+    /// surface of an eyeball — the zones of one map share the texture. THE CALLER HAS WAITED FOR
+    /// THE DEVICE. Returns how many meshes took it.
+    int setToonMap(const std::shared_ptr<const DecodedImage>& source, bool eye, const std::shared_ptr<const DecodedImage>& map, std::int64_t key);
+    /// WHAT THE EYE MAP @p source HOLDS WHERE, as this model's zones say (toonmap.h): the UV
+    /// triangles of its eye surfaces that draw from @p source and name their part (Mesh::eyePart)
+    /// rasterized into a mask — the pupil over the iris over the white. Empty where no such zone
+    /// draws from the image (one zone for the whole eyeball), or where a zone's own UV transform
+    /// is in the way.
+    ToonEyeParts eyePartsOf(const std::shared_ptr<const DecodedImage>& source) const;
+    /// How many of the model's meshes are surfaces of an eyeball (Mesh::isEyeSurface).
+    int eyeSurfaceCount() const;
     /// THE OVERLAYS (materialoverlay.h): replaces mesh @p i's stack (the values; the caller
     /// rebinds the slots the stack is painted into); bumps materialRevision(). True if it changed.
     bool setMeshOverlays(std::size_t i, const std::vector<MaterialOverlay>& overlays);
@@ -428,7 +447,7 @@ private:
     /// The shaded record paths (recordOpaque / recordWire / recordDepthFill): binds the pose set
     /// at index 2 and draws the filtered meshes as @p kind through Mesh::record.
     void recordShaded(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex,
-                      MeshDrawKind kind, MeshFilter filter);
+                      MeshDrawKind kind, MeshFilter filter, bool highlight = true);
     /// The position-only record paths (recordShadow / recordSilhouette): binds the pose set at
     /// index 0, pushes (@p viewProj, model) once for every mesh, and draws the filtered meshes'
     /// geometry alone (Mesh::recordDepth).

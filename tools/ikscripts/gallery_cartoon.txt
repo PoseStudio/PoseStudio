@@ -1,0 +1,292 @@
+# THE CARTOON RENDERER (2026-12-01): the viewport's Cartoon Shaded mode, the styles, the Cartoon
+# tab's settings as numbers, undo, a project round trip, and Cartoon renders.
+#   POSESTUDIO_TEST_FIGURE=<any figure> tools/ikscripts/run.sh tools/ikscripts/gallery_cartoon.txt <out>
+# Needs no render engine: the cartoon renderer is the viewport's own. The numbers hold on any
+# figure; the shots are what to LOOK at (the sheet), and the renders are in <out>/render.
+# `toon <key> <value>` sets a value in the tab's units, `toon style <n>` one of the eleven styles
+# (0 Anime, 1 Classic Cel, 2 Soft Toon, 3 Flat Color, 4 Comic Book, 5 Ink Drawing, 6 Manga,
+# 7 Pencil Sketch, 8 Noir, 9 Blueprint, 10 Pencil Drawing); shade row 4 is Cartoon Shaded.
+
+# 1. The mode: another picture than the photoreal one, on the defaults (the Anime style).
+view home
+wait 5
+shot 00_pbr
+shotref
+expect toon.style == 0
+expect toon.cartoon == 85
+expect toon.lines == 1
+shade 4
+wait 5
+shot 01_anime
+expect shot.fromref > 1
+closeup head 0.24
+wait 4
+shot 02_anime_head
+
+# 2. The Cartoon Level: from the textured, smoothly lit surface to flat color in hard tones.
+toon cartoon 0
+wait 3
+shot 03_level_0_head
+shotref
+toon cartoon 100
+wait 3
+shot 04_level_100_head
+expect shot.fromref > 0.3
+toon cartoon 85
+
+# 2b. THE CARTOON MAPS: the Cartoon Level shows each base color map REPAINTED — flat areas, sharp
+# borders — and the repainting is made in the background, a map at a time, when the mode is
+# entered; a `shot` waits for the maps still in the making, so by now none is. Color Merge says
+# how different two colors must be to stay apart: moved, the maps are made again.
+expect toon.mapspending == 0
+expect toon.colorMerge == 35
+toon cartoon 100
+toon colorMerge 0
+expect toon.mapspending > 0
+wait 3
+shot 04b_merge_0_head
+expect toon.mapspending == 0
+shotref
+toon colorMerge 80
+wait 3
+shot 04c_merge_80_head
+expect shot.fromref > 0.05
+toon colorMerge 35
+toon cartoon 85
+
+# 2c. THE FEATURES of a face and a body, drawn as a pen draws them: a second family of lines with
+# a width of its own — the eyes' openings, the lips' outline, the folds of an ear and beside a
+# nose, the line under a breast, a navel — and the eyes themselves as a drawing has them (a white
+# white, one flat iris color with a darker rim, a black pupil, one catchlight). The zones a figure
+# has for its eyeballs are found by the rig and by name: on a figure with eyes there are some.
+expect toon.eyezones > 0
+expect toon.featureLines == 50
+expect toon.featureWidth == 0.85
+expect toon.boldFeatures == 50
+toon featureLines 0
+wait 3
+shot 04d_no_feature_lines_head
+shotref
+toon featureLines 100
+toon featureWidth 3
+wait 3
+shot 04e_feature_lines_wide_head
+expect shot.fromref > 0.05
+expect toon.featureWidth == 3
+toon featureWidth 400
+expect toon.featureWidth == 12
+toon featureWidth 0.85
+toon featureLines 50
+# Bold Features draws the dark painted features in — a brow — and is part of the cartoon maps:
+# moved, they are made again.
+toon boldFeatures 0
+expect toon.mapspending > 0
+wait 3
+shot 04f_bold_0_head
+shotref
+toon boldFeatures 100
+wait 3
+shot 04g_bold_100_head
+expect toon.mapspending == 0
+expect shot.fromref > 0.02
+toon boldFeatures 50
+closeup lEye 0.05
+wait 3
+shot 04h_eye
+# THE IRIS'S COLOR is its texture's own — or the one SET for it (the Eyes group: Custom iris
+# color), which is in the eye's cartoon map: set, the maps of the eyes are made again. It is the
+# character's and no style's: another style leaves it as it is.
+expect toon.iris == 0
+shotref
+toon iris 1
+expect toon.mapspending > 0
+toon irisColor 0.15 0.65 0.3
+wait 3
+shot 04i_eye_iris_green
+expect toon.mapspending == 0
+expect toon.irisColor.g == 0.65
+expect shot.fromref > 0.3
+toon style 5
+expect toon.iris == 1
+expect toon.style == 5
+toon style 0
+expect toon.style == 0
+toon iris 0
+wait 3
+closeup head 0.24
+wait 3
+
+# 3. Tones, and the shadow drawn as a printed pattern.
+toon steps 3
+toon softness 0
+wait 3
+shot 05_three_tones_head
+expect toon.steps == 3
+toon steps 2
+toon softness 4
+toon pattern 1
+wait 3
+shot 06_halftone_head
+toon pattern 2
+wait 3
+shot 07_hatching_head
+expect toon.pattern == 2
+# The pattern's strokes turn with the Pattern Angle (degrees; 45 is where they lie by default).
+expect toon.patternAngle == 45
+shotref
+toon patternAngle 130
+wait 3
+shot 07b_hatching_turned_head
+expect shot.fromref > 0.3
+toon patternAngle 500
+expect toon.patternAngle == 180
+toon patternAngle 45
+toon pattern 0
+
+# 4. The styles, whole figure.
+view home
+toon style 1
+wait 3
+shot 10_classic_cel
+expect toon.style == 1
+toon style 2
+wait 3
+shot 11_soft_toon
+toon style 3
+wait 3
+shot 12_flat_color
+toon style 4
+wait 3
+shot 13_comic_book
+toon style 5
+wait 3
+shot 14_ink_drawing
+expect toon.style == 5
+expect toon.fill == 0
+expect toon.paper == 1
+# A line drawing has ink in it … and none with the lines switched off (what is left is paper,
+# the floor's soft shadow and the viewport's grid).
+expect shot.below.60 > 200
+toon lines 0
+wait 3
+shot 15_ink_no_lines
+expect shot.below.60 < 60
+expect toon.style == -1
+toon lines 1
+toon style 6
+wait 3
+shot 16_manga
+toon style 7
+wait 3
+shot 17_pencil_sketch
+toon style 8
+wait 3
+shot 18_noir
+toon style 9
+wait 3
+shot 19_blueprint
+expect toon.style == 9
+# The Pencil Drawing: the whole picture in graphite — the PENCIL pattern (3) — on paper, the
+# shadows and the half tones drawn darker; no color in it.
+toon style 10
+wait 3
+shot 19b_pencil_drawing
+expect toon.style == 10
+expect toon.pattern == 3
+expect toon.saturation == 0
+expect toon.paper == 1
+closeup head 0.24
+wait 3
+shot 19c_pencil_drawing_head
+view home
+
+# 5. Line width: in pixels of a 1080-pixel-high picture.
+toon style 5
+closeup head 0.24
+toon lineWidth 5
+wait 3
+shot 20_ink_wide_head
+expect toon.lineWidth == 5
+toon lineWidth 0.6
+wait 3
+shot 21_ink_fine_head
+toon style 0
+view home
+
+# 6. A value is brought into its range; an edit is one undo step, and the tab's numbers follow.
+toon cartoon 400
+expect toon.cartoon == 100
+toon cartoon 30
+toon undo
+expect toon.cartoon == 30
+undo
+expect toon.cartoon == 100
+redo
+expect toon.cartoon == 30
+toon style 0
+
+# 7. The settings are the scene's: saved in a project, back at the defaults after File -> New.
+toon style 4
+toon glow 35
+saveproject cartoon.pss
+new
+wait 5
+expect toon.style == 0
+expect toon.glow == 0
+openproject cartoon.pss
+wait 5
+expect figures == 1
+expect toon.pattern == 1
+expect toon.glow == 35
+toon style 0
+
+# 7b. SATURATION: below 100 the WHOLE picture loses color — the surfaces, the lines' ink and the
+# paper — down to a grey picture at 0 (a colored ink and a colored paper are set to prove it).
+toon lineColor 0.1 0.1 0.8
+toon paper 0.95 0.9 0.7
+toon paper 1
+toon saturation 0
+expect toon.saturation == 0
+render grey cartoon 800 600
+expect render.ok == 1
+expect render.chroma == 0
+toon saturation 35
+render low_color cartoon 800 600
+expect render.chroma > 10
+toon saturation 100
+render full_color cartoon 800 600
+expect render.chroma > 60
+toon style 0
+
+# 8. CARTOON RENDERS (Render -> Render Image with the Cartoon engine): whatever the viewport
+# shows, at any size, supersampled, without the grid; transparent leaves the backdrop out.
+shade 0
+wait 3
+render 30_anime cartoon 1280 720
+expect render.ok == 1
+expect render.covered > 0.5
+renderref
+toon style 1
+render 31_classic_cel cartoon 1280 720
+expect render.ok == 1
+expect render.fromref > 0.05
+toon style 5
+render 32_ink_drawing cartoon 1280 720
+expect render.ok == 1
+expect render.mean > 200
+toon style 10
+render 32b_pencil_drawing cartoon 1050 1400
+expect render.ok == 1
+expect render.chroma == 0
+expect render.mean > 150
+toon style 0
+render 33_anime_transparent cartoon 1024 1024 transparent
+expect render.ok == 1
+closeup head 0.24
+render 34_anime_head cartoon 1600 1600
+expect render.ok == 1
+expect render.covered > 20
+# (The viewport is as it was: a render does not change the mode it shows.)
+view home
+wait 3
+shot 35_pbr_after_renders

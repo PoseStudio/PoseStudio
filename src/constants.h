@@ -117,6 +117,9 @@ namespace Constants {
     inline constexpr const char* PREF_RENDER_DEVICE = "RenderDevice";
     inline constexpr const char* PREF_RENDER_DENOISE = "RenderDenoise";
     inline constexpr const char* PREF_RENDER_TRANSPARENT = "RenderTransparent";
+    // The Render window's Engine: "cycles" (the path tracer, a plugin) or "cartoon" (the
+    // viewport's own cartoon renderer, always there).
+    inline constexpr const char* PREF_RENDER_ENGINE = "RenderEngine";
     inline constexpr const char* PREF_LAST_RENDER_DIR = "LastRenderDir";
     /// Where the Materials tab's Add Overlay dialog opened last (2026-11-11): overlays — tattoos,
     /// makeup — live in a library of their own, apart from a figure's texture maps.

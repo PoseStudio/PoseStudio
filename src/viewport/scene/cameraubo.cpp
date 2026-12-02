@@ -14,6 +14,7 @@
 #include "scenelight.h"
 #include "selectionstyle.h"
 #include "shademode.h"
+#include "toonsettings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -95,6 +96,29 @@ void fillCameraUboLights(CameraUbo& ubo, const std::vector<SceneLight>& lights) 
         out.params = glm::vec4(1.0f / ((1.0f - cosHalf) * blend), 0.0f, 0.0f, 0.0f);
     }
     ubo.lightInfo = glm::vec4(static_cast<float>(count), 0.0f, 0.0f, 0.0f);
+}
+
+void fillCameraUboToon(CameraUbo& ubo, const ToonSettings& toon, const Camera& camera, int sampleCount) {
+    // The pattern's cell: 7 pixels of a 1080-pixel-high picture at a scale of 1, so a render of
+    // any size prints the dots the viewport shows.
+    constexpr float kPatternCellPx = 7.0f;
+    const float     pixelScale = toonPixelScale(camera.viewportHeight());
+    // THE DEPTH THE LINE PASSES READ must be a straight line across the screen wherever a surface
+    // is flat (they look for where it is NOT: toonedge.frag). In a perspective view that is
+    // 1 / distance, which the rasterizer has as gl_FragCoord.w; in an orthographic view the
+    // distance itself is, and mesh.frag records 2 - distance × this scale — the camera's own
+    // distance as the unit, so "a step of one percent" means the same in both.
+    const float orthoScale = camera.orthographic() ? 1.0f / std::max(camera.distance(), 1.0e-3f) : 0.0f;
+    ubo.toonA = glm::vec4(toon.cartoon, std::clamp(std::round(toon.steps), 1.0f, 5.0f), toon.shadowSize, toon.softness);
+    ubo.toonB = glm::vec4(toon.shadowTint, toon.shadowStrength);
+    ubo.toonC = glm::vec4(toon.castShadows, toon.highlights, toon.rim, toon.saturation);
+    ubo.toonD = glm::vec4(toon.fill, static_cast<float>(toon.pattern), kPatternCellPx * toon.patternScale * pixelScale,
+                          orthoScale);
+    // (The paper and the ink as DRAWN: greyed with a Saturation under 1 — toonPaper, toonInk.)
+    ubo.toonE = glm::vec4(toonPaper(toon), static_cast<float>(std::max(sampleCount, 1)));
+    // (The pattern's angle as its turn from the 45 degrees the patterns are written at: 0 there,
+    // so a default pattern is drawn by the very same arithmetic as before the angle came.)
+    ubo.toonF = glm::vec4(toonInk(toon), glm::radians(toon.patternAngle - 45.0f));
 }
 
 } // namespace pose

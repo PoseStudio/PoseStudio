@@ -20,6 +20,7 @@
 #include "materialpanel.h"
 #include "softbodypanel.h"
 #include "lightspanel.h"
+#include "toonpanel.h"
 #include "splashoverlay.h"
 #include "whatsnewdialog.h"
 #include "helpwindow.h"
@@ -144,6 +145,10 @@ int main(int argc, char *argv[]) {
     sidePanel->addTab(environmentTab, QObject::tr("Environment"));
     // The Lights tab: the scene's light objects — point, spot, area and sun lights (see LightsPanel).
     sidePanel->addTab(new pose::LightsPanel(viewport), QObject::tr("Lights"));
+    // The Cartoon tab: the cartoon renderer's style, shading, lines and paper — what the viewport's
+    // Cartoon Shaded mode shows and a Cartoon render draws (see ToonPanel).
+    pose::ToonPanel *cartoonTab = new pose::ToonPanel(viewport);
+    sidePanel->addTab(cartoonTab, QObject::tr("Cartoon"));
     // Developer lever: POSESTUDIO_TAB=<title> starts on that side tab (the scripted test's
     // `uishot` then pictures it — tools/ikscripts/README.md).
     if (const QString startTab = qEnvironmentVariable("POSESTUDIO_TAB"); !startTab.isEmpty()) {
@@ -158,6 +163,11 @@ int main(int argc, char *argv[]) {
     menuManager->addLibraryBrowser(materialsLibraryTab);
     menuManager->setViewportWidget(viewport);
     documents->setEnvironmentPanel(environmentTab);
+    // The Cartoon tab's Render button: the Render window on its Cartoon engine. (Queued: the
+    // render is made from the event loop, not from inside the button's click.)
+    QObject::connect(cartoonTab, &pose::ToonPanel::renderRequested, menuManager,
+                     [menuManager]() { menuManager->renderImage(/*start=*/true, MenuManager::RenderWith::Cartoon); },
+                     Qt::QueuedConnection);
 
     // Double-clicking an asset in the grid imports it into the viewport — the same entry points the
     // menu and command-line "open with" use: an .obj as a static model, a character figure (.duf/.dsf)

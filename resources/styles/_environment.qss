@@ -2,7 +2,7 @@
  * @file _environment.qss
  * @brief The properties tabs: Environment (src/properties/environmentpanel.* and hdriselector.*),
  *        Transform (src/properties/transformpanel.*), Materials (materialpanel.*), Soft Body
- *        Physics (softbodypanel.*) and Lights (lightspanel.*).
+ *        Physics (softbodypanel.*), Lights (lightspanel.*) and Cartoon (toonpanel.*).
  *
  * Concatenated after global.qss (shell/apptheme.cpp), so these rules override the base.
  * Everything is scoped under #EnvironmentPanel / #TransformPanel / #SoftBodyPanel or the tabs' own object names so
@@ -21,7 +21,9 @@
 #SoftBodyPanel,
 #SoftBodyContent,
 #LightsPanel,
-#LightsContent {
+#LightsContent,
+#ToonPanel,
+#ToonContent {
     background-color: #252627; /* same as the QTabWidget::pane the tab sits in */
 }
 
@@ -29,7 +31,8 @@
 #TransformPanel QScrollArea,
 #MaterialPanel QScrollArea,
 #SoftBodyPanel QScrollArea,
-#LightsPanel QScrollArea {
+#LightsPanel QScrollArea,
+#ToonPanel QScrollArea {
     background: transparent;
     border: none;
 }
@@ -39,7 +42,8 @@
 #TransformPanel QLabel,
 #MaterialPanel QLabel,
 #SoftBodyPanel QLabel,
-#LightsPanel QLabel {
+#LightsPanel QLabel,
+#ToonPanel QLabel {
     color: #c7c8cb;
     font-size: 12px;
     padding: 0;
@@ -49,6 +53,7 @@
 #MaterialPanel QLabel:disabled { color: #6f7073; }
 #SoftBodyPanel QLabel:disabled { color: #6f7073; }
 #LightsPanel QLabel:disabled { color: #6f7073; }
+#ToonPanel QLabel:disabled { color: #6f7073; }
 
 /* The Materials tab's heading (the selected object's name) and its hint lines (the zone note, the
  * maps list, the how-to while nothing is selected). The Base Color swatch's look is set in code:
@@ -150,6 +155,7 @@
 #TransformPanel #TransformHint { color: #8b9096; }
 #SoftBodyPanel #SoftBodyHint { color: #8b9096; }
 #LightsPanel #TransformHint { color: #8b9096; }
+#ToonPanel #TransformHint { color: #8b9096; }
 /* The Lights tab's name field: the app's input look. */
 #LightsPanel #LightNameEdit {
     background-color: #2a2b2d;
@@ -266,7 +272,8 @@
  * app-wide QCheckBox::indicator rule in global.qss. */
 #EnvironmentPanel QCheckBox,
 #SoftBodyPanel QCheckBox,
-#LightsPanel QCheckBox {
+#LightsPanel QCheckBox,
+#ToonPanel QCheckBox {
     color: #c7c8cb;
     font-size: 12px;
     spacing: 6px;
@@ -274,6 +281,7 @@
 /* The Soft Body Physics tab's part switches dim with the master switch off. */
 #SoftBodyPanel QCheckBox:disabled { color: #6f7073; }
 #LightsPanel QCheckBox:disabled { color: #6f7073; }
+#ToonPanel QCheckBox:disabled { color: #6f7073; }
 
 /* Reset button: quiet, secondary. */
 #PropertyResetButton {

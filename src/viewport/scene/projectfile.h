@@ -25,6 +25,7 @@
 
 #include "posefile.h"          // PoseRows (the figure's pose snapshot rows)
 #include "lightingsettings.h"  // LightingSettings (the environment dials)
+#include "toonsettings.h"      // ToonSettings (the cartoon renderer)
 #include "materialjson.h"      // ProjectTexture, and the material's JSON codec (shared with materialfile.h)
 #include "materialparams.h"    // MaterialParams (the Materials tab's per-zone values)
 #include "scenelight.h"        // SceneLight (the light objects)
@@ -101,6 +102,9 @@ struct ProjectDocument {
     ProjectEnvironment          environment;
     std::vector<SceneLight>     lights;  ///< The light objects (scenelight.h), in the order they were added.
     ProjectCamera               camera;
+    /// THE CARTOON RENDERER's settings (toonsettings.h; the file's `cartoon` object: every value
+    /// by its key, absent = the default — a project from before the renderer has none of it).
+    ToonSettings                toon;
 };
 
 /// Writes @p doc to @p path as versioned JSON (`"format": "posestudio.project"`, `"version": 1`).

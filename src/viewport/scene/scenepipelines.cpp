@@ -247,6 +247,19 @@ void ScenePipelines::buildDepthCutout(VulkanContext& context, VkRenderPass rende
     m_depthCutout = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
 }
 
+void ScenePipelines::buildToonCutout(VulkanContext& context, VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+                                     const std::vector<char>& fragSpirv) {
+    // The opaque variant's state — depth test and write, no blending, the second attachment
+    // written (the cartoon mode's record: a cut card takes lines like any surface).
+    const std::vector<VkDescriptorSetLayout> layouts = {
+        m_cameraSetLayout.get(), m_materialSetLayout.get(), m_poseSetLayout.get(), m_iblSetLayout.get()};
+    const VkVertexInputBindingDescription binding = Vertex::bindingDescription();
+    const auto                            attrs = Vertex::attributeDescriptions();
+    PipelineConfig                        config = meshBaseConfig(layouts, binding, attrs);
+    config.writeColorAttachment1 = true;
+    m_toonCutout = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
+}
+
 ScenePipelines::~ScenePipelines() = default;
 
 void ScenePipelines::writeShadowMap(const ShadowMap& shadowMap) {

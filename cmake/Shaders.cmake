@@ -60,6 +60,10 @@ set(SHADER_SOURCES
     splatmask.frag
     traced.frag
     depthcutout.frag
+    toonedge.frag
+    toonline.frag
+    toonfeature.frag
+    toonthin.frag
 )
 
 set(COMPILED_SPV_FILES "")
@@ -70,6 +74,34 @@ foreach(shader ${SHADER_SOURCES})
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} -I "${SHADER_INCLUDE_DIR}" "${SHADER_SOURCE_DIR}/${shader}" -o "${spv}"
         DEPENDS "${SHADER_SOURCE_DIR}/${shader}" ${SHADER_INCLUDES}
         COMMENT "Compiling shader ${shader} -> ${shader}.spv"
+        VERBATIM
+    )
+    list(APPEND COMPILED_SPV_FILES "${spv}")
+endforeach()
+
+# VARIANTS: one source compiled a second time under a definition, to a name of its own (which
+# kShaderNames lists like any other). meshcutout.frag is mesh.frag with MESH_CUTOUT — the lit
+# shader for a masked card drawn as a solid surface cut along its mask (the cartoon renderer's
+# hair, lashes and brows): the `discard` and the sample mask it needs stay out of the shader
+# every other mesh draw uses. toonedgems.frag is toonedge.frag with TOON_EDGE_MS — the cartoon
+# renderer's line finder reading the scene's depth SAMPLE BY SAMPLE (a sampler2DMS, which a
+# single-sample device cannot bind: there the plain shader runs).
+set(SHADER_VARIANTS
+    "meshcutout.frag|mesh.frag|MESH_CUTOUT"
+    "toonedgems.frag|toonedge.frag|TOON_EDGE_MS"
+)
+foreach(variant ${SHADER_VARIANTS})
+    string(REPLACE "|" ";" parts "${variant}")
+    list(GET parts 0 variant_name)
+    list(GET parts 1 variant_source)
+    list(GET parts 2 variant_define)
+    set(spv "${SHADER_BINARY_DIR}/${variant_name}.spv")
+    add_custom_command(
+        OUTPUT "${spv}"
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} -I "${SHADER_INCLUDE_DIR}" "-D${variant_define}=1"
+                "${SHADER_SOURCE_DIR}/${variant_source}" -o "${spv}"
+        DEPENDS "${SHADER_SOURCE_DIR}/${variant_source}" ${SHADER_INCLUDES}
+        COMMENT "Compiling shader ${variant_source} (${variant_define}) -> ${variant_name}.spv"
         VERBATIM
     )
     list(APPEND COMPILED_SPV_FILES "${spv}")

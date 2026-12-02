@@ -10,7 +10,7 @@ The **shading picker** in the viewport strip (its tooltip reads *Viewport shadin
 | **Rendered** | The scene **path traced in the viewport**, by the render engine that makes final renders: real shadows from every light, bounced light, skin, glass. It follows the camera, the lighting and the scene as you work. See [The Rendered mode](#the-rendered-mode) below. |
 | **Texture Shaded** | The textured materials under a simple three-point studio rig. Fast, even and forgiving. |
 | **Flat Texture Shaded** | The same, with per-face shading — the surface's facets show. |
-| **Cartoon Shaded** | Stepped, cel-style shading with the textures. |
+| **Cartoon Shaded** | The **cartoon renderer**, live: flat colors, light cut into hard tones and ink lines — or a line drawing — in the style set on the **Cartoon** tab. What it shows is what a Cartoon render draws. See [Cartoon Rendering](cartoon.md). |
 
 ## The Rendered mode
 
