@@ -1,0 +1,75 @@
+{
+  "version": "v1.0.0",
+  "entity": {
+    "type": "organisation",
+    "role": "owner",
+    "name": "PoseFoundation LLC",
+    "email": "community@posestudio.org",
+    "description": "Steward organization and legal entity behind PoseStudio, an open-source cross-platform 3D character posing, rigging, and rendering application.",
+    "webpageUrl": {
+      "url": "https://posestudio.org"
+    }
+  },
+  "projects": [
+    {
+      "guid": "posestudio",
+      "name": "PoseStudio",
+      "description": "Free, cross-platform, open-source (GPLv3) 3D character posing, rigging, and rendering application built with C++17, Qt 6, Vulkan, and SQLite, featuring open-licensed Reflex base rigs and OpenUSD/glTF interoperability.",
+      "webpageUrl": {
+        "url": "https://posestudio.org"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/PoseStudio/PoseStudio"
+      },
+      "licenses": [
+        "spdx:GPL-3.0-only"
+      ],
+      "tags": [
+        "3d",
+        "vulkan",
+        "cpp",
+        "qt6",
+        "character-posing",
+        "graphics",
+        "openusd",
+        "gltf"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "patreon",
+        "type": "payment-provider",
+        "address": "https://www.patreon.com/PoseStudio",
+        "description": "Support ongoing PoseStudio open-source development and open Reflex character rig releases via Patreon."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "core-grant-milestone",
+        "status": "active",
+        "name": "Core Graphics, Open Standards & Reflex Rigs Grant",
+        "description": "Funds full-time engineering on PoseStudio's offscreen Vulkan cel-shaded NPR pipeline, OpenUSD and glTF 2.0 interoperability, Linux/Windows build parity, and open-licensed Reflex base character rigs.",
+        "amount": 10000,
+        "currency": "USD",
+        "frequency": "one-time",
+        "channels": [
+          "patreon"
+        ]
+      },
+      {
+        "guid": "community-supporter",
+        "status": "active",
+        "name": "Monthly Open-Source Maintainer Support",
+        "description": "Sustains ongoing bug fixes, cross-platform builds, and documentation for PoseStudio.",
+        "amount": 10,
+        "currency": "USD",
+        "frequency": "monthly",
+        "channels": [
+          "patreon"
+        ]
+      }
+    ]
+  }
+}
