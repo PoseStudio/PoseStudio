@@ -61,6 +61,7 @@ void SoftBodyPanel::applyStoredSettings() {
     softbody::setBreastMotion(storedOn(Constants::PREF_SOFTBODY_BREASTS),
                               static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_BREAST_STRENGTH)) / 100.0f,
                               static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_BREAST_BOUNCE)) / 100.0f);
+    softbody::setBreastSquish(static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_BREAST_SQUISH)) / 100.0f);
     softbody::setButtockMotion(storedOn(Constants::PREF_SOFTBODY_BUTTOCKS),
                                static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH)) / 100.0f);
     softbody::setThighMotion(storedOn(Constants::PREF_SOFTBODY_THIGHS),
@@ -150,6 +151,14 @@ void SoftBodyPanel::buildUi() {
                                         "doubles the bounce."),
                                      "softbody.breastbounce");
 
+    m_breastSquish = addPercentRow(breasts, Constants::PREF_SOFTBODY_BREAST_SQUISH, tr("Squish (%)"),
+                                     tr("How far a breast gives and changes shape where an arm, a hand or a leg presses "
+                                        "on it: it is compressed along the push and swells out around it, the fuller the "
+                                        "breast the more. 100 is the calibrated amount for the figure's own bust; at 0 "
+                                        "the breast only moves out of the way as one piece; 200 gives further and swells "
+                                        "twice as much."),
+                                     "softbody.breastsquish");
+
     // --- Buttocks ---
     QFormLayout* buttocks = propertyrows::addGroup(col, tr("Buttocks"));
     m_buttocks = new QCheckBox(tr("Buttocks jiggle with movement"));
@@ -224,11 +233,12 @@ void SoftBodyPanel::showEvent(QShowEvent* event) {
 
 void SoftBodyPanel::refresh() {
     const QSignalBlocker b1(m_enabled), b2(m_breasts), b3(m_breastSoftness.box), b4(m_breastBounce.box), b5(m_buttocks),
-        b6(m_buttockSoftness.box), b7(m_folds), b8(m_thighs), b9(m_thighSoftness.box), b10(m_foldAmount.box);
+        b6(m_buttockSoftness.box), b7(m_folds), b8(m_thighs), b9(m_thighSoftness.box), b10(m_foldAmount.box), b11(m_breastSquish.box);
     m_enabled->setChecked(storedOn(Constants::PREF_SOFTBODY_ENABLED));
     m_breasts->setChecked(storedOn(Constants::PREF_SOFTBODY_BREASTS));
     m_breastSoftness.box->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_STRENGTH));
     m_breastBounce.box->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_BOUNCE));
+    m_breastSquish.box->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_SQUISH));
     m_buttocks->setChecked(storedOn(Constants::PREF_SOFTBODY_BUTTOCKS));
     m_buttockSoftness.box->setValue(storedPercent(Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH));
     m_thighs->setChecked(storedOn(Constants::PREF_SOFTBODY_THIGHS));
@@ -242,6 +252,7 @@ void SoftBodyPanel::refresh() {
     m_breasts->setEnabled(on);
     propertyrows::setRowEnabled(m_breastSoftness, on && m_breasts->isChecked());
     propertyrows::setRowEnabled(m_breastBounce, on && m_breasts->isChecked());
+    propertyrows::setRowEnabled(m_breastSquish, on && m_breasts->isChecked());
     m_buttocks->setEnabled(on);
     propertyrows::setRowEnabled(m_buttockSoftness, on && m_buttocks->isChecked());
     m_thighs->setEnabled(on);
@@ -256,6 +267,7 @@ void SoftBodyPanel::applyFromWidgets() {
     const auto share = [](const Row& row) { return static_cast<float>(wholePercent(row.box->value())) / 100.0f; };
     softbody::setEnabled(m_enabled->isChecked());
     softbody::setBreastMotion(m_breasts->isChecked(), share(m_breastSoftness), share(m_breastBounce));
+    softbody::setBreastSquish(share(m_breastSquish));
     softbody::setButtockMotion(m_buttocks->isChecked(), share(m_buttockSoftness));
     softbody::setThighMotion(m_thighs->isChecked(), share(m_thighSoftness));
     softbody::setFoldContact(m_folds->isChecked(), share(m_foldAmount));
@@ -280,7 +292,7 @@ void SoftBodyPanel::storeDefaults() {
         prefs.setValue(key, QStringLiteral("1"));
     }
     for (const char* key : {Constants::PREF_SOFTBODY_BREAST_STRENGTH, Constants::PREF_SOFTBODY_BREAST_BOUNCE,
-                            Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH, Constants::PREF_SOFTBODY_THIGH_STRENGTH,
+                            Constants::PREF_SOFTBODY_BREAST_SQUISH, Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH, Constants::PREF_SOFTBODY_THIGH_STRENGTH,
                             Constants::PREF_SOFTBODY_FOLD_STRENGTH}) {
         prefs.setValue(key, QStringLiteral("100"));
     }

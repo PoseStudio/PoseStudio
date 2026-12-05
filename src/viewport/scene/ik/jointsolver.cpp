@@ -29,6 +29,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,15 +49,93 @@ const bool kRetryOnBalance = std::getenv("IK_JS_RETRY_ON_BALANCE") != nullptr; /
 const bool kNoFoldRetry = std::getenv("IK_JS_NO_FOLD_RETRY") != nullptr;   // A/B probe
 const bool kRetryHardOnly = std::getenv("IK_JS_RETRY_HARD_ONLY") != nullptr; // A/B probe
 const bool kRetryTrace = std::getenv("IK_JS_RETRY_TRACE") != nullptr;
+const bool kRetryOnCompliant = std::getenv("IK_JS_RETRY_ON_COMPLIANT") != nullptr; // A/B probe: the compliant rows' cost counts as a task unmet
+const bool kRetryNoContinue = std::getenv("IK_JS_RETRY_NO_CONTINUE") != nullptr;   // A/B probe: a descent that ran out of iterations beside a contact is left as it stands
+const bool kRetryAnyGain = std::getenv("IK_JS_RETRY_ANY_GAIN") != nullptr;         // A/B probe: beside a contact the retry is kept for a thousandth, as elsewhere
 const bool kExactActiveSet = std::getenv("IK_JS_EXACT_ACTIVE_SET") != nullptr;
 const bool kNoRowActive = std::getenv("IK_JS_NO_ROW_ACTIVE") != nullptr; // A/B probe
 const bool kNoRatioStep = std::getenv("IK_JS_NO_RATIO_STEP") != nullptr;
 const bool kStaleTrialPlanes = std::getenv("IK_JS_STALE_TRIAL_PLANES") != nullptr; // A/B probe
 const bool kLmTrace = std::getenv("IK_JS_LM_TRACE") != nullptr;
+/// A/B of cost alone: every pass of a step assembles its matrix afresh over every column, as
+/// before the Gram cache (descend). The answers are the same to the bit.
+const bool kDensePasses = std::getenv("IK_JS_DENSE_PASSES") != nullptr;
+/// A/B of cost alone: every trial reads planeSource in full, as before a trial was read as
+/// cheaply as its verdict allows (descend's trial loop). The answers are the same to the bit.
+const bool kFullTrialPlanes = std::getenv("IK_JS_FULL_TRIAL_PLANES") != nullptr;
+// Beside a skin contact (2026-12-04; each is the A/B of one rule — see solve() and descend()):
+const bool kContactRetryEveryCall = std::getenv("IK_JS_CONTACT_RETRY_EVERY_CALL") != nullptr; // the fold retry never sits a call out
+const bool kContactRetryRunsOut = std::getenv("IK_JS_CONTACT_RETRY_RUNS_OUT") != nullptr;     // ... and its descent is never given up early
+const bool kContactDampingFresh = std::getenv("IK_JS_CONTACT_DAMPING_FRESH") != nullptr;       // every descent starts its damping from nothing, and lowers it after every step
+/// The most damping a descent beside a skin contact is STARTED at, or raised to in one go (the
+/// working damping there is one to forty; a descent that ended in a crawl leaves hundreds behind).
+constexpr double kContactDampingMost = 100.0;
+const bool kContactDampingCarriesLast = std::getenv("IK_JS_CONTACT_DAMPING_CARRIES_LAST") != nullptr; // A/B: the last step's damping carried, not the next one's
+const bool kContactKinkRows = std::getenv("IK_JS_CONTACT_KINK_ROWS") != nullptr;                      // opt-in (NOT the default): a ladder that ends kinked at the skin's cost is tried again with the kink's other rows
+const bool kContactNoFreshLadder = std::getenv("IK_JS_CONTACT_NO_FRESH_LADDER") != nullptr;           // A/B: a remembered damping that finds no step is the descent's end
+/// The damping every descent began at before a contact's was remembered, and the fresh ladder's first rung.
+constexpr double kFreshDamping = 1e-4;
+/// A ladder that began above this has rungs below it worth a second try (kFreshDamping, and three more at least).
+constexpr double kFreshLadderAbove = 1.0;
+/// A step taken only at this rung of a ladder or a later one — a hundred thousand times its first damping — that
+/// took less than kTokenGain of the cost off it is a token: rounding's, not the descent's.
+constexpr int    kTokenAttempt = 5;
+constexpr double kTokenGain = 1e-5;
+const std::vector<JointPlaneTask> kNoRows; ///< (a cost read before any one-sided row is counted)
+std::vector<double> gDescentCosts; ///< IK_JS_RETRY_TRACE: the last descent's cost after each of its iterations (the kicked descent's curve)
+/// IK_JS_TIME_TRACE: printed when the process ends — where a descent's time went (the plane
+/// source at a linearization and at a trial, the linearization, the step's passes, a trial's own
+/// kinematics and cost) and how often each ran. What to read before a solver change is made
+/// for speed: the counts say which loop to shorten, the times which part of it.
+struct SolverTimeTrace {
+    const bool on = std::getenv("IK_JS_TIME_TRACE") != nullptr;
+    enum Part { PlanesAtLinearization, Linearize, Passes, TrialKinematics, PlanesAtTrial, TrialCost, PartCount };
+    double    seconds[PartCount] = {};
+    long long epochs = 0, gramMisses = 0, gramHits = 0; ///< (of the passes: the D^-1 they stood on, the Gram rows made and kept)
+    double    cholSeconds = 0.0;                         ///< (of the passes' time: the factorization and its two solves)
+    long long descents = 0, iterations = 0, attempts = 0, passes = 0, unsettled = 0, trials = 0, refused = 0, unread = 0, activeRows = 0, rows = 0;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point began;
+    void start() {
+        if (on) {
+            began = Clock::now();
+        }
+    }
+    void stop(Part part) {
+        if (on) {
+            seconds[part] += std::chrono::duration<double>(Clock::now() - began).count();
+        }
+    }
+    ~SolverTimeTrace() {
+        if (!on) {
+            return;
+        }
+        static const char* const names[PartCount] = {"the plane source at a linearization", "the linearization", "the step's passes (assembly, factor, active set)",
+                                                     "a trial's kinematics", "the plane source at a trial", "a trial's cost"};
+        double all = 0.0;
+        for (const double s : seconds) {
+            all += s;
+        }
+        for (int i = 0; i < PartCount; ++i) {
+            std::fprintf(stderr, "[js-time] %-48s %9.1f ms  %4.1f%%\n", names[i], seconds[i] * 1000.0, all > 0.0 ? 100.0 * seconds[i] / all : 0.0);
+        }
+        std::fprintf(stderr, "[js-time] %lld descents, %lld iterations, %lld dampings tried, %lld passes (%lld sets of them unsettled at 16), %lld trials of which %lld refused (%lld of them unread)\n",
+                     descents, iterations, attempts, passes, unsettled, trials, refused, unread);
+        std::fprintf(stderr, "[js-time] of the passes: %.1f ms factoring; %lld times a new D^-1, %lld Gram rows made and %lld kept\n", cholSeconds * 1000.0, epochs,
+                     gramMisses, gramHits);
+        std::fprintf(stderr, "[js-time] rows in a pass: %.1f active of %.1f\n", passes > 0 ? static_cast<double>(activeRows) / static_cast<double>(passes) : 0.0,
+                     passes > 0 ? static_cast<double>(rows) / static_cast<double>(passes) : 0.0);
+    }
+};
+SolverTimeTrace gSolverTime;
 const bool kTrialPlaneTrace = std::getenv("IK_JS_TRIAL_PLANE_TRACE") != nullptr;
 const bool kAllNear = std::getenv("IK_JS_TRIAL_PLANE_TRACE_NEAR") != nullptr; // ... and the rows within 5mm of their surface
 const bool kRowTrace = std::getenv("IK_JS_ROW_TRACE") != nullptr;
 const bool kRowTraceFirst = std::getenv("IK_JS_ROW_TRACE_FIRST") != nullptr; // the FIRST rejected attempt, not the last
+const int  kRowTraceAt = [] { // IK_JS_ROW_TRACE_AT=<n>: ... or the n-th damping's first attempt (a step of that size)
+    const char* v = std::getenv("IK_JS_ROW_TRACE_AT");
+    return v != nullptr && *v != 0 ? std::atoi(v) : -1;
+}();
 const char* const kGradTrace = std::getenv("IK_JS_GRAD_TRACE");
 const bool kBlockedTrace = std::getenv("IK_JS_BLOCKED_TRACE") != nullptr; // the active set, once per descent
 /// A/B probe: IK_JS_OLD_ASK=1 bounds a position row's ask at its full weight, as it used to be
@@ -103,6 +182,14 @@ glm::dvec3 lateralAxisError(const glm::dmat3& target, const glm::dmat3& current,
 
 /// Solves the symmetric positive-definite system A x = b in place (A is n x n row-major,
 /// destroyed; b becomes x). Returns false if a pivot fails (A not positive definite).
+/// The index of the lowest set bit of @p v (v != 0): a de Bruijn multiplication, no intrinsic.
+inline int lowestBit(std::uint64_t v) {
+    static const int kTable[64] = {0,  1,  48, 2,  57, 49, 28, 3,  61, 58, 50, 42, 38, 29, 17, 4,  62, 55, 59, 36, 53, 51,
+                                   43, 22, 45, 39, 33, 30, 24, 18, 12, 5,  63, 47, 56, 27, 60, 41, 37, 16, 54, 35, 52, 21,
+                                   44, 32, 23, 11, 46, 26, 40, 15, 34, 20, 31, 10, 25, 14, 19, 9,  13, 8,  7,  6};
+    return kTable[((v & (~v + 1)) * 0x03f79d71b4cb0a89ULL) >> 58];
+}
+
 bool choleskySolve(std::vector<double>& A, std::vector<double>& b, int n) {
     for (int j = 0; j < n; ++j) {
         double d = A[static_cast<std::size_t>(j * n + j)];
@@ -129,6 +216,57 @@ bool choleskySolve(std::vector<double>& A, std::vector<double>& b, int n) {
             v -= A[static_cast<std::size_t>(i * n + k)] * b[static_cast<std::size_t>(k)];
         }
         b[static_cast<std::size_t>(i)] = v / A[static_cast<std::size_t>(i * n + i)];
+    }
+    for (int i = n - 1; i >= 0; --i) { // L^T x = y
+        double v = b[static_cast<std::size_t>(i)];
+        for (int k = i + 1; k < n; ++k) {
+            v -= A[static_cast<std::size_t>(k * n + i)] * b[static_cast<std::size_t>(k)];
+        }
+        b[static_cast<std::size_t>(i)] = v / A[static_cast<std::size_t>(i * n + i)];
+    }
+    return true;
+}
+
+/// choleskySolve, turned to run WIDE — and the same to the bit. choleskySolve builds each entry of
+/// the factor as one sum that waits on itself (v -= L[i][k] L[j][k], k rising); here a column is
+/// finished and at once taken out of everything to its right and below (the right-looking form),
+/// so each entry receives the very same subtractions in the very same order — column 0's, then
+/// column 1's ... — but the subtractions of one column go to different entries and none waits on
+/// another. L y = b rides along (b[i] -= L[i][j] y[j] as each column is finished: the same sum,
+/// the same order); L^T x = y is choleskySolve's own loop — turned, it would take its terms the
+/// other way round. @p col is scratch (a column of the factor, laid out in a row).
+bool choleskySolveWide(std::vector<double>& A, std::vector<double>& b, int n, std::vector<double>& col) {
+    const std::size_t N = static_cast<std::size_t>(n);
+    col.resize(N);
+    // (No two of these reach the same number inside one loop — said to the compiler, so that it
+    // may take two entries at a time: each is still its own multiply and its own subtract.)
+    double* const a = A.data();
+    double* const __restrict rhs = b.data();
+    double* const __restrict c = col.data();
+    for (std::size_t j = 0; j < N; ++j) {
+        double d = a[j * N + j];
+        if (!(d > 1e-300)) {
+            return false;
+        }
+        d = std::sqrt(d);
+        a[j * N + j] = d;
+        for (std::size_t i = j + 1; i < N; ++i) {
+            const double l = a[i * N + j] / d;
+            a[i * N + j] = l;
+            c[i] = l;
+        }
+        const double y = rhs[j] / d; // L y = b, this column's share of it
+        rhs[j] = y;
+        for (std::size_t i = j + 1; i < N; ++i) {
+            rhs[i] -= c[i] * y;
+        }
+        for (std::size_t i = j + 1; i < N; ++i) {
+            const double             l = c[i];
+            double* const __restrict row = a + i * N;
+            for (std::size_t k = j + 1; k <= i; ++k) {
+                row[k] -= l * c[k];
+            }
+        }
     }
     for (int i = n - 1; i >= 0; --i) { // L^T x = y
         double v = b[static_cast<std::size_t>(i)];
@@ -366,6 +504,37 @@ double JointSolver::balanceNeed(const Frames& frames, const Problem& problem, co
     return std::max(dist - problem.balanceSlack, 0.0);
 }
 
+namespace {
+
+/// A link's terms at @p frames (JointLinkTask): its two points, the unit vector @p n from B to A
+/// (an arbitrary one where the points coincide), how far apart they are, and @p across — the share
+/// of a change of D ACROSS n that the row's vector feels, 1 - distance / L. (Held to -4: the two
+/// points collapsed to a fifth of their distance and less is no pose the row is linearized at in
+/// earnest, and the share's only part in the gradient is nil — the residual lies along n.)
+void linkTerms(const JointLinkTask& task, const JointSolver::Frames& frames, glm::dvec3& xA, glm::dvec3& xB,
+               glm::dvec3& n, double& length, double& across) {
+    const std::size_t a = static_cast<std::size_t>(task.boneA);
+    const std::size_t b = static_cast<std::size_t>(task.boneB);
+    xA = frames.pos[a] + frames.rot[a] * task.offsetA;
+    xB = frames.pos[b] + frames.rot[b] * task.offsetB;
+    const glm::dvec3 D = xA - xB;
+    length = glm::length(D);
+    if (length > 1.0e-9) {
+        n = D / length;
+        across = std::max(1.0 - task.distance / length, -4.0);
+    } else {
+        n = glm::dvec3(0.0, 1.0, 0.0);
+        across = task.distance > 1.0e-9 ? -4.0 : 1.0;
+    }
+}
+
+bool linkValid(const JointLinkTask& task, std::size_t bones) {
+    return task.boneA >= 0 && task.boneB >= 0 && static_cast<std::size_t>(task.boneA) < bones &&
+           static_cast<std::size_t>(task.boneB) < bones && task.boneA != task.boneB;
+}
+
+} // namespace
+
 double JointSolver::residuals(const Pose& pose, const Frames& frames, const Problem& problem,
                               const std::vector<JointPlaneTask>& planes, const ComModel& com,
                               std::vector<double>& r, const Settings* stepBounds) const {
@@ -374,7 +543,7 @@ double JointSolver::residuals(const Pose& pose, const Frames& frames, const Prob
         return (stepBounds != nullptr && len > stepBounds->*bound) ? stepBounds->*bound / len : 1.0;
     };
     const std::size_t rows = problem.positions.size() * 3 + problem.orientations.size() * 3 +
-                             planes.size() + 1 + problem.couplings.size();
+                             planes.size() + 1 + problem.couplings.size() + problem.links.size() * 3;
     r.assign(rows, 0.0);
     double cost = 0.0;
     std::size_t row = 0;
@@ -461,6 +630,23 @@ double JointSolver::residuals(const Pose& pose, const Frames& frames, const Prob
         }
         ++row;
     }
+    // The links (JointLinkTask): the vector (L - distance) n held at zero, its ask bounded as a
+    // position row's is.
+    for (const JointLinkTask& task : problem.links) {
+        if (linkValid(task, m_bones.size())) {
+            glm::dvec3 xA, xB, n;
+            double     length = 0.0, across = 0.0;
+            linkTerms(task, frames, xA, xB, n, length, across);
+            const double miss = length - task.distance;
+            cost += task.weight * miss * miss;
+            const double k = bounded(std::abs(miss), &Settings::maxTaskStep);
+            const double sw = std::sqrt(task.weight) * (kAskKeepsGradient ? std::sqrt(k) : k);
+            r[row + 0] = -miss * n.x * sw;
+            r[row + 1] = -miss * n.y * sw;
+            r[row + 2] = -miss * n.z * sw;
+        }
+        row += 3;
+    }
     return cost;
 }
 
@@ -477,7 +663,7 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
     J.assign(rows * nDof, 0.0);
     // The balance row: d(CoM) = sum_k c_k d(p_k) / M over a DoF's subtree, so the subtree sums
     // of c_k and c_k p_k give every DoF's column in O(1).
-    const std::size_t        balanceRow = rows - 1 - problem.couplings.size();
+    const std::size_t        balanceRow = rows - 1 - problem.couplings.size() - problem.links.size() * 3;
     glm::dvec2               balanceDir(0.0);
     std::vector<double>&     subCoeff = m_ws.subCoeff;
     std::vector<glm::dvec3>& subMoment = m_ws.subMoment;
@@ -548,6 +734,26 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
     for (std::size_t a = 0; a < planes.size(); ++a) {
         planeInWorld(planes[a], frames, ws.plX[a], ws.plP[a], ws.plN[a]);
         ws.plSw[a] = std::sqrt(planes[a].weight);
+    }
+    const std::size_t linkRow0 = balanceRow + 1 + problem.couplings.size();
+    ws.lkA.resize(problem.links.size());
+    ws.lkB.resize(problem.links.size());
+    ws.lkN.resize(problem.links.size());
+    ws.lkT.resize(problem.links.size());
+    ws.lkSw.assign(problem.links.size(), 0.0); // (0: a link that names no two bones has no row)
+    for (std::size_t l = 0; l < problem.links.size(); ++l) {
+        const JointLinkTask& task = problem.links[l];
+        if (!linkValid(task, m_bones.size())) {
+            continue;
+        }
+        double length = 0.0;
+        linkTerms(task, frames, ws.lkA[l], ws.lkB[l], ws.lkN[l], length, ws.lkT[l]);
+        const double miss = std::abs(length - task.distance);
+        double       w = task.weight;
+        if (stepBounds != nullptr && miss > stepBounds->maxTaskStep && kAskKeepsGradient) {
+            w *= miss / stepBounds->maxTaskStep; // (the bounded ask at 1/k of the weight: residuals())
+        }
+        ws.lkSw[l] = std::sqrt(w);
     }
     // A plane row that is CLEAR of its surface (residual 0): its signed residual — negative, the
     // room it has, in the row's own scale — for the caller that asked (see the header), off the
@@ -641,6 +847,33 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
                             : glm::cross(axis, subMoment[b] - subCoeff[b] * pivot) / com.total;
             J[balanceRow * nDof + j] =
                 (d.x * balanceDir.x + d.z * balanceDir.y) * std::sqrt(problem.balanceWeight);
+        }
+        for (std::size_t l = 0; l < problem.links.size(); ++l) {
+            if (ws.lkSw[l] == 0.0) {
+                continue;
+            }
+            const JointLinkTask& task = problem.links[l];
+            const bool movesA = isAncestorOrSelf(dof.bone, task.boneA);
+            const bool movesB = isAncestorOrSelf(dof.bone, task.boneB);
+            if (!movesA && !movesB) {
+                continue;
+            }
+            // d(xA - xB): each point's own velocity under the channel; one that carries both turns
+            // the vector between them (axis x D) and a translation of both changes nothing.
+            glm::dvec3 dD(0.0);
+            if (movesA) {
+                dD += translation ? axis : glm::cross(axis, ws.lkA[l] - pivot);
+            }
+            if (movesB) {
+                dD -= translation ? axis : glm::cross(axis, ws.lkB[l] - pivot);
+            }
+            const glm::dvec3& n = ws.lkN[l];
+            const glm::dvec3  along = n * glm::dot(n, dD);
+            const glm::dvec3  d = (along + (dD - along) * ws.lkT[l]) * ws.lkSw[l];
+            const std::size_t lrow = linkRow0 + 3 * l;
+            J[(lrow + 0) * nDof + j] = d.x;
+            J[(lrow + 1) * nDof + j] = d.y;
+            J[(lrow + 2) * nDof + j] = d.z;
         }
     }
     for (std::size_t c = 0; c < problem.couplings.size(); ++c) {
@@ -738,9 +971,22 @@ void JointSolver::dofBounds(const Problem& problem, std::vector<double>& lo,
     }
 }
 
+void JointSolver::forgetContactMemory() const {
+    m_ws.contactDamping = 0.0;
+    m_ws.retryLosses = 0;
+    m_ws.retrySitsOut = 0;
+    m_ws.freshLosses = 0;
+    m_ws.freshSitsOut = 0;
+    m_ws.kinkLosses = 0;
+    m_ws.kinkSitsOut = 0;
+    m_ws.retryKicked = 0;
+    m_ws.retryTaskCost = 0.0;
+}
+
 JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
                                        const Settings& settings) const {
     Result result = descend(pose, problem, settings);
+    int    work = result.work; // (Result::work: every descent's passes and trials, kept or not)
     // The FOLD retry (see JointSolverDof::foldSign): a fold channel the descent left NEARLY
     // STRAIGHT while a task is still unmet is tried a few degrees into flexion, and the cheaper
     // pose kept. "Nearly straight", not "pinned at its bound": a knee a hair off its bound is on
@@ -752,14 +998,81 @@ JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
     constexpr double kFoldKick = 6.0 * kDegToRad;
     constexpr double kFoldNearStraight = 3.0 * kDegToRad;
     constexpr double kFoldTaskCost = 1.0e-2;
+    constexpr double kFoldKeepInContact = 0.05; // beside a skin contact the retry must cost this share less (see where it is kept)
     // ("A task still unmet" counts the SOFT rows too - a heel's hold, a sole's pitch, the couplings,
     // balance at rest on the support's edge - and so the retry fires on most ticks a knee or an
     // elbow stands near straight. Narrowed to the hard rows (IK_JS_RETRY_HARD_ONLY: softCost) it
     // was tried and put back: a foot lifted, carried and set down had been unlocking its straight
     // knee early and gently on exactly such a soft row, 49mm in its worst tick, and unlocked it
     // late and all at once without, 125mm. What must not be kicked says so: JointSolverDof::foldRetry.)
-    if (!kNoFoldRetry &&
-        result.cost - postureCost(pose, problem) - (kRetryHardOnly ? softCost(pose, problem) : 0.0) > kFoldTaskCost) {
+    // (... and never what the COMPLIANT rows cost — the skin shell's, JointPlaneTask::compliant:
+    // a contact that rests a fraction of a millimetre pressed is a task MET, and at the shell's
+    // weight a single row pressed a fifth of a millimetre already costs more than kFoldTaskCost:
+    // counted, a hand lying on a thigh would run the retry on every tick a knee or an elbow stood
+    // near straight. IK_JS_RETRY_ON_COMPLIANT counts them again.)
+    bool       compliantRows = false; // a compliant row stands within its margin at the pose the descent ended in
+    const auto unmet = [&]() {
+        double task = result.cost - postureCost(pose, problem) - (kRetryHardOnly ? softCost(pose, problem) : 0.0);
+        compliantRows = false;
+        if (task > kFoldTaskCost && problem.planeSource && !kRetryOnCompliant) {
+            Frames frames;
+            forwardKinematics(pose, frames);
+            std::vector<JointPlaneTask>& planes = m_ws.retryPlanes;
+            planes.clear();
+            problem.planeSource(frames, planes);
+            for (const JointPlaneTask& row : planes) {
+                if (!row.compliant) {
+                    continue;
+                }
+                compliantRows = true;
+                glm::dvec3 x, P, nrm;
+                planeInWorld(row, frames, x, P, nrm);
+                const double depth = glm::dot(nrm, P - x);
+                if (depth > 0.0) {
+                    task -= row.weight * depth * depth;
+                }
+            }
+        }
+        return task;
+    };
+    // A DESCENT THAT RAN OUT OF ITERATIONS BESIDE A SKIN CONTACT IS CONTINUED, ONCE — in the tick
+    // it ran out, and before anything is kicked. A contact between two curved skins is a curved
+    // constraint: a step that slides a hand a few millimetres round another is off its tangent
+    // plane by a second-order hair, which the true cost refuses at this cost's scale, so the
+    // descent goes in half steps and now and then ends its sixteen iterations short of where it
+    // was going. Two things came of that, both on the character sweep with the wrists tied and the
+    // hands against each other. (1) Left for the next tick, the shortfall ADDED UP over a run of
+    // such ticks and was paid in the one that converged: 13-35mm at a fingertip in the first
+    // tick of a still hold. (2) With a few hundredths of cost still standing on the HARD rows the
+    // pose read as "a task unmet" — no saddle, but the retry below kicked the straight knees of a
+    // standing figure, and the kicked descent, converged, came out cheaper with the arms in
+    // another of their poses: 7-10cm in a tick. Continued from where it stood, the descent
+    // converges where it is. Only with a compliant row within its margin at that pose (one more
+    // reading of the plane source on a tick that did not converge): every drag without skin
+    // contact solves exactly as it did. IK_JS_RETRY_NO_CONTINUE is the A/B.
+    if (!kRetryNoContinue && !result.converged && problem.planeSource) {
+        Frames frames;
+        forwardKinematics(pose, frames);
+        std::vector<JointPlaneTask>& planes = m_ws.retryPlanes;
+        planes.clear();
+        problem.planeSource(frames, planes);
+        bool contact = false;
+        for (const JointPlaneTask& row : planes) {
+            contact = contact || row.compliant;
+        }
+        if (contact) {
+            const int spent = result.iterations;
+            result = descend(pose, problem, settings);
+            work += result.work;
+            result.iterations += spent;
+            if (kRetryTrace) {
+                std::fprintf(stderr, "[js-retry] continued a descent that ran out of iterations beside a contact: %d iterations, %s\n",
+                             result.iterations, result.converged ? "converged" : "still not converged");
+            }
+        }
+    }
+    const double taskCost = kNoFoldRetry ? 0.0 : unmet();
+    if (!kNoFoldRetry && taskCost > kFoldTaskCost) {
         if (kRetryTrace) {
             Frames frames;
             forwardKinematics(pose, frames);
@@ -807,26 +1120,137 @@ JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
                 any = true;
             }
         }
-        if (any) {
-            const Result retry = descend(kicked, problem, settings);
-            if (retry.cost < result.cost * (1.0 - 1.0e-3) - 1.0e-9) {
+        // BESIDE A SKIN CONTACT THE RETRY IS RATIONED (2026-12-04). It must win by a twentieth
+        // there (below), and it all but never does: on the base rig, over the whole harness,
+        // 1,301 kicked descents beside a contact, sixteen iterations most of them, not one kept
+        // — while in a drag with the wrists and the ankles tied it was three fifths of every
+        // tick (17.8 ms a tick, 7.4 without it, the same poses to the last digit). A straight
+        // limb's saddle can still stand beside a contact — on the rig whose knees stand a
+        // little behind straight the skin phases keep seven of 392 — so the retry stays and is
+        // made cheap: (1) its descent is GIVEN UP from its kRetryGiveUpAfter-th iteration on
+        // (descend's DescentLimit), once it stands above the cost it has to beat at a pace that
+        // will not bring it under: the RATIO its cost has fallen by over its last three
+        // iterations, kept up for every iteration it has left. A kicked descent that comes back
+        // to the basin it left crawls by then; one on its way somewhere cheaper is still
+        // falling by tenths. MEASURED on 1,460 kicked descents of five bodies, thirty of them
+        // kept (IK_JS_RETRY_TRACE prints each one's cost iteration by iteration): this rule
+        // gives up none of the thirty and saves a third of the others' iterations. The two
+        // before it each lost winners, and a lost winner is a limb left on its saddle until
+        // the pull has built up: given up outright at the sixth iteration, one rig's were cut
+        // off at 0.76 on their way from 1.1 to 0.32, against 0.35 to beat; and given up where
+        // the cost stood four times over the mark at the sixth, or where the LAST step's gain
+        // repeated would not cover the distance (a straight line under a curve that falls
+        // geometrically), seven of the thirty — a crouch with wrists and ankles tied stood on
+        // straight knees for fifteen ticks on one character, the hips 5cm behind their
+        // cursor, and then folded 22cm at the shins in one tick;
+        // (2) UNDER A TARGET THAT STANDS STILL a run of losses SITS CALLS OUT — one, three,
+        // seven, fifteen at most — and the run is forgotten when the channels to kick are other
+        // channels, when the unmet tasks cost a quarter more than at the last retry (a pull
+        // building against a saddle), when no retry is called for at all, and with every new
+        // drag (forgetContactMemory). Without a compliant row nothing here is read or written.
+        constexpr int    kRetryGiveUpAfter = 4;
+        constexpr int    kRetrySitsOutMost = 15;      // ... under a target that stands still
+        constexpr int    kRetrySitsOutMostMoving = 0; // ... under one that moves: none (below)
+        constexpr double kRetryTaskGrowth = 1.25;
+        bool          sitsOut = false;
+        std::uint64_t kickedKey = 1469598103934665603ull;
+        if (any && compliantRows) {
+            for (std::size_t j = 0; j < problem.dofs.size(); ++j) {
+                const JointSolverDof& dof = problem.dofs[j];
+                if (dof.foldSign != 0 && dof.foldRetry && dofValue(kicked, dof) != dofValue(pose, dof)) {
+                    kickedKey = (kickedKey ^ (static_cast<std::uint64_t>(dof.bone) * 8u + static_cast<std::uint64_t>(dof.axis))) * 1099511628211ull;
+                }
+            }
+            if (kickedKey != m_ws.retryKicked || taskCost > m_ws.retryTaskCost * kRetryTaskGrowth) {
+                m_ws.retryLosses = 0;
+                m_ws.retrySitsOut = 0;
+            }
+            if (!problem.targetStill) {
+                m_ws.retrySitsOut = std::min(m_ws.retrySitsOut, kRetrySitsOutMostMoving); // (a long sit begun in a hold ends when the target moves on)
+            }
+            if (!kContactRetryEveryCall && m_ws.retrySitsOut > 0) {
+                --m_ws.retrySitsOut;
+                sitsOut = true;
+                if (kRetryTrace) {
+                    std::fprintf(stderr, "[js-retry]   sits this call out (%d losses running, %d more calls)\n", m_ws.retryLosses, m_ws.retrySitsOut);
+                }
+            }
+        }
+        if (!(any && compliantRows)) {
+            m_ws.retryLosses = 0;
+            m_ws.retrySitsOut = 0;
+            m_ws.retryKicked = 0;
+        }
+        if (any && !sitsOut) {
+            const double mustGainHere = compliantRows && !kRetryAnyGain ? kFoldKeepInContact : 1.0e-3;
+            DescentLimit limit;
+            limit.giveUpAfter = compliantRows && !kContactRetryRunsOut ? kRetryGiveUpAfter : 0;
+            limit.giveUpAbove = result.cost * (1.0 - mustGainHere) - 1.0e-9;
+            const double dampingBefore = m_ws.contactDamping;
+            const Result retry = descend(kicked, problem, settings, &limit);
+            work += retry.work;
+            // (BESIDE A CONTACT THE KICKED DESCENT MUST WIN BY A REAL SHARE, kFoldKeepInContact.
+            // Without one the pose is a function of its targets and two descents that differ by a
+            // thousandth differ in nothing a user sees. With two skins against each other there are
+            // many poses a hair apart in cost — tied hands lie against each other this way or that
+            // — and under a cursor held out of reach, where the retry runs every tick, a kicked
+            // descent that came out 0.66% cheaper had a tied hand turned 30 degrees about its
+            // wrist: 67mm at a fingertip in one tick. A straight limb's saddle left behind is worth
+            // far more than a twentieth of the cost.)
+            const double mustGain = compliantRows && !kRetryAnyGain ? kFoldKeepInContact : 1.0e-3;
+            const bool   won = retry.cost < result.cost * (1.0 - mustGain) - 1.0e-9;
+            if (kRetryTrace) {
+                std::fprintf(stderr, "[js-retry]   kicked descent: %d iterations, cost %.6f against %.6f (%s): %s\n", retry.iterations, retry.cost,
+                             result.cost, compliantRows ? "beside a contact" : "no contact", won ? "KEPT" : "dropped");
+                std::fprintf(stderr, "[js-retry]   its cost, iteration by iteration (the bar %.6g):", limit.giveUpAbove);
+                for (const double c : gDescentCosts) {
+                    std::fprintf(stderr, " %.5g", c);
+                }
+                std::fputc(10, stderr);
+            }
+            if (compliantRows) {
+                m_ws.retryKicked = kickedKey;
+                m_ws.retryTaskCost = taskCost;
+                m_ws.retryLosses = won ? 0 : m_ws.retryLosses + 1;
+                // (Under a MOVING target a loss says nothing about the next call — the problem is
+                // another one, a pull building against a saddle — and no call is sat out: on the
+                // newest rig a hand pushed into a thigh unlocked its knees 53mm in one tick, the
+                // retry that would have let them go 27 a few ticks sooner sat out; and it costs
+                // next to nothing, since a kicked descent that is going nowhere is given up at
+                // its sixth iteration: the tied bench reads the same times with and without.)
+                m_ws.retrySitsOut = won ? 0 : std::min(problem.targetStill ? kRetrySitsOutMost : kRetrySitsOutMostMoving, (1 << std::min(m_ws.retryLosses, 4)) - 1);
+            }
+            if (!won) {
+                // (A kicked descent that is dropped leaves NOTHING behind — not the damping it came
+                // to either: carried into the next call's descent it made that one step a hair
+                // otherwise, and a held pose twitched a tenth of a millimetre every sixteenth tick,
+                // each time the retry's sit ended — enough to keep it from ever being at rest.)
+                m_ws.contactDamping = dampingBefore;
+            }
+            if (won) {
                 const int spent = result.iterations;
                 pose = kicked;
                 result = retry;
                 result.iterations += spent;
             }
         }
+    } else {
+        m_ws.retryLosses = 0; // (no task unmet: nothing to retry, and no run of losses)
+        m_ws.retrySitsOut = 0;
+        m_ws.retryKicked = 0;
     }
+    result.work = work;
     return result;
 }
 
-JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, const Settings& settings) const {
+JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, const Settings& settings, const DescentLimit* limit) const {
     Result result;
     const std::size_t nDof = problem.dofs.size();
     if (nDof == 0 || m_bones.empty()) {
         result.converged = true;
         return result;
     }
+    ++gSolverTime.descents;
     Workspace&           ws = m_ws;
     std::vector<double>& lo = ws.lo;
     std::vector<double>& hi = ws.hi;
@@ -914,6 +1338,77 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
     trial = pose;
     Frames& trialFrames = ws.trialFrames;
     double mu = 1e-4;
+    // THE DAMPING BESIDE A SKIN CONTACT (2026-12-04; IK_JS_CONTACT_DAMPING_FRESH is the A/B). A
+    // descent starts its damping at 1e-4 and lowers it a fifth after every step it takes at
+    // first try. Beside a skin contact the damping that WORKS is one to forty — a contact
+    // between two curved skins refuses every longer step — so each descent climbed there
+    // through four to eight refused dampings (each of them a whole run of the passes and two
+    // trials), and, once there, lowered it after every step and was refused again: three
+    // trials an accepted step, in each of a tick's three descents. So, where the descent's
+    // first rows hold a compliant one: it STARTS at the damping the last such descent was
+    // working at (the solver's own memory, from call to call: forgetContactMemory); a damping
+    // that is refused goes straight up to that one before it goes up by tens; it is lowered —
+    // by a third — only after two steps running were taken at first try; and a step taken only
+    // in part (its half, its ratio step) doubles it. Without a compliant row every line below
+    // is what it was.
+    bool   contactDescent = false;
+    int    firstTries = 0;       // steps running that were taken whole at the first damping tried
+    double dampingWorked = 0.0;  // the damping of the last step taken (what the next descent starts at)
+    int    crawled = 0;          // steps running that took next to nothing off the cost
+    // THE FRESH LADDER (2026-12-04). A remembered damping makes a descent short-sighted on
+    // purpose, and there is a place where short sight finds nothing: a KINK of the skin's cost.
+    // A cluster's row is on its deepest probe, and where two probes of one cluster stand equally
+    // deep with their skins facing different ways — which is exactly where a descent on the
+    // greater of two depths comes to rest — the model has one of them and every small step it
+    // proposes sinks the other: refused at every damping from the remembered one up, while the
+    // undamped step the descent used to begin with crosses the kink and is taken. (A hand cuffed
+    // to the other and taken up across the body stood 21cm from its cursor on one small
+    // character, every tick a ladder of ten refusals from a damping of 100: IK_JS_LM_TRACE, a
+    // wall of REJECTs whose cost rises in proportion to the step; IK_JS_TRIAL_PLANE_TRACE with
+    // IK_JS_ROW_TRACE_AT named the row.) So a ladder that began above kFreshLadderAbove and
+    // found no step — or a token one, at its sixth rung or later — is followed by ONE iteration
+    // from kFreshDamping up to where it began, by tens: the rungs the memory skipped. A fresh
+    // ladder that is refused too (a true rest) sits the next one, three, seven, fifteen out
+    // while the target stands still. IK_JS_CONTACT_NO_FRESH_LADDER is the A/B.
+    bool   freshNext = false;    // the next iteration climbs the fresh ladder
+    double freshCeiling = 0.0;   // ... as far as this damping (where the remembered ladder began)
+    // THE KINK'S OTHER ROWS — BUILT, MEASURED, AND NOT THE DEFAULT (2026-12-04, the same day;
+    // IK_JS_CONTACT_KINK_ROWS=1 turns it on). What it is follows; why it is off: it was built
+    // for a stall the in-app tied gallery showed (below), and by the time it worked the stall's
+    // other causes had been found — a breast that never rested against the tied forearms, the
+    // hand lay's reading — and with those mended the gallery passes without it (the worst tick
+    // of its last gesture 62 mm without, 74 with). On the eight reference rigs it helps one
+    // tied gesture and hurts another; on the 23 custom characters it makes four of them worse
+    // in the tied and cuffed phases (cuffs jumping 65-69 mm on three against gates of 30 to 50
+    // that they pass without it, a tied hold that creeps for its whole two seconds on one, the
+    // solver's work through a tied move 243 passes and trials against 175 on another: nine
+    // failing rows where there are four without it) and costs a tenth to a third more work
+    // through a tied move. A model that is told more proposes other steps, and on a knife edge
+    // other is not better.
+    // WHAT IT IS: the fresh ladder crosses a kink with one long step — and where the long steps are refused too
+    // (they break the hard rows: a hand tied to the other and dragged over a thigh, every pin and
+    // tie in the way of an undamped step) the descent stood still: every step from a tenth of a
+    // micron to thirty centimetres refused for two ticks running while the target went on, and
+    // the body caught up eleven centimetres at once when the kink let go. What the model lacks at
+    // a kink is THE OTHER ROW: the probe that stands as deep as the cluster's deepest, a
+    // centimetre from it, facing another way — the pose's rows have one of the two, and the rows
+    // of any trial across the kink have the other. So an iteration whose ladder ends KINKED beside
+    // a contact (refused, a token step, a step taken far up it: `kinked`, below) is followed by
+    // ONE iteration — three times a descent at most — that linearizes with the
+    // pose's rows AND the compliant rows the smallest refused trial made that the pose's set has
+    // no twin of (the same bone against the same bone, a millimetre apart at most): a model
+    // with both rows proposes a step that sinks neither, and the step is judged, as every step
+    // is, by the cost of the pose it leads to under that pose's OWN rows — the cost is what it
+    // was, the model alone is told more. Tried before the fresh ladder (one iteration against
+    // six rungs of three trials); refused too, it sits the next one, three, seven, fifteen out
+    // while the target stands still, as the fresh ladder does.
+    std::vector<JointPlaneTask>& refusedRows = ws.refusedRows;
+    std::vector<JointPlaneTask>& kinkRows = ws.kinkRows;
+    bool   kinkNext = false;     // the next iteration linearizes with the kink's other rows
+    double kinkDamping = 0.0;    // ... from this damping (where the refused ladder began)
+    int    kinkTaken = 0;        // how many such iterations this descent has had
+    bool   refusedHave = false;  // refusedRows holds a refused trial's rows, read in this iteration
+    double refusedStep = 0.0;    // ... the step that trial took (the smallest read is kept)
 
     bool planesArePoses = false; // the planes are already this pose's own: the accepted trial's
     for (int it = 0; it < settings.maxIterations; ++it) {
@@ -921,12 +1416,62 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
             // Fresh tangent planes for this linearization, the reference cost read under them:
             // a pose's cost is the cost under ITS rows (a trial's too — see the halving loop,
             // which hands an accepted trial's rows on to the next linearization).
+            gSolverTime.start();
             planes.clear();
             problem.planeSource(frames, planes);
+            if (problem.planesStoodAt) {
+                problem.planesStoodAt(planes);
+            }
             cost0 = residuals(pose, frames, problem, planes, com, r) + postureCost(pose, problem);
+            gSolverTime.stop(SolverTimeTrace::PlanesAtLinearization);
         }
         planesArePoses = false;
+        const double costAtLinearization = cost0;
+        const bool freshLadder = freshNext;
+        freshNext = false;
+        if (!contactDescent && !kContactDampingFresh) {
+            // (A contact, not a neighbour: a compliant row in its skin or within kContactTouch of it.
+            // A hand that hangs beside its thigh stands within the rows' two-centimetre margin for
+            // as long as it hangs, and is no contact. Asked at every linearization until it is one:
+            // a descent that COMES to touch on its way — a trunk bowed down onto tied hands — is a
+            // contact descent from there on, and keeps the damping it had come to.)
+            constexpr double kContactTouch = 0.001;
+            for (const JointPlaneTask& plane : planes) {
+                if (plane.compliant && !contactDescent) {
+                    glm::dvec3 x, P, nrm;
+                    planeInWorld(plane, frames, x, P, nrm);
+                    contactDescent = glm::dot(nrm, P - x) > -kContactTouch;
+                }
+            }
+            if (it == 0 && contactDescent && ws.contactDamping > 0.0) {
+                mu = std::min(std::max(ws.contactDamping, 1e-4), kContactDampingMost);
+            }
+        }
+        if (freshLadder) {
+            mu = kFreshDamping;
+            if (kLmTrace) {
+                std::fprintf(stderr, "[lm] it=%d: the fresh ladder, as far as mu=%.3g\n", it, freshCeiling);
+            }
+        }
+        const bool        kinkIteration = kinkNext;
+        const std::size_t ownPlanes = planes.size();
+        kinkNext = false;
+        refusedHave = false;
+        if (kinkIteration) {
+            // (After cost0, which is the pose's cost under its OWN rows: the kink's other rows are
+            // the model's alone.)
+            planes.insert(planes.end(), kinkRows.begin(), kinkRows.end());
+            mu = kinkDamping;
+            if (kLmTrace) {
+                std::fprintf(stderr, "[lm] it=%d: with the kink's other rows (%zu), from mu=%.3g\n", it, kinkRows.size(), mu);
+            }
+        }
+        const double ladderStart = mu;
+        int          acceptedAt = -1; // the rung a step was taken at
+        gSolverTime.start();
         linearize(pose, frames, problem, planes, com, r, J, &settings, &planeClear);
+        gSolverTime.stop(SolverTimeTrace::Linearize);
+        ++gSolverTime.iterations;
         const std::size_t rows = r.size();
         // A ONE-SIDED row costs and asks nothing until its joint is THROUGH the surface, so the
         // linear model cannot see a surface a joint is resting exactly ON. Under load that never
@@ -945,13 +1490,73 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
         const std::size_t planeRow0 = 3 * problem.positions.size() + 3 * problem.orientations.size();
         std::vector<double>& rLinear = ws.rLinear;
         rLinear = r;
+        // THE PASSES' ARITHMETIC, MADE TO RUN WIDE (2026-12-03; IK_JS_DENSE_PASSES is the A/B of the
+        // cost — the answers are the same to the bit, and that is the whole point of how this is
+        // written). A damping takes up to sixteen passes, each of which used to build
+        // M = J D^-1 J^T + I afresh, pair of rows by pair of rows, as dot products — sums that
+        // wait on themselves, one addition every four cycles — and to factor it the same way:
+        // three fifths of a drag's time where skin presses on skin. Three things, none of which
+        // changes a single operation or the order any one number is built in:
+        //   - A ROW OF J TOUCHES ITS OWN CHAIN'S CHANNELS AND NO OTHER (a hand's row knows no
+        //     leg): the columns a row has are kept as bits, and a product with a column it has
+        //     not — an exact zero, which a sum begun at +0.0 does not notice — is not made;
+        //   - A GRAM ROW AT A TIME, A COLUMN OF J AT A TIME: row a's products with every row
+        //     b <= a are built together, each still taking its terms in the columns' order, so
+        //     the additions of one column go to different numbers and do not wait on each other;
+        //   - AN EPOCH: a row's products stand for as long as the Jacobian and D^-1 do, and
+        //     most passes change WHICH rows are in the model and nothing else.
+        // The factorization is turned the same way (choleskySolveWide).
+        const std::size_t           nzWords = (nDof + 63) / 64;
+        std::vector<std::uint64_t>& nz = ws.nz;
+        std::vector<std::uint64_t>& freeCols = ws.freeCols;
+        std::vector<double>&        gram = ws.gram;
+        std::vector<std::uint32_t>& gramStamp = ws.gramStamp;
+        std::vector<double>&        Jt = ws.Jt; // J by columns: column j is Jt[j * rows ..)
+        if (!kDensePasses) {
+            Jt.resize(nDof * rows);
+            for (std::size_t a = 0; a < rows; ++a) {
+                const double* Ja = J.data() + a * nDof;
+                for (std::size_t j = 0; j < nDof; ++j) {
+                    Jt[j * rows + a] = Ja[j];
+                }
+            }
+            nz.assign(rows * nzWords, 0);
+            for (std::size_t a = 0; a < rows; ++a) {
+                const double* Ja = J.data() + a * nDof;
+                for (std::size_t j = 0; j < nDof; ++j) {
+                    if (Ja[j] != 0.0) {
+                        nz[a * nzWords + (j >> 6)] |= std::uint64_t(1) << (j & 63);
+                    }
+                }
+            }
+            freeCols.assign(nzWords, 0);
+            if (gram.size() != rows * rows || gramStamp.size() != rows || ws.gramEpoch > 0xfffffff0u) {
+                gram.assign(rows * rows, 0.0);
+                gramStamp.assign(rows, 0);
+                ws.gramEpoch = 0;
+            }
+        }
+        // (What a pass asks of a linearization and a damping is worked out ONCE for each — a
+        // one-sided row's entry band here, a channel's D^-1 and posture step at the damping's
+        // start: the same expressions, so the same numbers, not made sixteen times over.)
+        std::vector<double>& planeBand = ws.planeBand;
+        planeBand.resize(planes.size());
+        for (std::size_t p = 0; p < planes.size(); ++p) {
+            planeBand[p] = std::max(kContactBand, planes[p].reach) * std::sqrt(planes[p].weight);
+        }
+        std::vector<double>& dInvFree = ws.dInvFree;
+        std::vector<double>& d0Free = ws.d0Free;
+        dInvFree.resize(nDof);
+        d0Free.resize(nDof);
+        bool dofsBlockedLastPass = false;
         for (std::size_t j = 0; j < nDof; ++j) {
             q[j] = dofValue(pose, problem.dofs[j]);
             pull[j] = ref[j] - q[j];
         }
         bool accepted = false;
         double appliedMax = 0.0;
-        for (int attempt = 0; attempt < 10 && !accepted; ++attempt) {
+        double firstStep = 0.0; // the step the ladder's first trial took (what a step taken far up it is measured against)
+        for (int attempt = 0; attempt < 10 && !accepted && !(freshLadder && mu >= freshCeiling); ++attempt) {
             blocked = frozen; // (nothing blocked but what is frozen for the whole descent: all zeros on finite input)
             r = rLinear;
             rowOff.assign(rows, 0);
@@ -959,12 +1564,21 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
             for (std::size_t a = planeRow0; a < planeRow0 + planes.size(); ++a) {
                 rowOff[a] = r[a] == 0.0 ? 1 : 0;
             }
+            ++gSolverTime.attempts;
+            gSolverTime.start();
+            for (std::size_t j = 0; j < nDof; ++j) {
+                const double s = std::max(problem.dofs[j].stiffness, 1e-9);
+                const double d = s + mu * (problem.dofs[j].axis < 3 ? 1.0 : 25.0);
+                dInvFree[j] = 1.0 / d;
+                d0Free[j] = pull[j] * s / d;
+            }
             for (int pass = 0; pass < 16; ++pass) {
+                ++result.work; // (a pass: one factorization)
+                ++gSolverTime.passes;
+                gSolverTime.unsettled += pass == 15 ? 1 : 0;
                 for (std::size_t j = 0; j < nDof; ++j) {
-                    const double s = std::max(problem.dofs[j].stiffness, 1e-9);
-                    const double d = s + mu * (problem.dofs[j].axis < 3 ? 1.0 : 25.0);
-                    dInv[j] = blocked[j] ? 0.0 : 1.0 / d;
-                    d0[j] = blocked[j] ? 0.0 : pull[j] * s / d;
+                    dInv[j] = blocked[j] ? 0.0 : dInvFree[j];
+                    d0[j] = blocked[j] ? 0.0 : d0Free[j];
                 }
                 // rhs = r - J d0;  M = J D^-1 J^T + I — over the ACTIVE rows alone. (A row out
                 // of the model used to stand in M as an identity row with a zero ask, factored
@@ -981,11 +1595,81 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                     }
                 }
                 const std::size_t nAct = act.size();
+                gSolverTime.activeRows += static_cast<long long>(nAct);
+                gSolverTime.rows += static_cast<long long>(rows);
                 std::vector<double>& Jd = ws.Jd; // J D^-1 over the active rows, formed once a pass
                 std::vector<double>& rhsAct = ws.rhsAct;
-                Jd.resize(nAct * nDof);
                 rhsAct.assign(nAct, 0.0);
-                M.assign(nAct * nAct, 0.0);
+                if (kDensePasses) {
+                    M.assign(nAct * nAct, 0.0);
+                } else if (M.size() < nAct * nAct) {
+                    M.resize(nAct * nAct); // (every entry of the block is written below: nothing to clear)
+                }
+                if (!kDensePasses) {
+                    // (A new epoch where D^-1 is new: a damping's first pass, and the pass after
+                    // channels were frozen at their limits.)
+                    if (pass == 0 || dofsBlockedLastPass) {
+                        ++ws.gramEpoch;
+                        ++gSolverTime.epochs;
+                        for (std::size_t w = 0; w < nzWords; ++w) {
+                            freeCols[w] = 0;
+                        }
+                        for (std::size_t j = 0; j < nDof; ++j) {
+                            if (!blocked[j]) {
+                                freeCols[j >> 6] |= std::uint64_t(1) << (j & 63);
+                            }
+                        }
+                    }
+                    const std::uint32_t epoch = ws.gramEpoch;
+                    // rhs = r - J d0, every row at once and a column of J at a time: each row's
+                    // sum takes its terms in the columns' order, as the row-by-row loop does.
+                    std::vector<double>& rhsAll = ws.rhsAll;
+                    rhsAll.assign(r.begin(), r.begin() + static_cast<std::ptrdiff_t>(rows));
+                    {
+                        double* const __restrict out = rhsAll.data();
+                        for (std::size_t j = 0; j < nDof; ++j) {
+                            const double                   dj = d0[j];
+                            const double* const __restrict col = Jt.data() + j * rows;
+                            for (std::size_t a = 0; a < rows; ++a) {
+                                out[a] -= col[a] * dj;
+                            }
+                        }
+                    }
+                    for (std::size_t i = 0; i < nAct; ++i) {
+                        const std::size_t a = act[i];
+                        rhsAct[i] = rhsAll[a];
+                        double* const __restrict G = gram.data() + a * rows; // row a . D^-1 . row b, for b <= a
+                        if (gramStamp[a] != epoch) {
+                            const double*        Ja = J.data() + a * nDof;
+                            const std::uint64_t* nzA = nz.data() + a * nzWords;
+                            for (std::size_t b = 0; b <= a; ++b) {
+                                G[b] = 0.0;
+                            }
+                            for (std::size_t w = 0; w < nzWords; ++w) {
+                                for (std::uint64_t bits = nzA[w] & freeCols[w]; bits != 0; bits &= bits - 1) {
+                                    const std::size_t              j = (w << 6) + static_cast<std::size_t>(lowestBit(bits));
+                                    const double                   jd = Ja[j] * dInv[j];
+                                    const double* const __restrict col = Jt.data() + j * rows;
+                                    for (std::size_t b = 0; b <= a; ++b) {
+                                        G[b] += jd * col[b];
+                                    }
+                                }
+                            }
+                            gramStamp[a] = epoch;
+                            ++gSolverTime.gramMisses;
+                        } else {
+                            ++gSolverTime.gramHits;
+                        }
+                        double* const Mi = M.data() + i * nAct;
+                        for (std::size_t bi = 0; bi <= i; ++bi) {
+                            const double m = G[act[bi]];
+                            Mi[bi] = m;
+                            M[bi * nAct + i] = m;
+                        }
+                        Mi[i] += 1.0;
+                    }
+                } else {
+                Jd.resize(nAct * nDof);
                 for (std::size_t i = 0; i < nAct; ++i) {
                     const double* Ja = J.data() + act[i] * nDof;
                     double*       Jdi = Jd.data() + i * nDof;
@@ -1006,13 +1690,38 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                     }
                     M[i * nAct + i] += 1.0;
                 }
-                if (nAct > 0 && !choleskySolve(M, rhsAct, static_cast<int>(nAct))) {
+                } // (the dense passes: IK_JS_DENSE_PASSES)
+                const auto cholBegan = gSolverTime.on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+                const bool cholOk = nAct == 0 || (kDensePasses ? choleskySolve(M, rhsAct, static_cast<int>(nAct))
+                                                               : choleskySolveWide(M, rhsAct, static_cast<int>(nAct), ws.cholCol));
+                if (gSolverTime.on) {
+                    gSolverTime.cholSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - cholBegan).count();
+                }
+                if (!cholOk) {
                     std::fill(rhsAct.begin(), rhsAct.end(), 0.0); // posture-only step
                 }
                 rhs.assign(rows, 0.0);
                 for (std::size_t i = 0; i < nAct; ++i) {
                     rhs[act[i]] = rhsAct[i];
                 }
+                if (!kDensePasses) {
+                    // (J^T times the multipliers, row by row: each channel's sum takes its terms in
+                    // the rows' own order, as the column-by-column loop below does, and the
+                    // channels no longer wait on one another.)
+                    std::vector<double>& lift = ws.lift;
+                    lift.assign(nDof, 0.0);
+                    double* const __restrict up = lift.data();
+                    for (std::size_t i = 0; i < nAct; ++i) {
+                        const double* const __restrict Ja = J.data() + act[i] * nDof;
+                        const double                   m = rhsAct[i];
+                        for (std::size_t j = 0; j < nDof; ++j) {
+                            up[j] += Ja[j] * m;
+                        }
+                    }
+                    for (std::size_t j = 0; j < nDof; ++j) {
+                        step[j] = d0[j] + dInv[j] * lift[j];
+                    }
+                } else {
                 for (std::size_t j = 0; j < nDof; ++j) {
                     double acc = 0.0;
                     for (std::size_t i = 0; i < nAct; ++i) {
@@ -1020,8 +1729,10 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                     }
                     step[j] = d0[j] + dInv[j] * acc;
                 }
+                }
                 // Active set: a channel AT its limit whose step points outward is frozen.
                 bool grew = false;
+                dofsBlockedLastPass = false;
                 for (std::size_t j = 0; j < nDof; ++j) {
                     if (blocked[j]) {
                         continue;
@@ -1039,6 +1750,7 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                         (q[j] >= hi[j] - std::max(1e-9, hair) && step[j] > 0.0)) {
                         blocked[j] = 1;
                         grew = true;
+                        dofsBlockedLastPass = true;
                     }
                 }
                 // ... and a clear one-sided row the step would cross comes into the model — and
@@ -1065,13 +1777,28 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                 }
                 if (!grew && !kNoRowActive) {
                     for (std::size_t a = planeRow0; a < planeRow0 + planes.size(); ++a) {
-                        const double band = kContactBand * std::sqrt(planes[a - planeRow0].weight);
+                        const double band = planeBand[a - planeRow0];
                         if (!rowOff[a] || rowEntered[a] >= 4 || planeClear[a] < -band) {
                             continue;
                         }
                         double predicted = planeClear[a];
-                        for (std::size_t j = 0; j < nDof; ++j) {
-                            predicted -= blocked[j] ? 0.0 : J[a * nDof + j] * step[j];
+                        if (!kDensePasses) {
+                            // (The row's own channels alone, in their order: a column the row has
+                            // not is a product of exactly zero, and a blocked channel's term was
+                            // a literal zero — neither moves the sum. freeCols is this pass's
+                            // `blocked`: no channel was blocked in a pass that gets here.)
+                            const double* const  Ja = J.data() + a * nDof;
+                            const std::uint64_t* nzA = nz.data() + a * nzWords;
+                            for (std::size_t w = 0; w < nzWords; ++w) {
+                                for (std::uint64_t bits = nzA[w] & freeCols[w]; bits != 0; bits &= bits - 1) {
+                                    const std::size_t j = (w << 6) + static_cast<std::size_t>(lowestBit(bits));
+                                    predicted -= Ja[j] * step[j];
+                                }
+                            }
+                        } else {
+                            for (std::size_t j = 0; j < nDof; ++j) {
+                                predicted -= blocked[j] ? 0.0 : J[a * nDof + j] * step[j];
+                            }
                         }
                         if (predicted > 1e-9) {
                             rowOff[a] = 0;
@@ -1083,6 +1810,21 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                 }
                 if (!grew) {
                     break;
+                }
+                if (kLmTrace && pass == 15) {
+                    std::fprintf(stderr, "[lm] the active set did not settle in 16 passes (%zu plane rows)", planes.size());
+                    std::fputc(10, stderr);
+                }
+            }
+            gSolverTime.stop(SolverTimeTrace::Passes);
+            // (... or a compliant row the step's model has had to take IN: a skin the step would
+            // cross is a skin the descent is working against, however far off it stood when the
+            // descent began — a trunk bowed down onto tied hands ran its sixteen iterations and
+            // sixteen more with a hundred and thirty rows in the band, none of them within the
+            // millimetre, every second damping refused.)
+            if (!contactDescent && !kContactDampingFresh) {
+                for (std::size_t a = planeRow0; a < planeRow0 + planes.size() && !contactDescent; ++a) {
+                    contactDescent = planes[a - planeRow0].compliant && !rowOff[a];
                 }
             }
             // Trust bound: the whole step scaled (direction kept) to the per-iteration caps.
@@ -1130,7 +1872,9 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                 if (halving == 2 && (kNoRatioStep || ratio >= 0.5 || ratio <= 0.0)) {
                     break; // (the half step was already inside the box, or nothing is)
                 }
+                ++result.work; // (a trial: the pose's kinematics and its cost)
                 const double factor = halving < 2 ? scale * std::pow(0.5, halving) : scale * ratio;
+                gSolverTime.start();
                 trial = pose;
                 double maxApplied = 0.0;
                 for (std::size_t j = 0; j < nDof; ++j) {
@@ -1158,14 +1902,53 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                 // descent: her upper arms wedged between the chest and hands that had let go, the
                 // head thrown 258mm when the cycle broke). The true cost of a pose is the cost
                 // under ITS rows.
+                gSolverTime.stop(SolverTimeTrace::TrialKinematics);
+                // ... AND IS READ AS CHEAPLY AS ITS VERDICT ALLOWS (2026-12-03; IK_JS_FULL_TRIAL_PLANES
+                // is the cost's A/B, the verdicts being the same to the bit). Two trials in three
+                // are refused in a drag that presses skin on skin, and each used to pay for a
+                // whole reading of the rows — every probe within the margin of every skin. A
+                // cost is a sum of terms none of which is negative, so: (1) a trial that costs
+                // more than the pose it would replace BEFORE a single one-sided row is counted is
+                // refused unread (the 1e-9 is a million times what the two sums' rounding can
+                // differ by); (2) any other is judged by the rows its cost is made of
+                // (Problem::planeCostSource: the rows it is inside, in their own order — a row a
+                // pose stands clear of adds nothing to the sum, so the sum is the same sum), and
+                // (3) only a trial that is ACCEPTED is read in full, for the linearization that
+                // follows and for whoever remembers its contacts (Problem::planesStoodAt).
                 const std::vector<JointPlaneTask>* judgedBy = &planes;
+                bool   refusedUnread = false;
+                bool   costRowsOnly = false; // trialPlanes holds planeCostSource's rows
+                double bare = 0.0;
                 if (problem.planeSource && !kStaleTrialPlanes) {
-                    trialPlanes.clear();
-                    problem.planeSource(trialFrames, trialPlanes);
-                    judgedBy = &trialPlanes;
+                    const bool lean = !kFullTrialPlanes && !problem.trialsReadInFull && !kTrialPlaneTrace && !kRowTrace;
+                    if (lean) {
+                        gSolverTime.start();
+                        bare = residuals(trial, trialFrames, problem, kNoRows, com, rTrial) + postureCost(trial, problem);
+                        refusedUnread = bare >= cost0 * (1.0 + 1.0e-9);
+                        gSolverTime.stop(SolverTimeTrace::TrialCost);
+                    }
+                    if (!refusedUnread) {
+                        gSolverTime.start();
+                        trialPlanes.clear();
+                        // (An iteration's FIRST trial is read in full: four in five of them are
+                        // accepted, and an accepted trial judged by its cost rows is read twice.)
+                        costRowsOnly = lean && static_cast<bool>(problem.planeCostSource) && !(attempt == 0 && halving == 0);
+                        if (costRowsOnly) {
+                            problem.planeCostSource(trialFrames, trialPlanes);
+                        } else {
+                            problem.planeSource(trialFrames, trialPlanes);
+                        }
+                        judgedBy = &trialPlanes;
+                        gSolverTime.stop(SolverTimeTrace::PlanesAtTrial);
+                    }
                 }
+                gSolverTime.start();
                 const double costTrial =
-                    residuals(trial, trialFrames, problem, *judgedBy, com, rTrial) + postureCost(trial, problem);
+                    refusedUnread ? bare : residuals(trial, trialFrames, problem, *judgedBy, com, rTrial) + postureCost(trial, problem);
+                gSolverTime.stop(SolverTimeTrace::TrialCost);
+                ++gSolverTime.trials;
+                gSolverTime.refused += costTrial < cost0 ? 0 : 1;
+                gSolverTime.unread += refusedUnread ? 1 : 0;
                 if (kBlockedTrace && it == 0 && attempt == 0 && halving == 0) {
                     for (std::size_t j = 0; j < blocked.size(); ++j) {
                         if (blocked[j]) {
@@ -1182,15 +1965,36 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                     std::fprintf(stderr,
                                  "[lm] it=%d try=%d/%d mu=%.3g factor=%.3g blocked=%d step=%.3g cost %.9g -> %.9g%s\n",
                                  it, attempt, halving, mu, factor, nBlocked, maxApplied, cost0, costTrial,
-                                 costTrial < cost0 ? " ok" : " REJECT");
+                                 costTrial < cost0 ? " ok" : refusedUnread ? " REJECT (before its rows were read)" : " REJECT");
                 }
-                if (kTrialPlaneTrace && costTrial >= cost0 && judgedBy == &trialPlanes && (attempt == 0 || attempt == 9) && halving == 0) {
+                if (kTrialPlaneTrace && costTrial >= cost0 && judgedBy == &trialPlanes && (kRowTraceAt >= 0 ? attempt == kRowTraceAt : attempt == 0 || attempt == 9) && halving == 0) {
                     traceTrialPlanes(attempt, cost0, costTrial, trial, problem, com, planes, trialPlanes, frames, trialFrames);
                 }
-                if (kRowTrace && costTrial >= cost0 && ((attempt == 9 && halving == 1) || (kRowTraceFirst && attempt == 0 && halving == 0))) {
+                if (kRowTrace && costTrial >= cost0 &&
+                    ((attempt == 9 && halving == 1 && kRowTraceAt < 0) || (kRowTraceFirst && attempt == 0 && halving == 0) || (attempt == kRowTraceAt && halving == 0))) {
                     traceRows(pose, trial, problem, com, planes, frames, trialFrames, J, q, step, factor, lo, hi, blocked, rows);
                 }
+                if (attempt == 0 && halving == 0) {
+                    firstStep = maxApplied;
+                }
+                if (!(costTrial < cost0) && judgedBy == &trialPlanes && contactDescent && !kinkIteration && kContactKinkRows &&
+                    (!refusedHave || maxApplied < refusedStep)) {
+                    refusedRows = trialPlanes; // (the smallest refused trial that was read: where a kink's other rows are found)
+                    refusedStep = maxApplied;
+                    refusedHave = true;
+                }
                 if (costTrial < cost0) {
+                    if (judgedBy == &trialPlanes) {
+                        if (costRowsOnly) {
+                            gSolverTime.start();
+                            trialPlanes.clear();
+                            problem.planeSource(trialFrames, trialPlanes); // (the rows in full: the next linearization's)
+                            gSolverTime.stop(SolverTimeTrace::PlanesAtTrial);
+                        }
+                        if (problem.planesStoodAt) {
+                            problem.planesStoodAt(trialPlanes);
+                        }
+                    }
                     // (The accepted trial SWAPPED in, not copied: `trial` is reassigned from the pose
                     // before its next use, and `trialFrames` recomputed.)
                     pose.eulerDeg.swap(trial.eulerDeg);
@@ -1204,21 +2008,187 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                     }
                     cost0 = costTrial;
                     accepted = true;
+                    acceptedAt = attempt;
                     appliedMax = maxApplied;
                     if (judgedBy == &trialPlanes) {
                         planes.swap(trialPlanes); // (the next linearization's: no second reading)
                         planesArePoses = true;
                     }
-                    if (halving == 0) {
+                    if (contactDescent) {
+                        dampingWorked = mu;
+                        if (halving == 0 && attempt == 0) {
+                            // (... or at once after a step that took a tenth off the cost: far from rest.)
+                            if (++firstTries >= 2 || costAtLinearization - cost0 > 0.1 * costAtLinearization) {
+                                mu = std::max(mu / 3.0, 1e-6);
+                                firstTries = 0;
+                            }
+                        } else {
+                            firstTries = 0;
+                            if (halving > 0) {
+                                mu = std::min(mu * 2.0, kContactDampingMost * 1.0e6);
+                            }
+                        }
+                    } else if (halving == 0) {
                         mu = std::max(mu * 0.2, 1e-6);
                     }
                 }
             }
             if (!accepted) {
-                mu = std::max(mu * 10.0, 1e-6);
+                if (contactDescent && attempt == 0 && !freshLadder) {
+                    firstTries = 0;
+                    mu = std::max(mu * 3.0, std::min(ws.contactDamping, kContactDampingMost));
+                } else {
+                    mu = std::max(mu * 10.0, 1e-6);
+                }
             }
         }
+        // (What is carried to the next descent is the damping this one would have tried NEXT —
+        // lowered where two steps running went through at the first try — not the one its last
+        // step was taken at. A descent that the crawl ends after two small steps never lowers
+        // its own damping, and carried as it stood the damping never came down from one tick to
+        // the next either: a foot held out of reach against tied ankles crept toward its rest
+        // at a millimetre a tick for two seconds, each tick's two steps a thirtieth of what an
+        // undamped one would have been — it is at rest in a quarter of a second.)
+        if (contactDescent && accepted) {
+            ws.contactDamping = kContactDampingCarriesLast ? dampingWorked : mu;
+        }
         result.iterations = it + 1;
+        if (kRetryTrace) {
+            if (it == 0) {
+                gDescentCosts.clear();
+            }
+            gDescentCosts.push_back(cost0);
+        }
+        // (A ladder that found no step, or a token one: what the kink iteration and the fresh ladder answer.)
+        const bool stalled = contactDescent && (!accepted || (acceptedAt >= kTokenAttempt && costAtLinearization - cost0 < kTokenGain * costAtLinearization));
+        // (For the kink iteration a ladder has also found nothing when its step was taken at the
+        // THIRD damping or later (kKinkRung: thirty times the damping it began with, and more), or
+        // is under a hundredth of the one it first proposed: at a kink the working step is refused
+        // rung after rung, and what is taken in the end — a few millionths of a radian — is worth
+        // a ten-thousandth of the cost, which is no token by the fresh ladder's measure and no
+        // progress by the hand's: micron steps for two ticks while the target moved on. The rung
+        // is the surer sign of the two — far up the ladder the first step proposed is small
+        // itself, and "a hundredth of it" is never reached: a descent that had climbed to a
+        // damping of 600,000 took steps of five millionths for the rest of its tick, each a
+        // fifth of what it had proposed, and a tied hand caught up 52 mm in the next.)
+        constexpr double kKinkStepShare = 0.01;
+        constexpr int    kKinkRung = 2;
+        const bool       kinked = stalled ||
+                                  (contactDescent && accepted && (acceptedAt >= kKinkRung || (acceptedAt > 0 && appliedMax < kKinkStepShare * firstStep)));
+        // A STEP OF NOTHING, UNDER A STILL TARGET, IS A LOSS TOO (kStillGain; the kink iteration's
+        // and the fresh ladder's alike). At rest against a kink there is always one more step
+        // across it worth a thousandth of the cost — a millimetre or two at a fingertip — and an
+        // escalation that "wins" it is tried again at once: a pose held with the wrists tied
+        // twitched by that much five times a second for as long as it was held, and never came to
+        // rest. The step is kept; the escalation that found it sits out as for a refusal, and
+        // LONGER (three calls, fifteen, sixty-three: past the forty-five quiet ticks a held drag's
+        // rest asks for), since unlike a refusal it moves the body each time it is tried.
+        constexpr double kStillGain = 5.0e-3;
+        const bool       stepOfNothing = accepted && problem.targetStill && costAtLinearization - cost0 < kStillGain * costAtLinearization;
+        const auto       sitsOutFor = [](int losses, bool tookAStep) {
+            return tookAStep ? std::min(63, (1 << std::min(2 * losses, 6)) - 1) : std::min(15, (1 << std::min(losses, 4)) - 1);
+        };
+        if (kinkIteration) {
+            if (!accepted) {
+                planes.resize(ownPlanes); // (the pose's own rows again: an accepted step swapped them for its own)
+            }
+            // (How it went: taken, nothing is remembered; refused, it sits out — see stepOfNothing.)
+            const bool lost = kinked || stepOfNothing;
+            ws.kinkLosses = lost ? ws.kinkLosses + 1 : 0;
+            ws.kinkSitsOut = !lost || !problem.targetStill ? 0 : sitsOutFor(ws.kinkLosses, stepOfNothing && !kinked);
+        }
+        if (freshLadder) {
+            // (How the fresh ladder went: taken, the memory is the damping it found; refused, it sits out.)
+            const bool lost = !accepted || stepOfNothing;
+            ws.freshLosses = lost ? ws.freshLosses + 1 : 0;
+            ws.freshSitsOut = !lost || !problem.targetStill ? 0 : sitsOutFor(ws.freshLosses, accepted);
+        } else {
+            if (kinked && !kinkIteration && kContactKinkRows && refusedHave && it + 1 < settings.maxIterations) {
+                // The compliant rows of the refused trial that the pose's rows have no twin of —
+                // and, where the ladder did take its micron of a step, those of the pose it LEFT
+                // (the accepted trial's rows were swapped in: the old pose's stand in trialPlanes):
+                // a step that small can already stand across the kink, with the other row for its
+                // deepest and the one the old pose had gone from its set.
+                constexpr double      kTwinApart = 1.0e-3; // (two probes of one cluster stand a centimetre apart)
+                constexpr std::size_t kKinkRowsMost = 16;
+                kinkRows.clear();
+                const auto twinIn = [&](const std::vector<JointPlaneTask>& set, const JointPlaneTask& row) {
+                    for (const JointPlaneTask& other : set) {
+                        if (other.bone == row.bone && other.refBone == row.refBone && glm::length(other.offset - row.offset) < kTwinApart) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                const auto otherRowsOf = [&](const std::vector<JointPlaneTask>& set) {
+                    for (const JointPlaneTask& row : set) {
+                        if (row.compliant && kinkRows.size() < kKinkRowsMost && !twinIn(planes, row) && !twinIn(kinkRows, row)) {
+                            kinkRows.push_back(row);
+                        }
+                    }
+                };
+                otherRowsOf(refusedRows);
+                if (accepted && planesArePoses) {
+                    otherRowsOf(trialPlanes);
+                }
+                // (THREE such iterations a descent at most — IK_JS_CONTACT_KINK_MOST is the lever. The
+                // first is what gets a stalled descent across a kink; past the third the descent is
+                // crawling along one, each kink iteration buying a ladder's worth of trials for a
+                // thousandth of the cost: uncapped, a tied hand taken to the side cost a third more
+                // work a tick through its move on two rigs — 157 and 165 passes and trials where
+                // three give 120 and 126 — for jumps no smaller. One, two, three, four and no cap
+                // were each run on the tied gestures: the work falls with the cap, and the jumps
+                // do not follow it either way.)
+                static const int kKinkMost = std::getenv("IK_JS_CONTACT_KINK_MOST") != nullptr ? std::atoi(std::getenv("IK_JS_CONTACT_KINK_MOST")) : 3;
+                if (!kinkRows.empty() && kinkTaken < kKinkMost) {
+                    if (ws.kinkSitsOut > 0) {
+                        --ws.kinkSitsOut;
+                    } else {
+                        ++kinkTaken;
+                        kinkNext = true;
+                        kinkDamping = ladderStart;
+                        continue;
+                    }
+                }
+            }
+            if (stalled && !kContactNoFreshLadder && ladderStart > kFreshLadderAbove && it + 1 < settings.maxIterations) {
+                if (ws.freshSitsOut > 0) {
+                    --ws.freshSitsOut;
+                } else {
+                    freshNext = true;
+                    freshCeiling = ladderStart;
+                    continue;
+                }
+            }
+        }
+        // BESIDE A SKIN CONTACT A DESCENT THAT CRAWLS IS AT REST (2026-12-04; Problem::crawlShare,
+        // the caller's: nothing while its target stands still). The cost of skin against skin is
+        // rough at a ten-thousandth of itself (which
+        // probe of a patch stands deepest changes with every small turn), so past its first five
+        // or six steps a descent there neither converges nor gets anywhere: steps of a hundredth
+        // of a degree, each worth a few parts in 100,000 of the cost, for as long as it has
+        // iterations — and then once more, continued (solve()). Twenty-six of a tick's thirty-two
+        // iterations bought a two-thousandth of the cost. Two steps running that each take less
+        // than that share of the cost off it end the descent, converged: what is left of the
+        // valley is the next tick's, which starts where this one stopped.
+        if (contactDescent && accepted && problem.crawlShare > 0.0) {
+            crawled = costAtLinearization - cost0 < problem.crawlShare * cost0 ? crawled + 1 : 0;
+            // (... but not before the descent has had the iterations its SIZE affords,
+            // Problem::crawlBudget over its one-sided rows: an iteration costs as the rows in the
+            // band, so a hundred and thirty of them are cut at the sixth and thirty run to the
+            // end. Cut whatever their size, the light ones — a foot or a knee drawn out against
+            // tied ankles, two milliseconds a tick either way — left the rest of the body
+            // centimetres behind where it rests, and it went on arriving for a second and more
+            // after the cursor had stopped: at rest 30 to 83 ticks into a hold where the same
+            // holds rested after 8.)
+            const int least = problem.crawlBudget > 0.0
+                                  ? std::clamp(static_cast<int>(problem.crawlBudget / std::max(static_cast<double>(planes.size()), 1.0)), 2, 16)
+                                  : 0;
+            if (crawled >= 2 && it + 1 >= least) {
+                result.converged = true;
+                break;
+            }
+        }
         if (!accepted) {
             result.converged = true; // no step improves the cost: a (local) minimum
             break;
@@ -1226,6 +2196,26 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
         if (appliedMax < settings.stepTolerance) {
             result.converged = true;
             break;
+        }
+        // (GIVEN UP — the fold retry's kicked descent beside a skin contact: from its
+        // giveUpAfter-th iteration on, still above what it has to beat, and not going to get
+        // there: the ratio its cost has fallen by over its last kGiveUpWindow iterations, kept
+        // up for the iterations it has left, does not bring it under. See solve(), where the
+        // rule's numbers and the two rules before it are.)
+        if (limit != nullptr && limit->giveUpAfter > 0) {
+            constexpr int kGiveUpWindow = 3;
+            std::vector<double>& curve = ws.costCurve;
+            if (it == 0) {
+                curve.clear();
+            }
+            curve.push_back(cost0);
+            if (it + 1 >= limit->giveUpAfter && it >= kGiveUpWindow && cost0 >= limit->giveUpAbove) {
+                const double before = curve[static_cast<std::size_t>(it - kGiveUpWindow)];
+                const double ratio = before > 0.0 ? std::cbrt(cost0 / before) : 1.0; // per iteration, over the window
+                if (ratio >= 1.0 || cost0 * std::pow(ratio, static_cast<double>(settings.maxIterations - (it + 1))) > limit->giveUpAbove) {
+                    break; // (not converged, and not under what it had to beat)
+                }
+            }
         }
     }
     if (kGradTrace != nullptr) {

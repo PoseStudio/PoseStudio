@@ -38,6 +38,7 @@ namespace pose {
 
 class Camera;
 class Model;
+struct PinPointRef; // (armaturetypes.h)
 struct SceneLight;
 class VulkanContext;
 class VulkanPipeline;
@@ -83,13 +84,15 @@ public:
     /// @p activeFigure the posing target whose skeleton and contact pins are drawn (null =
     /// none); user pins are drawn on EVERY figure in @p models; every light of @p lights gets
     /// its marker (@p selectedLight's in the selection color, with what its numbers say — a
-    /// spot's cone, an area light's rectangle — drawn out). The caller has begun the main
+    /// spot's cone, an area light's rectangle — drawn out); @p pinPointMark is the joined pin's
+    /// end drawn lit (under the cursor or being moved; invalid = none). The caller has begun the main
     /// render pass. The buffer holds a fixed number of vertices (lineoverlay.cpp,
     /// kMaxOverlayVerts): in a scene that would overflow it the shapes emitted last — the light
     /// markers — are left out whole, the selected light's never.
     void record(VkCommandBuffer cmd, const Camera& camera, VkDescriptorSet cameraSet,
                 const std::vector<std::unique_ptr<Model>>& models, const Model* activeFigure,
-                const std::vector<SceneLight>& lights, int selectedLight, uint32_t frameIndex);
+                const std::vector<SceneLight>& lights, int selectedLight, const PinPointRef& pinPointMark,
+                uint32_t frameIndex);
 
 private:
     std::unique_ptr<VulkanPipeline> m_pipeline;

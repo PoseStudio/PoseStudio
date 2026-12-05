@@ -258,6 +258,94 @@ void checkUnweighedVertices() {
           "a model of unweighed vertices alone is grounded and clicked where it is drawn");
 }
 
+/// The same quad seen from BEHIND: facing -z (the far side of a limb).
+void addBackQuad(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices, float x0, float x1, float y0, float y1, float z, unsigned joint) {
+    const uint32_t base = static_cast<uint32_t>(vertices.size());
+    vertices.push_back(vertexAt({x0, y0, z}, joint));
+    vertices.push_back(vertexAt({x1, y0, z}, joint));
+    vertices.push_back(vertexAt({x1, y1, z}, joint));
+    vertices.push_back(vertexAt({x0, y1, z}, joint));
+    for (const uint32_t i : {0u, 2u, 1u, 0u, 3u, 2u}) {
+        indices.push_back(base + i);
+    }
+}
+
+void checkSurfaceSpan() {
+    // HOW DEEP the body is under the cursor (pickSurfaceSpan: where a joined pin's point goes —
+    // the middle of a wrist, not its skin): an arm 10 cm thick in front of a trunk 20 cm thick.
+    Armature armature;
+    armature.build(skeleton());
+    std::vector<Vertex>   body;
+    std::vector<uint32_t> indices;
+    addQuad(body, indices, 0.3f, 0.5f, 1.2f, 1.7f, 0.05f, kArm);      // the arm's near skin
+    addBackQuad(body, indices, 0.3f, 0.5f, 1.2f, 1.7f, -0.05f, kArm); // ... and its far skin
+    addQuad(body, indices, -0.6f, 0.6f, 0.9f, 1.8f, -0.4f, kHip);     // the trunk behind it
+    addBackQuad(body, indices, -0.6f, 0.6f, 0.9f, 1.8f, -0.6f, kHip);
+    GroundSampler sampler;
+    sampler.reserve(body.size(), indices.size() / 3);
+    sampler.add(body, indices, /*pickable=*/true, /*mesh=*/0);
+
+    float tIn = 0.0f;
+    float tOut = 0.0f;
+    int   bone = -1;
+    check(sampler.pickSurfaceSpan(armature, rayAt(0.4f, 1.5f), tIn, tOut, bone) && about(tIn, 4.95f) && about(tOut, 5.05f) &&
+              bone == static_cast<int>(kArm),
+          "span: through the arm, the ray leaves the ARM — not the trunk behind it");
+    check(sampler.pickSurfaceSpan(armature, rayAt(0.0f, 1.0f), tIn, tOut, bone) && about(tIn, 5.4f) && about(tOut, 5.6f) &&
+              bone == static_cast<int>(kHip),
+          "span: beside the arm, the trunk's own depth");
+    check(!sampler.pickSurfaceSpan(armature, rayAt(3.0f, 1.0f), tIn, tOut, bone), "span: a ray beside the model misses");
+
+    // A SLEEVE round the arm (a second skin outside the first): out of the arm is out of the sleeve.
+    std::vector<Vertex>   dressed = body;
+    std::vector<uint32_t> dressedIndices = indices;
+    addQuad(dressed, dressedIndices, 0.3f, 0.5f, 1.2f, 1.7f, 0.07f, kArm);
+    addBackQuad(dressed, dressedIndices, 0.3f, 0.5f, 1.2f, 1.7f, -0.07f, kArm);
+    GroundSampler clothed;
+    clothed.reserve(dressed.size(), dressedIndices.size() / 3);
+    clothed.add(dressed, dressedIndices, /*pickable=*/true, /*mesh=*/0);
+    check(clothed.pickSurfaceSpan(armature, rayAt(0.4f, 1.5f), tIn, tOut, bone) && about(tIn, 4.93f) && about(tOut, 5.07f),
+          "span: through a sleeve and the arm inside it, the ray leaves at the sleeve's far side");
+
+    // A model wound the OTHER way round reads the same (the entry says which way is in).
+    std::vector<Vertex>   inside;
+    std::vector<uint32_t> insideIndices;
+    addBackQuad(inside, insideIndices, 0.3f, 0.5f, 1.2f, 1.7f, 0.05f, kArm);
+    addQuad(inside, insideIndices, 0.3f, 0.5f, 1.2f, 1.7f, -0.05f, kArm);
+    GroundSampler turned;
+    turned.reserve(inside.size(), insideIndices.size() / 3);
+    turned.add(inside, insideIndices, /*pickable=*/true, /*mesh=*/0);
+    check(turned.pickSurfaceSpan(armature, rayAt(0.4f, 1.5f), tIn, tOut, bone) && about(tIn, 4.95f) && about(tOut, 5.05f),
+          "span: a mesh wound the other way round has the same depth");
+
+    // WHOSE skin the ray leaves by: the same part's for a limb seen from the side — and another's
+    // where the ray runs along a limb, in through the hand and out by the elbow.
+    int exitBone = -1;
+    check(sampler.pickSurfaceSpan(armature, rayAt(0.4f, 1.5f), tIn, tOut, bone, &exitBone) && bone == static_cast<int>(kArm) &&
+              exitBone == static_cast<int>(kArm),
+          "span: through the arm from the side, the ray leaves by the arm's own skin");
+    std::vector<Vertex>   along;
+    std::vector<uint32_t> alongIndices;
+    addQuad(along, alongIndices, 0.3f, 0.5f, 1.2f, 1.7f, 0.05f, kArm);      // in through the arm's skin
+    addBackQuad(along, alongIndices, 0.3f, 0.5f, 1.2f, 1.7f, -0.25f, kHip); // ... out through the hip's
+    GroundSampler lengthwise;
+    lengthwise.reserve(along.size(), alongIndices.size() / 3);
+    lengthwise.add(along, alongIndices, /*pickable=*/true, /*mesh=*/0);
+    check(lengthwise.pickSurfaceSpan(armature, rayAt(0.4f, 1.5f), tIn, tOut, bone, &exitBone) && about(tOut - tIn, 0.3f) &&
+              bone == static_cast<int>(kArm) && exitBone == static_cast<int>(kHip),
+          "span: in by one part's skin and out by another's, each is named");
+
+    // A single SHEET has no far side: no depth is known, and the exit is the entry.
+    std::vector<Vertex>   sheet;
+    std::vector<uint32_t> sheetIndices;
+    addQuad(sheet, sheetIndices, 0.3f, 0.5f, 1.2f, 1.7f, 0.0f, kArm);
+    GroundSampler flat;
+    flat.reserve(sheet.size(), sheetIndices.size() / 3);
+    flat.add(sheet, sheetIndices, /*pickable=*/true, /*mesh=*/0);
+    check(flat.pickSurfaceSpan(armature, rayAt(0.4f, 1.5f), tIn, tOut, bone) && about(tIn, 5.0f) && tOut == tIn,
+          "span: a single sheet has no depth");
+}
+
 /// What the tool says of itself: for --help, and for an argument it does not know.
 const char* const kUsage =
     "usage: PoseStudioGroundSamplerCheck    the checks of a model's surface on the CPU (CTest ground-sampler-check); it takes no arguments\n";
@@ -271,5 +359,6 @@ int main(int argc, char** argv) {
     checkStaticModel();
     checkSkinnedModel();
     checkUnweighedVertices();
+    checkSurfaceSpan();
     return checktool::finish();
 }

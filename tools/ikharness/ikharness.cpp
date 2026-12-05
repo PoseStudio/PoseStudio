@@ -27,9 +27,11 @@
  */
 
 #include "armature.h"
+#include "ikrig.h"
 #include "realphases.h"
 #include "report.h"
 #include "simulator.h"
+#include "skinshell.h"
 #include "unitphases.h"
 
 #include <glm/glm.hpp>
@@ -37,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -51,7 +54,7 @@ const char* const kUsage =
     "       PoseStudioIkHarness --list\n"
     "       PoseStudioIkHarness <skeleton dump> --custom <bone> <dx> <dy> <dz> <moveTicks> <holdTicks> [<pin> ...]\n"
     "                 [--pose <bone> <x> <y> <z>]... [--before <bone> <dx> <dy> <dz>]... [--share <0..1>]\n"
-    "                 [--pin-after] [--to-rest] [--return <ticks>] [--hover <m>] [--scale <s>]\n"
+    "                 [--pin-after] [--join <bone> <bone> [--join-at <bone> <share> <bone> <share>]]... [--ctrl] [--to-rest] [--return <ticks>] [--hover <m>] [--scale <s>]\n"
     "\n"
     "  <skeleton dump>  written by the application: POSESTUDIO_DUMP_SKELETON=<path> with a figure on its\n"
     "                   command line. POSESTUDIO_IK_SKELETON names one too; an argument wins. Without a\n"
@@ -61,6 +64,7 @@ const char* const kUsage =
     "  --verbose, -v    the information rows, the leg diagnostics and each run's motion profile.\n"
     "  --custom ...     ONE drag of <bone> by (dx dy dz) metres over <moveTicks> ticks, held <holdTicks>,\n"
     "                   reported in full; bones by their canonical name or the rig's own id.\n"
+    "  --skin-slices <folder>  the skin shell's fields as pictures (<bone>.ppm: three middle slices each).\n"
     "\n"
     "Exit code: 0 no phase failed, 1 a phase failed, 2 the command line was not understood.\n";
 
@@ -72,6 +76,104 @@ const char* const kUsage =
 }
 
 bool fileExists(const char* path) { return std::ifstream(path).good(); }
+
+/// --skin-slices: every field of the figure's skin shell (skinshell.h) as a picture — its three
+/// middle slices side by side (x-y, x-z, z-y), four pixels a node. Inside the skin is red, darker
+/// the deeper; outside is grey, lighter the further, with a white line every centimetre and the
+/// surface itself black; a node that is not this bone's skin to answer for is tinted blue. What
+/// the solve is asked to keep the other parts out of, to be LOOKED at.
+bool writeSkinSlices(const std::vector<ArmatureBone>& bones, const std::string& folder) {
+    Armature arm;
+    arm.build(bones);
+    applyBodyMesh(arm, 1.0f);
+    arm.prepareIkRig();
+    const IkRig*     rig = arm.ikRig();
+    const SkinShell* skin = rig != nullptr ? rig->skin() : nullptr;
+    if (skin == nullptr) {
+        std::fprintf(stderr, "no skin shell on this rig (no body mesh sidecar, or the roles could not be placed)\n");
+        return false;
+    }
+    std::printf("[info] skin shell: %d fields, %d nodes, %d probes, built in %.0f ms; self-check %.2f%% off, worst %.1f mm\n", skin->fieldCount,
+                skin->nodeCount, skin->probeCount, skin->buildMs, 100.0 * skin->checkOffShare, skin->checkWorst * 1000.0);
+    {
+        std::error_code failed; // (the folder is made if it is not there; a failure shows at the first file)
+        std::filesystem::create_directories(std::filesystem::u8path(folder), failed);
+    }
+    const int px = 4;
+    for (std::size_t b = 0; b < skin->boneCount(); ++b) {
+        const SkinField& f = skin->field(static_cast<int>(b));
+        if (f.empty()) {
+            continue;
+        }
+        const int width = (f.nx + f.nx + f.nz + 2) * px;
+        const int height = std::max(f.ny, f.nz) * px;
+        std::vector<unsigned char> image(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 3, 40);
+        const auto shade = [&](int x, int y, int z, unsigned char* rgb) {
+            const std::size_t at = static_cast<std::size_t>(x) + static_cast<std::size_t>(f.nx) * (static_cast<std::size_t>(y) + static_cast<std::size_t>(f.ny) * static_cast<std::size_t>(z));
+            const float       d = f.dist[at];
+            const float       v = static_cast<float>(f.valid[at]) / 255.0f;
+            float             r, g, bl;
+            if (std::abs(d) < 0.0015f) {
+                r = g = bl = 0.0f;
+            } else if (d < 0.0f) {
+                const float k = std::max(0.25f, 1.0f + d / 0.08f);
+                r = 255.0f * k;
+                g = bl = 60.0f * k;
+            } else {
+                const float k = std::min(1.0f, 0.45f + d / 0.06f);
+                r = g = bl = 255.0f * k;
+                if (std::fmod(d, 0.01f) < 0.0012f) {
+                    r = g = bl = 255.0f;
+                }
+            }
+            rgb[0] = static_cast<unsigned char>(r * (0.35f + 0.65f * v));
+            rgb[1] = static_cast<unsigned char>(g * (0.35f + 0.65f * v));
+            rgb[2] = static_cast<unsigned char>(bl * (0.35f + 0.65f * v) + 120.0f * (1.0f - v));
+        };
+        const auto put = [&](int ox, int u, int w, const unsigned char* rgb) {
+            for (int dy = 0; dy < px; ++dy) {
+                for (int dx = 0; dx < px; ++dx) {
+                    const std::size_t at = (static_cast<std::size_t>((height - 1) - (w * px + dy)) * static_cast<std::size_t>(width) + static_cast<std::size_t>(ox + u * px + dx)) * 3;
+                    if (at + 2 < image.size()) {
+                        image[at] = rgb[0];
+                        image[at + 1] = rgb[1];
+                        image[at + 2] = rgb[2];
+                    }
+                }
+            }
+        };
+        unsigned char rgb[3];
+        for (int y = 0; y < f.ny; ++y) { // x-y at the middle z (seen from the front)
+            for (int x = 0; x < f.nx; ++x) {
+                shade(x, y, f.nz / 2, rgb);
+                put(0, x, y, rgb);
+            }
+        }
+        for (int z = 0; z < f.nz; ++z) { // x-z at the middle y (seen from above)
+            for (int x = 0; x < f.nx; ++x) {
+                shade(x, f.ny / 2, z, rgb);
+                put((f.nx + 1) * px, x, z, rgb);
+            }
+        }
+        for (int y = 0; y < f.ny; ++y) { // z-y at the middle x (seen from the side)
+            for (int z = 0; z < f.nz; ++z) {
+                shade(f.nx / 2, y, z, rgb);
+                put((2 * f.nx + 2) * px, z, y, rgb);
+            }
+        }
+        const std::string path = folder + "/" + bones[b].name + ".ppm";
+        std::ofstream     out(path, std::ios::binary);
+        if (!out) {
+            std::fprintf(stderr, "could not write %s\n", path.c_str());
+            return false;
+        }
+        out << "P6\n" << width << " " << height << "\n255\n";
+        out.write(reinterpret_cast<const char*>(image.data()), static_cast<std::streamsize>(image.size()));
+        std::printf("  %-22s %d samples, spacing %.1f mm, %dx%dx%d nodes at %.1f mm\n", bones[b].name.c_str(), f.samples, f.spacing * 1000.0f, f.nx,
+                    f.ny, f.nz, f.cell * 1000.0f);
+    }
+    return true;
+}
 
 // --custom <bone> <dx> <dy> <dz> <moveTicks> <holdTicks> [pin ...]: one ad-hoc scenario, fully
 // reported (verbose), for investigating a behaviour before it becomes a gated phase.
@@ -123,6 +225,7 @@ int main(int argc, char** argv) {
     bool pathGiven = false;
     CustomSpec custom;
     int customReturnTicks = 0; // --return <ticks>: bring the cursor back to the start, then hold
+    std::string skinSlices;    // --skin-slices <folder>
     if (const char* env = std::getenv("POSESTUDIO_IK_SKELETON")) {
         skeletonPath = env;
     }
@@ -184,9 +287,30 @@ int main(int argc, char** argv) {
             // segment (what a click on the flesh takes hold of), instead of its joint.
             values(i, 1);
             custom.scenario.grabShare = static_cast<float>(std::atof(argv[++i]));
+        } else if (is("--join")) {
+            // --join <bone> <bone>: the two joints pinned TO EACH OTHER before the drag (repeatable).
+            values(i, 2);
+            custom.scenario.joined.emplace_back(argv[i + 1], argv[i + 2]);
+            i += 2;
+        } else if (is("--join-at")) {
+            // --join-at <bone> <share> <bone> <share>: the PIN POINTS of the --join before it, each
+            // moved onto that bone's limb segment, that share of the way along ("-" = at its joint).
+            values(i, 4);
+            custom.scenario.joinedPoints.resize(custom.scenario.joined.size());
+            if (!custom.scenario.joinedPoints.empty()) {
+                Scenario::JoinedPoints& points = custom.scenario.joinedPoints.back();
+                points.boneA = std::string(argv[i + 1]) == "-" ? std::string() : argv[i + 1];
+                points.shareA = std::strtof(argv[i + 2], nullptr);
+                points.boneB = std::string(argv[i + 3]) == "-" ? std::string() : argv[i + 3];
+                points.shareB = std::strtof(argv[i + 4], nullptr);
+            }
+            i += 4;
         } else if (is("--pin-after")) {
             // --pin-after: the pins go on after the --before drags ("sit her down, then pin the hips").
             custom.scenario.pinsAfterBefore = true;
+        } else if (is("--ctrl")) {
+            // --ctrl: the custom drag is made with Ctrl held (a scoped drag; the hips: the figure move).
+            custom.scenario.scoped = true;
         } else if (is("--to-rest")) {
             // --to-rest: the custom drag takes the joint back to where it sat before the --before
             // drags (the given offset only says "move"; its ticks are kept).
@@ -196,6 +320,11 @@ int main(int argc, char** argv) {
             // this many ticks and holds there 60 more — a there-and-back gesture.
             values(i, 1);
             customReturnTicks = std::atoi(argv[++i]);
+        } else if (is("--skin-slices")) {
+            // --skin-slices <folder>: the skin shell's fields as pictures (one .ppm a field: its three
+            // middle slices), to LOOK at what the solve is asked to keep out of. Nothing else runs.
+            values(i, 1);
+            skinSlices = argv[++i];
         } else if (is("--hover")) {
             values(i, 1);
             custom.scenario.hover = static_cast<float>(std::atof(argv[++i]));
@@ -251,6 +380,9 @@ int main(int argc, char** argv) {
         } else {
             std::printf("[info] no body mesh sidecar (%s.mesh): skeleton-sized volumes\n", skeletonPath.c_str());
         }
+        if (!skinSlices.empty()) {
+            return writeSkinSlices(bones, skinSlices) ? 0 : 1;
+        }
         if (custom.set) {
             const RunResult r = runScenario(bones, custom.scenario, true);
             std::vector<Gate> gates{info("grab start y (m)", r.grabStart.y),
@@ -262,6 +394,11 @@ int main(int argc, char** argv) {
                                     info("grab rise (m)", r.grabEnd.y - r.grabStart.y),
                                     info("body-volume penetration, drag+settle (mm)", r.volumePenetrationMax * 1000.0),
                                     info("body-volume penetration at the end (mm)", r.volumePenetrationEnd * 1000.0),
+                                    info("skin penetration as the drag began (mm)", r.skinPenetrationStart * 1000.0),
+                                    info("skin penetration, drag+settle (mm)", r.skinPenetrationMax * 1000.0),
+                                    info("skin penetration at the end (mm)", r.skinPenetrationEnd * 1000.0),
+                                    info("... with the fingers counted, drag+settle (mm)", r.fingerPenetrationMax * 1000.0),
+                                    info("... with the fingers counted, at the end (mm)", r.fingerPenetrationEnd * 1000.0),
                                     info("grab-to-cursor at rest (mm)", r.restingMiss * 1000.0),
                                     info("contact drift, drag (mm)", r.contactDriftMaxDrag * 1000.0),
                                     info("contact drift, after (mm)", r.contactDriftMax * 1000.0),
@@ -273,6 +410,7 @@ int main(int argc, char** argv) {
                                     info("steps", r.stepsTaken),
                                     info("suspended", r.suspended ? 1.0 : 0.0),
                                     info("user pin max distance (mm)", r.userPinDistMax * 1000.0),
+                                    info("joined pins: worst change of a pair's distance (mm)", r.joinedDevMax * 1000.0),
                                     info("pins max / at mouse-up", r.pinsMax * 100 + r.pinsAtRelease),
                                     info("live pins max", r.livePinsMax),
                                     info("live pin slide (mm)", r.livePinSlideMax * 1000.0)};
@@ -299,6 +437,11 @@ int main(int argc, char** argv) {
             if (r.penetrationNode >= 0) {
                 std::printf("         worst floor penetration: %s\n",
                             bones[static_cast<std::size_t>(r.penetrationNode)].name.c_str());
+            }
+            if (r.skinPenetrationProbe >= 0 && r.skinPenetrationField >= 0) {
+                std::printf("         worst skin penetration: %s's skin in %s's (tick %d)\n",
+                            bones[static_cast<std::size_t>(r.skinPenetrationProbe)].name.c_str(),
+                            bones[static_cast<std::size_t>(r.skinPenetrationField)].name.c_str(), r.skinPenetrationTick);
             }
             report.phase("[custom] " + custom.scenario.grab, gates);
         } else {

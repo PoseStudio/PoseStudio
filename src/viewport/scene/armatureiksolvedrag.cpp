@@ -58,6 +58,7 @@ void Armature::ikChooseUnknowns(IkSolveScratch& s) {
             dofBone[static_cast<std::size_t>(pin.node)] = 1; // its held orientation
         }
     }
+    ikJoinedOwnChannels(s); // (JOINED PINS: a bone that carries a pin point off its joint turns it)
     // A dragged WRIST's own channels (2026-09-25; IK_JS_NO_WRIST_DOF): a hand laid on the body or
     // slid along the floor turns at the wrist too (ikCursorRows' lay and slide rows). The effector's
     // own channels move nothing the solve places, so they were never unknowns — the palm was turned
@@ -77,6 +78,23 @@ void Armature::ikChooseUnknowns(IkSolveScratch& s) {
         if (!kNoWristDof && sec >= 0 && sec != root && m_jsWristOf.size() == n &&
             m_jsWristOf[static_cast<std::size_t>(sec)] == sec && solver.isAncestorOrSelf(root, sec)) {
             dofBone[static_cast<std::size_t>(sec)] = 1;
+        }
+    }
+    // A HAND OR A FOOT THAT TOUCHES ANOTHER PART TURNS AT ITS OWN JOINT (2026-12-03, the skin shell;
+    // IK_JS_NO_SKIN_END_DOF). A wrist's or an ankle's own channels move no joint the solve places, so
+    // unless that joint is dragged or pinned they are no unknowns and the hand rides its forearm
+    // rigidly — and the skin's rows on such a hand can then only be answered by the arm behind it:
+    // two hands tied at the wrists, an elbow pulled, locked palm against palm like two plates and
+    // the elbow stopped 35mm from its cursor (through each other, before, they passed). A person's
+    // wrist gives. From the tick after its skin first comes within the margin of another part's
+    // (the plane source's flag) to the drag's end, the joint's channels are unknowns, at their
+    // limb's price, referred to where the drag found them.
+    static const bool kNoSkinEndDof = std::getenv("IK_JS_NO_SKIN_END_DOF") != nullptr; // A/B probe
+    if (!kNoSkinEndDof && m_jsSkinEndTouched.size() == n) {
+        for (std::size_t b = 0; b < n; ++b) {
+            if (m_jsSkinEndTouched[b] && static_cast<int>(b) != root && solver.isAncestorOrSelf(root, static_cast<int>(b))) {
+                dofBone[b] = 1;
+            }
         }
     }
     // The foot contact model's balls (see kHeelHoldWeight): found once per pin per drag.
@@ -285,6 +303,7 @@ void Armature::ikChooseUnknowns(IkSolveScratch& s) {
                 allowed[b] = 1; // (what hangs below the effector: a planted foot under a dragged knee)
             }
         }
+        ikJoinedUnknowns(s, allowed); // (JOINED PINS: the limb of a joint pinned to one the chain moves)
         for (std::size_t b = 0; b < n; ++b) {
             if (!allowed[b]) {
                 dofBone[b] = 0;
@@ -1213,6 +1232,7 @@ void Armature::ikStiffnessClasses(IkSolveScratch& s) {
             twistPriced[static_cast<std::size_t>(cur)] = 1;
         }
     }
+    ikJoinedClasses(s); // (JOINED PINS: a joined limb is priced as a limb serving a pin)
     // THE COLLAR UNDER A HAND DRAG (2026-09-25; kCollarElevationMaxDeg in ikPostureModel): the girdle
     // bone the dragged arm's SOCKET hangs from — the socket is the first joint above the wrist that
     // swings, past the forearm's and the upper arm's twist bones, as the elbow drag finds it. At the

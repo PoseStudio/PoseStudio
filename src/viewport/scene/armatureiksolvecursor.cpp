@@ -198,6 +198,31 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
                 ownArm[static_cast<std::size_t>(cur)] = 1;
             }
         }
+        // ... nor has the arm of a hand this hand is PINNED TO (a joined pin: armaturejoinedpins.cpp).
+        // A wrist tied to the other wrist rests against that forearm for as long as it is tied, and
+        // that is no hand laid on it: read as one, the lay turned the palm onto the other arm, the
+        // pair went with the turn and the lay let go again — a 13-tick cycle through a still hold
+        // (38mm of the hand's miss given and taken) on the oldest generation, whose arms stand at
+        // their limits with the wrists together. Hand to HAND only: a hand joined to a knee, a hip
+        // or the other elbow is a hand kept on it, and lies on it as ever. (By the wrist each PIN
+        // POINT ties — pinPointWrist: a point moved up the forearm to where a cuff sits is still
+        // the wrist's, on this arm and on the other.)
+        if (m_jsWristOf.size() == n) {
+            for (const IkJoinedPin& held : m_ikJoined) {
+                const int  wristA = pinPointWrist(held.a, pinPointModel(JoinedPinPoint{held.a, held.offsetA}));
+                const int  wristB = pinPointWrist(held.b, pinPointModel(JoinedPinPoint{held.b, held.offsetB}));
+                const bool mineA = ownArm[static_cast<std::size_t>(held.a)] != 0 || wristA == effector;
+                const bool mineB = ownArm[static_cast<std::size_t>(held.b)] != 0 || wristB == effector;
+                const int  partner = mineA == mineB ? -1 : mineA ? wristB : wristA;
+                if (partner < 0) {
+                    continue;
+                }
+                const int partnerJunction = rig.limbJunction(partner);
+                for (int cur = partner; cur >= 0 && cur != partnerJunction && cur != root; cur = m_bones[static_cast<std::size_t>(cur)].parent) {
+                    ownArm[static_cast<std::size_t>(cur)] = 1;
+                }
+            }
+        }
         // THE SURFACE IS THE BLEND OF EVERY VOLUME IN REACH (IK_JS_HAND_LAY_NEAREST is the nearest alone):
         // each volume within the band weighs in with its own share, and the lie's normal is their
         // share-weighted sum. A hand at the hip sits between the pelvis band's capsule and the thigh's,
@@ -273,6 +298,95 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
                 bestB = v.b;
             }
         }
+        // ... AND THE TRUNK'S OWN SKIN (2026-12-04; IK_JS_HAND_LAY_NO_SKIN is the A/B): where the skin
+        // shell keeps a hand out of the trunk (BodyVolume::skinCovers) the hand rests on the SKIN,
+        // which stands centimetres inside the torso's capsules where the body is hollow and outside
+        // them where it is full — a hand laid on a buttock stood 7cm from the capsule that used to
+        // stop it, out of the lay's band. The skin weighs in as one more surface: the wrist target's
+        // own distance from it (and the raw cursor's, as for a volume), its normal the skin's own
+        // there. A function of the target and the trunk's pose, like every other reading here.
+        static const bool kLayNoSkin = std::getenv("IK_JS_HAND_LAY_NO_SKIN") != nullptr; // A/B probe
+        bool              skinKeeps = false;
+        for (const BodyVolume& v : rig.bodyVolumes()) {
+            skinKeeps = skinKeeps || volumeYieldsToSkin(v, effector);
+        }
+        if (!kLayNoSkin && skinKeeps && rig.skin() != nullptr) {
+            std::vector<glm::vec3>& at = s.skinPos; // (the scratch's buffers: the plane source fills them afresh)
+            std::vector<glm::mat3>& turned = s.skinRot;
+            at.resize(n);
+            turned.resize(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                at[i] = glm::vec3(m_poseGlobal[i][3]);
+                turned[i] = glm::mat3(m_poseGlobal[i]);
+            }
+            float     d = 0.0f;
+            glm::vec3 out(0.0f);
+            int       fieldBone = -1;
+            bool      have = rig.skinDistanceToTrunk(T, at, turned, d, out, &fieldBone);
+            const bool haveAtTarget = have; // (the wrist's own target within the skin's reach)
+            float     gap = have ? d : 1.0e9f;
+            // ... or the CURSOR's: a cursor at or under the skin is a hand on it — the joint's raw
+            // target, as for a volume, AND THE GRABBED POINT'S OWN (2026-12-04;
+            // IK_JS_HAND_LAY_SKIN_AT_TARGET is the A/B: the wrist target's reading, or none). A
+            // hand is grabbed by a point of its skin, centimetres from its joint, and the joint's
+            // raw target is that cursor less the offset AS THE HAND IS TURNED NOW: a hand that
+            // arrives edge-on stands a hand's width off the skin it is held out of, its wrist
+            // target out of the skin's reach (a field answers a few centimetres out and no
+            // further), the lay all but off — and so it stayed edge-on. A hand taken behind the
+            // back in one stroke ended so, 15mm from the skin with its palm facing sideways, the
+            // cursor two centimetres inside the body. Where the user's cursor is, is no function of
+            // how the hand is turned. (The normal is the wrist target's own where it has one.)
+            static const bool kLaySkinAtTarget = std::getenv("IK_JS_HAND_LAY_SKIN_AT_TARGET") != nullptr; // A/B probe
+            const auto        alsoAt = [&](const glm::vec3& point) {
+                float     dAt = 0.0f;
+                glm::vec3 outAt(0.0f);
+                int       boneAt = -1;
+                if (rig.skinDistanceToTrunk(point, at, turned, dAt, outAt, &boneAt)) {
+                    gap = std::min(gap, dAt + clearance);
+                    if (!have && !kLaySkinAtTarget) {
+                        have = true;
+                        out = outAt;
+                        fieldBone = boneAt;
+                    }
+                }
+            };
+            if (m_jsRawTargetValid && (have || !kLaySkinAtTarget)) {
+                alsoAt(m_jsRawTarget);
+            }
+            if (m_jsGroupCursorValid && !kLaySkinAtTarget) {
+                alsoAt(m_jsGroupCursorRaw);
+            }
+            if (have) {
+                float share = 1.0f - glm::smoothstep(clearance + kNear * scale, clearance + kFar * scale, std::max(gap, 0.0f));
+                // (A surface the CURSOR alone says is there counts only as the cursor itself comes
+                // to rest — its own speed, not the lesser of it and the target's, which the gate
+                // below reads: the target of a hand held back by the body crawls while the cursor
+                // sweeps on through her — and it stands in for the nearest surface only where it
+                // says MORE than the nearest does: while the cursor moves it says nothing, and the
+                // surfaces the hand itself is near decide as they always did. Counted at any
+                // speed, a hand taken from the hip to the top of the head in one stroke, its cursor
+                // passing through the shoulder, re-folded 110 mm in a tick on one generation
+                // where the stroke reads 94; counted as nearest with nothing to say, it silenced
+                // the hip's own surface through a stroke behind the back and the hand arrived
+                // palm-first with its forearm wrung round.)
+                if (!haveAtTarget) {
+                    static const bool  kAnySpeedHere = std::getenv("IK_JS_HAND_LAY_ANY_SPEED") != nullptr; // A/B probe (the gate's own)
+                    static const float kFromHere = envOr("IK_JS_HANDLAYSPEEDFROM", kHandLaySpeedFrom);
+                    static const float kToHere = envOr("IK_JS_HANDLAYSPEEDTO", kHandLaySpeedTo);
+                    if (!kAnySpeedHere) {
+                        share *= 1.0f - glm::smoothstep(kFromHere * scale, kToHere * scale, m_jsCursorSpeed);
+                    }
+                }
+                blendNormal += out * share;
+                if (haveAtTarget ? gap < bestGap : share > bestShare) {
+                    bestGap = gap;
+                    bestShare = share;
+                    bestNormal = out;
+                    bestA = fieldBone;
+                    bestB = fieldBone;
+                }
+            }
+        }
         // (The nearest volume's share is the lay's: the blend only turns the normal. Two surfaces facing
         // each other — a hand between the thighs — cancel, and the nearest alone stands in.)
         if (!kNearestOnly && glm::length(blendNormal) > 0.3f) {
@@ -286,7 +400,16 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
         static const bool  kAnySpeed = std::getenv("IK_JS_HAND_LAY_ANY_SPEED") != nullptr; // A/B probe
         static const float kSpeedFrom = envOr("IK_JS_HANDLAYSPEEDFROM", kHandLaySpeedFrom);
         static const float kSpeedTo = envOr("IK_JS_HANDLAYSPEEDTO", kHandLaySpeedTo);
-        const float speed = m_jsPrevGoalValid ? glm::length(T - m_jsPrevGoal) : 0.0f;
+        // (... THE USER'S speed, never the body's own: the target the solve is given is the cursor
+        // pushed out of whatever it is in, and where it stands depends on the pose — a hand held with
+        // the cursor inside the belly turned as the lay engaged, the turn moved the target, the moving
+        // target read as a hand in motion and the lay let go: ten to seventeen millimetres a tick for
+        // as long as the button was down, a forearm thrown 55 every dozen ticks, with the mouse dead
+        // still. The gate reads the slower of the target's move and the cursor's own (which outlasts a
+        // stop by the ticks the follower takes to arrive). IK_JS_HAND_LAY_TARGET_SPEED is the A/B.)
+        static const bool kTargetSpeedOnly = std::getenv("IK_JS_HAND_LAY_TARGET_SPEED") != nullptr; // A/B probe
+        const float targetSpeed = m_jsPrevGoalValid ? glm::length(T - m_jsPrevGoal) : 0.0f;
+        const float speed = kTargetSpeedOnly ? targetSpeed : std::min(targetSpeed, m_jsCursorSpeed);
         const float still = kAnySpeed ? 1.0f : 1.0f - glm::smoothstep(kSpeedFrom * scale, kSpeedTo * scale, speed);
         lay *= still;
         const glm::vec3 fingers = m_ikBindPos[static_cast<std::size_t>(tip)] - m_ikBindPos[hnode];
@@ -389,7 +512,15 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
                             // direction that takes the elbow OUT is that sign times the sweep's; a degree of
                             // channel is a degree of arm, as near as the swing is a rotation about the socket.)
                             const float chanSign = (outPerDialDeg > 0.0f ? 1.0f : -1.0f) * (dial.fullDeg < 0.0f ? -1.0f : 1.0f);
-                            const float needDeg = reachOutDeg - outNowDeg; // more out (+) or less (-)
+                            // (OUT, never in — 2026-12-04; IK_JS_AKIMBO_PULLS_IN is the A/B. The reach is the
+                            // abduction in the lateral plane and the arm's angle from straight down is any
+                            // direction's: an elbow held forward read as "13 degrees out with 1 of reach", the
+                            // reference asked it 12 degrees IN, the arm coming in moved the reach under zero,
+                            // the rule let go, the arm went back out and the rule took hold again — three ticks
+                            // on, three off, the elbow 3-5mm a tick for as long as a hand was held at the hip
+                            // with the mouse still. An arm already as far out as it can reach is left alone.)
+                            static const bool kAkimboPullsIn = std::getenv("IK_JS_AKIMBO_PULLS_IN") != nullptr; // A/B probe
+                            const float needDeg = kAkimboPullsIn ? reachOutDeg - outNowDeg : std::max(0.0f, reachOutDeg - outNowDeg);
                             m_jsAkimboBone = socket;
                             m_jsAkimboAxis = dial.axis;
                             m_jsAkimboRefDeg = m_boneEuler[static_cast<std::size_t>(socket)][dial.axis] + chanSign * needDeg;
@@ -736,11 +867,42 @@ void Armature::ikCursorRows(IkSolveScratch& s) {
     // raised arm; without it the posture term simply floated the figure up with its arm at its
     // side. Lowered back, the feet meet the floor's rows and the rig lands them (takeLanded).
     if (rig.suspended() && dragTarget != nullptr && effector != root) {
-        JointPositionTask hang;
-        hang.bone = root;
-        hang.target = glm::dvec3(*dragTarget) - glm::dvec3(0.0, rig.suspendHang(), 0.0) + glm::dvec3(m_jsHangDeficit);
-        hang.weight = kSuspendHangWeight;
-        problem.positions.push_back(hang);
+        // ... WHILE ONE OF THE USER'S PINS HOLDS, BELOW THE GRAB ITSELF (2026-12-03; IK_JS_HANG_UNDER_CURSOR
+        // is the A/B: the row as it was). The cursor's own row is bounded; this one is not, and a body
+        // that hangs from the cursor AND from a pinned hand follows the cursor only as far as that arm
+        // reaches. Past it the root was still asked straight below the cursor, and came up under a grab
+        // that could not: the hips hauled up to the chest's height, the trunk folded double. (The rig's
+        // lift-off test refuses a lift the pins have no room for at all — IkRig::updateSuspension; this
+        // is the cursor going on once she hangs.)
+        //   - A TRUNK joint's grab (the chest, the neck, the head) gets NO hang row: the root is under
+        //     it already, the trunk keeps its shape by its posture terms, and the body rises with the
+        //     grab as one piece until a pinned arm runs out — hands pinned overhead and the chest
+        //     pulled 40cm up is a pull-up of 34cm, every joint of the trunk travelling alike.
+        //   - A LIMB's grab keeps the row, the root hung below where the grabbed joint IS (the pose
+        //     the last solve left) instead of below the cursor: the same place wherever the grab keeps
+        //     up, and a body that stops where its pins stop it.
+        // (The second form for the trunk too, IK_JS_HANG_TRUNK_WITH_PINS, was tried first: a row that
+        // trails the grab by a tick is a brake on the rise — the pull-up came up 1.5mm a tick, 16cm
+        // of its 34 by the end of a second's hold.)
+        static const bool kHangUnderCursor = envSet("IK_JS_HANG_UNDER_CURSOR");  // A/B probe: as before 2026-12-03
+        static const bool kHangTrunkToo = envSet("IK_JS_HANG_TRUNK_WITH_PINS"); // A/B probe: the rejected variant
+        glm::dvec3 anchor(*dragTarget);
+        bool       userPinHolds = false;
+        if (!kHangUnderCursor && static_cast<std::size_t>(effector) < m_jsPositionsBuf.size()) {
+            for (std::size_t p = 0; p < rig.pins().size() && !userPinHolds; ++p) {
+                userPinHolds = rig.pinIsUser(p);
+            }
+            if (userPinHolds) {
+                anchor = glm::dvec3(m_jsPositionsBuf[static_cast<std::size_t>(effector)]);
+            }
+        }
+        if (!userPinHolds || kHangTrunkToo || !rig.trunkEffector()) {
+            JointPositionTask hang;
+            hang.bone = root;
+            hang.target = anchor - glm::dvec3(0.0, rig.suspendHang(), 0.0) + glm::dvec3(m_jsHangDeficit);
+            hang.weight = kSuspendHangWeight;
+            problem.positions.push_back(hang);
+        }
     }
 }
 

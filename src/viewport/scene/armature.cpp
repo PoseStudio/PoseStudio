@@ -118,6 +118,8 @@ void Armature::build(const std::vector<ArmatureBone>& bones) {
     m_boneTranslation.assign(m_bones.size(), glm::vec3(0.0f));
     m_boneWorldPos.assign(m_bones.size(), glm::vec3(0.0f));
     m_bonePinned.assign(m_bones.size(), 0);
+    m_joinedPins.clear();
+    m_ikJoined.clear();
     m_poseGlobal.assign(m_bones.size(), glm::mat4(1.0f));
 
     // Children lists (subtree walks for the reset/mirror utilities) and each bone's mirror —
@@ -472,6 +474,25 @@ void Armature::computeSkinMatrices() {
         // The joint's world position (for the posing overlay / picking) = model · poseGlobal · origin.
         m_boneWorldPos[i] = glm::vec3(m_transform * poseGlobal[i][3]);
     }
+    // A LIMB IN A BREAST'S WAY (armaturebreastcontact.cpp), between ticks: what it adds to the
+    // breast's resting displacement is read off the pose as a whole — the arms' and the legs'
+    // places, which the walk above has only now — and the pectorals' skin transforms are written
+    // again with it. (While a tick sequence runs the push is in the spring's own state.)
+    if (!m_breasts.empty() && softbody::breastMotion() && !m_breastDynamic) {
+        refreshBreastContacts();
+        for (const Breast& b : m_breasts) {
+            if (b.bone < 0 || static_cast<std::size_t>(b.bone) >= m_bones.size() || !b.contactRedraw) {
+                continue; // (nothing on it now, and nothing was when its skin was written above)
+            }
+            const std::size_t i = static_cast<std::size_t>(b.bone);
+            const glm::mat4   skin = breastSwingMatrix(b) * poseGlobal[i] * m_bones[i].inverseBind;
+            const glm::quat   q = glm::normalize(glm::quat_cast(glm::mat3(skin)));
+            const glm::vec3   t = glm::vec3(skin[3]);
+            const glm::quat   d = glm::quat(0.0f, t.x, t.y, t.z) * q;
+            dst[2 * i] = glm::vec4(q.x, q.y, q.z, q.w);
+            dst[2 * i + 1] = 0.5f * glm::vec4(d.x, d.y, d.z, d.w);
+        }
+    }
 }
 
 void Armature::clampBoneEuler(int index) {
@@ -589,6 +610,7 @@ std::vector<std::pair<std::string, glm::vec3>> Armature::capturePose() const {
             pose.emplace_back(kPosePinPrefix + m_boneNames[i], glm::vec3(1.0f, 0.0f, 0.0f));
         }
     }
+    captureJoinedPinRows(pose); // ("@join:<a>|<b>": the joints pinned to each other; "@join1:" / "@join2:": a moved pin point)
     return pose;
 }
 
@@ -599,6 +621,7 @@ constexpr float kPoseTranslationLimit = 1.0e5f;
 
 void Armature::applyPose(const std::vector<std::pair<std::string, glm::vec3>>& pose) {
     clearHangBases(); // (a pose from elsewhere: the arms' swing bases are re-read at the next press)
+    forgetBreastContacts(); // (... and where a limb had left a breast)
     for (glm::vec3& e : m_boneEuler) {
         e = glm::vec3(0.0f); // reset to bind pose first
     }
@@ -606,9 +629,13 @@ void Armature::applyPose(const std::vector<std::pair<std::string, glm::vec3>>& p
         t = glm::vec3(0.0f);
     }
     m_bonePinned.assign(m_bones.size(), 0); // the snapshot's pins replace the current ones
+    m_joinedPins.clear();                   // ... and its joined pins
     constexpr std::size_t prefixLen = sizeof(kPoseTranslationPrefix) - 1;
     constexpr std::size_t pinPrefixLen = sizeof(kPosePinPrefix) - 1;
     for (const auto& [name, value] : pose) {
+        if (applyJoinedPinRow(name, value)) {
+            continue;
+        }
         if (name.compare(0, pinPrefixLen, kPosePinPrefix) == 0) {
             const int index = boneIndex(name.substr(pinPrefixLen));
             if (index >= 0) {
@@ -706,6 +733,7 @@ bool Armature::resetBone(int index, bool subtree) {
 
 void Armature::resetPose() {
     clearHangBases();
+    forgetBreastContacts();
     // (The Figure group's branch memory with it: a figure reset after a Turn of 180 and a Tip past
     // level read Turn 180 / Tip 180 / Tilt 180 standing exactly as imported — the flipped branch was
     // the nearer to the values last shown. The identity is read on its own branch.)
@@ -725,6 +753,7 @@ void Armature::mirrorPose() {
     // drag after a mirrored stride undid each arm's swing with the OTHER arm's sign, and both arms
     // swung twice as far.)
     clearHangBases();
+    forgetBreastContacts();
     // Read the whole pose first: a left/right pair writes each other's slot.
     const std::vector<glm::vec3> euler = m_boneEuler;
     const std::vector<glm::vec3> translation = m_boneTranslation;
@@ -744,6 +773,7 @@ bool Armature::mirrorSubtreeToOpposite(int index) {
         return false;
     }
     clearHangBases(); // (as mirrorPose: an arm mirrored onto the other side carries that side's swing now)
+    forgetBreastContacts();
     std::vector<int> bones;
     collectSubtree(index, bones);
     const std::vector<glm::vec3> euler = m_boneEuler;

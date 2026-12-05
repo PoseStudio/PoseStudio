@@ -703,12 +703,29 @@ void RealPhases::limbDragPhases() {
             // stands clear of the seed band — they land on their RING-FINGER BASES 4.6cm apart under
             // the chest, and under the swing the wrist rolls 32mm about the planted finger; the rigs
             // whose contact is the wrist itself read 0.005.)
+            // (THE SKIN SHELL, 2026-12-03: informational where the prelude leaves the two hands SIDE BY
+            // SIDE, skin against skin — the second generation's, landed under the chest on their
+            // ring-finger bases with the wrists a hand's width apart. The swing turns the planted hand
+            // about its wrist, into the other hand, and the elbow travels 7mm of the 48 it travelled
+            // when hands passed through hands: the pose's own, not the swing's.)
             const bool handDown = lHand >= 0 && r.startPos[static_cast<std::size_t>(lHand)].y < 0.10f;
+            const int  rHandBone = indexOf("rHand");
+            const bool handsApart = lHand < 0 || rHandBone < 0 ||
+                                    glm::length(r.startPos[static_cast<std::size_t>(lHand)] - r.startPos[static_cast<std::size_t>(rHandBone)]) > 0.15f;
+            // (... and where A LEG STANDS IN THE ELBOW'S WAY: on a short-limbed body this all fours —
+            // the feet planted, the knees folded up beside the arms — has the knee right outside the
+            // elbow, and an elbow swung out comes to rest against the shin, where it went through it
+            // before: two small characters of the sweep, 0.5-4mm of the 47-49 they travelled. Read
+            // off the drag's own target: held more than 2cm from the cursor by the body.)
+            const bool legInTheWay = r.targetHeldBack > 0.02;
             phaseLegs("[real] on all fours, an elbow swung out (lForeArm +6cm x; its hand stays on the floor)",
                          {handDown ? gateMax("the hand left its place (mm)", movedMm(r, lHand), 40.0)
                                    : info("the hand left its place, hands never came down (mm)", movedMm(r, lHand)),
-                          handDown ? gateMin("elbow travel (m)", glm::length(r.grabEnd - r.grabStart), 0.03)
-                                   : info("elbow travel, hands never came down (m)", glm::length(r.grabEnd - r.grabStart)),
+                          !handDown     ? info("elbow travel, hands never came down (m)", glm::length(r.grabEnd - r.grabStart))
+                          : !handsApart ? info("elbow travel, the hands lie against each other (m)", glm::length(r.grabEnd - r.grabStart))
+                          : legInTheWay ? info("elbow travel, a leg stands in the elbow's way (m)", glm::length(r.grabEnd - r.grabStart))
+                                        : gateMin("elbow travel (m)", glm::length(r.grabEnd - r.grabStart), 0.03),
+                          info("the body holds the elbow's target from the cursor (mm)", r.targetHeldBack * 1000.0),
                           gateMax("steps", static_cast<double>(r.stepsTaken), 0.0),
                           gateMax("floor penetration, any joint (mm)", r.penetrationMax * 1000.0, 25.0),
                           gateMax("worst single-tick jump (mm)", jumpMm(r), 40.0),

@@ -62,6 +62,103 @@ int Scene::pickLight(const Camera& camera, float x, float y, float width, float 
     return best;
 }
 
+// --- THE PIN POINTS of the joined pins (Armature::setJoinedPinPoint) ----------------------------
+
+PinPointRef Scene::pickPinPoint(const Camera& camera, float x, float y, float width, float height) const {
+    // A pin point is picked by its MARKER, as a light is — a small handle drawn over everything —
+    // within the marker's own width on screen: tighter than a light's, since a pin's marker sits
+    // ON the body, where a press a finger's width off it is a press on the limb.
+    constexpr float kPickRadiusPx = 11.0f;
+    const glm::mat4 viewProj = camera.viewProjection();
+    PinPointRef     best;
+    float           bestDist2 = kPickRadiusPx * kPickRadiusPx;
+    float           bestDepth = std::numeric_limits<float>::max();
+    for (std::size_t m = 0; m < m_models.size(); ++m) {
+        const Model& model = *m_models[m];
+        if (!model.hasSkeleton()) {
+            continue;
+        }
+        for (std::size_t p = 0; p < model.joinedPins().size(); ++p) {
+            for (int end = 0; end < 2; ++end) {
+                const glm::vec4 clip = viewProj * glm::vec4(model.joinedPinPointWorld(p, end), 1.0f);
+                if (clip.w <= 1.0e-5f) {
+                    continue; // behind the camera
+                }
+                const float dx = (clip.x / clip.w * 0.5f + 0.5f) * width - x;
+                const float dy = (clip.y / clip.w * 0.5f + 0.5f) * height - y;
+                const float dist2 = dx * dx + dy * dy;
+                // (The nearest on screen; of two within half a pixel of each other — two points on
+                // one spot, as a hand laid on a hip's are — the nearer to the eye.)
+                if (dist2 > kPickRadiusPx * kPickRadiusPx) {
+                    continue;
+                }
+                if (!best.valid() || dist2 < bestDist2 - 0.25f || (dist2 <= bestDist2 + 0.25f && clip.w < bestDepth)) {
+                    bestDist2 = dist2;
+                    bestDepth = clip.w;
+                    best = PinPointRef{static_cast<int>(m), static_cast<int>(p), end};
+                }
+            }
+        }
+    }
+    return best;
+}
+
+bool Scene::pinPointWorld(const PinPointRef& ref, glm::vec3& out) const {
+    const Model* model = modelOrNull(ref.model);
+    if (model == nullptr || ref.pin < 0 || static_cast<std::size_t>(ref.pin) >= model->joinedPins().size()) {
+        return false;
+    }
+    out = model->joinedPinPointWorld(static_cast<std::size_t>(ref.pin), ref.end);
+    return true;
+}
+
+bool Scene::pinPointAtJoint(const PinPointRef& ref) const {
+    const Model* model = modelOrNull(ref.model);
+    return model != nullptr && ref.pin >= 0 && static_cast<std::size_t>(ref.pin) < model->joinedPins().size() &&
+           model->joinedPins()[static_cast<std::size_t>(ref.pin)].atJoint(ref.end);
+}
+
+bool Scene::movePinPointTo(const PinPointRef& ref, const Ray& ray, float depth) {
+    Model* model = modelOrNull(ref.model);
+    if (model == nullptr || !model->hasSkeleton() || ref.pin < 0 ||
+        static_cast<std::size_t>(ref.pin) >= model->joinedPins().size()) {
+        return false;
+    }
+    float tIn = 0.0f;
+    float tOut = 0.0f;
+    int   bone = -1;
+    int   exitBone = -1;
+    const float length = glm::length(ray.direction);
+    if (length < 1.0e-9f || !model->pickSurfaceSpan(ray, tIn, tOut, bone, &exitBone) || bone < 0) {
+        return false; // (off the figure: the point stays where the cursor last had it on her)
+    }
+    const float through = glm::clamp(tOut - tIn, 0.0f, kPinPointMostDepth);
+    const glm::vec3 point = ray.origin + ray.direction / length * (tIn + glm::clamp(depth, 0.0f, 1.0f) * through);
+    // (Rigid with the part it lies IN: the skin the ray entered through, or — a ray that runs
+    // along a limb — the part it left by, whichever the point is nearer.)
+    return model->setJoinedPinPointIn(static_cast<std::size_t>(ref.pin), ref.end, bone, exitBone, point);
+}
+
+bool Scene::movePinPointOnSegment(const PinPointRef& ref, int bone, float share) {
+    Model* model = modelOrNull(ref.model);
+    return model != nullptr && ref.pin >= 0 &&
+           model->setJoinedPinPointOnSegment(static_cast<std::size_t>(ref.pin), ref.end, bone, share);
+}
+
+bool Scene::resetPinPoint(const PinPointRef& ref) {
+    Model* model = modelOrNull(ref.model);
+    return model != nullptr && ref.pin >= 0 && model->resetJoinedPinPoint(static_cast<std::size_t>(ref.pin), ref.end);
+}
+
+bool Scene::removeJoinedPin(const PinPointRef& ref) {
+    Model* model = modelOrNull(ref.model);
+    if (model == nullptr || ref.pin < 0 || !model->removeJoinedPin(static_cast<std::size_t>(ref.pin))) {
+        return false;
+    }
+    m_pinPointMark = PinPointRef{}; // (it may have named the pin that went, or one whose index moved)
+    return true;
+}
+
 int Scene::pickModel(const Ray& ray) const {
     static const bool kTrace = std::getenv("POSESTUDIO_PICK_TRACE") != nullptr;
     static const bool kBoxOnly = std::getenv("POSESTUDIO_PICK_MODEL_BOX") != nullptr; // A/B: the box alone, as before 2026-11-12

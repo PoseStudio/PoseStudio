@@ -96,7 +96,7 @@ The file is versioned JSON and can be read by hand:
 
 What the parts hold:
 
-- **`figures`** — one row for each figure, model and capture. Each carries its pose the same way a `.pose` file does (bone rotations, the root's `@trans:` offset, pins), plus its transform — translation, rotation as a quaternion `[x, y, z, w]`, scale.
+- **`figures`** — one row for each figure, model and capture. Each carries its pose the same way a `.pose` file does (bone rotations, the root's `@trans:` offset, pins, and — where joints are [pinned together](posing.md#pinning-joints-together) — `joinedPins`, a list of pairs of bone names; a pair whose [pin points](posing.md#moving-a-pin-point) were moved is written as an object instead, with `joints` — the pair — and `pointA` / `pointB`, each the `bone` the point rides on and its `offset` from that bone's joint), plus its transform — translation, rotation as a quaternion `[x, y, z, w]`, scale.
 - **`lights`** — a light's `kind` is `point`, `spot`, `area` or `sun`; its `position` and sizes are in metres, its angles in degrees, its `color` in linear values; an area light also has `width` and `height`, a sun `sunAngleDeg`.
 - **`cartoon`** — the [Cartoon tab](cartoon.md)'s settings by name; the example shows four of them.
 - **`view`** — the shading mode, by the name the picker shows it under (capitals do not matter); a name this version does not have, and a file with no `view`, open in PBR Shaded.

@@ -462,19 +462,37 @@ float Armature::breastFieldDisplacement(int side, int axis) const {
         if (b.field != side) {
             continue;
         }
-        const float d = breastDisplacement(b)[axis];
-        if (axis == 2) {
-            return d; // (out along the tether the skin stretches; in, the mass's own press limit holds)
-        }
-        // Across the chest the field carries the mass's displacement only as far as the band it
-        // falls off over allows (kFieldTravelShare of it, softly): past that the skin between the
-        // breast and the still chest would be folded over itself.
-        const BreastField& f = m_breastFields[side];
-        const float        reach = axis == 0 ? (d * b.side < 0.0f ? f.radiusIn : f.radiusOut) : (d < 0.0f ? f.radiusDown : f.radiusUp);
-        const float        most = kFieldTravelShare * (1.0f - kFieldPlateau) * reach;
-        return most > 1e-5f ? most * std::tanh(d / most) : 0.0f;
+        return breastFieldShown(b, axis, breastDisplacement(b)[axis]) - b.squashShift[axis]; // (less what a limb's push shows as a change of SHAPE: armaturebreastsquash.cpp)
     }
     return 0.0f;
+}
+
+float Armature::breastFieldMost(const Breast& b, int axis, float towards) const {
+    if (b.field < 0 || b.field > 1 || axis < 0 || axis > 1) {
+        return 0.0f;
+    }
+    const BreastField& f = m_breastFields[b.field];
+    const float        reach = axis == 0 ? (towards * b.side < 0.0f ? f.radiusIn : f.radiusOut) : (towards < 0.0f ? f.radiusDown : f.radiusUp);
+    return kFieldTravelShare * (1.0f - kFieldPlateau) * reach;
+}
+
+float Armature::breastFieldShown(const Breast& b, int axis, float d) const {
+    if (axis == 2 || b.field < 0) {
+        return d; // (out along the tether the skin stretches; in, the mass's own press limit holds; a bone's breast goes as its mass does)
+    }
+    // Across the chest the field carries the mass's displacement only as far as the band it
+    // falls off over allows (kFieldTravelShare of it, softly): past that the skin between the
+    // breast and the still chest would be folded over itself.
+    const float most = breastFieldMost(b, axis, d);
+    return most > 1e-5f ? most * std::tanh(d / most) : 0.0f;
+}
+
+float Armature::breastFieldUnshown(const Breast& b, int axis, float shown) const {
+    if (axis == 2 || b.field < 0) {
+        return shown;
+    }
+    const float most = breastFieldMost(b, axis, shown);
+    return most > 1e-5f ? most * std::atanh(glm::clamp(shown / most, -0.995f, 0.995f)) : 0.0f;
 }
 
 } // namespace pose

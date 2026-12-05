@@ -649,6 +649,23 @@ bool VulkanWindow::scriptSoftBodyMetric(const QString& key, const Armature& arm,
         // ... and how far the left / right one's field moves the skin at its apex, mm: what the GPU
         // blends (the mass's displacement within the field's travel limit).
         value = static_cast<double>(arm.breastFieldMoveMm(key == QLatin1String("breastfieldl") ? 0 : 1));
+    } else if (key == QLatin1String("breastpushl") || key == QLatin1String("breastpushr")) {
+        // A LIMB PRESSES A BREAST (armaturebreastcontact.cpp): how far the contact has moved the left /
+        // right breast, mm (0 with nothing pressing on it) ...
+        value = static_cast<double>(arm.breastContactPushMm(key == QLatin1String("breastpushl") ? 0 : 1));
+    } else if (key == QLatin1String("breastinl") || key == QLatin1String("breastinr")) {
+        // ... how deep a limb still stands in it as shown, mm (what the breast could not give) ...
+        value = static_cast<double>(arm.breastContactResidualMm(key == QLatin1String("breastinl") ? 0 : 1));
+    } else if (key == QLatin1String("breasttouchl") || key == QLatin1String("breasttouchr")) {
+        // ... and how many points of the limbs' skin press on it.
+        value = static_cast<double>(arm.breastContactTouches(key == QLatin1String("breasttouchl") ? 0 : 1));
+    } else if (key == QLatin1String("breastsquashl") || key == QLatin1String("breastsquashr")) {
+        // THE SQUASH (armaturebreastsquash.cpp): how far the left / right breast is compressed
+        // where a limb presses on it, percent of its own extent along the push (0 with nothing on it) ...
+        value = static_cast<double>(arm.breastSquashPct(key == QLatin1String("breastsquashl") ? 0 : 1));
+    } else if (key == QLatin1String("breastbulgel") || key == QLatin1String("breastbulger")) {
+        // ... and how far its skin swells out across the push at its widest, mm.
+        value = static_cast<double>(arm.breastBulgeMm(key == QLatin1String("breastbulgel") ? 0 : 1));
     } else if (key == QLatin1String("thighl") || key == QLatin1String("thighr")) {
         // THE SOFT THIGHS: how far that thigh's flesh has moved (mm); 0 at rest, between drags, or off.
         value = static_cast<double>(scene().thighMoveMm(key == QLatin1String("thighl") ? 0 : 1));
@@ -823,6 +840,97 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
     } else if (key == QLatin1String("ingroup") && bone >= 0) {
         const int posed = arm->knownPosingBone(bone);
         value = (posed == arm->selectedBone() || arm->inGroup(posed)) ? 1.0 : 0.0;
+    } else if (key == QLatin1String("joined") && part.size() == 1) {
+        value = static_cast<double>(arm->joinedPins().size()); // the joined pins (pairs)
+    } else if ((key == QLatin1String("joined") || key == QLatin1String("apart")) && part.size() > 2) {
+        // joined.<a>.<b>: the two joints are pinned together (1 / 0); apart.<a>.<b>: how far apart
+        // they stand (mm).
+        const int other = scriptBone(arm, part[2].toStdString());
+        if (bone < 0 || other < 0) {
+            return false;
+        }
+        if (key == QLatin1String("joined")) {
+            value = arm->bonesPinnedTogether(arm->knownPosingBone(bone), arm->knownPosingBone(other)) ? 1.0 : 0.0;
+        } else {
+            value = glm::length(arm->boneWorldPosition(static_cast<std::size_t>(bone)) -
+                                arm->boneWorldPosition(static_cast<std::size_t>(other))) * 1000.0;
+        }
+    } else if (key == QLatin1String("skindepth") || key == QLatin1String("skindepthfingers") || key == QLatin1String("skindepthall")) {
+        // THE SKIN SHELL's measure: how far one body part's skin stands inside another's (mm), beyond
+        // what the bind and the last drag's start had — over the pairs of parts the shell keeps apart
+        // (hands and arms against the legs, a foot — and a leg that is being moved — against the other leg, limbs pinned to each other);
+        // `skindepthfingers` counts the fingers' skin too (held softly: fingers give), `skindepthall`
+        // every pair of parts, also those left to the body volumes (thigh against thigh).
+        int probeBone = -1, fieldBone = -1;
+        value = static_cast<double>(arm->skinPenetration(key == QLatin1String("skindepthfingers"), &probeBone, &fieldBone,
+                                                         key == QLatin1String("skindepthall"))) * 1000.0;
+        if (value > 1.0 && probeBone >= 0 && fieldBone >= 0) { // (which parts: the first thing a failed expectation is asked)
+            say("[ikscript]   skin: %s's stands %.1f mm inside %s's\n", arm->boneName(static_cast<std::size_t>(probeBone)).c_str(), value,
+                arm->boneName(static_cast<std::size_t>(fieldBone)).c_str());
+        }
+    } else if (key == QLatin1String("skingap")) {
+        // skingap.<bone>: how far the skin of the named bone's part (a forearm, a hand's palm)
+        // stands from the TRUNK's skin (mm; negative: inside it; 9999 where nothing is within reach).
+        if (bone < 0) {
+            return false;
+        }
+        int         fieldBone = -1;
+        const float gap = arm->skinGapToTrunk(bone, &fieldBone);
+        value = gap > 1.0e8f ? 9999.0 : static_cast<double>(gap) * 1000.0;
+        if (fieldBone >= 0) {
+            say("[ikscript]   gap: %s's part stands %.1f mm from %s's skin\n", arm->boneName(static_cast<std::size_t>(bone)).c_str(), value,
+                arm->boneName(static_cast<std::size_t>(fieldBone)).c_str());
+        }
+    } else if (key == QLatin1String("dragrest")) {
+        value = arm->ikDragAtRest() ? 1.0 : 0.0; // a held drag has come to rest: its ticks solve nothing until the cursor moves
+    } else if (key == QLatin1String("tickwork")) {
+        value = static_cast<double>(arm->ikTickWork()); // the last tick's solver passes and trials (0 for a tick at rest)
+    } else if (key == QLatin1String("joinerror")) {
+        value = arm->joinedPinMaxError() * 1000.0; // the most a pair is off the distance its last drag began with (mm)
+    } else if (key == QLatin1String("pinlit")) {
+        value = scene().pinPointMark().valid() ? 1.0 : 0.0; // a joined pin's marker is drawn lit (under the pointer, or held)
+    } else if ((key == QLatin1String("pinoff") || key == QLatin1String("pinbone") || key == QLatin1String("tie") ||
+                key == QLatin1String("pinaxis")) &&
+               part.size() > 2) {
+        // THE PIN POINTS of the pin made on <joint> and <partner>:
+        //   pinoff.<joint>.<partner>          how far <joint>'s pin point stands from that joint (mm; 0 = at it)
+        //   pinbone.<joint>.<partner>.<bone>  1 where the bone that carries <joint>'s pin point is <bone>
+        //   pinaxis.<joint>.<partner>         how far <joint>'s pin point stands from the LINE of the limb segment
+        //                                     its bone lies on (mm): small in the middle of a limb, its half
+        //                                     thickness on the skin
+        //   tie.<joint>.<partner>             the tie's length now: the distance between its two pin points (mm)
+        const int joint = arm->knownPosingBone(bone);
+        const int partner = arm->knownPosingBone(scriptBone(arm, part[2].toStdString()));
+        const int pin = arm->findJoinedPin(joint, partner);
+        if (joint < 0 || partner < 0 || pin < 0) {
+            return false;
+        }
+        const Armature::JoinedPin& held = arm->joinedPins()[static_cast<std::size_t>(pin)];
+        const int                  end = held.a == joint ? 0 : 1;
+        if (key == QLatin1String("pinoff")) {
+            value = glm::length(arm->joinedPinPointWorld(static_cast<std::size_t>(pin), end) -
+                                arm->boneWorldPosition(static_cast<std::size_t>(joint))) * 1000.0;
+        } else if (key == QLatin1String("tie")) {
+            value = glm::length(arm->joinedPinPointWorld(static_cast<std::size_t>(pin), 0) -
+                                arm->joinedPinPointWorld(static_cast<std::size_t>(pin), 1)) * 1000.0;
+        } else if (key == QLatin1String("pinaxis")) {
+            int nearJoint = -1;
+            int farJoint = -1;
+            if (held.point(end).bone < 0 || !arm->segmentJoints(held.point(end).bone, nearJoint, farJoint)) {
+                return false; // (its bone is no limb segment: there is no line to measure from)
+            }
+            const glm::vec3 from = arm->boneWorldPosition(static_cast<std::size_t>(nearJoint));
+            const glm::vec3 along = arm->boneWorldPosition(static_cast<std::size_t>(farJoint)) - from;
+            const glm::vec3 to = arm->joinedPinPointWorld(static_cast<std::size_t>(pin), end) - from;
+            const float     length2 = glm::dot(along, along);
+            value = glm::length(to - along * (length2 > 1.0e-12f ? glm::dot(to, along) / length2 : 0.0f)) * 1000.0;
+        } else {
+            const int carrier = part.size() > 3 ? scriptBone(arm, part[3].toStdString()) : -1;
+            if (carrier < 0) {
+                return false;
+            }
+            value = held.point(end).bone == carrier ? 1.0 : 0.0;
+        }
     } else if (key == QLatin1String("steps")) {
         value = arm->ikRig() != nullptr ? arm->ikRig()->stepsTaken() : 0;
     } else if (key == QLatin1String("jump")) {

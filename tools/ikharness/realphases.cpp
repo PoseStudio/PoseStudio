@@ -24,6 +24,7 @@
  *   realphases_arm.cpp    the arms, and lifting her off the floor
  *   realphases_floor.cpp  crouches, live contacts, everything from a kneel, sitting
  *   realphases_legs.cpp   self-collision, the feet, knee and elbow drags, pelvis drags
+ *   realphases_skin.cpp   the skin shell: parts dragged, pinned or tied against each other
  *   realphases_trunk.cpp  the trunk
  */
 
@@ -91,6 +92,12 @@ void RealPhases::runAll() {
     kneelPhases();
     report.group("self-collision");
     collisionPhases();
+    report.group("the skin shell");
+    skinPhases();
+    report.group("wrists and ankles tied; a held drag at rest");
+    tiedPhases();
+    report.group("the arm on the body; a limb on a breast");
+    touchPhases();
     report.group("sitting on the floor");
     sitPhases();
     report.group("the feet");

@@ -64,6 +64,17 @@ public:
     bool pickSurface(const Armature& armature, const Ray& ray, float& tOut, glm::vec3& hitWorld,
                      int& bone, int* meshOut = nullptr) const;
 
+    /// pickSurface's hit and HOW DEEP the body is there: @p tIn the distance to the skin the ray
+    /// meets first (with @p bone, the joint that weighs most on it), @p tOut the distance at
+    /// which the ray LEAVES what it entered there — through a wrist and out of its far side, not
+    /// on into the hip behind it. Between the two lies the part under the cursor: its middle is
+    /// where a pin point dragged onto it goes (Armature::setJoinedPinPoint). @p tOut is @p tIn
+    /// where no way out is found (a single sheet). @p exitBone, when given, is the joint that
+    /// weighs most on the skin where the ray leaves — another than @p bone where the ray runs
+    /// ALONG a limb, in through the hand and out by the elbow. False as pickSurface.
+    bool pickSurfaceSpan(const Armature& armature, const Ray& ray, float& tIn, float& tOut, int& bone,
+                         int* exitBone = nullptr) const;
+
     /// The first point of the CURRENT pose's surface along @p ray counting EVERY mesh — the
     /// pickable skin and the see-through meshes pickSurface leaves out (hair cards, lashes, the
     /// eye's shells, glass) — for the question "is the cursor on this MODEL" (Model::pickExact):
@@ -126,11 +137,15 @@ private:
     mutable std::uint64_t          m_worldSkinVersion = 0;
     mutable glm::mat4              m_worldTransform{1.0f};
     mutable bool                   m_worldValid = false;
+    /// The joint that weighs most on the skin at barycentric (@p u, @p v) of @p tri — the three
+    /// corners' weights blended there — among the first @p boneCount joints; -1 where none weighs.
+    int heaviestJoint(const PickTriangle& tri, float u, float v, std::size_t boneCount) const;
     /// One triangle against the ray (Moller-Trumbore, two-sided): true where the ray meets it
     /// more than a tenth of a millimetre along, with the distance @p t and the hit's barycentric
-    /// @p u / @p v. The one triangle test of both casts.
+    /// @p u / @p v — and, in @p winding when given, which way round the ray sees it (the sign of
+    /// the determinant: front or back by the mesh's own winding). The one triangle test of every cast.
     static bool hitTriangle(const PickTriangle& tri, const std::vector<glm::vec3>& world, const glm::vec3& origin,
-                            const glm::vec3& dir, float& t, float& u, float& v);
+                            const glm::vec3& dir, float& t, float& u, float& v, bool* winding = nullptr);
     /// pickSurface's walk: the nearest triangle of @p triangles along the ray, nearer than
     /// @p best on entry: @p best, @p bestTri (an index into @p triangles) and the hit's
     /// barycentric @p bestU / @p bestV are updated on a nearer hit, else left as they were.

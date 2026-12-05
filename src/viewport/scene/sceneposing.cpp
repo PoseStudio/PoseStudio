@@ -410,6 +410,16 @@ bool Scene::hasPinnedBones() const {
     return fig && fig->hasPinnedBones();
 }
 
+int Scene::selectionJoinState() const {
+    const Model* fig = figureModel();
+    return fig != nullptr ? fig->selectionJoinState() : 0;
+}
+
+int Scene::togglePinSelectionTogether() {
+    Model* fig = figureModel();
+    return fig != nullptr ? fig->togglePinSelectionTogether() : 0;
+}
+
 void Scene::unpinAllBones() {
     if (Model* fig = figureModel()) {
         fig->unpinAllBones();

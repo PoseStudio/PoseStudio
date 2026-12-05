@@ -82,6 +82,9 @@ double volumePenetration(const Armature& arm, int* worstNode, int* worstVolume, 
             if (!applies || (applies == kVolumeAppliesRider) != riders) {
                 continue;
             }
+            if (volumeYieldsToSkin(v, i)) {
+                continue; // (a hand, its fingers or a forearm's middle against the torso: the skin shell's promise now — RunResult::skinHeldMax)
+            }
             const glm::vec3 P = pos(i);
             const float t = volumeAxisParam(ax, P);
             const float d = glm::length(P - (ax.A + ax.ab * t));
@@ -112,6 +115,63 @@ double volumePenetration(const Armature& arm, int* worstNode, int* worstVolume, 
         }
     }
     return worst;
+}
+
+double skinPenetration(const Armature& arm, int* probeBone, int* fieldBone, bool fingers) {
+    const IkRig* rig = arm.ikRig();
+    if (probeBone != nullptr) {
+        *probeBone = -1;
+    }
+    if (fieldBone != nullptr) {
+        *fieldBone = -1;
+    }
+    if (rig == nullptr || rig->skin() == nullptr) {
+        return 0.0;
+    }
+    const std::size_t      n = arm.boneCount();
+    std::vector<glm::vec3> positions(n);
+    std::vector<glm::mat3> rotations(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        positions[i] = glm::vec3(arm.poseGlobal(i)[3]);
+        rotations[i] = glm::mat3(arm.poseGlobal(i));
+    }
+    return static_cast<double>(rig->skinDepth(positions, rotations, nullptr, probeBone, fieldBone, true, fingers ? 0.0f : 1.0e9f));
+}
+
+double skinHeldPenetration(const Armature& arm, int* probeBone, int* fieldBone) {
+    const IkRig* rig = arm.ikRig();
+    if (probeBone != nullptr) {
+        *probeBone = -1;
+    }
+    if (fieldBone != nullptr) {
+        *fieldBone = -1;
+    }
+    if (rig == nullptr || rig->skin() == nullptr) {
+        return 0.0;
+    }
+    const std::size_t      n = arm.boneCount();
+    std::vector<glm::vec3> positions(n);
+    std::vector<glm::mat3> rotations(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        positions[i] = glm::vec3(arm.poseGlobal(i)[3]);
+        rotations[i] = glm::mat3(arm.poseGlobal(i));
+    }
+    return static_cast<double>(rig->skinDepthHeld(positions, rotations, probeBone, fieldBone));
+}
+
+double skinLegsPenetration(const Armature& arm) {
+    const IkRig* rig = arm.ikRig();
+    if (rig == nullptr || rig->skin() == nullptr) {
+        return 0.0;
+    }
+    const std::size_t      n = arm.boneCount();
+    std::vector<glm::vec3> positions(n);
+    std::vector<glm::mat3> rotations(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        positions[i] = glm::vec3(arm.poseGlobal(i)[3]);
+        rotations[i] = glm::mat3(arm.poseGlobal(i));
+    }
+    return static_cast<double>(rig->skinDepthLegs(positions, rotations));
 }
 
 std::string resolveBoneName(const Armature& arm, const std::string& canonical) {
@@ -163,9 +223,9 @@ IdleMetrics runIdleMetrics(const std::vector<ArmatureBone>& baseBones, const Sce
     // path. A scenario that uses anything else would have another drag's tremble gated in its
     // name, so it is refused rather than measured wrongly.
     if (sc.hover != 0.0f || !sc.before.empty() || sc.resetAfterBefore || sc.pinsAfterBefore || sc.grabShare >= 0.0f ||
-        glm::length(sc.grabOffset) > 0.0f || !sc.alsoGrab.empty() || sc.scoped || sc.toRest) {
-        std::fprintf(stderr, "[harness] runIdleMetrics: the scenario uses a prelude, a hover, a grab point, a group, a scope "
-                             "or toRest, which the idle pass does not replay: no idle metrics\n");
+        glm::length(sc.grabOffset) > 0.0f || !sc.alsoGrab.empty() || sc.scoped || sc.toRest || !sc.joined.empty()) {
+        std::fprintf(stderr, "[harness] runIdleMetrics: the scenario uses a prelude, a hover, a grab point, a group, a scope, "
+                             "joined pins or toRest, which the idle pass does not replay: no idle metrics\n");
         return m;
     }
     Armature arm;

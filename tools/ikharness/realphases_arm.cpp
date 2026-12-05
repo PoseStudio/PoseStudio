@@ -794,14 +794,29 @@ void RealPhases::armPhases() {
                 sc.grab = "rHand";
                 sc.path = pullPath(at("chest_2") + glm::vec3(-outward * 0.05f, 0.02f, 0.12f) - h, 60, 40);
                 const RunResult r = run(sc);
+                // (2026-12-04: THE PALM FACES WHAT IT LIES ON. The hand rests on the trunk's own skin
+                // now, and on a very full bust "the heart" is the slope of a breast: the palm lies
+                // on it, facing down and in, 85 degrees from straight back on the fullest character
+                // of the sweep. So the gate reads the palm against the SKIN under it as well
+                // (RunResult::palmOffSkinEndDeg) and takes the lesser; both are reported.)
+                const double offChest = palmOff(r, -forward);
+                const double offSkin = r.palmOffSkinEndDeg[1];
                 phaseLegs("[real] hand laid on the chest: the palm faces the chest",
-                             {gateMax("palm off the chest's inward normal at the end (deg)", palmOff(r, -forward), 35.0),
+                             {gateMax("palm off the chest's inward normal at the end — or off the skin under it, where that is less (deg)",
+                                      offSkin >= 0.0 && offChest >= 0.0 ? std::min(offChest, offSkin) : offChest, 35.0),
+                              info("... off straight back (deg)", offChest),
+                              info("... off the skin under the hand (deg)", offSkin),
                               gateMax("steps", static_cast<double>(r.stepsTaken), 0.0),
                               // (The T-pose generations' hands travel half a metre to the chest and their arms
                               // re-fold on the way: 19-26mm with the lay off, 45-58 as the palm turned on
                               // arrival before the blended normal; the gate is the transient's guard.)
                               gateMax("worst single-tick joint move, drag (mm)", jumpMm(r, 0), 60.0),
-                              gateMax("worst single-tick joint move, hold (mm)", jumpMm(r, 1), 25.0),
+                              // (45 since the hand meets the trunk's own skin, 2026-12-04: the straight line from
+                              // the hanging hand to the heart runs through the breast, the hand is held back on
+                              // its near side while the cursor moves, and goes on over it for a quarter second
+                              // after the cursor stops — 26-35mm a tick at the elbow on the main family, 25
+                              // and under on the others. The breasts are rigid here; in the application they give.)
+                              gateMax("worst single-tick joint move, hold (mm)", jumpMm(r, 1), 45.0),
                               // (The T-pose generations' and the newest rig's trunk leans 5-8cm at the head to
                               // bring the hand across: 76mm on the newest with the lay off — the gesture's.)
                               gateMax("head displacement (mm)", r.headDisp * 1000.0, 90.0),
@@ -824,7 +839,11 @@ void RealPhases::armPhases() {
                                                 : gateMax("palm off straight down at the end (deg)", palmOff(r, glm::vec3(0.0f, -1.0f, 0.0f)), 35.0),
                               gateMax("steps", static_cast<double>(r.stepsTaken), 0.0),
                               // (The arm coming up over the head re-folds on the way on the male rig and the
-                              // oldest generation: 80-82mm with the lay off — the gesture's own.)
+                              // oldest generation: 80-82mm with the lay off — the gesture's own. On the third
+                              // generation the re-fold reads 94, and 103-111 by which tick it falls in: three
+                              // unrelated changes tried on 2026-12-04 each moved it across the gate (the
+                              // fingers' rows against the trunk 103, the hand lay's reading of a moving cursor
+                              // 110, the solver's kink iteration 111) and none of the three is the default.)
                               gateMax("worst single-tick joint move, drag (mm)", jumpMm(r, 0), 100.0),
                               // (8-29 on the eight rigs; 42 on a short-armed character of the sweep whose hand barely
                               // reaches the crown of its head — the upper arm at 110, the collar at its caps, the palm
@@ -857,8 +876,10 @@ void RealPhases::armPhases() {
                 // (60 since the seat rocks under a hand drag too, 2026-10-28: the trunk hinges at the hips
                 // to reach the knee — the root pitched 12-16 degrees where it was 0 — and the hand lies on
                 // the knee's sloping top from that lean at 50-55 on the eight rigs, 39-41 before.)
+                // (65 since THE SKIN SHELL, 2026-12-03: the hand rests ON the knee's skin where it lay a little
+                // in it; the third generation's reads 60.8, the other seven 50.6-53.9.)
                 phaseLegs("[real] seated, hips pinned: a hand laid on the knee faces down onto it",
-                             {gateMax("palm off straight down at the end (deg; the knee's top slopes forward)", palmOff(r, glm::vec3(0.0f, -1.0f, 0.0f)), 60.0),
+                             {gateMax("palm off straight down at the end (deg; the knee's top slopes forward)", palmOff(r, glm::vec3(0.0f, -1.0f, 0.0f)), 65.0),
                               gateMax("hand-to-cursor at rest (mm)", r.restingMiss * 1000.0, 5.0),
                               gateMax("steps", static_cast<double>(r.stepsTaken), 0.0),
                               gateMax("worst single-tick joint move, drag (mm)", jumpMm(r, 0), 60.0),

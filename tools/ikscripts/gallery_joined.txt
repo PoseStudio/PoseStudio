@@ -1,0 +1,275 @@
+# JOINED PINS — joints pinned TO EACH OTHER (Shift+click the joints, then Shift+P: "Pin Together").
+# Two joints so pinned keep the distance apart each drag finds them at (`joinerror`: the most a pair
+# is off it, mm; `apart.<a>.<b>`: how far apart two joints stand, mm) and hold nothing in the scene.
+#   A. the gesture itself, with the hands apart as she stands: both hands as if on a bar;
+#   B. the wrists brought together and joined ("tied"): an elbow, a hand, the hips and a Ctrl-drag
+#      pulled, and one wrist pinned to the scene as well;
+#   C. the bookkeeping: a project round trip, Unpin All;
+#   D. a hand kept on the hip, and — seated — on the knee;
+#   E. THE PIN POINTS: where on the body each end of a tie is attached. A pin is made with its two
+#      points at its joints, and each is moved by DRAGGING ITS MARKER over the figure (`movepin`:
+#      the press, the moves, the wheel and the release as Qt events through the window's own
+#      handlers) — handcuffs sit round the wrists, up the forearm from the hand's joint. Moving a
+#      point poses nothing; the tie is as long as its points are apart (`tie.<a>.<b>`, mm), and the
+#      next drag keeps that. `pinoff.<joint>.<partner>`: how far <joint>'s point stands from that
+#      joint (mm); `pinaxis`: how far from the line of the limb it is in (small = in the middle of
+#      the limb); `pinbone.<joint>.<partner>.<bone>`: 1 where <bone> carries it.
+
+# --- A. Shift+click, Shift+P -------------------------------------------------------------------
+# 1. Shift+click both hands, press Shift+P (the key itself): the two are pinned to each other.
+view front
+sclick rHand
+sclick lHand
+expect group == 2
+expect joined == 0
+pintogether
+expect joined == 1
+expect joined.lHand.rHand == 1
+
+# 2. One hand raised 25cm: the other comes with it, as if both held a bar.
+press lHand
+dragw 0.0 0.25 0.05 40 30
+expect joinerror < 0.5
+expect grab < 5
+expect moved.rHand > 60
+shot 01_bar_one_hand_raised
+release
+
+# 3. Shift+P on ONE joint that is pinned to others releases it; one undo step each way.
+pintogether lHand
+expect joined == 0
+undo
+expect joined == 1
+redo
+expect joined == 0
+reset
+
+# --- B. The wrists tied ------------------------------------------------------------------------
+# 4. Bring the wrists together in front of her, one hand at a time (the reference figure's hands
+#    hang at about (+-0.51 1.08 0.02): each goes to 5cm from the midline, a hand's reach forward),
+#    and join them (by name: from the front one hand covers the other's pixel).
+view front
+press lHand
+dragw -0.46 0.10 0.22 40 20
+release
+press rHand
+dragw 0.46 0.10 0.22 40 20
+release
+expect apart.lHand.rHand < 140
+join lHand rHand
+expect joined == 1
+orbit 35 -10
+shot 02_wrists_joined
+
+# 5. An elbow pulled out and up: its wrist takes the other wrist — and that arm — along.
+view front
+press lForearmBend
+dragw 0.15 0.10 0.0 40 30
+expect joinerror < 0.5
+expect moved.rForearmBend > 8
+expect hips < 10
+orbit 35 -10
+shot 03_elbow_pulled
+release
+expect joinerror < 0.5
+
+# 6. One hand taken up and across: the other follows it, the pair turning as it must.
+view front
+press lHand
+dragw 0.12 0.32 0.05 40 30
+expect joinerror < 0.5
+expect grab < 5
+expect moved.rHand > 200
+orbit 35 -10
+shot 04_hand_raised
+release
+
+# 7. A crouch by the hips: the arms ride the trunk, the pair as it was.
+view front
+press hip
+dragw 0 -0.25 0 40 30
+expect joinerror < 0.5
+orbit 35 -10
+shot 05_crouch
+release
+
+# 8. Ctrl + drag of one hand (the arm alone, the body still): the other arm comes with it.
+view front
+cpress rHand
+dragw -0.10 0.12 0.04 40 30
+expect joinerror < 0.5
+expect moved.lHand > 50
+expect hips < 0.5
+orbit 35 -10
+shot 06_ctrl_hand
+release
+
+# 9. One wrist pinned to the SCENE as well (P): it stays, and the other can only swing about it.
+view front
+pin lHand
+press rForearmBend
+dragw -0.12 0.10 0.0 40 30
+expect joinerror < 0.5
+expect moved.lHand < 0.1
+orbit 35 -10
+shot 07_one_wrist_pinned
+release
+
+# --- C. The bookkeeping -------------------------------------------------------------------------
+# 10. Saved in a project, the scene emptied and the project opened: the pair is back.
+saveproject joined.pss
+new
+expect figures == 0
+openproject joined.pss
+expect figures == 1
+expect joined == 1
+expect joined.lHand.rHand == 1
+
+# 11. Unpin All takes the joined pins with the ordinary ones.
+unpinall
+expect joined == 0
+
+# --- D. A hand kept on the body ------------------------------------------------------------------
+# 12. A hand on the hip, joined to the pelvis: it goes where the hips go.
+reset
+view front
+press rHand
+dragw 0.31 -0.08 -0.02 50 20
+release
+join rHand pelvis
+expect joined == 1
+press hip
+dragw 0.12 -0.10 0 40 30
+expect joinerror < 0.5
+shot 08_hand_on_hip_sway
+release
+unpinall
+
+# 13. Seated (the hips pinned: a chair), a hand brought onto the knee and joined to it: the chest
+#     leaned back and forward, the hand stays on the knee and the arm gives.
+reset
+view right
+press hip
+dragv 0.22 -0.24 60 20
+release
+pin hip
+press rHand
+dragw 0.39 -0.23 0.24 60 30
+release
+join rHand rShin
+expect joined == 1
+press chest_2
+dragv 0.14 -0.02 40 30
+expect joinerror < 0.5
+shot 09_seated_hand_on_knee_lean_back
+release
+press chest_2
+dragv -0.24 -0.06 40 30
+expect joinerror < 0.5
+shot 10_seated_hand_on_knee_lean_forward
+release
+
+# --- E. The pin points: where each end of the tie is attached -----------------------------------
+# 14. The wrists tied again (as in B). A pin is made with its points AT its joints, and the pointer
+#     on a marker lights it: it is a handle.
+unpinall
+reset
+view front
+press lHand
+dragw -0.46 0.10 0.22 40 20
+release
+press rHand
+dragw 0.46 0.10 0.22 40 20
+release
+join lHand rHand
+expect pinoff.lHand.rHand < 0.01
+expect pinoff.rHand.lHand < 0.01
+orbit 35 -10
+closeup lHand 0.30
+expect pinlit == 0
+hoverpin lHand rHand
+expect pinlit == 1
+shot 11_pin_points_at_the_joints
+
+# 15. HANDCUFFS sit round the wrists: each marker dragged up its forearm, from a view that shows
+#     that forearm from the side. The point goes to the MIDDLE of the limb under the pointer and is
+#     the forearm's from then on; the pin is still the hands' ("Pin Together" knows it by them),
+#     and nothing is posed: the hands stand where they stood.
+movepin lHand rHand lForearmBend@0.85
+view front
+orbit -35 -10
+closeup rHand 0.30
+movepin rHand lHand rForearmBend@0.85
+expect pinoff.lHand.rHand > 20
+expect pinoff.rHand.lHand > 20
+expect pinaxis.lHand.rHand < 15
+expect pinaxis.rHand.lHand < 15
+expect pinbone.lHand.rHand.lHand == 0
+expect pinbone.rHand.lHand.rHand == 0
+expect joined == 1
+expect joined.lHand.rHand == 1
+expect apart.lHand.rHand < 140
+view top
+closeup lHand 0.30
+shot 12_cuffs_from_above
+
+# 16. One undo step a marker's drag.
+undo
+expect pinoff.rHand.lHand < 0.01
+expect pinoff.lHand.rHand > 20
+redo
+expect pinoff.rHand.lHand > 20
+
+# 17. The WHEEL while a marker is held: how far through the limb the point sits — at the skin on
+#     the pointer's side (0), in the middle (50, where a drag puts it).
+view front
+orbit 35 -10
+closeup lHand 0.30
+movepin lHand rHand lForearmBend@0.85 0
+expect pinaxis.lHand.rHand > 12
+movepin lHand rHand lForearmBend@0.85 50
+expect pinaxis.lHand.rHand < 15
+
+# 18. Cuffed: an elbow pulled and a hand raised — the two POINTS keep their distance, the other arm
+#     comes along, and the hands turn about the cuffs.
+view front
+press lForearmBend
+dragw 0.15 0.10 0.0 40 30
+expect joinerror < 0.5
+expect moved.rForearmBend > 8
+expect hips < 10
+orbit 35 -10
+shot 13_cuffed_elbow_pulled
+release
+expect joinerror < 0.5
+view front
+press lHand
+dragw 0.12 0.32 0.05 40 30
+expect joinerror < 0.5
+expect grab < 5
+expect moved.rHand > 100
+orbit 35 -10
+shot 14_cuffed_hand_raised
+release
+
+# 19. A point taken to ANOTHER part of the body — the hips: nothing holds it back, the tie simply
+#     grows — and put back at its joint (the marker's own menu entry).
+view front
+movepin rHand lHand pelvis
+expect pinbone.rHand.lHand.pelvis == 1
+expect tie.lHand.rHand > 150
+shot 15_point_taken_to_the_hips
+resetpin rHand lHand
+expect pinoff.rHand.lHand < 0.01
+expect pinoff.lHand.rHand > 20
+
+# 20. A moved point is saved with the project (and with a pose: the "@join1:" / "@join2:" rows).
+saveproject cuffs.pss
+new
+expect figures == 0
+openproject cuffs.pss
+expect joined == 1
+expect pinoff.lHand.rHand > 20
+expect pinoff.rHand.lHand < 0.01
+unpinall
+expect joined == 0

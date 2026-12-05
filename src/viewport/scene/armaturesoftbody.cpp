@@ -41,7 +41,7 @@ glm::vec3 Armature::worldInBoneFrame(int bone, const glm::vec3& world) const {
 }
 
 void Armature::setupSoftBodyFields() {
-    if ((m_buttocksReady && m_breastFieldsReady && m_foldsReady && m_thighsReady) || m_bodyMesh.empty() || !ensureIkRig()) {
+    if ((m_buttocksReady && m_breastFieldsReady && m_foldsReady && m_thighsReady && m_breastsReady) || m_bodyMesh.empty() || !ensureIkRig()) {
         return;
     }
     if (!m_buttocksReady) {
@@ -56,6 +56,12 @@ void Armature::setupSoftBodyFields() {
     if (!m_foldsReady) {
         setupFoldContacts(); // (armaturefoldcontact.cpp: the knees and the elbows)
     }
+    if (!m_breastsReady) {
+        // THE BREASTS THEMSELVES, whether or not the tab has them on: their squash's delta fields
+        // (armaturebreastsquash.cpp) are baked into the vertex data once, at the import, and need
+        // to know where each breast's body stands. (Off, nothing reads them: every use asks the switch.)
+        setupBreasts();
+    }
 }
 
 void Armature::applySoftBodySettings() {
@@ -64,6 +70,7 @@ void Armature::applySoftBodySettings() {
             setupBreasts();
         }
     }
+    updateBreastGive(); // (how far a limb may sink into a breast follows the switch and the Softness: armaturebreastcontact.cpp)
     settleBreasts(); // (the spring, its reader and the effective gravity at rest: a dial turned mid-bounce otherwise drew the rest pose with a stale jolt)
     settleButtocks(); // (the buttocks' field exists from the import; off, its weights read 0)
     settleThighs();   // (the thighs' likewise)
@@ -158,6 +165,12 @@ static_assert(Armature::kSoftBodyThighBase == Armature::kSoftBodyFoldBase + Arma
               "the soft-body corrective indices: the folds' block, then the thighs'");
 
 float Armature::softBodyWeight(int index) const {
+    if (index >= kSoftBodySquashBase) {
+        // A breast's squash (armaturebreastsquash.cpp): side × 6 + the strain's component — the
+        // strain itself, a number: the field's deltas are the levers it acts on.
+        const int k = index - kSoftBodySquashBase;
+        return k < kSoftBodySquashFields ? breastSquashField(k / 6, k % 6) : 0.0f;
+    }
     if (index >= kSoftBodyThighBase) {
         // A thigh's field (armaturethighs.cpp): thigh × 3 + the bind axis.
         const int k = index - kSoftBodyThighBase;
@@ -173,8 +186,10 @@ float Armature::softBodyWeight(int index) const {
     }
     if (index >= kSoftBodyBreastBase) {
         // A boneless breast's field (armaturebreastfield.cpp): side × 3 + the chest axis.
+        // (For a breast a BONE carries the same three fields hold its CARRY: what a limb's push
+        // moves the breast's body by beyond its skin weights — armaturebreastsquash.cpp.)
         const int k = index - kSoftBodyBreastBase;
-        return k < kSoftBodyBreastFields ? breastFieldDisplacement(k / 3, k % 3) : 0.0f;
+        return k < kSoftBodyBreastFields ? breastFieldDisplacement(k / 3, k % 3) + breastCarryField(k / 3, k % 3) : 0.0f;
     }
     if (!softbody::buttockMotion() || !m_buttocksReady || !m_buttockDynamic || index < 0) {
         return 0.0f;

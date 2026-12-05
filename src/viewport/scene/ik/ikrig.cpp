@@ -293,6 +293,9 @@ void IkRig::build(const std::vector<IkRigBone>& bones, const std::vector<BodyMes
     // from the hip-socket spacing so they scale with the rig, each volume applied to the other
     // limbs' joints below their roots.
     buildBodyVolumes(names, mesh);
+    // THE SKIN SHELL (skinshell.h): the figure's own skin as the self-collision surface for the
+    // pairs the capsules leave open — an arm against a leg, a foot, a hand (ikrigskin.cpp).
+    buildSkinShell(mesh);
     static const bool kNoMeshFloor = std::getenv("IK_FLOOR_NO_MESH") != nullptr; // A/B probe
     if (mesh != nullptr && !mesh->empty() && !kNoMeshFloor) {
         fitFloorClearances(*mesh);
@@ -768,6 +771,7 @@ float IkRig::floorClearanceAlong(int node, const glm::vec3& downInBoneFrame) con
 }
 
 void IkRig::setBoneRotations(const std::vector<glm::mat3>& worldRotations) {
+    m_boneRot = worldRotations; // (the skin shell's drag-start and per-tick readings: ikrigskin.cpp)
     const std::size_t n = std::min(worldRotations.size(), m_fleshPoints.size());
     for (std::size_t i = 0; i < n; ++i) {
         if (!m_fleshPoints[i].empty()) {

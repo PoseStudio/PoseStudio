@@ -721,6 +721,7 @@ void IkRig::rebuildActiveSet() {
     for (const IkEffector& pin : m_pins) {
         targets.push_back(pin.node);
     }
+    targets.insert(targets.end(), m_joinedNodes.begin(), m_joinedNodes.end()); // (JOINED PINS: setJoinedNodes)
     m_active = m_graph.markActivePaths(targets);
 }
 

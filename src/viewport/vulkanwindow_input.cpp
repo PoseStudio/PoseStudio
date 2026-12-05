@@ -18,6 +18,7 @@
 #include "vulkanwindow.h"
 
 #include "rendering/vulkanrenderer.h"
+#include "scene/armature.h"
 #include "scene/scene.h"
 
 #include <QAction>
@@ -27,6 +28,9 @@
 #include <QMouseEvent>
 #include <QStyleHints>
 #include <QWheelEvent>
+
+#include <algorithm>
+#include <vector>
 
 namespace pose {
 
@@ -69,8 +73,8 @@ void VulkanWindow::mousePressEvent(QMouseEvent* event) {
     // interaction. Let through, a right press closed the drag's open edit (closeSettlingEdits,
     // below) — one drag became two undo entries — and its release offered the light's menu, whose
     // Delete left the drag pointing at whatever light took the deleted one's place.
-    if (m_lightDrag.active && event->button() != Qt::LeftButton) {
-        return;
+    if ((m_lightDrag.active || m_pinDrag.active) && event->button() != Qt::LeftButton) {
+        return; // (a joined pin's marker held the same way: vulkanwindow_pose.cpp)
     }
     // A new interaction must not overlap a still-animating release settle, a figure still
     // falling (a drag captures the floor at its start), or an open dial edit (its pose snapshot
@@ -104,6 +108,16 @@ void VulkanWindow::mousePressEvent(QMouseEvent* event) {
             requestUpdate();
             return;
         }
+        // A JOINED PIN's marker next: the same kind of handle, on the body — a plain press on it
+        // picks its pin point up, to be dragged to another place on the figure (beginPinPointGesture).
+        // With Shift or Ctrl held the press is the joint's, as ever: the marker of a fresh pin sits
+        // right on its joint, and the selection and the scoped drag must still reach that joint.
+        if (!event->modifiers().testFlag(Qt::ShiftModifier) && !event->modifiers().testFlag(Qt::ControlModifier) &&
+            beginPinPointGesture(event->position())) {
+            requestUpdate();
+            return;
+        }
+        scene().setPinPointMark(PinPointRef{}); // (a press that takes no marker: none is lit under it)
         // (Shift: THE GROUP — the press extends the selection and drags the whole group; see
         // beginGroupGesture.)
         const bool began = event->modifiers().testFlag(Qt::ShiftModifier)
@@ -123,7 +137,7 @@ bool VulkanWindow::hasSelection() const {
 }
 
 void VulkanWindow::clearSelection() {
-    if (!m_renderer || m_ik.dragging || m_lightDrag.active) {
+    if (!m_renderer || m_ik.dragging || m_lightDrag.active || m_pinDrag.active) {
         return;
     }
     if (scene().selectedLight() >= 0) {
@@ -178,6 +192,13 @@ void VulkanWindow::mouseReleaseEvent(QMouseEvent* event) {
         requestUpdate();
         return;
     }
+    if (event->button() == Qt::LeftButton && m_pinDrag.active) {
+        endPinPointGesture(); // a joined pin's marker: likewise
+        m_pointer.leftClickCandidate = false;
+        hoverPinPoint(event->position()); // (the pointer is still on it: it stays lit)
+        requestUpdate();
+        return;
+    }
     if (event->button() == Qt::LeftButton) {
         if (dragInFlight() && m_renderer) {
             releaseIkDrag(); // a click on a joint ends with nothing; a drag goes to its animated settle
@@ -207,7 +228,7 @@ void VulkanWindow::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void VulkanWindow::showObjectContextMenu(const QPointF& localPos, const QPoint& globalPos) {
-    if (!m_renderer || m_lightDrag.active) {
+    if (!m_renderer || m_lightDrag.active || m_pinDrag.active) {
         return; // (no menu under a light's drag: its actions would act on the light being moved)
     }
     // A joint under the cursor gets the pin actions (selecting it, so the skeleton overlay —
@@ -237,7 +258,38 @@ void VulkanWindow::showObjectContextMenu(const QPointF& localPos, const QPoint& 
         requestUpdate();
         return;
     }
+    // A JOINED PIN's marker under the cursor: the pin's own menu — its point back at the joint it
+    // was made on, or the two released from each other. (The joint's menu is a pixel further off.)
+    if (const PinPointRef pinPoint = pinPointAt(localPos); pinPoint.valid() && !poseEditInFlight()) {
+        scene().setPinPointMark(pinPoint);
+        requestUpdate();
+        QMenu    pinMenu;
+        QAction* toJoint = pinMenu.addAction(tr("Move Pin Point Back to Joint"));
+        toJoint->setEnabled(!scene().pinPointAtJoint(pinPoint));
+        pinMenu.addSeparator();
+        QAction* release = pinMenu.addAction(tr("Unpin from Each Other"));
+        QAction* picked = pinMenu.exec(globalPos);
+        scene().setPinPointMark(PinPointRef{});
+        if (picked != nullptr && picked == toJoint) {
+            resetPinPoint(pinPoint);
+        } else if (picked != nullptr && picked == release) {
+            removeJoinedPin(pinPoint);
+        }
+        requestUpdate();
+        return;
+    }
+    // (A right-click selects the joint under it, which clears the Shift+click selection — unless
+    // the joint is ONE OF that selection: then the menu is the selection's, and "Pin Together"
+    // has the joints it was opened for.)
+    const int              figureBefore = scene().activeFigureIndex();
+    const Armature*        armBefore = scene().figureArmature();
+    const int              primaryBefore = armBefore != nullptr ? armBefore->selectedBone() : -1;
+    const std::vector<int> groupBefore = scene().groupBones();
     const int joint = poseEditInFlight() ? -1 : boneAt(localPos);
+    if (joint >= 0 && !groupBefore.empty() && scene().activeFigureIndex() == figureBefore &&
+        (joint == primaryBefore || std::find(groupBefore.begin(), groupBefore.end(), joint) != groupBefore.end())) {
+        scene().restoreSelection(primaryBefore, groupBefore);
+    }
     const int picked = scene().pickModel(cursorRay(localPos));
     if (joint < 0 && picked < 0) {
         return; // empty space — no menu (for now)
@@ -245,6 +297,7 @@ void VulkanWindow::showObjectContextMenu(const QPointF& localPos, const QPoint& 
 
     QMenu menu;
     QAction* pinAction = nullptr;
+    QAction* joinAction = nullptr;
     QAction* unpinAllAction = nullptr;
     QAction* resetJointAction = nullptr;
     QAction* resetLimbAction = nullptr;
@@ -252,6 +305,14 @@ void VulkanWindow::showObjectContextMenu(const QPointF& localPos, const QPoint& 
     if (joint >= 0) {
         pinAction = menu.addAction(scene().selectedBonePinned() ? tr("Unpin Joint\tP")
                                                                 : tr("Pin Joint\tP"));
+        // PIN TOGETHER: the Shift+click selection's joints pinned to each other — or, where they
+        // are (or one joint with joined pins is selected), released.
+        const int joinState = scene().selectionJoinState();
+        if (joinState > 0) {
+            joinAction = menu.addAction(tr("Pin Together\tShift+P"));
+        } else if (joinState < 0) {
+            joinAction = menu.addAction(tr("Unpin from Each Other\tShift+P"));
+        }
         if (scene().hasPinnedBones()) {
             unpinAllAction = menu.addAction(tr("Unpin All Joints"));
         }
@@ -275,6 +336,8 @@ void VulkanWindow::showObjectContextMenu(const QPointF& localPos, const QPoint& 
         runPoseUtility(PoseUtility::MirrorLimb);
     } else if (chosen != nullptr && chosen == pinAction) {
         togglePinSelectedJoint();
+    } else if (chosen != nullptr && chosen == joinAction) {
+        togglePinSelectionTogether();
     } else if (chosen != nullptr && chosen == unpinAllAction) {
         unpinAllJoints();
     } else if (chosen != nullptr && chosen == deleteAction) {
@@ -314,6 +377,10 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
             endLightGesture();
             requestUpdate();
         }
+        if (m_pinDrag.active) {
+            endPinPointGesture(); // (a joined pin's marker: the same lost release)
+            requestUpdate();
+        }
     }
 
     // Only act on buttons that are BOTH held now AND were pressed inside this window. Using
@@ -324,6 +391,9 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
     Camera& camera = m_renderer->camera();
     if ((active & Qt::LeftButton) && m_lightDrag.active) {
         lightDragMove(event->position()); // a light follows the cursor in its drag plane
+    } else if ((active & Qt::LeftButton) && m_pinDrag.active) {
+        pinPointDragMove(event->position()); // a joined pin's point goes to what the cursor is on (its own frame request)
+        return;
     } else if ((active & Qt::LeftButton) && m_ik.dragging) {
         // Full-body IK: the grabbed joint tracks the cursor within the camera-parallel plane
         // through its grab point. The plane's depth changes ONLY by explicit wheel steps
@@ -369,7 +439,12 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
     } else {
         // Plain hover (QWindow gets move events with no buttons held): nothing changed, so don't
         // schedule a frame — an unconditional requestUpdate() here redraws the whole scene at
-        // mouse-move rate, exactly the idle churn event-driven rendering exists to avoid.
+        // mouse-move rate, exactly the idle churn event-driven rendering exists to avoid. The one
+        // thing a hover shows is a JOINED PIN's marker under the pointer, lit as the handle it is:
+        // it asks for its own frame, and only when what is lit changes.
+        if (!event->buttons()) {
+            hoverPinPoint(event->position());
+        }
         return;
     }
     requestUpdate();
@@ -385,6 +460,12 @@ void VulkanWindow::wheelEvent(QWheelEvent* event) {
         // along the view, the light staying under the pointer.
         lightDragDepth(steps, event->position());
         requestUpdate();
+        return;
+    }
+    if (m_pinDrag.active && (m_pointer.activeDragButtons & event->buttons() & Qt::LeftButton)) {
+        // ... and during a joined pin's marker drag: how far THROUGH the body part under the
+        // pointer its point sits — up, toward the far skin; down, to the skin under the pointer.
+        pinPointDragDepth(steps, event->position());
         return;
     }
     if (m_ik.dragging && (m_pointer.activeDragButtons & event->buttons() & Qt::LeftButton)) {
@@ -418,6 +499,7 @@ void VulkanWindow::focusOutEvent(QFocusEvent* event) {
     // LIGHT marker's drag ends here, kept as the joint mouse mode's result is: it has no timer
     // that could finish it, and while it is flagged the right click, Esc and Delete are its.
     endLightGesture();
+    endPinPointGesture(); // (a joined pin's marker: kept where it was taken, like the light)
     confirmJointModal();
     m_modal.swallow = Qt::NoButton;
     m_pointer.activeDragButtons = Qt::NoButton;
@@ -497,6 +579,15 @@ void VulkanWindow::keyPressEvent(QKeyEvent* event) {
     if (m_renderer && event->key() == Qt::Key_P && event->modifiers() == Qt::NoModifier &&
         !dragInFlight() && scene().hasSelectedBone()) {
         togglePinSelectedJoint();
+        event->accept();
+        return;
+    }
+    // Shift+P pins the selected joints TOGETHER — to each other, not to the world: the Shift+click
+    // selection's joints, pair by pair; pressed again on the same joints (or on one joint that has
+    // joined pins) it releases them.
+    if (m_renderer && event->key() == Qt::Key_P && event->modifiers() == Qt::ShiftModifier &&
+        !dragInFlight() && scene().hasSelectedBone()) {
+        togglePinSelectionTogether();
         event->accept();
         return;
     }

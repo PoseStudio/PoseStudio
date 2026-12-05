@@ -59,6 +59,7 @@ void VulkanWindow::resetScene(const QString& environment) {
     //    the reset and retarget at already-deleted models (the deleteModel bug).
     closeOpenPoseEdits();
     m_lightDrag = LightDrag{}; // (a marker's drag does not outlive the lights it indexed)
+    m_pinDrag = PinPointDrag{}; // (nor a joined pin's marker the figure it was on)
     // 2. Every model + selection + active figure (the device-wait guard lives in the renderer,
     //    as for deleteModel).
     m_renderer->clearModels();
@@ -151,9 +152,36 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
         fig.source = model->sourcePath();
 
         // Split the snapshot rows: rotations -> pose, @trans: -> root translation, @pin: -> pins.
+        // (The joined pins are read off the armature, pair by pair: a snapshot row holds both
+        // names in one text.)
         glm::vec3 rootTranslation(0.0f);
         std::string rootBone;
+        const Armature&   arm = model->armature();
+        const std::size_t boneCount = arm.boneCount();
+        for (const Armature::JoinedPin& pin : model->joinedPins()) {
+            if (pin.a < 0 || pin.b < 0 || static_cast<std::size_t>(pin.a) >= boneCount || static_cast<std::size_t>(pin.b) >= boneCount) {
+                continue;
+            }
+            ProjectJoinedPin saved;
+            saved.a = arm.boneName(static_cast<std::size_t>(pin.a));
+            saved.b = arm.boneName(static_cast<std::size_t>(pin.b));
+            // (A pin point still at its joint is not written: "" = at the joint.)
+            if (!pin.atJoint(0) && pin.pointA.bone >= 0 && static_cast<std::size_t>(pin.pointA.bone) < boneCount) {
+                saved.pointBoneA = arm.boneName(static_cast<std::size_t>(pin.pointA.bone));
+                saved.pointOffsetA = pin.pointA.offset;
+            }
+            if (!pin.atJoint(1) && pin.pointB.bone >= 0 && static_cast<std::size_t>(pin.pointB.bone) < boneCount) {
+                saved.pointBoneB = arm.boneName(static_cast<std::size_t>(pin.pointB.bone));
+                saved.pointOffsetB = pin.pointB.offset;
+            }
+            fig.joinedPins.push_back(std::move(saved));
+        }
         for (const auto& [name, value] : model->capturePose()) {
+            if (name.compare(0, sizeof(kPoseJoinPrefix) - 1, kPoseJoinPrefix) == 0 ||
+                name.compare(0, sizeof(kPoseJoinPoint1Prefix) - 1, kPoseJoinPoint1Prefix) == 0 ||
+                name.compare(0, sizeof(kPoseJoinPoint2Prefix) - 1, kPoseJoinPoint2Prefix) == 0) {
+                continue;
+            }
             if (name.compare(0, sizeof(kPosePinPrefix) - 1, kPosePinPrefix) == 0) {
                 fig.pins.push_back(name.substr(sizeof(kPosePinPrefix) - 1));
             } else if (name.compare(0, sizeof(kPoseTranslationPrefix) - 1,
@@ -330,6 +358,17 @@ int VulkanWindow::loadProjectFile(const QString& path,
         }
         for (const std::string& pin : fig.pins) {
             rows.emplace_back(std::string(kPosePinPrefix) + pin, glm::vec3(1.0f, 0.0f, 0.0f));
+        }
+        for (const ProjectJoinedPin& pin : fig.joinedPins) {
+            const std::string joints = pin.a + kPoseJoinSeparator + pin.b;
+            rows.emplace_back(std::string(kPoseJoinPrefix) + joints, glm::vec3(1.0f, 0.0f, 0.0f));
+            // (A moved pin point: the snapshot's own row for it — "@join1:" the first joint's end.)
+            if (!pin.pointBoneA.empty()) {
+                rows.emplace_back(std::string(kPoseJoinPoint1Prefix) + joints + kPoseJoinSeparator + pin.pointBoneA, pin.pointOffsetA);
+            }
+            if (!pin.pointBoneB.empty()) {
+                rows.emplace_back(std::string(kPoseJoinPoint2Prefix) + joints + kPoseJoinSeparator + pin.pointBoneB, pin.pointOffsetB);
+            }
         }
         model->applyPose(rows);
         // The saved material edits, by zone key (a zone the re-imported file no longer has is

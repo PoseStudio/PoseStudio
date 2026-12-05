@@ -42,6 +42,72 @@ inline const bool kSoftBodyTickTrace = kSoftBodyTrace && std::getenv("POSESTUDIO
 /// than this (m/s): what the settle's tail and the fall's tail wait for.
 constexpr float kSoftBodyRestDistance = 0.0003f;
 constexpr float kSoftBodyRestSpeed = 0.003f;
+/// THE PUSH FOLLOWS (2026-12-05; armaturebreastcontact.cpp, tickBreasts). What a limb does to a
+/// breast is a layer of its own beside the jiggle: each tick the contact says where the breast
+/// should stand to be out of the limb's way (the TARGET), and the push is LED there — never put
+/// there. Three numbers shape how it moves.
+/// THE SLACK the target is held with (m): the contact's reading hunts by a hair in every scheme
+/// that puts things back outside each other — a breast just clear of a limb reads "nothing on it",
+/// comes back by its step, is put out again a few tenths of a millimetre from where it stood — and
+/// a target held with this much slack is led nowhere by that. (It was the "held ball" a mass at
+/// rest against a limb was judged by, while the push still lived in the spring's own state.)
+constexpr float kBreastHeldBall = 7.5e-4f;
+/// ... and the widest that slack grows to hold a HUNT: a target that goes back, tick by tick, on
+/// the step it has just taken is going nowhere either, however wide the two places stand apart —
+/// a millimetre on one rig, between a tied forearm's six points of skin and its nine. Past this
+/// it is motion.
+constexpr float kBreastHuntBall = 2.5e-3f;
+/// HOW FAST THE PUSH FOLLOWS ITS TARGET: a critically damped follower (no overshoot, ever), this
+/// quick (rad/s) on the way OUT — a limb pressing in: nine tenths of the way in a tenth of a
+/// second, and a breast that trails a hand moving 10 cm/s by half a centimetre — and this quick on
+/// the way BACK, as the limb gives way: tissue comes back more slowly than it is pushed, and with
+/// no bounce. Applied raw, as it was for a day, every change of the reading was a jump: a breast
+/// under a moving arm reversed its travel thirty to forty times in a second and went up to 15 mm
+/// in a tick (the user: "movement causes the breast to twitch and jump around, deformation should
+/// be more dampened"). POSESTUDIO_BREAST_PUSH_OUT / _BACK are the levers,
+/// POSESTUDIO_BREAST_PUSH_UNFILTERED=1 the A/B (the target taken at once).
+inline const float kBreastPushOut = envNonEmptyOr("POSESTUDIO_BREAST_PUSH_OUT", 38.0f);
+inline const float kBreastPushBack = envNonEmptyOr("POSESTUDIO_BREAST_PUSH_BACK", 20.0f);
+inline const bool  kBreastPushUnfiltered = envSet("POSESTUDIO_BREAST_PUSH_UNFILTERED");
+/// ... and the push has ARRIVED within this of its target (m) at under this speed (m/s).
+constexpr float kBreastPushArrived = 2.0e-5f;
+constexpr float kBreastPushStill = 1.0e-3f;
+/// ... AND THE TARGET ITSELF MOVES NO FASTER THAN THIS (m/s): whatever the reading does between
+/// one tick and the next — a limb that arrives at speed, a breast with two ways to stand that
+/// takes the other — the push is led there at a pace a breast moves at, not handed a new place.
+/// POSESTUDIO_BREAST_PUSH_LEAD is the lever (0: no limit).
+inline const float kBreastPushLead = envNonEmptyOr("POSESTUDIO_BREAST_PUSH_LEAD", 0.30f);
+/// ... and in a tick the target comes back toward the breast's free place by at most this many of
+/// the contact's steps back (armaturebreastcontact.cpp's kSettleBack each: a limb that gives way
+/// at up to a metre a second is followed tick by tick; one that is simply gone sends it home).
+constexpr int kBreastTickBackSteps = 3;
+/// THE SQUASH (armaturebreastsquash.cpp): POSESTUDIO_BREAST_NO_SQUASH=1 is its A/B — a pressed
+/// breast moves as one piece and gives no further than its jiggle goes, as before 2026-12-05.
+/// (The shape is the PUSH's alone since the same day: it grows and goes with the push, which is
+/// led, so it needs no ease of its own.)
+inline const bool kBreastNoSquash = envSet("POSESTUDIO_BREAST_NO_SQUASH");
+/// Under a limb a bone-carried breast's BODY goes as one: skin whose weight on the breast's bone
+/// is kBreastMoveFull or more takes all of the push, skin under kBreastMoveFrom none, smoothly
+/// between (armaturebreastcontact.cpp's breastMoveShareAt for the contact, the carry fields'
+/// deltas for the skin itself: armaturebreastsquash.cpp).
+constexpr float kBreastMoveFrom = 0.10f;
+constexpr float kBreastMoveFull = 0.55f;
+/// ... and SIDEWAYS by how far the skin stands out of the chest wall about the breast, as a share
+/// of how far its apex does (Armature::breastAcross, breastOutOfWall): none of a sideways push at
+/// the wall, all of it from kBreastBodyFull — the breast shears from its base. The same measure
+/// says where the breast's BASE IS FIRM to a limb, whichever way it pushes (Armature::breastFirmness).
+/// POSESTUDIO_BREAST_BODY_BY_WEIGHT=1 is the A/B: the body by its skin weight alone, no firm base.
+inline const float kBreastBodyFrom = envNonEmptyOr("POSESTUDIO_BREAST_BODY_FROM", 0.0f);
+inline const float kBreastBodyFull = envNonEmptyOr("POSESTUDIO_BREAST_BODY_FULL", 0.45f);
+/// ... except its UNDERSIDE, which is not firm (the fold under a breast lifts with it): from this
+/// far below the middle of the breast's body (a share of its half-height) ...
+inline const float kBreastUnderFrom = envNonEmptyOr("POSESTUDIO_BREAST_UNDER_FROM", 0.0f);
+inline const float kBreastUnderFull = envNonEmptyOr("POSESTUDIO_BREAST_UNDER_FULL", 0.45f);
+/// ... within the breast's own width (shares of its half-width from its middle): beside it the
+/// skin under the breast's level is the chest's side.
+inline const float kBreastUnderWide = envNonEmptyOr("POSESTUDIO_BREAST_UNDER_WIDE", 0.80f);
+inline const float kBreastUnderWideGone = envNonEmptyOr("POSESTUDIO_BREAST_UNDER_WIDE_GONE", 1.15f);
+inline const bool kBreastBodyByWeight = envSet("POSESTUDIO_BREAST_BODY_BY_WEIGHT");
 
 /// True once a mass has come to REST: within kSoftBodyRestDistance of where it is drawn to
 /// (@p fromRest: its displacement less its rest, either way round) and slower than

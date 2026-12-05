@@ -146,7 +146,7 @@ bool readLightingSettings(const json& j, LightingSettings& s, std::string& at) {
 }
 
 /// One figure entry: `source` (a non-empty string), `pose` rows of [name, rx, ry, rz], `pins`
-/// names, `rootTranslation`, and the `transform` TRS. A malformed row rejects the WHOLE file;
+/// names, `joinedPins` (pairs of names, or objects with their moved pin points), `rootTranslation`, and the `transform` TRS. A malformed row rejects the WHOLE file;
 /// @p at says which part it was (fig.source is filled first, for the caller's message).
 bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
     if (!j.is_object()) {
@@ -192,6 +192,56 @@ bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
                 return false;
             }
             fig.pins.push_back(name.get<std::string>());
+        }
+    }
+
+    // The joined pins (absent in a file from before 2026-12-03): each a [bone, bone] pair — both
+    // ends at their joints — or, where a PIN POINT was moved, an object: "joints" the pair, and
+    // "pointA" / "pointB" (either may be absent: that end is at its joint) the bone that carries
+    // the point with its offset from that bone's joint, in the bone's frame.
+    const auto joinedIt = j.find("joinedPins");
+    if (joinedIt != j.end()) {
+        if (!joinedIt->is_array()) {
+            at = "\"joinedPins\" is not a list";
+            return false;
+        }
+        const auto readPair = [](const json& pair, ProjectJoinedPin& pin) {
+            if (!pair.is_array() || pair.size() != 2 || !pair[0].is_string() || !pair[1].is_string()) {
+                return false;
+            }
+            pin.a = pair[0].get<std::string>();
+            pin.b = pair[1].get<std::string>();
+            return true;
+        };
+        const auto readPoint = [](const json& entry, const char* key, std::string& bone, glm::vec3& offset) {
+            const auto it = entry.find(key);
+            if (it == entry.end()) {
+                return true; // (at its joint)
+            }
+            if (!it->is_object() || !it->contains("bone") || !(*it)["bone"].is_string() || !it->contains("offset") ||
+                !readJsonVec3((*it)["offset"], offset)) {
+                return false;
+            }
+            bone = (*it)["bone"].get<std::string>();
+            return !bone.empty();
+        };
+        for (const json& entry : *joinedIt) {
+            ProjectJoinedPin pin;
+            if (entry.is_object()) {
+                if (!entry.contains("joints") || !readPair(entry["joints"], pin)) {
+                    at = "\"joinedPins\" holds an entry whose \"joints\" is no pair of bone names";
+                    return false;
+                }
+                if (!readPoint(entry, "pointA", pin.pointBoneA, pin.pointOffsetA) ||
+                    !readPoint(entry, "pointB", pin.pointBoneB, pin.pointOffsetB)) {
+                    at = "\"joinedPins\" holds a pin point that is no bone name with an [x, y, z] offset";
+                    return false;
+                }
+            } else if (!readPair(entry, pin)) {
+                at = "\"joinedPins\" holds something that is no pair of bone names";
+                return false;
+            }
+            fig.joinedPins.push_back(std::move(pin));
         }
     }
 
@@ -460,6 +510,29 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
             pins.push_back(name);
         }
         entry["pins"] = std::move(pins);
+
+        if (!fig.joinedPins.empty()) { // (written only where there are any: most figures have none)
+            json joined = json::array();
+            for (const ProjectJoinedPin& pin : fig.joinedPins) {
+                // (A pin nobody adjusted is the plain pair it always was; an object only where a
+                // pin point was moved off its joint.)
+                if (pin.pointBoneA.empty() && pin.pointBoneB.empty()) {
+                    joined.push_back(json::array({pin.a, pin.b}));
+                    continue;
+                }
+                json object = {{"joints", json::array({pin.a, pin.b})}};
+                if (!pin.pointBoneA.empty()) {
+                    object["pointA"] = {{"bone", pin.pointBoneA},
+                                        {"offset", json::array({pin.pointOffsetA.x, pin.pointOffsetA.y, pin.pointOffsetA.z})}};
+                }
+                if (!pin.pointBoneB.empty()) {
+                    object["pointB"] = {{"bone", pin.pointBoneB},
+                                        {"offset", json::array({pin.pointOffsetB.x, pin.pointOffsetB.y, pin.pointOffsetB.z})}};
+                }
+                joined.push_back(std::move(object));
+            }
+            entry["joinedPins"] = std::move(joined);
+        }
 
         entry["rootBone"] = fig.rootBone;
         entry["rootTranslation"] = json::array({fig.rootTranslation.x, fig.rootTranslation.y,

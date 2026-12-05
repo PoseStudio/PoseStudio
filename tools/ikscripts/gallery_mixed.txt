@@ -65,4 +65,37 @@ shot 16_side_bow_with_posed_arm
 # (An arm held out in front is weight in front: the bow rests 15mm short at balance's wall.)
 expect grab < 25
 release
+reset
+
+# PINNED HANDS HOLD UNDER A CHEST DRAG (2026-12-03): both hands pinned, the chest pulled to one side.
+# The hands stay exactly where they are pinned, the arms give, and the pins stop the chest where an
+# arm runs out (7cm short of a 12cm pull, from arms that hang all but straight). Until then a pin
+# below a dragged chest sat the drag out: the hands rode along with the body, 20-30cm, their
+# markers with them.
+view front
+pin lHand
+pin rHand
+press chest_2
+dragv 0.12 0 40 30
+shot 17_front_pinned_hands_chest_sideways
+expect moved.lHand < 0.1
+expect moved.rHand < 0.1
+expect moved.chest_2 > 30
+expect steps == 0
+release
+reset
+# ... and pulled straight UP, past what the pinned arms give, she stays on the floor: no lift-off
+# against the user's pins (lifted off she folded up under the hang, feet 30cm in the air and the
+# head down). The ankle stands 75mm up; on tiptoe a little more.
+press chest_2
+dragv 0 0.30 40 40
+shot 18_front_pinned_hands_chest_up
+expect moved.lHand < 0.1
+expect moved.rHand < 0.1
+expect y.lFoot < 130
+expect gaze > -15
+expect jump < 40
+release
+reset
+unpinall
 quit

@@ -658,6 +658,10 @@ bool Model::pickSurface(const Ray& ray, float& tOut, glm::vec3& hitWorld, int& b
     return m_ground.pickSurface(m_armature, ray, tOut, hitWorld, bone, mesh);
 }
 
+bool Model::pickSurfaceSpan(const Ray& ray, float& tIn, float& tOut, int& bone, int* exitBone) const {
+    return m_ground.pickSurfaceSpan(m_armature, ray, tIn, tOut, bone, exitBone);
+}
+
 bool Model::pickExact(const Ray& ray, ModelHit& hit) const {
     hit = ModelHit{};
     const float length = glm::length(ray.direction);

@@ -78,6 +78,11 @@ bool Armature::hangArmHeld(const HangArm& arm) const {
         std::less<const HangArm*>()(&arm, m_jsHangArms.data() + m_jsHangArms.size())) {
         return m_jsHangHeld[static_cast<std::size_t>(&arm - m_jsHangArms.data())] != 0;
     }
+    // (An arm with a JOINED joint in it — a wrist pinned to the other wrist — is held by its
+    // partner: hung plumb by this post-step it would leave it. armaturejoinedpins.cpp.)
+    if (!m_ikJoined.empty() && joinedBelow(arm.socket)) {
+        return true;
+    }
     const std::vector<IkEffector>& pins = m_ikRig->pins();
     for (std::size_t p = 0; p < pins.size(); ++p) {
         const IkEffector& pin = pins[p];
@@ -279,7 +284,7 @@ float Armature::hangTurnDepth(const HangTurn& t) const {
 float Armature::hangTurnDepths(const HangTurn& t, float& floorDepth) const {
     const IkRig& rig = *m_ikRig;
     floorDepth = hangTurnFloorDepth(t);
-    return std::max(rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(t.arm->socket), floorDepth);
+    return std::max(rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(t.arm->socket, false), floorDepth);
 }
 
 float Armature::hangTurnFloorDepth(const HangTurn& t) const {
@@ -352,7 +357,7 @@ void Armature::hangStopFraction(HangTurn& t) {
         }
         std::fprintf(stderr, "[hang-stop] %s: before %.2f allow %.2f (press %.2f) full turn: volumes %.2f floor %.2f at %s",
                      m_boneNames[t.s].c_str(), t.depthBefore * 1000.0f, allow * 1000.0f, t.arm->depthAtPress * 1000.0f,
-                     (rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(t.arm->socket)) * 1000.0f, floorWorst * 1000.0f,
+                     (rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(t.arm->socket, false)) * 1000.0f, floorWorst * 1000.0f,
                      floorJoint >= 0 ? m_boneNames[static_cast<std::size_t>(floorJoint)].c_str() : "-");
         std::fputc(10, stderr);
     }
@@ -595,7 +600,7 @@ void Armature::findHangArms() {
             HangArm arm{socket, static_cast<int>(e), offset / length, offset / length};
             arm.foldAxis = foldAxis;
             arm.handLandedAtPress = landedAtPress;
-            arm.depthAtPress = rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(socket);
+            arm.depthAtPress = rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(socket, false);
             arm.foldSign = -bone.rotMin[foldAxis] > bone.rotMax[foldAxis] ? -1.0f : 1.0f;
             {
                 // IDLE ELBOWS SOFTEN: the elbow is OURS when the press finds it at the bind (every
@@ -679,7 +684,7 @@ glm::vec3 Armature::hangKeepOutward(const HangArm& arm, const glm::vec3& out, gl
     // tick (IK_FK_DEPTH_TRACE: the twist joint 2.2mm inside the chest, 2.4 after any step). Its
     // outward share is kept as it stands; the rest of the direction is the hang's.
     static const bool kAsksIn = std::getenv("IK_ARM_HANG_ASKS_IN") != nullptr; // A/B probe
-    if (!kAsksIn && glm::length(out) > 0.5f && !rig.bodyVolumes().empty() && fkVolumeDepth(arm.socket) > 0.5e-3f) {
+    if (!kAsksIn && glm::length(out) > 0.5f && !rig.bodyVolumes().empty() && fkVolumeDepth(arm.socket, false) > 0.5e-3f) {
         const glm::vec3 nowDir = glm::normalize(glm::vec3(m_poseGlobal[static_cast<std::size_t>(arm.elbow)][3]) - glm::vec3(m_poseGlobal[s][3]));
         const float     outNow = glm::dot(nowDir, out);
         const float     outWanted = glm::dot(wanted, out);
@@ -706,7 +711,7 @@ glm::vec3 Armature::hangAvoidFloor(const HangArm& arm, const glm::mat3& parentNo
     // (... AND THE VOLUMES, 2026-10-29: a direction that clears the floor but lies inside the
     // hip's capsule is one the stop blocks outright — the lying body's arm, left where the
     // sinking trunk took it, propped the hips on its fingertips' floor rows.)
-    const float volumeBefore = rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(arm.socket);
+    const float volumeBefore = rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(arm.socket, false);
     const float volumeAllow = std::max(volumeBefore, kArmHangSettle * rig.sizeScale());
     bool        probed = false; // (a probe has left the skeleton posed with ITS shoulder: see clears)
     const auto  clears = [&](const glm::vec3& direction) {
@@ -740,7 +745,7 @@ glm::vec3 Armature::hangAvoidFloor(const HangArm& arm, const glm::mat3& parentNo
         }
         const HangTurn probeTurn{&arm, s, m_boneEuler[s], glm::vec3(0.0f), direction};
         const float    depth = hangTurnFloorDepth(probeTurn);
-        const float    volume = rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(arm.socket);
+        const float    volume = rig.bodyVolumes().empty() ? 0.0f : fkVolumeDepth(arm.socket, false);
         m_boneEuler[s] = before;
         clampBoneEuler(arm.socket);
         probed = turned; // (the skeleton is posed with the probe's shoulder until the next probe, or the block's end, poses it back)

@@ -18,6 +18,8 @@
 
 #include <glm/glm.hpp>
 
+#include <vector>
+
 namespace pose::armaturestate {
 
 /// A BREAST's mass (armaturebreasts.cpp): what carries it, how full it is, where it hangs from,
@@ -31,8 +33,62 @@ struct Breast {
     float     protrusion = 0.0f; ///< The nipple's distance forward of the base (m).
     float     lever = 0.05f;     ///< The nipple's distance from the swing's pivot (m).
     float     side = 1.0f;       ///< +1 the left breast (outward is +x), -1 the right.
-    glm::vec3 disp{0.0f};        ///< The mass's displacement from the sculpt (m, chest frame: sideways, along the chest, out along the tether).
+    glm::vec3 disp{0.0f};        ///< The FREE mass's displacement from the sculpt (m, chest frame: sideways, along the chest, out along the tether): the jiggle's own, with nothing of a limb in it (`contact`).
     glm::vec3 vel{0.0f};
+    // WHAT PRESSES ON IT (armaturebreastcontact.cpp): where the breast stands — its apex and the
+    // chest wall behind it at bind (model space) and how far it reaches across the chest — and
+    // what a limb in its way has done to it.
+    glm::vec3 apexBind{0.0f};    ///< The breast's furthest point forward at bind (the nipple).
+    glm::vec3 baseBind{0.0f};    ///< The chest wall straight behind it.
+    float     reachIn = 0.07f;   ///< How far the breast reaches from the apex toward the sternum (m) ...
+    float     reachOut = 0.08f;  ///< ... toward the armpit ...
+    float     reachUp = 0.09f;   ///< ... up the chest ...
+    float     reachDown = 0.05f; ///< ... and down to the fold.
+    // A LIMB'S PUSH IS A LAYER OF ITS OWN (2026-12-05, armaturebreastcontact.cpp: THE PUSH FOLLOWS):
+    // what the skin shows is the free mass's place PLUS `contact`, in a tick sequence and between
+    // ticks alike. The jiggle never sees a limb, and the push never jiggles: it is led to where
+    // the contact wants the breast (`contactTarget`, held with a little slack) and follows without
+    // overshoot (`contactVel`).
+    glm::vec3 contact{0.0f};          ///< What a limb in the breast's way adds to where the free mass has it (m, chest frame): zero with nothing on it.
+    glm::vec3 contactVel{0.0f};       ///< ... and how fast it is following its target (m/s; a tick sequence's, zero between ticks).
+    glm::vec3 contactTarget{0.0f};    ///< Where the push is being led: the contact's reading, held with slack (kBreastHeldBall) so that a reading that hunts by a hair leads nowhere.
+    bool      contactSettled = true;  ///< The push has reached its target and stands (a tick sequence's "at rest" for the contact).
+    float     contactPush = 0.0f;     ///< How far the push has the skin from where the free mass would show it (m): 0 with nothing in its way.
+    glm::vec3 contactWay{0.0f};       ///< THE ONE WAY the last reading of what touches it sent it (the chest's frame; zero: none): the next reading's first choice, so that the way does not flip between two that cost the same.
+    float     contactResidual = 0.0f; ///< ... and how deep a limb still stands in the breast after it (m): what its limits did not let it give.
+    int       contactTouches = 0;     ///< ... and how many points of the limbs' skin were in its way.
+    float     contactMoved = 0.0f;    ///< How far the last tick moved the push (m): the trace's.
+    float     contactBall = 0.0f;     ///< The slack the target is held with, where a hunt wider than kBreastHeldBall has widened it (m; 0 = the plain one).
+    glm::vec3 contactWent{0.0f};      ///< The last step the held target took (m, chest frame): a step that goes back on it is the reading hunting between two places.
+    bool      contactRedraw = false;  ///< BETWEEN TICKS: the last reading changed what the skin shows (its contact or its squash): the pectoral's skin transform is to be written again.
+    // THE SKIN'S SHARE OF THE BREAST'S MOTION (a breast a BONE carries; armaturebreastcontact.cpp):
+    // skin weights blend across the edge of the pectoral's patch — half the breast's motion AT the
+    // edge, all of it a few centimetres inside, none a few centimetres out on the chest — and a
+    // limb is let into the skin, and the contact answers a touch, by that share. A small grid over
+    // the patch and its surroundings at bind; empty for a boneless breast (its field's weight says it).
+    glm::vec3          shareOrigin{0.0f}; ///< The grid's first node (model space at bind).
+    float              shareCell = 0.0f;  ///< Its spacing (m).
+    glm::ivec3         shareSize{0};      ///< Its nodes per axis.
+    std::vector<float> share;             ///< Per node (x fastest): 0 .. 1.
+    std::vector<int>   shareBones;        ///< The trunk bones, other than `bone`, whose skin stands in the edge: their skin gives too, by its share.
+    // THE CHEST WALL ROUND THE BREAST (a breast a bone carries): a plane through the trunk's own
+    // skin about its patch, z = wallPlane.x + wallPlane.y * x + wallPlane.z * y at bind — the rib
+    // cage falls away toward the armpit, and a breast's outer half stands out of THAT, not out of
+    // a wall straight across the chest — and how far the apex stands out of it (m).
+    glm::vec3 wallPlane{0.0f};
+    float     wallDepth = 0.0f; ///< 0: no plane (the wall is taken straight across, behind the breast's body).
+    // THE SQUASH (armaturebreastsquash.cpp): a breast a limb presses on CHANGES SHAPE — it is
+    // compressed along the push, its far side staying where it is attached, and bulges out
+    // across it — by its size. Where its body stands at bind, how much of a push it takes up by
+    // changing shape, and the shape it is in.
+    glm::vec3 squashCentre{0.0f};     ///< The middle of the breast's body at bind (model space).
+    glm::vec3 squashRadii{0.0f};      ///< Its half-extents there (m): sideways, along the chest, out of it. Zero: this breast is not squashed.
+    float     squashShare = 0.0f;     ///< How much of a limb's push it takes up by changing shape (0 = it moves as one piece .. 1 = its far side stays), before the tab's Squish.
+    float     squashSoft = 1.0f;      ///< How soft it is to a limb, by its size (1 = the base female): what its give is scaled by.
+    float     squashHeld = 0.0f;      ///< 1 while a limb's push is on it (`contact` is not zero), else 0: the shape is the PUSH's alone, and grows and goes with it.
+    glm::vec3 squashShift{0.0f};      ///< The part of the mass's displacement the skin shows as a change of SHAPE and not as a move (m, chest frame, in what the skin shows).
+    glm::vec3 squashCarry{0.0f};      ///< A bone-carried breast: the move a limb's push gives its BODY as one (m, chest frame) — the carry fields' weight; the skin transform shows it by the skin weights, the fields the rest.
+    float     squash[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}; ///< The strain it is in, in the chest's frame at bind: xx yy zz xy xz yz (the twelve squash fields' weights: Armature::softBodyWeight).
 };
 
 /// THE ACCELERATION READER the soft body's masses share (armaturebreasts.cpp, armaturebuttocks.cpp,

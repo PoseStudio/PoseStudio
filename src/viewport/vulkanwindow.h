@@ -75,6 +75,7 @@
 #define VULKANWINDOW_H
 
 #include "rendering/selectionstyle.h" // SelectionStyle (Preferences → Selection: the outline, the joint highlight)
+#include "scene/armaturetypes.h"    // PinPointRef (a joined pin's marker: its drag, its hover)
 #include "scene/camera.h"           // AxisView (the view hotkeys), Ray
 #include "scene/ik/cursorfilter.h"  // IkCursorFilter (the drag target low-pass)
 #include "scene/jointtransform.h"   // JointTransform (the Transform tab's view of the selected joint)
@@ -1000,6 +1001,38 @@ private:
     /// ride in the pose snapshot as "@pin:" rows). Refused while a drag owns the pose.
     void togglePinSelectedJoint();
     void unpinAllJoints();
+    /// PIN TOGETHER (Shift+P; the joint context menu): the selected joints — the Shift+click
+    /// selection — are pinned TO EACH OTHER, pair by pair (Armature::togglePinSelectionTogether),
+    /// or released when they all are already; with one joint selected its joined pins are
+    /// released. One undoable pose edit; nothing happens, and nothing is recorded, when there is
+    /// nothing to do. Refused while a drag owns the pose.
+    void togglePinSelectionTogether();
+
+    // --- THE PIN POINTS of the joined pins (2026-12-03): each end of a tie is attached at a
+    // point of the body — its joint when the pin is made — and the point is MOVED BY DRAGGING ITS
+    // MARKER over the figure: it goes to the middle of the body part under the pointer (in a
+    // wrist, where a cuff sits, rather than on its skin), the mouse wheel takes it toward the
+    // skin on the near or the far side, and the tie simply redraws to its new length. Nothing is
+    // posed and nothing holds the point back; the next drag keeps whatever distance it finds.
+    // One undoable pose edit a drag (the points ride the pose snapshot: "@join1:" / "@join2:").
+    /// The pin point whose marker is under @p localPos, or an invalid ref.
+    PinPointRef pinPointAt(const QPointF& localPos) const;
+    /// A left press on a pin point's marker begins its drag (true); false when none is there.
+    bool beginPinPointGesture(const QPointF& localPos);
+    /// The cursor moved with a marker held: the point goes to what the cursor is on (the first
+    /// move that changes it takes the pose snapshot the undo entry will hold).
+    void pinPointDragMove(const QPointF& localPos);
+    /// A wheel notch with a marker held: the point's depth through the body part under it.
+    void pinPointDragDepth(float notches, const QPointF& cursorPos);
+    /// The button is up: the drag's one undo entry (none for a press that moved nothing).
+    void endPinPointGesture();
+    /// Plain hover (no button): the marker under the cursor is drawn lit, so it shows as a handle
+    /// before it is pressed. Requests a frame only when what is lit changes.
+    void hoverPinPoint(const QPointF& localPos);
+    /// The marker's own menu entries: the point back at its joint / its pin released. Each one
+    /// undoable pose edit; refused while a drag owns the pose.
+    void resetPinPoint(const PinPointRef& ref);
+    void removeJoinedPin(const PinPointRef& ref);
     /// Removes model @p index from the scene (the context menu's Delete and deleteSelectedObject
     /// share it): every open edit is closed first, then the model's own entries leave the undo
     /// and redo stacks and the entries of the models after it are re-indexed.
@@ -1282,6 +1315,14 @@ private:
         bool      tracks = false;   // it was aimed at the subject at the press: it stays aimed through the drag
     };
     LightDrag               m_lightDrag;
+    /// A joined pin's marker held by the left button (beginPinPointGesture .. endPinPointGesture).
+    struct PinPointDrag {
+        bool        active = false;
+        bool        moved = false; // ... and has moved the point (m_preEditPose is this drag's)
+        PinPointRef ref;
+        float       depth = 0.5f;  // how far through the body part under the cursor the point goes (0 near skin .. 1 far skin)
+    };
+    PinPointDrag            m_pinDrag;
     bool                    m_lightEdit = false; // beginLightEdit .. endLightEdit is open
     std::vector<SceneLight> m_preEditLights;     // the list as the open edit found it
     std::uint64_t           m_announcedLightsRevision = 0; // see notifyLights

@@ -115,6 +115,18 @@ ProjectDocument makeDoc() {
     f1.pose.emplace_back("lShldrBend", glm::vec3(-40.0f, 0.0f, 3.2f));
     f1.pose.emplace_back("rShldrBend", glm::vec3(-40.0f, 0.0f, -3.2f));
     f1.pins.push_back("lHand");
+    {
+        pose::ProjectJoinedPin plain; // (both ends at their joints: written as the plain pair)
+        plain.a = "lHand";
+        plain.b = "rHand";
+        f1.joinedPins.push_back(plain);
+        pose::ProjectJoinedPin moved; // (a name with a blank in it; one PIN POINT moved up the forearm)
+        moved.a = "Left Hand";
+        moved.b = "rShin";
+        moved.pointBoneA = "Left Forearm Twist";
+        moved.pointOffsetA = glm::vec3(0.0123456789f, -0.0456f, 1.0e-4f);
+        f1.joinedPins.push_back(moved);
+    }
     f1.rootBone = "hip";
     f1.rootTranslation = glm::vec3(0.0f, -0.31f, 0.12f);
     f1.translation = glm::vec3(0.5f, 0.0f, -1.25f);
@@ -323,6 +335,13 @@ void checkRoundTrip() {
               b.pose[1].first == a.pose[1].first && vec3Equal(b.pose[1].second, a.pose[1].second),
           "f1 pose rows");
     check(b.pins.size() == 1 && b.pins[0] == "lHand", "f1 pins");
+    check(b.joinedPins.size() == 2 && b.joinedPins[0].a == "lHand" && b.joinedPins[0].b == "rHand" &&
+              b.joinedPins[1].a == "Left Hand" && b.joinedPins[1].b == "rShin",
+          "f1 joined pins (the pairs, in order)");
+    check(b.joinedPins.size() == 2 && b.joinedPins[0].pointBoneA.empty() && b.joinedPins[0].pointBoneB.empty() &&
+              b.joinedPins[1].pointBoneA == "Left Forearm Twist" && vec3Equal(b.joinedPins[1].pointOffsetA, a.joinedPins[1].pointOffsetA) &&
+              b.joinedPins[1].pointBoneB.empty(),
+          "f1 joined pins: a moved pin point comes back on its bone with its offset, an unmoved one at its joint");
     check(b.rootBone == "hip" && vec3Equal(b.rootTranslation, a.rootTranslation),
           "f1 root bone + translation");
     check(vec3Equal(b.translation, a.translation), "f1 translation");
@@ -355,7 +374,7 @@ void checkRoundTrip() {
           "f1 Flip Normal rides the round trip (and the file SAYS so)");
 
     const ProjectFigure& c = out.figures[1];
-    check(c.source == kModelSource && c.pose.empty() && c.pins.empty() && c.materials.empty() &&
+    check(c.source == kModelSource && c.pose.empty() && c.pins.empty() && c.joinedPins.empty() && c.materials.empty() &&
               c.rootBone.empty() && vec3Equal(c.translation, glm::vec3(0.0f)) &&
               vec3Equal(c.scale, glm::vec3(1.0f)) &&
               vec4Equal(c.rotation, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)),
@@ -625,6 +644,42 @@ void checkForwardCompatibility() {
               vec3Equal(d.figures[0].pose[0].second, glm::vec3(1.0f, 2.0f, 3.0f)) &&
               d.environment.settings.exposure == 0.5f && d.camera.distance == 3.0f,
           "known values survive");
+    // (Joined pins: a file from before there were any names none; one that is no pair of names
+    // rejects the file, as a pin that is no name does.)
+    check(d.figures.size() == 1 && d.figures[0].joinedPins.empty(), "a figure that names no joined pins has none");
+    {
+        writeText(path("badjoin.json"),
+                  R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf","pins":[],"joinedPins":[["lHand"]]}],
+                     "environment":{"hdri":"","settings":{}},"camera":{"target":[0,1,0],"yaw":0.1,"pitch":0.2,"distance":3.0}})");
+        ProjectDocument bad;
+        std::string     why;
+        check(!pose::readProjectFile(path("badjoin.json"), bad, why) && !why.empty(), "a joined pin that is no pair of names rejects the file");
+        writeText(path("goodjoin.json"),
+                  R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf","pins":[],"joinedPins":[["lHand","rHand"]]}],
+                     "environment":{"hdri":"","settings":{}},"camera":{"target":[0,1,0],"yaw":0.1,"pitch":0.2,"distance":3.0}})");
+        ProjectDocument good;
+        check(pose::readProjectFile(path("goodjoin.json"), good, why) && good.figures.size() == 1 && good.figures[0].joinedPins.size() == 1 &&
+                  good.figures[0].joinedPins[0].b == "rHand" && good.figures[0].joinedPins[0].pointBoneA.empty(),
+              "... and the same file with the pair whole reads it");
+        // A pin with a moved PIN POINT is an object: its joints and the point's bone and offset.
+        writeText(path("pointjoin.json"),
+                  R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf","pins":[],"joinedPins":[
+                       {"joints":["lHand","rHand"],"pointB":{"bone":"rForearmTwist","offset":[0.01,-0.02,0.03]}}]}],
+                     "environment":{"hdri":"","settings":{}},"camera":{"target":[0,1,0],"yaw":0.1,"pitch":0.2,"distance":3.0}})");
+        ProjectDocument pointed;
+        check(pose::readProjectFile(path("pointjoin.json"), pointed, why) && pointed.figures.size() == 1 &&
+                  pointed.figures[0].joinedPins.size() == 1 && pointed.figures[0].joinedPins[0].a == "lHand" &&
+                  pointed.figures[0].joinedPins[0].pointBoneA.empty() && pointed.figures[0].joinedPins[0].pointBoneB == "rForearmTwist" &&
+                  vec3Equal(pointed.figures[0].joinedPins[0].pointOffsetB, glm::vec3(0.01f, -0.02f, 0.03f)),
+              "a joined pin written with a pin point reads it: the bone and the offset, the other end at its joint");
+        writeText(path("badpoint.json"),
+                  R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf","pins":[],"joinedPins":[
+                       {"joints":["lHand","rHand"],"pointA":{"bone":"rForearmTwist","offset":[0.01,"x",0.03]}}]}],
+                     "environment":{"hdri":"","settings":{}},"camera":{"target":[0,1,0],"yaw":0.1,"pitch":0.2,"distance":3.0}})");
+        ProjectDocument badPoint;
+        check(!pose::readProjectFile(path("badpoint.json"), badPoint, why) && !why.empty(),
+              "a pin point whose offset is no three numbers rejects the file");
+    }
     // (A zone that says nothing of its smoothing — a project from before there was one — is
     // marked so: the loader then leaves the zone what the import gives it.)
     check(d.figures.size() == 1 && d.figures[0].materials.size() == 1 && !d.figures[0].materials[0].names("smoothByAngle") &&
@@ -835,10 +890,12 @@ void checkPoseFile() {
     rows.emplace_back("Bip001 L UpperArm", glm::vec3(0.1f, -33.3333321f, 179.999985f));
     rows.emplace_back("@trans:hip", glm::vec3(0.0123456789f, -0.31f, 1.0e-7f));
     rows.emplace_back("@pin:lHand", glm::vec3(1.0f, 0.0f, 0.0f));
+    rows.emplace_back("@join:lHand|Bip001 R Hand", glm::vec3(1.0f, 0.0f, 0.0f)); // (a joined pin: two names in one row)
+    rows.emplace_back("@join2:lHand|Bip001 R Hand|Bip001 R Forearm", glm::vec3(0.0123456789f, -0.0456f, 1.0e-4f)); // (its moved pin point: three names, an offset)
     rows.emplace_back("neck", glm::vec3(-359.999969f, 12.3456783f, 1.17549435e-38f));
     pose::PoseRows back;
     check(pose::writePoseFile(path("roundtrip.pose"), rows) && pose::readPoseFile(path("roundtrip.pose"), back) && sameRows(rows, back),
-          "pose file: a round trip comes back bit for bit (a name with blanks, @trans: and @pin: rows, nine digits)");
+          "pose file: a round trip comes back bit for bit (a name with blanks, @trans:, @pin: and @join: rows, nine digits)");
 
     // What the format cannot hold is left out by the writer: a row with no name, one of blanks
     // alone, one with a line break in it.

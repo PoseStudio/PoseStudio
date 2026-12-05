@@ -53,10 +53,18 @@
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace pose {
+
+class SkinShell;
+struct SkinField;
 
 /// Bind-skeleton description of one bone, as the Armature hands it to IkRig::build().
 struct IkRigBone {
@@ -154,6 +162,12 @@ public:
     /// the Armature brings the feet flat as the floor nears, and what lands is a flat foot. Set by
     /// the Armature before beginDrag (empty: none).
     void setHangingFeet(const std::vector<char>& nodes) { m_hangingFoot = nodes; }
+    /// JOINED PINS (2026-12-03; Armature::captureJoinedPins): the joints the user has pinned TO EACH
+    /// OTHER. They hold nothing in the world and are no pins of the rig's — but the solve must have
+    /// both joints' limbs, whichever is pulled, so each counts as a pin does when the rig marks what
+    /// a drag moves (rebuildActiveSet; a suspended body's active set). Set by the Armature before
+    /// beginDrag (empty: none).
+    void setJoinedNodes(const std::vector<int>& nodes) { m_joinedNodes = nodes; }
 
     /// Starts an interactive drag of @p effectorNode. @p positions = current model-space joint
     /// positions; @p contactNodes = joints currently planted on the ground (the Armature detects
@@ -164,12 +178,13 @@ public:
     /// and support polygon. @p userPins (optional) are joints the USER pinned: each is held at
     /// its current position as a hard pin — never ground-healed, never released by the drag's
     /// lift reach, never moved by the balance stepper, and kept through suspension (an explicit
-    /// pin is intent). A user pin on the effector itself or in its subtree is ignored for that
-    /// drag (dragging a pinned hand moves the pin). Returns false if the rig isn't built or the
-    /// effector is invalid.
+    /// pin is intent). A user pin ON the effector itself is ignored for that drag (dragging a pinned
+    /// hand moves the pin); every other holds, whatever is dragged (addUserPins: since 2026-12-03
+    /// also below a dragged trunk joint, and close below the dragged joint in its own limb).
+    /// Returns false if the rig isn't built or the effector is invalid.
     /// @p secondaries (optional; THE GROUP, 2026-10-27): other joints dragged WITH the effector —
     /// promoted as it is, their limbs active, their own contacts lifted by the drag (liftedByDrag),
-    /// user pins in their subtrees sitting out as the effector's do; the Armature holds each on
+    /// a user pin on one of them sitting out as one on the effector does; the Armature holds each on
     /// its own target. The policy — intents, suspension, steps, the limb-specific drags — stays
     /// the effector's.
     bool beginDrag(int effectorNode, const std::vector<glm::vec3>& positions,
@@ -281,7 +296,9 @@ public:
     }
     /// The drag's effector is the hips or a trunk-role joint (the pelvis bone, a spine link, the
     /// neck, the head): its lift-off needs kSuspendStrainTrunk and taut legs (updateSuspension).
-    bool trunkEffector() const;
+    bool trunkEffector() const { return trunkJoint(m_effector); }
+    /// @p node is the hips or a trunk-role joint, as above.
+    bool trunkJoint(int node) const;
 
     /// Which nodes the current drag's solve moves (paths between effector, pins, pelvis, and the
     /// anchor root); everything else keeps its local pose and rides along.
@@ -576,9 +593,155 @@ public:
                    : 0.0f;
     }
     /// @p target pushed out of every body volume that applies to @p node, the volumes taken at
-    /// @p positions — the Armature clamps the drag goal with it, as it does against the floor.
+    /// @p positions, by the NEAREST way out: the joint with the segment into it
+    /// (clampJointOutOfVolumes), then the hand's riders carried there (clampRidersOutOfVolumes).
     glm::vec3 clampOutOfVolumes(int node, glm::vec3 target,
                                 const std::vector<glm::vec3>& positions) const;
+    glm::vec3 clampJointOutOfVolumes(int node, glm::vec3 target, const std::vector<glm::vec3>& positions) const;
+    glm::vec3 clampRidersOutOfVolumes(int node, glm::vec3 target, const std::vector<glm::vec3>& positions) const;
+    /// THE DRAG TARGET, KEPT OUT OF THE BODY VOLUMES — what the Armature bounds the drag goal with,
+    /// as it does against the floor. A target outside every volume is itself. One a volume has
+    /// in it is not pushed out by the nearest way but WALKED there from where the last tick's
+    /// stood, collide-and-slide (ikrigvolumes.cpp says why: the nearest way out of a torso flips
+    /// from its front to its back as a cursor crosses its middle). Per dragged joint and drag;
+    /// @p advance false asks without remembering.
+    glm::vec3 walkOutOfVolumes(int node, const glm::vec3& target, const std::vector<glm::vec3>& positions, bool advance = true) const;
+
+    // =============================================================================================
+    // 6b. THE SKIN SHELL: self-collision against the figure's own skin (skinshell.h; ikrigskin.cpp).
+    // =============================================================================================
+    /// THE SKIN SHELL (skinshell.h), or null: a rig without a body mesh sample, one whose roles
+    /// could not be placed, or IK_NO_SKIN_SHELL. Per bone a signed-distance field of the skin it
+    /// carries and a set of probes on that skin; the rig decides which parts are asked about
+    /// which (ikrigskin.cpp's file comment: an arm against a leg, a foot or a hand against the
+    /// other limb, a shin or a foot against the trunk and the head — what the body volumes leave
+    /// open — and every part of two limbs pinned to each other).
+    const SkinShell* skin() const { return m_skin.get(); }
+    /// A SOFT PART GIVES (2026-12-04): the skin of @p fieldBone yields under whatever presses on it,
+    /// by @p give metres at a point of the bone's frame (0 where it is firm) — a breast under a
+    /// forearm. The shell's promise for that bone then stands at a FIRM CORE, the skin as built
+    /// moved in by the give (the field's node values raised by it): the solve's rows, the drag
+    /// target's walk and the dials' stop let another part that far into the skin as built and no
+    /// further, and what makes room for it is the soft body's business (the Armature moves the
+    /// breast's mass out of the way: armaturebreastcontact.cpp). One call per bone replaces the
+    /// last; clearSkinGive() makes every skin firm again. Not during a drag.
+    void setSkinGive(int fieldBone, const std::function<float(const glm::vec3& local)>& give);
+    void clearSkinGive();
+    /// One probe of a limb found at or inside a field's skin (skinTouches).
+    struct SkinTouch {
+        int       probeBone = -1;
+        glm::vec3 world{0.0f};    ///< The probe's place in the pose.
+        glm::vec3 local{0.0f};    ///< ... and in the field bone's frame, the field carried by the shift asked for.
+        glm::vec3 outward{0.0f};  ///< The way out of the skin there (a unit vector of the pose's space).
+        float     distance = 0.0f; ///< From the skin (m; negative: inside it).
+    };
+    /// WHAT TOUCHES A PART'S SKIN: every probe of the LIMBS (the arms and the legs, their fingers
+    /// and toes too) that stands within @p margin of @p fieldBone's own skin AS BUILT — never a
+    /// firm core — with that skin carried @p shift further than its bone (a breast displaced by
+    /// its mass), in the given pose. For the soft body's contact, which asks where a breast must
+    /// go to be out of an arm's way.
+    void skinTouches(int fieldBone, const glm::vec3& shift, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations,
+                     float margin, std::vector<SkinTouch>& out) const;
+    /// One place where a probe of one part stands near, on or in the skin of another.
+    struct SkinContact {
+        int       probeBone = -1;
+        int       fieldBone = -1;
+        int       probeIndex = -1;
+        glm::vec3 probe{0.0f};   ///< The probe, in its own bone's frame.
+        glm::vec3 world{0.0f};   ///< ... and in model space, in the pose asked about.
+        glm::vec3 surface{0.0f}; ///< The plane's point in the FIELD bone's frame: the skin there, moved in by what the pair is allowed.
+        glm::vec3 normal{0.0f};  ///< The way out of that skin, unit, in the field bone's frame.
+        float     clear = 0.0f;  ///< How far the probe is clear of that plane (m; negative = through it).
+        float     depth = 0.0f;  ///< How far inside the skin itself it is (m, + inside; the allowances not counted).
+        float     validity = 0.0f; ///< 0..1: how far the place is the field bone's own skin (a row's share).
+        float     weight = 0.0f;   ///< The row's share of a plane row's weight: validity squared, and a FINGER's small share (fingers give).
+    };
+    /// The shell's contacts in a pose — every probe within @p margin of another part's skin, of
+    /// the pairs this drag asks about (the rig's, before a drag has begun), each pair of parts'
+    /// thinned to the deepest that stand apart — for the solve's one-sided rows. @p exempt
+    /// (optional, per bone): bones left out on either side (an arm that hangs: the hang's own
+    /// stop keeps it out). The bones' model-space joint positions and world rotations are the
+    /// caller's (a solve's trial pose, not the rig's own).
+    void skinContacts(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, float margin,
+                      const std::vector<char>* exempt, std::vector<SkinContact>& out) const;
+    /// The margin at which skinContacts gives every contact a pose's COST is made of and none
+    /// it does not need: a quarter of the band within which every cluster keeps its row (so the
+    /// contacts given are the full reading's own, in its order), and a thousand times what the
+    /// solve's frames and the walk's can differ by.
+    float skinCostMargin() const;
+    /// The deepest any probe stands inside another part's skin in a pose (m; 0 = none), beyond
+    /// what the pair is allowed at bind, over the rig's own pairs. With @p moved (per bone: it
+    /// turns with the bone an FK rotation turns), only pairs whose two bones move relative to
+    /// each other count — the FK collision stop's measure. @p probeBone / @p fieldBone
+    /// (optional): the worst pair. @p everyPair: over EVERY pair of parts of two different limbs
+    /// (what a drag of limbs pinned to each other asks about) and not the rig's own alone — the
+    /// harness's measure of a pose. @p fingerGive (m): how deep a FINGER's skin may stand before it
+    /// counts (fingers give: the solve holds them softly — see skinFingerShare; a huge value
+    /// leaves the fingers out of the measure).
+    float skinDepth(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations,
+                    const std::vector<char>* moved = nullptr, int* probeBone = nullptr, int* fieldBone = nullptr,
+                    bool everyPair = false, float fingerGive = 0.0f) const;
+    /// The deepest any probe stands inside another part's skin over what THE DRAG IN HAND HOLDS
+    /// (m; 0 = none): its own pairs — the rig's, and every pair of parts of two limbs pinned to
+    /// each other — beyond what each pair is allowed at bind AND as this drag found it; the
+    /// fingers left out (they give). What the shell's rows promise of a pose: the harness's gate.
+    /// After a drag has ended it still reads that drag's pairs and allowances.
+    float skinDepthHeld(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations,
+                        int* probeBone = nullptr, int* fieldBone = nullptr) const;
+    /// The deepest one LEG's skin stands inside the OTHER leg's (m; 0 = none) beyond what the pair
+    /// has at bind — knee in knee, shin in shin, a thigh in a thigh — whatever the pairs in force
+    /// hold: a measure of the pose itself, for the harness's leg-against-leg gate (which must read
+    /// the same with the legs' pairs switched off, or it could not be seen to fail).
+    float skinDepthLegs(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations) const;
+    /// HOW FAR A LIMB'S PART STANDS FROM THE TRUNK (m; negative: that deep inside it; a large value
+    /// where nothing of it is within reach): the least distance from the skin of @p node's own
+    /// part — a forearm, a hand without its fingers, a shin — to the TRUNK's skin as the figure
+    /// has it at bind, whatever pairs are in force and with no allowance: a measure of the pose
+    /// itself ("can the arm be laid on the body, or does it stop short"). @p fieldBone
+    /// (optional): whose skin that is.
+    float skinGapToTrunk(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, int node,
+                         int* fieldBone = nullptr) const;
+    /// THE TRUNK'S SKIN AT A POINT: how far the world point @p point stands from the trunk's skin
+    /// in the given pose (@p distance, m; negative inside) and which way is out there (@p outward,
+    /// a unit world vector) — the nearest of the trunk bones' fields that answer for the point as
+    /// their own skin. False where none does (the figure has no shell, or the point is out of
+    /// every field's reach). What a hand laid on the body reads its surface off (ikHandLayRows).
+    bool skinDistanceToTrunk(const glm::vec3& point, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, float& distance,
+                             glm::vec3& outward, int* fieldBone = nullptr) const;
+    /// How deep a finger may sink into another part before an FK turn is stopped by it (m, figure-scaled).
+    float skinFingerGive() const;
+    /// The joint a hand's or a foot's skin turns about — the wrist for a bone of the hand (the
+    /// hand itself, a carpal, a finger), the ankle for one of the foot — or -1 for any other bone.
+    int skinEndJoint(int bone) const { return bone >= 0 && static_cast<std::size_t>(bone) < m_skinEndJoint.size() ? m_skinEndJoint[static_cast<std::size_t>(bone)] : -1; }
+    /// Per tick, on the solved pose (the rotations are setBoneRotations'): what a pair found
+    /// overlapping at the drag's start has given back since, it does not get back.
+    void updateSkinAllowances(const std::vector<glm::vec3>& positions);
+    /// How many pairs of bones this drag still allows some depth (0 = every pair is held to the skin).
+    std::size_t skinAllowancesHeld() const { return m_skinDragAllow.size(); }
+    /// ... and the deepest of them (m; 0 with none): how far the pose this drag began with had one
+    /// part's skin inside another's, beyond what the bind itself has.
+    float skinDeepestAllowance() const {
+        float deepest = 0.0f;
+        for (const auto& [pair, allowed] : m_skinDragAllow) {
+            deepest = std::max(deepest, allowed);
+        }
+        return deepest;
+    }
+    /// @p target pushed out of the other parts' SKIN: where the limb joint @p node would stand at
+    /// the target — its own part's skin (the hand with its palm, the foot with its toes; never a
+    /// finger), moved there as it stands now — no probe may be inside the skin of a part it is
+    /// asked about (beyond what the pair is allowed; never a limb pinned to its own, nor one
+    /// dragged with it). The Armature clamps the drag goal with it, as it does out of the
+    /// volumes: a cursor inside a thigh asks for the hand ON the thigh, and nothing then presses
+    /// the hand into the leg (pressed, the leg gave way to it). COLLIDE AND SLIDE: the answer is
+    /// reached from the last one by a walk toward @p target that is put back outside the skin
+    /// at every step, so a target taken THROUGH another part stays on the side it came from and
+    /// slides round it (ikrigskin.cpp has the walk and its paces); @p advance false asks without
+    /// taking that tick's step (the harness's "the cursor the app can serve"). The joints at
+    /// @p positions; the rotations are setBoneRotations'.
+    glm::vec3 clampOutOfSkin(int node, const glm::vec3& target, const std::vector<glm::vec3>& positions, bool advance = true) const;
+    /// ... and what the target needs in this pose alone, with no memory.
+    glm::vec3 skinClampNeed(int node, glm::vec3 target, const std::vector<glm::vec3>& positions, bool* trunkMet = nullptr) const;
 
 private:
     // =============================================================================================
@@ -687,6 +850,41 @@ private:
     /// Rebuilds m_dragVolumes from the pose the drag starts in (see dragVolumes()).
     void maskOverlappingVolumes(const std::vector<glm::vec3>& positions);
 
+    // ---- ikrigskin.cpp: the skin shell's parts, pairs and allowances.
+    /// A part of the body, to the skin shell's pair rules.
+    enum class SkinPart : unsigned char { None = 0, Trunk, Head, UpperArm, Forearm, Hand, Thigh, Shin, Foot };
+    /// A limb's part on one side (or the trunk, or the head): the bones of it that are probed,
+    /// and those that carry a field.
+    struct SkinGroup {
+        std::vector<int> probed;
+        std::vector<int> fielded;
+        int              limb = -1; ///< 0 / 1 the arms (left, right), 2 / 3 the legs, 4 the trunk, 5 the head.
+        SkinPart         part = SkinPart::None;
+    };
+    static SkinPart skinPartOf(RigRole role);
+    /// Whether the probes of @p probes are asked about the fields of @p fields (the file
+    /// comment's rules); @p joined: as for two limbs pinned to each other.
+    static bool skinPairRule(const SkinGroup& probes, const SkinGroup& fields, bool joined);
+    /// Builds m_skin and the groups, pairs and bind allowances from the roles and the mesh sample (build()).
+    void buildSkinShell(const std::vector<BodyMeshPoint>* mesh);
+    /// A drag's pairs (the rig's, and those of limbs pinned to each other) and the depth each
+    /// probe is found at as it begins (beginDrag; the rotations are setBoneRotations').
+    void beginSkinDrag(const std::vector<glm::vec3>& positions);
+    /// The limb (SkinGroup::limb) @p node is a bone of, or -1.
+    int skinLimbOf(int node) const;
+    /// Every probe of @p pairs that stands within @p margin of the paired part's skin in the
+    /// pose given (less what the pair is allowed, where asked), handed to @p found(probeBone,
+    /// fieldBone, probeIndex, probeLocal, world, inFieldFrame, normalInFieldFrame, distance,
+    /// allowed, validity). @p exempt (optional, per bone): bones left out on either side;
+    /// @p onlyProbes (optional, per bone): the only bones whose probes are asked about.
+    /// @p deepestOfCluster: @p found is told of each cluster's deepest probe alone (the first of
+    /// equals), in the order the clusters' first probes within the margin stand in. Defined in
+    /// ikrigskin.cpp, for its own callers.
+    template <class Fn>
+    void walkSkin(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, float margin,
+                  const std::vector<std::pair<int, int>>& pairs, bool bindAllowance, bool dragAllowance,
+                  const std::vector<char>* exempt, const std::vector<char>* onlyProbes, bool deepestOfCluster, Fn&& found) const;
+
     // ---- ikrigdrag.cpp: a drag's start — the contacts planted, pinned, and the stance captured.
     /// The drag-start contact capture, reusable for a LANDING: @p contactNodes (joints the
     /// caller found on the floor) become the planted set — minus the effector's own lift reach
@@ -712,8 +910,8 @@ private:
     /// every planted contact's point, @p snapSum / @p snapCount what the healing moved them by.
     void pinPlantedFeet(const std::vector<int>& planted, const std::vector<glm::vec3>& positions, bool dragStart,
                         std::vector<glm::vec2>& support, float& snapSum, int& snapCount);
-    /// 3. The USER's pins as hard pins (m_pinUser; a pin on the effector or in its subtree sits
-    /// out), and the SEAT among them (m_seatPin). Returns how many hold in this drag.
+    /// 3. The USER's pins as hard pins (m_pinUser; only a pin ON a dragged joint sits out), and
+    /// the SEAT among them (m_seatPin). Returns how many hold in this drag.
     std::size_t addUserPins(const std::vector<int>* userPins, const std::vector<glm::vec3>& positions);
     /// 4. The per-STANCE state at rest for the pins just made: no live contact, the support polygon
     /// of @p support, no balance effort, suspension, intent or step in flight; healing by the snap.
@@ -875,6 +1073,7 @@ private:
     std::vector<char>                   m_fleshBorrowed; ///< Per bone: its flesh points are a neighbour's (see fleshPoints()).
     std::vector<char>                   m_incidentalContact; ///< Per bone: see setIncidentalContacts().
     std::vector<char>                   m_hangingFoot;       ///< Per bone: see setHangingFeet().
+    std::vector<int>                    m_joinedNodes;       ///< See setJoinedNodes().
     std::vector<char>                   m_riseUnloaded;      ///< Per bone: see setRiseUnloadedContacts().
     std::vector<char>                   m_liftOffDeferred;   ///< Per bone: see setLiftOffDeferred().
     std::vector<char>                   m_fleshRows;         ///< Per bone: see fleshPoints().
@@ -969,6 +1168,39 @@ private:
 
     std::vector<BodyVolume> m_bodyVolumes;     ///< See bodyVolumes().
     std::vector<float>      m_volumeClearance; ///< See volumeClearance().
+    // THE SKIN SHELL (ikrigskin.cpp). Built once per figure: the shell (shared with every rig of
+    // the same figure), the groups, each bone's group, the pairs of groups, and what a pair of
+    // bones may keep of the bind pose. Per drag: the pairs asked about (the rig's and those of
+    // joined limbs) and, per pair of bones, the depth each probe is still allowed.
+    std::shared_ptr<const SkinShell>                      m_skin;
+    std::vector<SkinGroup>                                m_skinGroups;
+    std::vector<int>                                      m_skinGroupOf;
+    std::vector<char>                                     m_skinFinger;    ///< Per bone: a finger's (it asks nothing between two arms: walkSkin).
+    std::vector<int>                                      m_skinEndJoint;  ///< Per bone: see skinEndJoint().
+    /// Per dragged joint of this drag: where its target last stood once out of the skin, the
+    /// target it was asked for then, and whether the skin stood in its way (clampOutOfSkin).
+    struct SkinClampState {
+        int       node = -1;
+        glm::vec3 at{0.0f};
+        glm::vec3 asked{0.0f};
+        bool      contact = false;
+    };
+    mutable std::vector<SkinClampState>                   m_skinClampState;
+    mutable std::vector<SkinClampState>                   m_volumeClampState; ///< ... and the same for the body volumes (walkOutOfVolumes).
+    std::vector<std::pair<int, int>>                      m_skinPairs;
+    std::vector<std::pair<int, int>>                      m_skinLegPairs;  ///< ... and with every part of the two legs against the other's: a leg that is dragged or turned.
+    std::vector<std::pair<int, int>>                      m_skinEveryPair; ///< ... and every pair two limbs pinned to each other would add.
+    std::unordered_map<std::uint64_t, float>              m_skinBindAllow;
+    /// Per bone: its field's FIRM CORE where the skin gives (setSkinGive), else null. Empty: none.
+    std::vector<std::shared_ptr<const SkinField>>         m_skinFirm;
+    /// What the shell's promise reads of a bone's skin: its firm core where it gives, else the skin as built.
+    const SkinField& skinFieldOf(int bone) const;
+    /// Set while a MEASURE of the pose itself walks the skin (skinGapToTrunk): the skin as built, never a firm core.
+    mutable bool                                          m_walkSkinAsBuilt = false;
+    std::vector<std::pair<int, int>>                      m_dragSkinPairs;
+    bool                                                  m_dragSkinPairsValid = false;
+    std::unordered_map<std::uint64_t, float>              m_skinDragAllow;
+    std::vector<glm::mat3>                                m_boneRot; ///< The bones' world rotations, as last handed over (setBoneRotations).
     /// True when this drag began with ground-HEALED (snapped) pins — a hovering figure being
     /// pulled back onto the floor (beginDrag). No step is triggered while it heals: the feet are
     /// still on their way down to the floor.

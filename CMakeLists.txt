@@ -165,6 +165,7 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/armatureik.cpp # the Armature's FBIK drag lifecycle (rig build, begin/drag/settle/end, pins)
     src/viewport/scene/armaturestructure.cpp # ... what the skeleton IS: the structure queries, the FK collision stop's measure, the spine chain, the hand maps
     src/viewport/scene/armatureselection.cpp # ... the posing UI's state: the grab point, the group, the user pins
+    src/viewport/scene/armaturejoinedpins.cpp # JOINED PINS: joints pinned to each other (the pairs, their snapshot rows, what the solve reads of them)
     src/viewport/scene/armatureiksolve.cpp # the per-tick whole-body solve: the tick, the stage map, solve + apply
     src/viewport/scene/armatureiksolvetrace.cpp   # ... its probes (the env-variable traces of a solve)
     src/viewport/scene/armatureiksolvedrag.cpp    # ... its stages: what the drag IS (unknowns, trunk policy, foot/knee/elbow drags)
@@ -192,6 +193,8 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/armaturesoftbodyshared.h # ... what its translation units share: the env levers' reader, the trace switches
     src/viewport/scene/armaturebreasts.cpp     # THE SOFT BREASTS: the pectorals hung by gravity, by their size; their bounce
     src/viewport/scene/armaturebreastfield.cpp # THE BONELESS BREAST: on a rig with no breast bone, the chest's own skin moved as a delta field
+    src/viewport/scene/armaturebreastcontact.cpp # A LIMB PRESSES A BREAST: the breast gives (its mass moved out of the limb's way), the posing lets the limb that far in
+    src/viewport/scene/armaturebreastsquash.cpp # THE SQUASH: a pressed breast changes shape (compressed along the push, bulging across it, by its size): the strain, its twelve delta fields' levers
     src/viewport/scene/armaturebuttocks.cpp    # THE SOFT BUTTOCKS: the glutes' skin as a delta field the GPU blends, jiggling with the hips' movement
     src/viewport/scene/armaturefoldcontact.cpp # FOLD CONTACT, the armature's side: which joints fold a limb onto itself, and each baked field's weight from the pose
     src/viewport/scene/armaturethighs.cpp      # SOFT THIGHS: the thighs' flesh jiggles with the legs' movement (a soft-body delta field, as the buttocks')
@@ -224,6 +227,9 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/ik/ikrigstepping.cpp   # balance-driven foot re-planting
     src/viewport/scene/ik/ikrigcontacts.cpp   # live contact re-detection mid-drag, landings
     src/viewport/scene/ik/ikrigvolumes.cpp    # the self-collision body volumes: the mesh fit, the drag-start mask, the target clamp
+    src/viewport/scene/ik/ikrigskin.cpp       # the skin shell's side of the rig: which parts are asked about which, what a pair may keep, contacts and depth
+    src/viewport/scene/ik/skinshell.cpp       # THE SKIN SHELL: the figure's own skin as the self-collision surface (per-bone distance fields and probes)
+    src/viewport/scene/ik/skinshell.h
     src/viewport/scene/ik/bodymesh.cpp        # the body mesh sample the volumes are fitted to (+ its dump sidecar)
     src/viewport/scene/ik/jointsolver.cpp     # THE IK solver: whole-body regularized least squares on the Euler channels
     src/viewport/scene/ik/jointsolver.h

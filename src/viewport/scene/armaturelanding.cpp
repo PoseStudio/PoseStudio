@@ -162,6 +162,9 @@ bool Armature::beginLandingBounce(float impactSpeed) {
     m_landing.lastSeconds = 0.0f;
     m_landing.tail = false;
     for (const HangArm& arm : m_jsHangArms) {
+        if (!m_ikJoined.empty() && joinedBelow(arm.socket)) {
+            continue; // (an arm pinned to another joint does not swing by itself: the bounce's solve has it)
+        }
         const JointDial dial = jointDial(arm.socket, JointDialKind::BendForward);
         if (!dial.valid() || dial.bone < 0 || static_cast<std::size_t>(dial.bone) >= m_bones.size() || dial.fullDeg == 0.0f) {
             continue;

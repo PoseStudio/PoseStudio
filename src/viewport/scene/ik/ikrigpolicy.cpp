@@ -80,11 +80,11 @@ void IkRig::updateIntent(const glm::vec3& target, const std::vector<glm::vec3>& 
     updateSuspension(target, positions); // a sustained beyond-reach lift releases the pins — the hips' and the trunk's too (2026-11-07)
 }
 
-bool IkRig::trunkEffector() const {
-    if (m_effector == m_pelvis) {
+bool IkRig::trunkJoint(int node) const {
+    if (node == m_pelvis) {
         return true;
     }
-    const RigRole r = m_roles.role(m_effector);
+    const RigRole r = m_roles.role(node);
     return r == RigRole::Hips || r == RigRole::Pelvis || r == RigRole::Spine || r == RigRole::Neck || r == RigRole::Head;
 }
 
@@ -155,14 +155,53 @@ void IkRig::updateSuspension(const glm::vec3& target, const std::vector<glm::vec
     // root than the fully-extended chain — NOT the drag error: a reachable up-pull must simply
     // RAISE THE ARM overhead, however briskly it is made.
     const bool beyondReach = glm::length(target - rootPos) > chainLen + strainLimit;
+    // ... AND NOT WHERE ONE OF THE USER'S PINS WOULD HAVE TO GIVE (2026-12-03, with the pins that
+    // hold under a trunk drag; IK_LIFT_PAST_USER_PINS is the A/B). A lift-off lets go of the FLOOR
+    // so that the body can go where it is taken — up, by the strain. A user pin is never let go
+    // of: if the body, lifted by the strain as it stands, would leave a pinned limb STRETCHED past
+    // its length (limbStretch over 1 — the legs' own tautness measure, the pin taken the other way
+    // by the strain: the shoulder further from a pinned hand than the arm is long), or the pin is
+    // on the trunk itself, the floor is not what holds her, and released from it she can only fold
+    // herself up between the pin and the hang's root row. Both hands pinned at her sides
+    // and the chest pulled 40cm up lifted her feet 33cm with her head 30cm DOWN, the hips hauled
+    // up to the chest's height under a chest the arms held where it was (195mm in the lift-off's
+    // tick) — and the rule was older than those pins: a hand pulled up past its reach with the
+    // OTHER hand pinned at her side did the same (the head 26cm down, 136mm in a tick of the hold),
+    // and with a foot pinned the free foot let go under a body the pinned leg held down.
+    // The pin stops the body, on the floor. A lift the pinned limb has room for still happens:
+    // hands pinned overhead and the chest pulled up is a pull-up.
+    // (Measured from the limb's JUNCTION alone, a first cut, the collar's length counted as arm:
+    // it read 22cm of room where both pinned arms had 10, and whether she lifted off then turned
+    // on how far the cursor had run in the fifteen ticks of the confirmation.)
+    static const bool kLiftPastUserPins = std::getenv("IK_LIFT_PAST_USER_PINS") != nullptr; // A/B probe: as before
+    bool pinBound = false;
+    if (!kLiftPastUserPins) {
+        for (std::size_t p = 0; p < m_pins.size() && !pinBound; ++p) {
+            const int node = m_pins[p].node;
+            if (p >= m_pinUser.size() || !m_pinUser[p] || node == m_effector) {
+                continue;
+            }
+            if (node == m_pelvis || isGirdleJoint(node) || isSpineJoint(node) || inHeadChain(node)) {
+                pinBound = true; // (a pin on the trunk holds the trunk: nothing between it and the body gives)
+                break;
+            }
+            const int junction = limbJunction(node);
+            float     span = 0.0f;
+            for (int cur = node; cur >= 0 && cur != junction && m_parents[static_cast<std::size_t>(cur)] >= 0;
+                 cur = m_parents[static_cast<std::size_t>(cur)]) {
+                span += m_edgeRestLen[static_cast<std::size_t>(cur)];
+            }
+            pinBound = limbStretch(node, m_pins[p].target - strain, span, positions) > 1.0f;
+        }
+    }
     static const bool kSuspendTrace = std::getenv("IK_SUSPEND_TRACE") != nullptr;
     if (kSuspendTrace) {
         std::fprintf(stderr,
                      "[suspend] leashBound=%d beyondReach=%d (|t-root|=%.3f chain=%.3f) "
-                     "strain=%.3f up=%.2f ticks=%d trunk=%d legsTaut=%d\n",
+                     "strain=%.3f up=%.2f ticks=%d trunk=%d legsTaut=%d pinBound=%d\n",
                      leashBound ? 1 : 0, beyondReach ? 1 : 0, glm::length(target - rootPos),
                      chainLen, strainLen, strainLen > 1e-6f ? strain.y / strainLen : 0.0f,
-                     m_suspendTicks, trunk ? 1 : 0, legsTaut ? 1 : 0);
+                     m_suspendTicks, trunk ? 1 : 0, legsTaut ? 1 : 0, pinBound ? 1 : 0);
     }
     // ... AND THE BODY HAS STOPPED GAINING ON THE CURSOR (the trunk's lift alone): a stand-up's
     // hips close on a cursor held above them at a centimetre or three a tick for the last part of
@@ -173,7 +212,7 @@ void IkRig::updateSuspension(const glm::vec3& target, const std::vector<glm::vec
     // over stopped hips holds it, a cursor pulled on grows it.
     const bool gaining = trunk && strainLen < m_suspendStrainLast - 0.001f;
     m_suspendStrainLast = strainLen;
-    if (leashBound && legsTaut && beyondReach && strainLen > strainLimit &&
+    if (leashBound && legsTaut && beyondReach && !pinBound && strainLen > strainLimit &&
         strain.y > kSuspendUpFraction * strainLen && !gaining) {
         if (++m_suspendTicks >= kSuspendConfirmTicks) {
             m_suspended = true;
@@ -217,14 +256,17 @@ void IkRig::updateSuspension(const glm::vec3& target, const std::vector<glm::vec
                     m_active[i] = 1;
                 }
             }
-            for (int cur = m_effector; cur >= 0;
-                 cur = m_parents[static_cast<std::size_t>(cur)]) {
-                if (!m_bodyNode[static_cast<std::size_t>(cur)]) {
-                    break;
-                }
-                m_active[static_cast<std::size_t>(cur)] = 1;
-                if (cur == m_pelvis) {
-                    break;
+            std::vector<int> chains{m_effector};
+            chains.insert(chains.end(), m_joinedNodes.begin(), m_joinedNodes.end()); // (JOINED PINS: both joints' chains, whatever their mass)
+            for (const int from : chains) {
+                for (int cur = from; cur >= 0; cur = m_parents[static_cast<std::size_t>(cur)]) {
+                    if (!m_bodyNode[static_cast<std::size_t>(cur)]) {
+                        break;
+                    }
+                    m_active[static_cast<std::size_t>(cur)] = 1;
+                    if (cur == m_pelvis) {
+                        break;
+                    }
                 }
             }
         }

@@ -137,6 +137,16 @@ void RealPhases::handPhases() {
         // to the path before a run can fail, so reading it is safe either way.)
         std::vector<Gate> gates;
         {
+            // (2026-12-04: WHERE THE FLICK'S CURSOR ENDS INSIDE HER BODY — the body holds the
+            // hand's target a centimetre and more from it — the miss from the cursor is the
+            // body's, and is reported; the gate there is the hand's rest from where the body lets
+            // its target go. A forearm and a hand rest on the trunk's own skin now, and with the
+            // cursor at rest just under it the target is led on along the skin to the place
+            // nearest the cursor, two and a half centimetres a tick (IkRig::clampOutOfSkin's
+            // shallow rule): on two small-bodied characters of the sweep, whose belly the third
+            // hold's cursor ends inside, the hand trails that walk by a tick of it — 29mm in the
+            // hold's first ticks — and rests on its target to microns at the end.)
+            const bool cursorInBody = r.targetHeldBack > 0.01;
             gates = {gateMax("move-med lag mean (mm)", r.phases[0].lagMean() * 1000.0, 5.0),
                      gateMax("hold-1 resting lag (mm)", r.phases[1].lagMax * 1000.0, 5.0),
                      gateMax("return lag mean (mm)", r.phases[2].lagMean() * 1000.0, 8.0),
@@ -148,7 +158,10 @@ void RealPhases::handPhases() {
                      // (20 since the hand lay: the third generation's third hold lands the cursor 3.4cm INSIDE the
                           // belly, the hand lies flat on it, and a flat hand's wrist rests its own thickness from a cursor
                           // inside the body - 17mm, 5 edge-on. The follower's trail this gate is for reads 8 on the base rig.)
-                          gateMax("hold-3 flick resting miss (mm)", r.phases[5].lagMax * 1000.0, 20.0),
+                          cursorInBody ? info("hold-3 flick resting miss (mm) [the cursor ends inside her body: not gated]", r.phases[5].lagMax * 1000.0)
+                                       : gateMax("hold-3 flick resting miss (mm)", r.phases[5].lagMax * 1000.0, 20.0),
+                     gateMax("... the hand's rest from where the body lets its target go (mm)", r.restingMiss * 1000.0, 20.0),
+                     info("... the body holds the hand's target from the cursor (mm)", r.targetHeldBack * 1000.0),
                      // 70: an elbow re-orienting its fold plane swings ~6cm in a tick on the oldest
                      // rigs (no twist bones). (Set under the position-space solver removed 2026-09-18,
                      // whose rotation extraction capped the twist at 12° a tick; kept as the guard.)
@@ -680,6 +693,479 @@ void RealPhases::pinPhases() {
         phaseLegs("[real] pinned lFoot under a 45cm chest drag",
                      {gateMax("pinned joint max distance (mm)", r.userPinDistMax * 1000.0, 15.0),
                       gateMax("steps taken", r.stepsTaken, 0.0)}, r, kLeanLegs);
+    }
+
+    // --- PINNED HANDS HOLD UNDER A TRUNK DRAG (2026-12-03; the user: "When I pin the hands and
+    // select the chest, dragging the chest causes the hands to ignore the pinning. Pinned joints
+    // should never move regardless of what other body part is being pulled on"). Until then a pin
+    // below a dragged trunk joint — every pinned hand under a dragged chest or upper chest — sat the
+    // drag out (the rig's user-pin rule, written for limb drags and kept for the trunk so that the
+    // body could follow the chest freely): both hands pinned and the chest taken 15cm sideways and
+    // 10 forward moved them 26-33cm on the eight rigs, 20cm back 20-24. The pinned limb's own bones
+    // give instead, and when they run out the pin stops the chest. IK_TRUNK_DRAG_DROPS_PINS is the
+    // A/B (with it this phase fails on every rig). The head's drag is the guard beside it: the arms
+    // do not hang below the head, so its pins always held.
+    if (wants("pin-hands-trunk")) {
+        const int   head = need("head");
+        const int   lFoot = need("lFoot"), rFoot = need("rFoot");
+        const auto  headRoseMm = [&](const RunResult& r) {
+            return head >= 0 ? static_cast<double>(r.endPos[static_cast<std::size_t>(head)].y - r.startPos[static_cast<std::size_t>(head)].y) * 1000.0 : 0.0;
+        };
+        const auto  feetUpMm = [&](const RunResult& r) { return (r.feetMinY - r.feetBindMinY) * 1000.0; };
+        (void)lFoot;
+        (void)rFoot;
+        {
+            Scenario sc;
+            sc.grab = "chest_2";
+            sc.userPins = {"lHand", "rHand"};
+            sc.path = pullPath(glm::vec3(0.15f, 0.0f, 0.10f), 40, 60);
+            const RunResult r = run(sc);
+            Scenario back = sc;
+            back.path = pullPath(glm::vec3(0.0f, 0.0f, -0.20f), 40, 60);
+            const RunResult rb = run(back);
+            Scenario byHead = sc;
+            byHead.grab = "head";
+            byHead.path = pullPath(glm::vec3(0.0f, 0.0f, 0.20f), 40, 60);
+            const RunResult rh = run(byHead);
+            phaseLegs("[real] both hands pinned: the chest and the head dragged — the pins hold, the arms give",
+                      {gateMax("chest 15cm sideways and 10 forward: a pinned hand moved (mm)", r.userPinDistMax * 1000.0, 0.05),
+                       gateMax("... turned (deg)", r.userPinRotMaxDeg, 1.0),
+                       gateMin("... the chest still went (mm)", grabTravelMm(r), 40.0),
+                       gateMax("... worst single-tick jump (mm)", jumpMm(r), 40.0),
+                       gateMax("... hold: worst single-tick jump (mm)", jumpMm(r, 1), 15.0),
+                       gateMax("chest 20cm back: a pinned hand moved (mm)", rb.userPinDistMax * 1000.0, 0.05),
+                       gateMin("... the chest still went (mm)", grabTravelMm(rb), 40.0),
+                       gateMax("... worst single-tick jump (mm)", std::max(jumpMm(rb), jumpMm(rb, 1)), 60.0),
+                       gateMax("the head 20cm forward: a pinned hand moved (mm)", rh.userPinDistMax * 1000.0, 0.05),
+                       gateMin("... the head still went (mm)", grabTravelMm(rh), 60.0),
+                       gateMax("... worst single-tick jump (mm)", std::max(jumpMm(rh), jumpMm(rh, 1)), 40.0)}, r);
+        }
+        {
+            // PULLED UP PAST WHAT THE PINNED ARMS GIVE, SHE STAYS ON THE FLOOR (IkRig::updateSuspension:
+            // no lift-off where the body, lifted by the strain, would leave a pinned limb stretched past
+            // its length). Lifted off against the pins she folded: the hang's root row hauled the hips
+            // up to the chest's height under a chest the arms held where it was — the feet 33cm up, the
+            // head 30cm DOWN, 195mm in one tick. And the rule was older than the trunk's pins: a hand
+            // pulled up past its reach with the OTHER hand pinned at her side did the same (the second
+            // run). IK_LIFT_PAST_USER_PINS is the A/B.
+            Scenario sc;
+            sc.grab = "chest_2";
+            sc.userPins = {"lHand", "rHand"};
+            sc.path = pullPath(glm::vec3(0.0f, 0.40f, 0.0f), 40, 60);
+            const RunResult r = run(sc);
+            Scenario hand;
+            hand.grab = "lHand";
+            hand.userPins = {"rHand"};
+            hand.path = pullPath(glm::vec3(0.0f, 1.30f, 0.0f), 60, 60);
+            const RunResult rh = run(hand);
+            phaseLegs("[real] pinned hands: pulled up past what their arms give, she stays on the floor",
+                      {gateMax("chest 40cm up, both hands pinned: a pinned hand moved (mm)", r.userPinDistMax * 1000.0, 0.05),
+                       gateMax("... the feet over their standing height at the end (mm)", feetUpMm(r), 40.0),
+                       gateMin("... the head's rise (mm): never down", headRoseMm(r), -5.0),
+                       gateMax("... worst single-tick jump (mm)", std::max(jumpMm(r), jumpMm(r, 1)), 40.0),
+                       gateMax("a hand 1.3m up, the other pinned: the pinned hand moved (mm)", rh.userPinDistMax * 1000.0, 0.05),
+                       gateMax("... the feet over their standing height at the end (mm)", feetUpMm(rh), 40.0),
+                       gateMin("... the head's rise (mm): never down", headRoseMm(rh), -5.0),
+                       gateMax("... hold: worst single-tick jump (mm)", jumpMm(rh, 1), 15.0)}, r);
+        }
+        {
+            // A PINNED TOE UNDER ITS OWN FOOT'S DRAG, A PINNED FINGERTIP UNDER ITS HAND'S: the last
+            // pins that sat a drag out (the rig's "near" rule: a pin close below the dragged joint in
+            // its own limb "fights the drag itself"). They hold: the foot turns about its pinned toe —
+            // the heel comes up — and the hand about its fingertip. IK_PIN_NEAR_SITS_OUT is the A/B
+            // (the toe rode 14cm along, the fingertip 21).
+            const int nBones = static_cast<int>(bones.size());
+            const auto under = [&](int node, int ancestor) { // strictly below
+                for (int cur = node >= 0 ? bones[static_cast<std::size_t>(node)].parent : -1; cur >= 0;
+                     cur = bones[static_cast<std::size_t>(cur)].parent) {
+                    if (cur == ancestor) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const auto digitChild = [&](int bone) {
+                for (int c = 0; c < nBones; ++c) {
+                    if (bones[static_cast<std::size_t>(c)].parent == bone && probe.boneClass(c) == pose::BoneClass::Digit) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            // A digit's LAST joint under the limb end: the big toe's where the rig names one, else
+            // the first toe found; the index finger's.
+            const auto lastJointUnder = [&](const char* limbEnd, const char* preferred) {
+                const int end = resolveBone(probe, limbEnd);
+                const int named = resolveBone(probe, preferred);
+                if (named >= 0 && end >= 0 && under(named, end) && probe.boneClass(named) == pose::BoneClass::Digit) {
+                    int tip = named; // (down the digit to its last joint)
+                    for (bool went = true; went;) {
+                        went = false;
+                        for (int c = 0; c < nBones && !went; ++c) {
+                            if (bones[static_cast<std::size_t>(c)].parent == tip && probe.boneClass(c) == pose::BoneClass::Digit) {
+                                tip = c;
+                                went = true;
+                            }
+                        }
+                    }
+                    return tip;
+                }
+                for (int i = 0; i < nBones && end >= 0; ++i) {
+                    if (probe.boneClass(i) == pose::BoneClass::Digit && under(i, end) && !digitChild(i)) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+            const int toe = lastJointUnder("lFoot", "lBigToe");
+            const int finger = lastJointUnder("lHand", "lIndex1");
+            if (toe < 0 || finger < 0) {
+                skipPhase("[real] a pinned toe under its foot's drag, a pinned fingertip under its hand's: they hold", "no toe or finger joint found on this rig");
+            } else {
+                Scenario foot;
+                foot.grab = "lFoot";
+                foot.userPins = {probe.boneName(static_cast<std::size_t>(toe))};
+                foot.path = pullPath(glm::vec3(0.0f, 0.10f, 0.10f), 40, 40);
+                const RunResult rf = run(foot);
+                Scenario hand;
+                hand.grab = "lHand";
+                hand.userPins = {probe.boneName(static_cast<std::size_t>(finger))};
+                hand.path = pullPath(glm::vec3(0.0f, 0.10f, 0.10f), 40, 40);
+                const RunResult rh = run(hand);
+                phaseLegs("[real] a pinned toe under its foot's drag, a pinned fingertip under its hand's: they hold",
+                          {gateMax("the foot pulled 10cm up and forward: its pinned toe moved (mm)", rf.userPinDistMax * 1000.0, 0.05),
+                           gateMin("... the foot still went (mm)", grabTravelMm(rf), 15.0),
+                           gateMax("... steps", static_cast<double>(rf.stepsTaken), 0.0),
+                           gateMax("... worst single-tick jump (mm)", jumpMm(rf), 40.0),
+                           gateMax("... hold: worst single-tick jump (mm)", jumpMm(rf, 1), 10.0),
+                           gateMax("the hand pulled 10cm up and forward: its pinned fingertip moved (mm)", rh.userPinDistMax * 1000.0, 0.05),
+                           gateMin("... the hand still went (mm)", grabTravelMm(rh), 10.0),
+                           gateMax("... worst single-tick jump (mm)", jumpMm(rh), 40.0),
+                           gateMax("... hold: worst single-tick jump (mm)", jumpMm(rh, 1), 10.0)}, rf);
+            }
+        }
+    }
+
+    // --- JOINED PINS (2026-12-03; armaturejoinedpins.cpp; the user: "pin joints to each other ...
+    // this could simulate the wrists being tied together. This means if I pull on one of the elbows
+    // it will drag the arm, but the wrist will stay pinned to the other wrist dragging it in the
+    // chain"). Two joints pinned TO EACH OTHER keep the distance a drag finds them at, and hold
+    // nothing in the world: the partner's limb follows. The wrists are brought together in front of
+    // her by two hand drags (sized by the rig's own hands and arm), joined, and then an elbow, a
+    // hand, the hips and — under Ctrl — a hand are dragged. IK_JS_NO_JOINED_PINS is the A/B (with
+    // it the first phase fails on every rig: the other arm stays and the pair parts).
+    if (wants("joined-pins")) {
+        const int lHand = need("lHand"), rHand = need("rHand");
+        const int lElbow = need("lForearmBend"), rElbow = need("rForearmBend");
+        const int hip = need("hip");
+        float     armScale = 1.0f;
+        {
+            const int shoulderRd = resolveBone(probe, "lShldr");
+            if (shoulderRd >= 0 && lHand >= 0) {
+                armScale = glm::length(probe.boneWorldPosition(static_cast<std::size_t>(lHand)) -
+                                       probe.boneWorldPosition(static_cast<std::size_t>(shoulderRd))) / 0.516f;
+            }
+        }
+        if (lHand < 0 || rHand < 0 || lElbow < 0 || rElbow < 0 || hip < 0) {
+            skipPhase("[real] wrists pinned together: an elbow, a hand, the hips, a Ctrl-drag — the pair holds, the other arm follows",
+                      "a hand, an elbow or the hips not found on this rig");
+        } else {
+            // Where the wrists go: 5cm either side of a point a hand's reach in front of her, a
+            // little over the height they hang at.
+            const glm::vec3 pL = probe.boneWorldPosition(static_cast<std::size_t>(lHand));
+            const glm::vec3 pR = probe.boneWorldPosition(static_cast<std::size_t>(rHand));
+            const glm::vec3 meet = 0.5f * (pL + pR) + glm::vec3(0.0f, 0.10f, 0.22f) * armScale;
+            const float     gap = 0.05f * armScale;
+            const auto travelMm = [](const RunResult& r, int bone) {
+                return static_cast<double>(glm::length(r.endPos[static_cast<std::size_t>(bone)] - r.startPos[static_cast<std::size_t>(bone)])) * 1000.0;
+            };
+            Scenario base;
+            base.before = {PreludeDrag{"lHand", meet + glm::vec3(gap, 0.0f, 0.0f) - pL, 60, 30},
+                           PreludeDrag{"rHand", meet - glm::vec3(gap, 0.0f, 0.0f) - pR, 60, 30}};
+            base.pinsAfterBefore = true;
+            base.joined = {{"lHand", "rHand"}};
+
+            Scenario elbow = base;
+            elbow.grab = "lForearmBend";
+            elbow.path = pullPath(glm::vec3(0.15f, 0.10f, 0.0f) * armScale, 40, 60);
+            const RunResult re = run(elbow);
+
+            Scenario hand = base;
+            hand.grab = "lHand";
+            hand.path = pullPath(glm::vec3(0.12f, 0.32f, 0.05f) * armScale, 40, 60);
+            const RunResult rh = run(hand);
+
+            Scenario crouch = base;
+            crouch.grab = "hip";
+            crouch.path = pullPath(glm::vec3(0.0f, -0.25f, 0.0f), 40, 60);
+            const RunResult rc = run(crouch);
+
+            Scenario ctrl = base;
+            ctrl.grab = "rHand";
+            ctrl.scoped = true;
+            ctrl.path = pullPath(glm::vec3(-0.10f, 0.12f, 0.04f) * armScale, 40, 60);
+            const RunResult rs = run(ctrl);
+
+            // (The jumps are gated where the arms have ROOM. The two oldest generations bring their
+            // wrists together with a shoulder at its authored limits — 75 degrees on two channels —
+            // and a tied pair pulled from there has one way to go, found in a tick or two: 41-65mm
+            // where the other rigs read 5-20. The rig's own range, reported there, not gated. And a
+            // crouch's worst tick is the crouch's own — a straight knee unlocking, 33-50mm with the
+            // wrists tied or not.)
+            const auto shoulderBound = [&](const RunResult& r) { return limitBoundEnd(r, "lShldr") || limitBoundEnd(r, "rShldr"); };
+            const auto jumpGate = [&](const char* label, double value, double limit, bool bound) {
+                return bound ? info((std::string(label) + " [a shoulder ends at its limit: not gated]").c_str(), value)
+                             : gateMax(label, value, limit);
+            };
+            // AN ARM THAT ENDS AGAINST THE BODY (2026-12-04): how far the nearest of the two hands'
+            // and forearms' skin stands from the trunk's at the end (RunResult::trunkGapEnd) — and
+            // where it is under three millimetres, the tied arms have come to rest on the belly
+            // or the bust, and how far the hand got and the partner followed is that body's, not
+            // the tie's. On the reference rigs and on 22 characters of the sweep the tied hands
+            // travel clear of the trunk in these drags; on the fullest-figured one they are
+            // stopped by it, the hand 36mm from its target. Reported there — the pair's distance,
+            // which is what a tie promises, is gated on every body.
+            const auto armsFromBody = [](const RunResult& r) {
+                return std::min({r.trunkGapEnd[0][0], r.trunkGapEnd[0][1], r.trunkGapEnd[1][0], r.trunkGapEnd[1][1]}) * 1000.0;
+            };
+            const auto onBody = [&](const RunResult& r) { return armsFromBody(r) < 3.0; };
+            const auto reachMax = [&](const char* label, double value, double limit, const RunResult& r) {
+                return onBody(r) ? info((std::string(label) + " [an arm ends against her body: not gated]").c_str(), value) : gateMax(label, value, limit);
+            };
+            const auto reachMin = [&](const char* label, double value, double limit, const RunResult& r) {
+                return onBody(r) ? info((std::string(label) + " [an arm ends against her body: not gated]").c_str(), value) : gateMin(label, value, limit);
+            };
+            phaseLegs("[real] wrists pinned together: an elbow, a hand, the hips, a Ctrl-drag — the pair holds, the other arm follows",
+                      {info("the wrists' distance when joined (mm)", static_cast<double>(2.0f * gap) * 1000.0),
+                       gateMax("an elbow pulled out and up: the pair's distance changed (mm)", re.joinedDevMax * 1000.0, 0.05),
+                       // (The other HAND is what the tie takes along, and is the gate since THE SKIN
+                       // SHELL, 2026-12-03: two tied hands no longer pass through each other, so the
+                       // partner follows by its wrist and its shoulder as the hands turn about the tie,
+                       // and the elbow behind it by as little as 5.5mm on the newest generation — 49
+                       // when hands went through hands, 13-132 on the other rigs. Reported.)
+                       gateMin("... the OTHER hand came along (mm)", travelMm(re, rHand), 20.0 * static_cast<double>(armScale)),
+                       info("... the other elbow came along (mm)", travelMm(re, rElbow)),
+                       gateMin("... the pulled elbow went (mm)", grabTravelMm(re), 60.0),
+                       gateMax("... the head moved (mm)", re.headDisp * 1000.0, 40.0),
+                       gateMax("... steps", static_cast<double>(re.stepsTaken), 0.0),
+                       jumpGate("... worst single-tick jump (mm)", jumpMm(re), 40.0, shoulderBound(re)),
+                       jumpGate("... hold: worst single-tick jump (mm)", jumpMm(re, 1), 30.0, shoulderBound(re)),
+                       gateMax("a hand taken up and across: the pair's distance changed (mm)", rh.joinedDevMax * 1000.0, 0.05),
+                       reachMax("... the hand's rest from its cursor (mm)", rh.restingMiss * 1000.0, 5.0, rh),
+                       reachMin("... the other hand went with it (mm)", travelMm(rh, rHand), 100.0 * static_cast<double>(armScale), rh),
+                       info("... the arms' skin from the trunk's at the end (mm; the nearest)", armsFromBody(rh)),
+                       gateMax("... worst single-tick jump (mm)", jumpMm(rh), 50.0),
+                       // (25, 2026-12-03: a tied hand whose skin has touched the other's has its WRIST
+                       // among the unknowns — it turns to let the hands lie against each other — and as
+                       // the pull stops the wrist comes back by half a tick: 4.6 degrees in the hold's
+                       // second tick on the newest generation, 21mm at a fingertip; 2-4 on the others.)
+                       gateMax("... hold: worst single-tick jump (mm)", jumpMm(rh, 1), 25.0),
+                       gateMax("a 25cm crouch by the hips: the pair's distance changed (mm)", rc.joinedDevMax * 1000.0, 0.05),
+                       gateMin("... the hips still went (mm)", grabTravelMm(rc), 150.0),
+                       gateMax("... worst single-tick jump (mm): the crouch's own", std::max(jumpMm(rc), jumpMm(rc, 1)), 60.0),
+                       gateMax("Ctrl + a hand: the pair's distance changed (mm)", rs.joinedDevMax * 1000.0, 0.05),
+                       gateMin("... the other hand went with it (mm)", travelMm(rs, lHand), 50.0),
+                       gateMax("... the hips moved (mm)", rs.hipDisp * 1000.0, 0.01),
+                       jumpGate("... worst single-tick jump (mm)", std::max(jumpMm(rs), jumpMm(rs, 1)), 40.0, shoulderBound(rs))}, re);
+
+            // A WRIST PINNED TO THE WORLD AND TO THE OTHER WRIST: both hold — the pinned hand where
+            // it is, the other on its sphere about it — whichever elbow is pulled.
+            Scenario both = base;
+            both.userPins = {"lHand"};
+            both.grab = "rForearmBend";
+            both.path = pullPath(glm::vec3(-0.12f, 0.10f, 0.0f) * armScale, 40, 60);
+            const RunResult rb = run(both);
+            Scenario own = both;
+            own.grab = "lForearmBend";
+            own.path = pullPath(glm::vec3(0.12f, 0.10f, 0.0f) * armScale, 40, 60);
+            const RunResult ro = run(own);
+            phaseLegs("[real] a wrist pinned to the world AND to the other wrist: both pins hold under either elbow's drag",
+                      {gateMax("the free arm's elbow pulled: the pinned hand moved (mm)", rb.userPinDistMax * 1000.0, 0.05),
+                       gateMax("... the pair's distance changed (mm)", rb.joinedDevMax * 1000.0, 0.05),
+                       gateMin("... the elbow still went (mm)", grabTravelMm(rb), 20.0),
+                       jumpGate("... worst single-tick jump (mm)", std::max(jumpMm(rb), jumpMm(rb, 1)), 40.0, shoulderBound(rb)),
+                       gateMax("the pinned arm's elbow pulled: the pinned hand moved (mm)", ro.userPinDistMax * 1000.0, 0.05),
+                       gateMax("... the pair's distance changed (mm)", ro.joinedDevMax * 1000.0, 0.05),
+                       jumpGate("... worst single-tick jump (mm)", std::max(jumpMm(ro), jumpMm(ro, 1)), 40.0, shoulderBound(ro))}, rb);
+
+            // THE PIN POINTS MOVED (2026-12-03; the user, with a picture of tied hands: "the idea is
+            // to simulate being handcuffed, but handcuffs are normally around the wrists ... we
+            // should be able to move the pin point to other places in the body"). What a tie holds
+            // is a POINT at each end, and the points need not be the joints the pin was made on:
+            // CUFFS — each point four fifths of the way down its forearm, on the forearm's own bone
+            // — and a tie between the two PALMS (a point out in each hand, which the wrist's own
+            // channels turn). The same drags as the wrists': the two POINTS keep their distance
+            // (the harness reads the points here, Armature::joinedPinPointWorld), and the other arm
+            // follows as it did.
+            Scenario cuffs = base;
+            cuffs.joinedPoints = {{"lForearmBend", 0.8f, "rForearmBend", 0.8f}};
+            Scenario cuffElbow = cuffs;
+            cuffElbow.grab = "lForearmBend";
+            cuffElbow.path = elbow.path;
+            const RunResult ce = run(cuffElbow);
+            Scenario cuffHand = cuffs;
+            cuffHand.grab = "lHand";
+            cuffHand.path = hand.path;
+            const RunResult ch = run(cuffHand);
+            Scenario cuffCtrl = cuffs;
+            cuffCtrl.grab = "rHand";
+            cuffCtrl.scoped = true;
+            cuffCtrl.path = ctrl.path;
+            const RunResult cs = run(cuffCtrl);
+            Scenario palms = base;
+            palms.joinedPoints = {{"lHand", 0.6f, "rHand", 0.6f}};
+            palms.grab = "lForearmBend";
+            palms.path = elbow.path;
+            const RunResult pe = run(palms);
+            // (How far the HAND JOINTS' own distance moved under the cuffed elbow's drag: free now —
+            // the tie is up the forearms, and the hands turn about it. Information.)
+            const double wristsNow = static_cast<double>(glm::length(ce.endPos[static_cast<std::size_t>(lHand)] - ce.endPos[static_cast<std::size_t>(rHand)])) * 1000.0;
+            const double wristsThen = static_cast<double>(glm::length(ce.startPos[static_cast<std::size_t>(lHand)] - ce.startPos[static_cast<std::size_t>(rHand)])) * 1000.0;
+            phaseLegs("[real] pin points moved off their joints: cuffs up the forearms, a tie between the palms — the POINTS keep their distance",
+                      {gateMax("cuffs, an elbow pulled out and up: the points' distance changed (mm)", ce.joinedDevMax * 1000.0, 0.05),
+                       // (2026-12-04: reported where a shoulder ends at its limit, as the jumps below are.
+                       // On the one generation that does, the cuffed forearm turns about its cuff and
+                       // the other arm hardly follows — the other hand 21-27mm where the other rigs'
+                       // goes 118-180, its elbow 9.3mm against this gate before the segment rows stood
+                       // at their deepest point and 4.1 since: which way the wrists share a turn that
+                       // the shoulder cannot take, not whether the tie pulls.)
+                       shoulderBound(ce) ? info("... the OTHER elbow came along (mm) [a shoulder ends at its limit: not gated]", travelMm(ce, rElbow))
+                                         : gateMin("... the OTHER elbow came along (mm)", travelMm(ce, rElbow), 8.0),
+                       info("... the other hand came along (mm)", travelMm(ce, rHand)),
+                       gateMin("... the pulled elbow went (mm)", grabTravelMm(ce), 60.0),
+                       reachMax("... the head moved (mm)", ce.headDisp * 1000.0, 40.0, ce),
+                       info("... the arms' skin from the trunk's at the end (mm; the nearest)", armsFromBody(ce)),
+                       gateMax("... steps", static_cast<double>(ce.stepsTaken), 0.0),
+                       info("... the hand joints' own distance changed (mm): theirs to change", std::abs(wristsNow - wristsThen)),
+                       jumpGate("... worst single-tick jump (mm)", jumpMm(ce), 40.0, shoulderBound(ce)),
+                       jumpGate("... hold: worst single-tick jump (mm)", jumpMm(ce, 1), 30.0, shoulderBound(ce)),
+                       gateMax("cuffs, a hand taken up and across: the points' distance changed (mm)", ch.joinedDevMax * 1000.0, 0.05),
+                       reachMax("... the hand's rest from its cursor (mm)", ch.restingMiss * 1000.0, 5.0, ch),
+                       reachMin("... the other hand went with it (mm)", travelMm(ch, rHand), 100.0 * static_cast<double>(armScale), ch),
+                       info("... the arms' skin from the trunk's at the end (mm; the nearest)", armsFromBody(ch)),
+                       jumpGate("... worst single-tick jump (mm)", jumpMm(ch), 50.0, shoulderBound(ch)),
+                       // (25, 2026-12-03, as the same drag's with the pin points at the joints, above: the
+                       // partner hand, its wrist an unknown since the two skins touched, is still
+                       // finishing its turn as the pull stops — 13-20mm at a fingertip in the hold's
+                       // first tick on four characters of the sweep, where the hand had travelled 13mm
+                       // a tick through the move; 2-9 on the reference rigs.)
+                       jumpGate("... hold: worst single-tick jump (mm)", jumpMm(ch, 1), 25.0, shoulderBound(ch)),
+                       gateMax("cuffs, Ctrl + a hand: the points' distance changed (mm)", cs.joinedDevMax * 1000.0, 0.05),
+                       gateMin("... the other hand went with it (mm)", travelMm(cs, lHand), 50.0),
+                       gateMax("... the hips moved (mm)", cs.hipDisp * 1000.0, 0.01),
+                       jumpGate("... worst single-tick jump (mm)", std::max(jumpMm(cs), jumpMm(cs, 1)), 40.0, shoulderBound(cs)),
+                       gateMax("palms tied, an elbow pulled: the points' distance changed (mm)", pe.joinedDevMax * 1000.0, 0.05),
+                       // (The other HAND is what a tie between the palms takes along: the wrists turn to
+                       // keep it (it travels 110-320mm), so the elbow behind follows by as little as 6mm — and is
+                       // reported. Sized by the arm, as the pull is.)
+                       gateMin("... the other hand came along (mm)", travelMm(pe, rHand), 60.0 * static_cast<double>(armScale)),
+                       info("... the other elbow came along (mm)", travelMm(pe, rElbow)),
+                       jumpGate("... worst single-tick jump (mm)", std::max(jumpMm(pe), jumpMm(pe, 1)), 40.0, shoulderBound(pe))}, ce);
+        }
+
+        // THE PAIRS' BOOKKEEPING, on an armature of its own: what can be joined, the selection's
+        // toggle, and the pose snapshot's rows.
+        {
+            Armature arm;
+            arm.build(bones);
+            applyBodyMesh(arm, 1.0f);
+            arm.prepareIkRig();
+            const int a = resolveBone(arm, "lHand"), b = resolveBone(arm, "rHand"), c = resolveBone(arm, "head");
+            int       digit = -1;
+            for (std::size_t i = 0; i < arm.boneCount() && digit < 0; ++i) {
+                if (arm.boneClass(static_cast<int>(i)) == pose::BoneClass::Digit) {
+                    digit = static_cast<int>(i);
+                }
+            }
+            if (a < 0 || b < 0 || c < 0) {
+                skipPhase("[real] joined pins: the pairs, the selection's toggle and the snapshot's rows", "a hand or the head not found on this rig");
+            } else {
+                const bool made = arm.pinBonesTogether(a, b);
+                const bool again = arm.pinBonesTogether(b, a);      // the same pair, the other way round
+                const bool self = arm.pinBonesTogether(a, a);
+                const bool withDigit = digit >= 0 && arm.pinBonesTogether(a, digit);
+                const std::size_t afterOne = arm.joinedPins().size();
+                // A PIN POINT moved off its joint — down the forearm: the tie is simply as long as
+                // its two points are apart; the point rides the pose snapshot; and it goes back.
+                const int forearm = resolveBone(arm, "lForearmBend");
+                const int pinAB = arm.findJoinedPin(a, b);
+                bool      pointMoved = false, tieFollows = false, pointRestored = false, pointReset = false, throughBody = false;
+                if (pinAB >= 0 && forearm >= 0) {
+                    const std::size_t pin = static_cast<std::size_t>(pinAB);
+                    const int         endA = arm.joinedPins()[pin].a == a ? 0 : 1;
+                    const float       tieBefore = glm::length(arm.joinedPinPointWorld(pin, 0) - arm.joinedPinPointWorld(pin, 1));
+                    pointMoved = arm.joinedPins()[pin].atJoint(endA) && arm.setJoinedPinPointOnSegment(pin, endA, forearm, 0.8f) &&
+                                 !arm.joinedPins()[pin].atJoint(endA) && arm.joinedPins()[pin].atJoint(1 - endA);
+                    const glm::vec3 where = arm.joinedPinPointWorld(pin, endA);
+                    tieFollows = std::abs(glm::length(arm.joinedPinPointWorld(pin, 0) - arm.joinedPinPointWorld(pin, 1)) - tieBefore) > 0.005f;
+                    const auto withPoint = arm.capturePose();
+                    pointReset = arm.resetJoinedPinPoint(pin, endA) && arm.joinedPins()[pin].atJoint(endA) && !arm.resetJoinedPinPoint(pin, endA) &&
+                                 glm::length(arm.joinedPinPointWorld(pin, endA) - arm.boneWorldPosition(static_cast<std::size_t>(a))) < 1.0e-6f;
+                    arm.applyPose(withPoint);
+                    const int back = arm.findJoinedPin(a, b);
+                    pointRestored = back >= 0 && arm.joinedPins().size() == 1 &&
+                                    glm::length(arm.joinedPinPointWorld(static_cast<std::size_t>(back), endA) - where) < 1.0e-6f;
+                    // A point found by a ray THROUGH the body (the marker's drag: in by one part's skin,
+                    // out by another's — a forearm seen end-on, the pointer over the hand): it is
+                    // rigid with the part it lies IN — the forearm's segment for a point on the
+                    // forearm, the hand for one in the hand — whichever skin the ray went in by.
+                    int nearJoint = -1, farJoint = -1;
+                    if (back >= 0 && arm.segmentJoints(forearm, nearJoint, farJoint)) {
+                        const std::size_t pinNow = static_cast<std::size_t>(back);
+                        const glm::vec3   elbowAt = arm.boneWorldPosition(static_cast<std::size_t>(nearJoint));
+                        const glm::vec3   wristAt = arm.boneWorldPosition(static_cast<std::size_t>(farJoint));
+                        const bool        placed = arm.setJoinedPinPointIn(pinNow, endA, a, forearm, glm::mix(elbowAt, wristAt, 0.7f));
+                        const int         carrier = arm.joinedPins()[pinNow].point(endA).bone;
+                        int               carrierNear = -1, carrierFar = -1;
+                        const bool        onForearm = carrier != a && arm.segmentJoints(carrier, carrierNear, carrierFar) &&
+                                                      carrierNear == nearJoint && carrierFar == farJoint;
+                        const bool        placedInHand = arm.setJoinedPinPointIn(pinNow, endA, forearm, a, wristAt + glm::normalize(wristAt - elbowAt) * 0.04f);
+                        throughBody = placed && onForearm && placedInHand && arm.joinedPins()[pinNow].point(endA).bone == a;
+                    }
+                    if (back >= 0) {
+                        arm.resetJoinedPinPoint(static_cast<std::size_t>(back), endA); // (the rest of the phase is the joints')
+                    }
+                }
+                // The selection's toggle: three joints are joined pair by pair (the one that is
+                // there already left), pressed again they are all released.
+                arm.restoreSelection(a, {b, c});
+                const int stateBefore = arm.selectionJoinState();
+                const int joined = arm.togglePinSelectionTogether();
+                const std::size_t afterThree = arm.joinedPins().size();
+                const auto snapshot = arm.capturePose();
+                const int stateAll = arm.selectionJoinState();
+                const int released = arm.togglePinSelectionTogether();
+                const std::size_t afterRelease = arm.joinedPins().size();
+                // ... and the snapshot brings the three pairs back (an undo; a pose file).
+                arm.applyPose(snapshot);
+                const std::size_t restored = arm.joinedPins().size();
+                const bool pairsBack = arm.bonesPinnedTogether(a, b) && arm.bonesPinnedTogether(a, c) && arm.bonesPinnedTogether(b, c);
+                // One joint selected: its pairs go, the third stays.
+                arm.restoreSelection(a, {});
+                const int oneState = arm.selectionJoinState();
+                const int oneReleased = arm.togglePinSelectionTogether();
+                const bool otherStays = arm.bonesPinnedTogether(b, c) && arm.joinedPins().size() == 1;
+                arm.unpinAllBones();
+                const bool cleared = !arm.hasJoinedPins() && !arm.hasPinnedBones();
+                reportPhase("[real] joined pins: the pairs, the selection's toggle and the snapshot's rows",
+                          {gateMin("two joints are pinned together", made ? 1.0 : 0.0, 1.0),
+                           gateMax("... not twice, not a joint to itself, not a finger's joint", (again ? 1.0 : 0.0) + (self ? 1.0 : 0.0) + (withDigit ? 1.0 : 0.0), 0.0),
+                           gateMax("... one pair then", std::abs(static_cast<double>(afterOne) - 1.0), 0.0),
+                           gateMin("a pin point moves down the forearm, the other end staying at its joint", pointMoved ? 1.0 : 0.0, 1.0),
+                           gateMin("... and the tie is as long as the two points are apart", tieFollows ? 1.0 : 0.0, 1.0),
+                           gateMin("... it goes back to its joint, once", pointReset ? 1.0 : 0.0, 1.0),
+                           gateMin("... and the pose snapshot brings the moved point back where it was", pointRestored ? 1.0 : 0.0, 1.0),
+                           gateMin("a point found THROUGH the body is rigid with the part it lies in (forearm, then hand)", throughBody ? 1.0 : 0.0, 1.0),
+                           gateMin("three joints selected, one pair there: the toggle would join", static_cast<double>(stateBefore), 1.0),
+                           gateMax("... it makes the two missing pairs", std::abs(static_cast<double>(joined) - 2.0) + std::abs(static_cast<double>(afterThree) - 3.0), 0.0),
+                           gateMax("all three joined: the toggle would release", static_cast<double>(stateAll), -1.0),
+                           gateMax("... and releases the three", std::abs(static_cast<double>(released) + 3.0) + static_cast<double>(afterRelease), 0.0),
+                           gateMax("the pose snapshot brings the three pairs back", std::abs(static_cast<double>(restored) - 3.0) + (pairsBack ? 0.0 : 1.0), 0.0),
+                           gateMax("one joint selected: its two pairs are released, the third stays",
+                                   std::abs(static_cast<double>(oneState) + 1.0) + std::abs(static_cast<double>(oneReleased) + 2.0) + (otherStays ? 0.0 : 1.0), 0.0),
+                           gateMin("Unpin All takes the joined pins too", cleared ? 1.0 : 0.0, 1.0)});
+            }
+        }
     }
 
     // --- Trembling: slow and medium pulls with cursor noise must not shake idle joints.

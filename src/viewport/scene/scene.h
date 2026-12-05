@@ -405,6 +405,39 @@ public:
     bool selectedBonePinned() const;
     bool hasPinnedBones() const;
     void unpinAllBones();
+    // --- JOINED PINS: joints pinned to each other (Armature::pinBonesTogether) ---
+    /// What "Pin Together" would do to the active figure's selection: +1 pin, -1 release, 0 nothing.
+    int selectionJoinState() const;
+    /// Does it; the number of pairs made (> 0) or released (< 0).
+    int togglePinSelectionTogether();
+    // --- THE PIN POINTS of the joined pins: where on the body each end is attached, on ANY
+    // figure of the scene (the markers are drawn on every one). A point is moved by dragging its
+    // marker over the figure (the window's gesture: vulkanwindow_pose.cpp).
+    /// The pin point whose marker is under pixel (@p x, @p y) of a @p width x @p height view
+    /// through @p camera — the nearest on screen within a marker's width, the nearer to the eye
+    /// of two that coincide — or an invalid ref.
+    PinPointRef pickPinPoint(const Camera& camera, float x, float y, float width, float height) const;
+    /// Where it is now (world space); false for a ref that names none.
+    bool pinPointWorld(const PinPointRef& ref, glm::vec3& out) const;
+    /// True while it is still at the joint its pin was made on.
+    bool pinPointAtJoint(const PinPointRef& ref) const;
+    /// MOVES it to what @p ray (the cursor's, world space) is on, on the pin's own figure: the
+    /// point @p depth of the way THROUGH the body part there — 0 the skin under the cursor, 0.5
+    /// its middle (in a wrist, not on it), 1 the skin on the far side — rigid with the bone that
+    /// carries that flesh. The part's depth counts up to kPinPointMostDepth of it (a ray that
+    /// runs the length of a torso does not put the point half a metre in). False when the ray
+    /// misses the figure — the point stays where it is — or nothing changed.
+    bool movePinPointTo(const PinPointRef& ref, const Ray& ray, float depth);
+    /// Moves it onto @p bone's rigid limb segment, @p share of the way along (the scripts' way).
+    bool movePinPointOnSegment(const PinPointRef& ref, int bone, float share);
+    /// Puts it back at its joint / releases its pin altogether. False when nothing changed.
+    bool resetPinPoint(const PinPointRef& ref);
+    bool removeJoinedPin(const PinPointRef& ref);
+    /// The pin point the overlay draws LIT (under the cursor, or being dragged); invalid = none.
+    void               setPinPointMark(const PinPointRef& ref) { m_pinPointMark = ref; }
+    const PinPointRef& pinPointMark() const { return m_pinPointMark; }
+    /// The most of a body part's depth a dragged pin point's @p depth share is taken of (metres).
+    static constexpr float kPinPointMostDepth = 0.30f;
     // --- Pose utilities on the ACTIVE figure (see Armature::resetBone / mirrorPose) ---
     bool resetSelectedJoint(bool subtree);
     void resetPose();
@@ -608,6 +641,7 @@ private:
     std::vector<SceneLight> m_lights;          // the light objects (see lights())
     std::uint64_t           m_lightsRevision = 1;
     int                     m_selectedLight = -1;
+    PinPointRef             m_pinPointMark; // the joined pin's marker drawn lit (setPinPointMark)
     SelectionStyle   m_selectionStyle; // the selected-joint highlight's color + opacity (Preferences -> Selection)
 
     // The transparent pass's per-frame sort list (every model's transparent meshes together,

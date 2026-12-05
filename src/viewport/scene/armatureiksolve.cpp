@@ -187,6 +187,7 @@ bool Armature::solveIk(const glm::vec3* dragTarget, const glm::vec3* holdTarget)
         ikPinRows(s, p);
     }
     ikPinRowsEnd(s);
+    ikJoinedRows(s); // (JOINED PINS: the joints pinned to each other — armaturejoinedpins.cpp)
     ikCursorRows(s);
     ikBalanceRow(s);
     ikPlaneRows(s);
@@ -221,6 +222,26 @@ void Armature::ikSolve(IkSolveScratch& s) {
     JointSolver::Settings settings;
     JointSolver::Result& result = s.result;
     s.iterations = 0;
+    {
+        static const double kCrawlShare = envOr("IK_JS_CONTACT_CRAWL", kContactCrawlShare); // (0: a descent never ends for crawling)
+        static const double kCrawlShareStill = envOr("IK_JS_CONTACT_CRAWL_STILL", kContactCrawlShareStill);
+        // (A target that stands still: the pose is to come to rest — the share comes down to the
+        // still one over the hold's first ticks, kContactCrawlStillDecay a tick; and once the
+        // body has had its kContactCrawlSettleTicks to arrive it goes back up at the same pace,
+        // so that what is left of a held descent is cut where it crawls at all.)
+        static const bool kCrawlShareStaysDown = std::getenv("IK_JS_CONTACT_CRAWL_STAYS_DOWN") != nullptr; // A/B: the still share for as long as the target stands
+        const int         pastSettling = kCrawlShareStaysDown ? 0 : m_jsGoalStillTicks - kContactCrawlSettleTicks;
+        problem.crawlShare = !m_jsGoalStill ? kCrawlShare
+                             : pastSettling > 0
+                                   ? std::min(kCrawlShare, kCrawlShareStill * std::pow(kContactCrawlStillDecay, -static_cast<double>(pastSettling)))
+                                   : std::max(kCrawlShareStill, kCrawlShare * std::pow(kContactCrawlStillDecay, static_cast<double>(m_jsGoalStillTicks)));
+        if (kCrawlShareStill <= 0.0 && m_jsGoalStill) {
+            problem.crawlShare = 0.0; // (IK_JS_CONTACT_CRAWL_STILL=0: a held descent never ends for crawling)
+        }
+        problem.targetStill = m_jsGoalStill;
+        static const double kCrawlBudget = envOr("IK_JS_CONTACT_CRAWL_BUDGET", kContactCrawlBudget); // (0: a crawl ends a descent whatever its size)
+        problem.crawlBudget = !m_jsGoalStill || m_jsGoalStillTicks <= kContactCrawlSettleTicks ? kCrawlBudget : 0.0;
+    }
     int& iterations = s.iterations;
     if (goalTask != static_cast<std::size_t>(-1) && dragTarget != nullptr) {
         // Continuation: a cursor jump is walked in kTargetSubstep pieces from where the
@@ -250,11 +271,13 @@ void Armature::ikSolve(IkSolveScratch& s) {
             settings.maxIterations = k == pieces ? kIterations : 4;
             result = solver.solve(pose, problem, settings);
             iterations += result.iterations;
+            m_jsTickWork += result.work;
         }
     } else {
         settings.maxIterations = 16;
         result = solver.solve(pose, problem, settings);
         iterations = result.iterations;
+        m_jsTickWork += result.work;
     }
 }
 
@@ -348,7 +371,8 @@ void Armature::updateGroupTargets() {
         // The floor and the body volumes bound it, as they bound the primary's (dragIkTo).
         target.y = std::max(target.y, -m_transform[3][1] + m_ikRig->floorClearance(secs[i]));
         if (!current.empty()) {
-            target = m_ikRig->clampOutOfVolumes(secs[i], target, current);
+            target = m_ikRig->walkOutOfVolumes(secs[i], target, current);
+            target = m_ikRig->clampOutOfSkin(secs[i], target, current); // (... and the other parts' skin: IkRig::clampOutOfSkin)
         }
         m_jsGroupTargets[i] = target;
     }
@@ -709,6 +733,7 @@ void Armature::ikContactsAfterSolve(std::vector<glm::vec3>& positions) {
     // LIVE CONTACT RE-DETECTION and landings (see IkRig::updateContacts), on the solved pose.
     jointPositions(positions);
     syncRigRotations(); // (the contacts are read off the SOLVED pose: its clearances, not the tick's first)
+    rig.updateSkinAllowances(positions); // (THE SKIN SHELL: what an overlap found at the press has given back, it does not get back)
     // A knee still coming down is planted where it IS (see the landing knee in ikPinRows).
     for (std::size_t p = 0; p < rig.pins().size() && !kKneeLandingHeld; ++p) {
         const IkEffector& pin = rig.pins()[p];
@@ -799,6 +824,23 @@ bool Armature::dragIkTick(const glm::vec3& rawTarget) {
         rig.updateIntent(target, positions); // down / up intent, the live pins' bounds, lift-off
     }
     const glm::vec3 goal = ikLiftEase(target, positions); // (a lift is eased in: the cursor less what is still owed)
+    // (Whether the solve's target STANDS STILL this tick: what a live contact's fade reads to tell a
+    // hold from a move — ikPinRowLiveContact. Ten microns: the follower's last crawl is a move.)
+    m_jsGoalStill = m_jsLastGoalValid && glm::length(goal - m_jsLastGoal) < 1.0e-5f;
+    m_jsGoalStillTicks = m_jsGoalStill ? m_jsGoalStillTicks + 1 : 0;
+    m_jsLastGoal = goal;
+    m_jsLastGoalValid = true;
+    // (What a limb segment's row forgave at the press — m_jsSegmentAllow, ikPlaneRows — is PAID BACK
+    // at kSegmentAllowStep a tick: the segment comes out of the volume it was found in over a few
+    // ticks, where the row at its full ask threw it out in the drag's first.)
+    if (m_jsSegmentAllowValid) {
+        const float step = kSegmentAllowStep * rig.sizeScale();
+        for (float& allow : m_jsSegmentAllow) {
+            if (allow > 0.0f) {
+                allow = std::max(0.0f, allow - step);
+            }
+        }
+    }
     // THE DANGLE (kDangle*, 2026-11-02): how far the suspended body has gone over to HANGING — the legs
     // plumb from the hips, the knees soft, the feet pointed, the free arm plumb (ikPostureDofs makes
     // the references, the hang reads the share). It eases in over half a second of suspension and out
@@ -852,6 +894,15 @@ bool Armature::dragIkTick(const glm::vec3& rawTarget) {
         const glm::vec3& rootStart = m_jsStartPos[static_cast<std::size_t>(rig.rootNode())];
         bodyAnchor = glm::vec2(rootStart.x + rig.stanceShift().x, rootStart.z + rig.stanceShift().z) + m_jsTrunkFollow;
     }
+    // (What a drag at rest must not cut off — dragIkTo — as bits, for IK_REST_TRACE: 1 a pin or a
+    // share easing, 2 the follower, 4 a post-step, 8 the soft body, 16 a step, 32 a lift or a hang being eased.)
+    m_jsTickBusyWhy = (m_jsPinsEasing ? 1 : 0) | (following ? 2 : 0) | (m_jsPostStepMoving ? 4 : 0) | (m_jsSoftBodyMoving ? 8 : 0) |
+                      (rig.steppingPin() >= 0 ? 16 : 0) | (glm::length(m_jsLiftDeficit) > 0.0f || glm::length(m_jsHangDeficit) > 0.0f ? 32 : 0);
+    // (A post-step alone does not keep a drag from resting: one that is under way moves joints by
+    // millimetres a tick, which the quiet test sees for itself, and one that answers a pose still
+    // creeping by microns — the head's righting under a held bow stepped a hair every sixteenth
+    // tick — would keep a figure that stands still to the eye solved for as long as she is held.)
+    m_jsTickBusy = (m_jsTickBusyWhy & ~4) != 0;
     if (m_jsSettling) {
         return moved || m_jsPinsEasing; // (the settle: no new steps — see settleIkSolveTick)
     }

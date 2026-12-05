@@ -127,15 +127,15 @@ bool Armature::softenHangElbows(const std::vector<float>& swings) {
         if (!volumes) {
             continue;
         }
-        sft.depthBefore = fkVolumeDepth(sft.arm->elbow);
+        sft.depthBefore = fkVolumeDepth(sft.arm->elbow, false);
         softTo(sft, 1.0f);
-        if (fkVolumeDepth(sft.arm->elbow) > allowOf(sft)) {
+        if (fkVolumeDepth(sft.arm->elbow, false) > allowOf(sft)) {
             float lo = 0.0f;
             float hi = 1.0f;
             for (int k = 0; k < 8; ++k) {
                 const float mid = 0.5f * (lo + hi);
                 softTo(sft, mid);
-                (fkVolumeDepth(sft.arm->elbow) > allowOf(sft) ? hi : lo) = mid;
+                (fkVolumeDepth(sft.arm->elbow, false) > allowOf(sft) ? hi : lo) = mid;
             }
             sft.fraction = lo;
         }
@@ -150,7 +150,7 @@ bool Armature::softenHangElbows(const std::vector<float>& swings) {
                 return true;
             }
             for (const ElbowSoft& sft : softs) {
-                if (fkVolumeDepth(sft.arm->elbow) > allowOf(sft)) {
+                if (fkVolumeDepth(sft.arm->elbow, false) > allowOf(sft)) {
                     return false;
                 }
             }

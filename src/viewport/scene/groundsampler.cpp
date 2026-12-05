@@ -127,7 +127,7 @@ const std::vector<glm::vec3>* GroundSampler::posedSamples(const Armature& armatu
 }
 
 bool GroundSampler::hitTriangle(const PickTriangle& tri, const std::vector<glm::vec3>& world, const glm::vec3& origin,
-                                const glm::vec3& dir, float& t, float& u, float& v) {
+                                const glm::vec3& dir, float& t, float& u, float& v, bool* winding) {
     // Moller-Trumbore, two-sided: the mesh is drawn without back-face culling, and a click on a
     // surface seen from inside is still a click on it.
     const glm::vec3& a = world[tri.a];
@@ -137,6 +137,9 @@ bool GroundSampler::hitTriangle(const PickTriangle& tri, const std::vector<glm::
     const float det = glm::dot(e1, p);
     if (std::abs(det) < 1.0e-12f) {
         return false;
+    }
+    if (winding != nullptr) {
+        *winding = det > 0.0f; // which way round the ray sees the triangle (pickSurfaceSpan)
     }
     const float inv = 1.0f / det;
     const glm::vec3 s = origin - a;
@@ -264,11 +267,21 @@ bool GroundSampler::pickSurface(const Armature& armature, const Ray& ray, float&
         bone = -1;
         return true;
     }
-    // The bone: the joint that weighs most on the skin at the hit — the corners' weights blended
-    // by the hit's barycentric coordinates.
-    const PickTriangle& tri = m_triangles[static_cast<std::size_t>(bestTri)];
+    const int pick = heaviestJoint(m_triangles[static_cast<std::size_t>(bestTri)], bestU, bestV, boneCount);
+    if (pick < 0) {
+        return false;
+    }
+    tOut = best;
+    hitWorld = ray.origin + dir * best;
+    bone = pick;
+    return true;
+}
+
+int GroundSampler::heaviestJoint(const PickTriangle& tri, float u, float v, std::size_t boneCount) const {
+    // The joint that weighs most on the skin at the hit — the corners' weights blended by the
+    // hit's barycentric coordinates.
     const uint32_t corners[3] = {tri.a, tri.b, tri.c};
-    const float    bary[3] = {1.0f - bestU - bestV, bestU, bestV};
+    const float    bary[3] = {1.0f - u - v, u, v};
     unsigned       joints[12];
     float          weights[12];
     int            count = 0;
@@ -303,12 +316,88 @@ bool GroundSampler::pickSurface(const Armature& armature, const Ray& ray, float&
             pick = static_cast<int>(joints[k]);
         }
     }
-    if (pick < 0) {
+    return pick;
+}
+
+bool GroundSampler::pickSurfaceSpan(const Armature& armature, const Ray& ray, float& tIn, float& tOut, int& bone,
+                                    int* exitBone) const {
+    glm::vec3 hit(0.0f);
+    if (!pickSurface(armature, ray, tIn, hit, bone)) {
         return false;
     }
-    tOut = best;
-    hitWorld = ray.origin + dir * best;
-    bone = pick;
+    tOut = tIn; // (until an exit is found: no depth known)
+    if (exitBone != nullptr) {
+        *exitBone = bone;
+    }
+    const std::size_t boneCount = armature.hasSkeleton() ? armature.boneCount() : 0;
+    const float dirLen = glm::length(ray.direction);
+    const glm::vec3 dir = ray.direction / dirLen; // (pickSurface refused a ray with no direction)
+    const std::vector<glm::vec3>* const posed = posedSamples(armature, ray.origin, dir);
+    if (posed == nullptr) {
+        return true;
+    }
+    // Every triangle of the pickable skin the ray meets from the entry on, with the way round the
+    // ray sees it. (The posed samples are the cast's own, kept from pickSurface: one more walk
+    // of the triangles, no skin pass.)
+    struct Crossing {
+        float       t;
+        bool        winding;
+        std::size_t triangle;
+        float       u, v;
+    };
+    std::vector<Crossing> crossings;
+    for (std::size_t k = 0; k < m_triangles.size(); ++k) {
+        float t = 0.0f, u = 0.0f, v = 0.0f;
+        bool  winding = false;
+        if (hitTriangle(m_triangles[k], *posed, ray.origin, dir, t, u, v, &winding) && t >= tIn - 1.0e-5f) {
+            crossings.push_back(Crossing{t, winding, k, u, v});
+        }
+    }
+    // (The joint that weighs most on the skin where the ray LEAVES: a ray that runs along a limb
+    // goes in through the hand and comes out by the elbow.)
+    const auto leaveAt = [&](const Crossing& c) {
+        tOut = c.t;
+        if (exitBone != nullptr) {
+            const int joint = boneCount > 0 ? heaviestJoint(m_triangles[c.triangle], c.u, c.v, boneCount) : -1;
+            *exitBone = joint >= 0 ? joint : bone;
+        }
+    };
+    if (crossings.empty()) {
+        return true;
+    }
+    std::sort(crossings.begin(), crossings.end(), [](const Crossing& l, const Crossing& r) { return l.t < r.t; });
+    // The entry is seen from OUTSIDE, so its winding is what "going in" looks like on this mesh
+    // (whichever way round the mesh is wound): each crossing of that winding goes one surface
+    // deeper, each of the other comes one out, and the ray has LEFT what it entered when the
+    // count is back at nothing — through a sleeve and the arm inside it, out of the arm, out of
+    // the sleeve. (A ray through an edge two triangles share crosses both at one place: counted
+    // once.)
+    const bool      inward = crossings.front().winding;
+    int             depth = 0;
+    const Crossing* firstOutward = nullptr;
+    float           last = -1.0f;
+    bool            lastWinding = false;
+    for (const Crossing& c : crossings) {
+        if (last >= 0.0f && c.t - last < 1.0e-5f && c.winding == lastWinding) {
+            continue;
+        }
+        last = c.t;
+        lastWinding = c.winding;
+        depth += c.winding == inward ? 1 : -1;
+        if (c.winding != inward && firstOutward == nullptr) {
+            firstOutward = &c;
+        }
+        if (depth <= 0) {
+            leaveAt(c);
+            return true;
+        }
+    }
+    // (An open surface — a single sheet, a mesh with a hole behind the entry — never comes back
+    // to nothing: the first crossing the other way round is the best there is, the entry itself
+    // where there is none.)
+    if (firstOutward != nullptr) {
+        leaveAt(*firstOutward);
+    }
     return true;
 }
 

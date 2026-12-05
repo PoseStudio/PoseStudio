@@ -332,6 +332,23 @@ public:
     bool selectedBonePinned() const { return m_armature.selectedBonePinned(); }
     bool hasPinnedBones() const { return m_armature.hasPinnedBones(); }
     void unpinAllBones() { m_armature.unpinAllBones(); }
+    // JOINED PINS — joints pinned to each other (Armature::pinBonesTogether) — and their PIN
+    // POINTS, where on the body each end is attached (Armature::setJoinedPinPoint).
+    const std::vector<Armature::JoinedPin>& joinedPins() const { return m_armature.joinedPins(); }
+    int selectionJoinState() const { return m_armature.selectionJoinState(); }
+    int togglePinSelectionTogether() { return m_armature.togglePinSelectionTogether(); }
+    bool removeJoinedPin(std::size_t pin) { return m_armature.removeJoinedPin(pin); }
+    glm::vec3 joinedPinPointWorld(std::size_t pin, int end) const { return m_armature.joinedPinPointWorld(pin, end); }
+    bool setJoinedPinPoint(std::size_t pin, int end, int bone, const glm::vec3& worldPoint) {
+        return m_armature.setJoinedPinPoint(pin, end, bone, worldPoint);
+    }
+    bool setJoinedPinPointIn(std::size_t pin, int end, int entryBone, int exitBone, const glm::vec3& worldPoint) {
+        return m_armature.setJoinedPinPointIn(pin, end, entryBone, exitBone, worldPoint);
+    }
+    bool setJoinedPinPointOnSegment(std::size_t pin, int end, int bone, float share) {
+        return m_armature.setJoinedPinPointOnSegment(pin, end, bone, share);
+    }
+    bool resetJoinedPinPoint(std::size_t pin, int end) { return m_armature.resetJoinedPinPoint(pin, end); }
     // --- Pose utilities (see Armature): reset / mirror. The correctives follow at the next
     // recorded frame like any pose change; the caller's finalizePose is the settled-pose hook.
     bool resetSelectedBone(bool subtree) {
@@ -384,6 +401,10 @@ public:
     /// hit has no joint, and @p bone is -1. False for a ray that misses or a model without
     /// samples.
     bool pickSurface(const Ray& ray, float& tOut, glm::vec3& hitWorld, int& bone, int* mesh = nullptr) const;
+    /// pickSurface's hit and how deep the body is under it (GroundSampler::pickSurfaceSpan): the
+    /// distances at which @p ray enters the skin and leaves what it entered, and the joint that
+    /// weighs most on the skin at the entry. A figure's question (a pin point dragged over her).
+    bool pickSurfaceSpan(const Ray& ray, float& tIn, float& tOut, int& bone, int* exitBone = nullptr) const;
     /// What a click's ray meets of a model (pickExact). Distances are the world's, along the
     /// ray's unit direction: comparable across models.
     struct ModelHit {

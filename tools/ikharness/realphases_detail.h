@@ -142,6 +142,20 @@ inline double jumpMm(const RunResult& r, std::size_t phase = 0) {
 inline double dragJumpMm(const RunResult& r) {
     return std::max(r.phases.empty() ? 0.0 : r.phases[0].maxJump, r.phases.size() > 1 ? r.phases[1].maxJump : 0.0) * 1000.0;
 }
+/// The solver's work through one segment of the path (PhaseStats::workSum / workMax: passes and
+/// trials a tick, every descent's — the same on every machine): the mean, and the worst tick's.
+inline double workMean(const RunResult& r, std::size_t phase) { return r.phases.size() > phase ? r.phases[phase].workMean() : 0.0; }
+inline double workWorst(const RunResult& r, std::size_t phase) {
+    return r.phases.size() > phase ? static_cast<double>(r.phases[phase].workMax) : 0.0;
+}
+/// At a segment's end: for how many ticks running no joint has moved (PhaseStats::quietRun), and
+/// for how many the solver has done nothing at all (idleRun: the drag at rest).
+inline double quietTicks(const RunResult& r, std::size_t phase) {
+    return r.phases.size() > phase ? static_cast<double>(r.phases[phase].quietRun) : 0.0;
+}
+inline double idleTicks(const RunResult& r, std::size_t phase) {
+    return r.phases.size() > phase ? static_cast<double>(r.phases[phase].idleRun) : 0.0;
+}
 /// How far the grabbed point travelled from the press to the end of the drag (mm).
 inline double grabTravelMm(const RunResult& r) { return static_cast<double>(glm::length(r.grabEnd - r.grabStart)) * 1000.0; }
 /// The grabbed joint's reversal overlap through the second segment, the hold (mm).
@@ -292,6 +306,9 @@ private:
     void contactPhases();         ///< hands-plant, hands-rise, kneel
     void kneelPhases();           ///< kneel-allfours, allfours-up, prone, kneel-heels, kneel-limb, repeat, lunge, kneel-stand, kneel-foot-up, sit-stand
     void collisionPhases();       ///< arm-across, leg-across, legs-cross, arm-vs-arm, shin-across, fk-collide
+    void skinPhases();            ///< skin-collide
+    void tiedPhases();            ///< tied-both, hold-rest
+    void touchPhases();           ///< arm-touch, breast-press
     void sitPhases();             ///< sit, floor-seat
     void stancePhases();          ///< deep-crouch, hover-heal, strained-release, foot-lift, foot-place
     void limbDragPhases();        ///< knee-drag, elbow-drag

@@ -62,6 +62,15 @@ void VulkanWindow::landAnimatedEdits() {
 
 void VulkanWindow::closeSettlingEdits() {
     landAnimatedEdits();
+    if (m_pinDrag.active) {
+        // A joined pin's marker still held (an undo, a pose utility or an import by its shortcut
+        // in the middle of the drag; or a press whose release never arrived): what it moved is
+        // kept, as its release would keep it — and the rest of that press is nobody's (left in
+        // the mask, the next mouse move would orbit the camera: closeOpenPoseEdits' rule).
+        endPinPointGesture();
+        m_pointer.activeDragButtons &= ~Qt::LeftButton;
+        m_pointer.leftClickCandidate = false;
+    }
     endJointTransformEdit(); // (the joint mouse mode's too: what it made is kept)
     endMaterialEdit();       // (a material scrub's bracket: what it set is kept)
     endLightEdit();          // (a light scrub's too)
@@ -383,6 +392,141 @@ void VulkanWindow::togglePinSelectedJoint() {
     m_preEditPose = scene().capturePose(); // a pin toggle is an undoable pose edit
     scene().togglePinSelectedBone();
     commitPoseUndo();
+    requestUpdate();
+}
+
+void VulkanWindow::togglePinSelectionTogether() {
+    if (!m_renderer || dragInFlight() || scene().selectionJoinState() == 0) {
+        return; // (the rig captured its pins at drag start; or there is nothing to join or release)
+    }
+    closeOpenPoseEdits();
+    m_preEditPose = scene().capturePose(); // the pairs ride the pose snapshot ("@join:" rows)
+    if (scene().togglePinSelectionTogether() != 0) {
+        commitPoseUndo();
+    }
+    requestUpdate();
+}
+
+// --- THE PIN POINTS of the joined pins: a marker pressed, dragged over the body, let go ---------
+
+PinPointRef VulkanWindow::pinPointAt(const QPointF& localPos) const {
+    if (!m_renderer) {
+        return PinPointRef{};
+    }
+    return scene().pickPinPoint(m_renderer->camera(), static_cast<float>(localPos.x()), static_cast<float>(localPos.y()),
+                                static_cast<float>(width()), static_cast<float>(height()));
+}
+
+bool VulkanWindow::beginPinPointGesture(const QPointF& localPos) {
+    const PinPointRef ref = pinPointAt(localPos);
+    if (!ref.valid() || poseEditInFlight()) {
+        return false;
+    }
+    // (The pose snapshot an undo entry holds is the ACTIVE figure's: the pin's figure is the one.)
+    if (scene().activeFigureIndex() != ref.model || scene().selectedModelIndex() != ref.model) {
+        scene().setActiveFigure(ref.model);
+    }
+    m_pinDrag = PinPointDrag();
+    m_pinDrag.active = true;
+    m_pinDrag.ref = ref;
+    scene().setPinPointMark(ref); // lit for as long as it is held
+    setCursor(Qt::ClosedHandCursor);
+    return true;
+}
+
+void VulkanWindow::pinPointDragMove(const QPointF& localPos) {
+    if (!m_pinDrag.active || !m_renderer) {
+        return;
+    }
+    // The pose as the drag found it, taken before the first change — one undo entry for the
+    // whole drag (commitPoseUndo compares: a drag that ends where it began records nothing).
+    PoseSnapshot before;
+    if (!m_pinDrag.moved) {
+        before = scene().capturePose();
+    }
+    if (!scene().movePinPointTo(m_pinDrag.ref, cursorRay(localPos), m_pinDrag.depth)) {
+        return; // (the cursor is off the figure, or the point is there already)
+    }
+    if (!m_pinDrag.moved) {
+        m_pinDrag.moved = true;
+        m_preEditPose = std::move(before);
+    }
+    requestUpdate();
+}
+
+void VulkanWindow::pinPointDragDepth(float notches, const QPointF& cursorPos) {
+    if (!m_pinDrag.active || !m_renderer) {
+        return;
+    }
+    // Scroll up pushes the point AWAY from the eye — toward the far skin — and scroll down brings
+    // it to the skin under the pointer: the posing drag's own wheel convention. A tenth of the
+    // way through the body part a notch.
+    constexpr float kDepthPerNotch = 0.1f;
+    m_pinDrag.depth = std::clamp(m_pinDrag.depth + notches * kDepthPerNotch, 0.0f, 1.0f);
+    pinPointDragMove(cursorPos);
+}
+
+void VulkanWindow::endPinPointGesture() {
+    if (!m_pinDrag.active) {
+        return;
+    }
+    const bool moved = m_pinDrag.moved;
+    m_pinDrag = PinPointDrag();
+    unsetCursor();
+    if (m_renderer) {
+        scene().setPinPointMark(PinPointRef{}); // (the next hover lights it again)
+        if (moved) {
+            commitPoseUndo(); // the points ride the pose snapshot
+        }
+        requestUpdate();
+    }
+}
+
+void VulkanWindow::hoverPinPoint(const QPointF& localPos) {
+    if (!m_renderer || m_pinDrag.active || dragInFlight()) {
+        return;
+    }
+    const PinPointRef under = pinPointAt(localPos);
+    if (under == scene().pinPointMark()) {
+        return;
+    }
+    scene().setPinPointMark(under);
+    // (The open hand says "this can be picked up" where the lit marker alone might be missed.)
+    if (under.valid()) {
+        setCursor(Qt::OpenHandCursor);
+    } else {
+        unsetCursor();
+    }
+    requestUpdate();
+}
+
+void VulkanWindow::resetPinPoint(const PinPointRef& ref) {
+    if (!m_renderer || dragInFlight() || !ref.valid()) {
+        return;
+    }
+    closeOpenPoseEdits();
+    if (scene().activeFigureIndex() != ref.model || scene().selectedModelIndex() != ref.model) {
+        scene().setActiveFigure(ref.model);
+    }
+    m_preEditPose = scene().capturePose();
+    if (scene().resetPinPoint(ref)) {
+        commitPoseUndo();
+    }
+    requestUpdate();
+}
+
+void VulkanWindow::removeJoinedPin(const PinPointRef& ref) {
+    if (!m_renderer || dragInFlight() || !ref.valid()) {
+        return;
+    }
+    closeOpenPoseEdits();
+    if (scene().activeFigureIndex() != ref.model || scene().selectedModelIndex() != ref.model) {
+        scene().setActiveFigure(ref.model);
+    }
+    m_preEditPose = scene().capturePose();
+    if (scene().removeJoinedPin(ref)) {
+        commitPoseUndo();
+    }
     requestUpdate();
 }
 

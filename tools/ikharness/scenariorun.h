@@ -171,6 +171,8 @@ private:
     double volumeDepth();
     /// The same for the hands' riders (RunResult::riderPenetrationMax); notes riderWorstNode.
     double riderDepth();
+    /// The skin shell's measure of the pose as it stands, into r.skinPenetrationMax (and its pair and tick).
+    void measureSkin(int atTick);
     /// The worst world-rotation deviation (degrees) of a standing contact from its drag-start rotation.
     double footRotNow() const;
 
@@ -178,6 +180,19 @@ private:
     const std::vector<pose::ArmatureBone>& baseBones;
     const Scenario&                        sc;
     const bool                             verbose;
+
+    /// Scenario::softBreasts: the soft body's breasts on from before the armature is built (its
+    /// mesh sets the breasts up) to the run's end.
+    struct SoftBreasts {
+        explicit SoftBreasts(bool want);
+        ~SoftBreasts();
+        SoftBreasts(const SoftBreasts&) = delete;
+        SoftBreasts& operator=(const SoftBreasts&) = delete;
+        bool  on = false;
+        bool  wasEnabled = true, wasMotion = false;
+        float wasStrength = 1.0f, wasBounce = 1.0f;
+    };
+    const SoftBreasts                      softBreasts;
 
     // --- The figure
     RunResult                              r;
@@ -201,6 +216,11 @@ private:
     std::vector<int>       userPinIdx;      ///< the user pins (sc.userPins' order): bone,
     std::vector<glm::vec3> userPinPos;      ///< position
     std::vector<glm::mat3> userPinRot;      ///< and rotation at the press
+    std::vector<std::pair<int, int>> joinedIdx; ///< the joined pins (sc.joined's order): the two bones,
+    std::vector<int>       joinedPin;       ///< the Armature's pin where the scenario moved its PIN POINTS (else -1: the joints are the points),
+    std::vector<float>     joinedDist;      ///< and how far apart the two points stood at the press
+    float joinedDistanceNow(std::size_t k) const; ///< pair k's two points as the pose has them
+    void measureJoinedPins();               ///< r.joinedDevMax, from the pose as it stands
     int                    hip = -1, head = -1, chest = -1;
     std::vector<int>       feet, hands;
     /// Every joint's bind height, summed root -> child. (r.contactBindMinY sums the same chain

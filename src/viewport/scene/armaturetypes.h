@@ -61,6 +61,18 @@ enum class IkScope { Body, Chain, Figure, Part };
 /// click on the face selects the head, and it lights with the selected hand or foot.
 enum class BoneClass { Body, Face, Digit, Carpal };
 
+/// ONE PIN POINT OF THE SCENE (2026-12-03): end @p end (0 or 1) of joined pin @p pin of model
+/// @p model — what the cursor is on when it is on a joined pin's marker, what a marker's drag
+/// moves (Scene::pickPinPoint / movePinPointTo), and which marker the overlay draws lit.
+struct PinPointRef {
+    int model = -1;
+    int pin = -1;
+    int end = 0;
+    bool valid() const { return model >= 0 && pin >= 0; }
+    bool operator==(const PinPointRef& o) const { return model == o.model && pin == o.pin && end == o.end; }
+    bool operator!=(const PinPointRef& o) const { return !(*this == o); }
+};
+
 } // namespace pose
 
 namespace pose::armaturestate {
@@ -85,6 +97,42 @@ struct Bone {
     int         drivenBy = -1;        ///< See ArmatureBone::drivenBy.
     glm::vec3   driveFactor{0.0f};
     std::string roleHint;             ///< See ArmatureBone::roleHint (carried to the rig, written to the dump).
+};
+
+/// WHERE one end of a joined pin is attached — its PIN POINT: a point rigid with @p bone, at
+/// @p offset from the bone's joint in the bone's frame (inverse(poseGlobal) * the point, the grab
+/// point's convention). A pin is made with each point AT its joint (the joint's own bone, no
+/// offset) and the user moves it from there: up a forearm to where a cuff sits, onto a palm, a hip.
+struct JoinedPinPoint {
+    int       bone = -1;
+    glm::vec3 offset{0.0f};
+};
+
+/// A JOINED PIN as the pose keeps it (armaturejoinedpins.cpp): the two JOINTS it was made on —
+/// what "Pin Together" and the selection know it by, the lower bone index first — and each end's
+/// PIN POINT, which is what the tie holds: the two points are kept the distance apart a drag finds
+/// them at. Moving a point moves no joint; the tie between the two simply is as long as it is.
+struct JoinedPin {
+    int            a = -1;
+    int            b = -1;
+    JoinedPinPoint pointA; ///< end 0: starts at joint @p a
+    JoinedPinPoint pointB; ///< end 1: starts at joint @p b
+    int                   joint(int end) const { return end == 0 ? a : b; }
+    const JoinedPinPoint& point(int end) const { return end == 0 ? pointA : pointB; }
+    JoinedPinPoint&       point(int end) { return end == 0 ? pointA : pointB; }
+    /// True while end @p end is where the pin was made: at its joint.
+    bool atJoint(int end) const { return point(end).bone == joint(end) && point(end).offset == glm::vec3(0.0f); }
+};
+
+/// A JOINED PIN as a drag holds it: the two bones that CARRY its pin points (a joint's own bone
+/// for a point that was never moved), each point's offset in its bone's frame, and the distance
+/// (model space, metres) the two points stood apart when the drag began.
+struct IkJoinedPin {
+    int       a = -1;
+    int       b = -1;
+    glm::vec3 offsetA{0.0f};
+    glm::vec3 offsetB{0.0f};
+    float     distance = 0.0f;
 };
 
 /// An arm that hung at the press (hangIdleArms): its shoulder socket, its elbow, and the upper

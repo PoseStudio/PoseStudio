@@ -207,6 +207,12 @@ void Armature::resetContactState() {
     m_jsKneelSeatY = m_jsKneelStart ? m_ikRig->kneelSeatHeight() : -1.0f;
     m_jsHandTipValid.assign(m_bones.size(), 0);
     m_jsContactGone.assign(m_bones.size(), 0.0f);
+    m_jsContactFadeStep.assign(m_bones.size(), kContactFadeStep);
+    m_jsContactFadeWent.assign(m_bones.size(), 0);
+    m_jsGoalStill = false;
+    m_jsGoalStillTicks = 0;
+    m_jsSkinEndTouched.assign(m_bones.size(), 0);
+    m_jsLastGoalValid = false;
     m_jsContactRiseBase.assign(m_bones.size(), -1.0f);
     m_jsContactRebased.assign(m_bones.size(), 0);
     m_jsHandUnload.assign(m_bones.size(), 0.0f);
@@ -431,6 +437,7 @@ void Armature::resetFootAndHandState() {
     m_jsKneeUnderValid = 0;
     m_jsLyingHangYValid = 0;
     m_jsFootAllowValid = 0;
+    m_jsSegmentAllowValid = 0;
     m_jsTargetDown = 0.0f;
     m_jsProneLie = 0.0f;
     m_jsAkimboBone = -1;
@@ -441,6 +448,15 @@ void Armature::resetFootAndHandState() {
     m_jsHandLayValid = false;
     m_jsHandLayEase = 0.0f;
     m_jsRawTargetValid = false;
+    m_restCursorValid = false;
+    m_restQuietTicks = 0;
+    m_resting = false;
+    m_jsTickBusy = false;
+    m_jsCursorSpeed = 0.0f;
+    m_jsCursorPrevValid = false;
+    if (m_jointSolver) {
+        m_jointSolver->forgetContactMemory(); // (the working damping and the fold retry's run of losses: a new drag's)
+    }
 }
 
 /// THE TIPTOE (dragIkTick): a hand pulled up beyond its reach lifts the heels. Read here, once,
@@ -644,6 +660,7 @@ bool Armature::beginIkDrag(IkScope scope) {
     m_digitDrag = false;
     m_figureMove = false;
     m_hangFeet.clear();
+    m_ikJoined.clear(); // (the joined pins are a rig drag's: captureJoinedPins, below)
     if (boneClass(m_selectedBone) == BoneClass::Digit) {
         m_ikRig->setHangingFeet({});
         return beginDigitDrag();
@@ -743,10 +760,15 @@ bool Armature::beginIkDrag(IkScope scope) {
     // them out. A failed begin, and the figure move's endDrag, clear it.)
     m_ikRig->setScoped(scope == IkScope::Chain); // (no intent, no suspension, no step under a scoped drag)
     m_ikRig->setHangingFeet(hangingFeet);        // (THE HANGING FEET, above: no contacts at the press)
+    // JOINED PINS (armaturejoinedpins.cpp): the joints pinned to each other, each pair at the
+    // distance this press finds it — and the rig told of them before its drag begins, so both
+    // joints' limbs are among what the drag moves.
+    captureJoinedPins(positions);
     if (!m_ikRig->beginDrag(grabNode, positions, contacts, groundOffsetY, &userPins,
                             secondaries.empty() ? nullptr : &secondaries)) {
         m_ikRig->setScoped(false);
         m_hangFeet.clear();
+        m_ikJoined.clear();
         return false;
     }
     static const bool kNoFigureMove = std::getenv("POSESTUDIO_NO_FIGURE_MOVE") != nullptr; // A/B probe: the scoped chain, as before 2026-09-28
@@ -761,6 +783,7 @@ bool Armature::beginIkDrag(IkScope scope) {
     const bool bodyMove = kTrunkMoves ? isBodyGrab(dragEffector) : dragEffector == m_ikRig->rootNode();
     if (part && !kNoFigureMove && bodyMove) {
         m_ikRig->endDrag(); // (the rig has no part in a figure move: nothing is planted)
+        m_ikJoined.clear(); // (... and the figure is carried rigidly: every pair goes as it is)
         return beginFigureMove();
     }
     m_ikScope = scope;
@@ -837,6 +860,7 @@ bool Armature::beginIkDrag(IkScope scope) {
 }
 
 bool Armature::dragIkTo(const glm::vec3& targetWorld) {
+    m_jsTickWork = 0; // (ikTickWork: what this tick costs the solver — a tick at rest, nothing)
     if (m_digitDrag) {
         return dragDigitTo(targetWorld); // (a finger's or a toe's joint: the digit alone)
     }
@@ -850,6 +874,22 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
         std::fprintf(stderr, "[drag-tick] target(%.6f %.6f %.6f) pose %.9f", targetWorld.x, targetWorld.y, targetWorld.z,
                      poseFingerprint(m_boneEuler));
         std::fputc(10, stderr);
+    }
+    // A DRAG AT REST IS NOT SOLVED AGAIN UNTIL THE CURSOR MOVES (kRestTicks, armatureiksolvetuning.h).
+    // The button held and the mouse still, the tick went on solving sixty times a second for as long
+    // as the button was down: the same problem from the same pose, to the same answer — and where the
+    // answer was not quite the same (two skins against each other, a descent that ends a hair from
+    // where it began) a figure that should stand still crept or shivered for as long as she was held.
+    static const bool kNoRest = std::getenv("IK_NO_DRAG_REST") != nullptr; // A/B probe
+    const bool cursorStill = m_restCursorValid && glm::length(targetWorld - m_restCursor) < kRestCursorMove;
+    m_restCursor = targetWorld;
+    m_restCursorValid = true;
+    if (!cursorStill) {
+        m_restQuietTicks = 0;
+        m_resting = false;
+    }
+    if (m_resting && !kNoRest) {
+        return false;
     }
     // The solve works in model space. The grab offset re-targets a promoted drag (a grab the rig
     // solves at another joint than the one selected: see captureGrabOffset).
@@ -867,6 +907,9 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
     const glm::vec3 cursor(m_ikInvTransform * glm::vec4(targetWorld, 1.0f));
     m_jsGroupCursorRaw = cursor; // (THE GROUP's secondaries ride its displacement: updateGroupTargets)
     m_jsGroupCursorValid = true;
+    m_jsCursorSpeed = std::max(m_jsCursorPrevValid ? glm::length(cursor - m_jsCursorPrev) : 0.0f, m_jsCursorSpeed * kCursorSpeedDecay);
+    m_jsCursorPrev = cursor;
+    m_jsCursorPrevValid = true;
     bool mapped = false;
     glm::vec3 mappedTarget(0.0f);
     if (m_ikGrabFarJoint && m_ikSegmentNear >= 0 && m_ikSegmentFar == m_ikRig->dragEffector() &&
@@ -952,9 +995,34 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
     if (!m_ikRig->bodyVolumes().empty()) {
         std::vector<glm::vec3>& current = m_jsClampPositionsBuf; // (kept across ticks: no allocation)
         jointPositions(current);
-        target = m_ikRig->clampOutOfVolumes(m_ikRig->dragEffector(), target, current);
+        target = m_ikRig->walkOutOfVolumes(m_ikRig->dragEffector(), target, current); // (walked along a volume it has entered, never jumped out of it: ikrigvolumes.cpp)
+        // ... and THE SKIN bounds it (IkRig::clampOutOfSkin, 2026-12-03): a cursor inside a thigh
+        // asks for the hand ON the thigh. The skin's rows stop the hand there either way; but a
+        // target left inside pressed the hand against the leg with the cursor's whole pull, and
+        // the leg — cheap, a limb that serves a pin — gave way to it (a hand laid on the hip pushed
+        // its knee 2cm inward, and stepped it 34mm through the hold).
+        static const bool kNoSkinClamp = std::getenv("IK_JS_NO_SKIN_CLAMP") != nullptr; // A/B probe
+        if (!kNoSkinClamp) {
+            target = m_ikRig->clampOutOfSkin(m_ikRig->dragEffector(), target, current);
+        }
     }
-    return dragIkTick(target); // the solve: converged and applied in full (armatureiksolve.cpp)
+    std::vector<glm::vec3>& before = m_jsRestPositionsBuf; // (kept across ticks: no allocation)
+    jointPositions(before);
+    const bool changed = dragIkTick(target); // the solve: converged and applied in full (armatureiksolve.cpp)
+    float went = 0.0f;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        went = std::max(went, glm::length(glm::vec3(m_poseGlobal[i][3]) - before[i]));
+    }
+    const bool quiet = cursorStill && !m_jsTickBusy && went < kRestJointMove * m_ikRig->sizeScale();
+    m_restQuietTicks = quiet ? m_restQuietTicks + 1 : 0;
+    m_resting = m_restQuietTicks >= kRestTicks;
+    static const bool kRestTrace = std::getenv("IK_REST_TRACE") != nullptr; // (why a held drag is, or is not, at rest)
+    if (kRestTrace) {
+        std::fprintf(stderr, "[rest] cursor still %d, busy %d, a joint went %.3f mm, quiet ticks %d, at rest %d", cursorStill ? 1 : 0, m_jsTickBusyWhy,
+                     went * 1000.0f, m_restQuietTicks, m_resting ? 1 : 0);
+        std::fputc(10, stderr);
+    }
+    return changed;
 }
 
 bool Armature::settleIkTick() {

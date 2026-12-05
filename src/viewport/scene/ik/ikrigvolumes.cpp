@@ -904,10 +904,119 @@ void IkRig::maskOverlappingVolumes(const std::vector<glm::vec3>& positions) {
             }
         }
     }
+    // LIMBS THAT ARE PINNED TO EACH OTHER MAY TOUCH (JOINED PINS: setJoinedNodes holds the pairs'
+    // joints two by two). A volume keeps the OTHER limbs out of a limb — and wrists tied together
+    // put the two forearms against each other for as long as they are tied: the tie (a hard row)
+    // pulling the wrists in and each forearm's capsule pushing the other's out met in a contact
+    // that entered and left the solve's model tick by tick, and a tied hand held still under a
+    // Ctrl-drag trembled 6-10mm a tick on one generation. Between the two limbs of a pair the
+    // volumes stand down for the drag — neither limb's capsules apply to the other's joints,
+    // segments or riders; how close the two can come is the tie's own business. A joined joint of
+    // the TRUNK has no limb to exempt: the torso's and the head's volumes keep every limb out as
+    // ever (a hand pinned to the hip still rests ON the hip).
+    static const bool kJoinedLimbsKeptApart = std::getenv("IK_JOINED_LIMBS_KEPT_APART") != nullptr; // A/B probe
+    const auto limbTop = [&](int joint) { // the limb's bone nearest its junction, or -1 for a trunk joint
+        if (joint < 0 || joint >= n || joint == m_pelvis || trunkJoint(joint)) {
+            return -1;
+        }
+        const int junction = limbJunction(joint);
+        int       top = joint;
+        for (int cur = m_parents[static_cast<std::size_t>(joint)]; cur >= 0 && cur != junction && cur != m_pelvis;
+             cur = m_parents[static_cast<std::size_t>(cur)]) {
+            top = cur;
+        }
+        return top;
+    };
+    for (std::size_t k = 0; !kJoinedLimbsKeptApart && k + 1 < m_joinedNodes.size(); k += 2) {
+        const int tops[2] = {limbTop(m_joinedNodes[k]), limbTop(m_joinedNodes[k + 1])};
+        if (tops[0] < 0 || tops[1] < 0 || isAtOrUnder(tops[0], tops[1]) || isAtOrUnder(tops[1], tops[0])) {
+            continue; // (a trunk joint in the pair, or two joints of one limb)
+        }
+        for (BodyVolume& v : m_dragVolumes) {
+            for (int side = 0; side < 2; ++side) {
+                if (!isAtOrUnder(v.a, tops[side]) || !isAtOrUnder(v.b, tops[side])) {
+                    continue; // (not a volume of this limb)
+                }
+                for (int i = 0; i < n; ++i) {
+                    if (v.applies[static_cast<std::size_t>(i)] && isAtOrUnder(i, tops[1 - side])) {
+                        v.applies[static_cast<std::size_t>(i)] = 0;
+                    }
+                }
+            }
+        }
+    }
 }
+
+namespace {
+
+/// IK_JS_VOLUME_CLAMP_NEAREST: the drag target pushed out of a body volume by the nearest way, every
+/// tick afresh (the A/B of walkOutOfVolumes). IK_VOLUME_WALK_TRACE: every step of the walk.
+const bool kClampNearest = std::getenv("IK_JS_VOLUME_CLAMP_NEAREST") != nullptr;
+const bool kVolumeWalkTrace = std::getenv("IK_VOLUME_WALK_TRACE") != nullptr;
+
+/// THE WALK of the drag target along a body volume (IkRig::walkOutOfVolumes; the skin shell's own
+/// numbers, ikrigskin.cpp): its step (m, figure-scaled), the most steps a tick, how much nearer the
+/// target a step must get to count (a share of the step), what a walk that has fallen behind in free
+/// space makes up a tick (m), and how far ahead of the joint itself a hand's or a foot's target may
+/// stand along the surface (m).
+constexpr float kWalkStep = 0.015f;
+constexpr int   kWalkSteps = 40;
+constexpr float kWalkLeastGain = 0.1f;
+constexpr float kWalkCatchUp = 0.025f;
+constexpr float kWalkLead = 0.03f;
+/// ... and how far the target slides ALONG a volume for the cursor's own travel inside it (a cursor
+/// that goes straight in is half the way round to where it comes out: at 1 a hand brought to the
+/// top of the head rested on its side, the palm 60 to 90 degrees from flat).
+constexpr float kWalkSlideGain = 2.0f;
+/// A CURSOR NOT FAR UNDER THE SURFACE MEANS 'HERE, ON IT' (walkOutOfVolumes; IK_JS_VOLUME_WALK_SHALLOW,
+/// metres, 0 = never): where the cursor's own nearest way out of the volumes is shorter than this
+/// (figure-scaled) AND the body goes on for kWalkShallowThin times as far again the other way (the
+/// way out is the one way out, not the nearer of two), the walk goes on along the surface at the
+/// catch-up pace whether or not the cursor moves.
+constexpr float kWalkShallow = 0.08f;
+constexpr float kWalkShallowThin = 2.0f;
+/// ... and what that walk along the surface makes up a tick (m, figure-scaled;
+/// IK_JS_VOLUME_WALK_SHALLOW_PACE) ONCE THE CURSOR STANDS — in full where the cursor travels under
+/// kWalkShallowStill a tick, not at all from kWalkShallowMoving: while it moves, the target slides
+/// with it as under a deep cursor. Two paces were measured before this rule, each applied whether
+/// the cursor moved or not: at the free-space catch-up pace a hand pulled into the lap with the
+/// wrists tied had its target run on 2.5cm a tick through the heaviest contact there is (the worst
+/// tick's work 531 against 373), and at 6mm a tick the target was still creeping along a hip half
+/// a second into a held pose, with the palm's lie — which reads a still cursor as "at rest" —
+/// turning the hand under it: 48mm in one tick of a hold on one generation.
+constexpr float kWalkShallowPace = 0.025f;
+constexpr float kWalkShallowStill = 0.001f;
+constexpr float kWalkShallowMoving = 0.004f;
+
+/// How far @p P must go to stand @p clearance outside @p v (false: it is outside already).
+bool pushOutOfVolume(const BodyVolume& v, const VolumeAxis& ax, const glm::vec3& P, float clearance, glm::vec3& push) {
+    const float t = volumeAxisParam(ax, P);
+    const glm::vec3 Q = ax.A + ax.ab * t;
+    const float keep = volumeRadiusAt(v, t) + clearance + 0.001f;
+    const glm::vec3 away = P - Q;
+    const float d = glm::length(away);
+    if (d >= keep) {
+        return false;
+    }
+    glm::vec3 nrm(1.0f, 0.0f, 0.0f);
+    if (d > 1e-5f) {
+        nrm = away / d;
+    } else if (ax.ab2 > 1e-12f) {
+        nrm = glm::cross(ax.ab / std::sqrt(ax.ab2), glm::vec3(0.0f, 1.0f, 0.0f));
+        nrm = glm::length(nrm) > 1e-5f ? glm::normalize(nrm) : glm::vec3(1.0f, 0.0f, 0.0f);
+    }
+    push = nrm * (keep - d);
+    return true;
+}
+
+} // namespace
 
 glm::vec3 IkRig::clampOutOfVolumes(int node, glm::vec3 target,
                                    const std::vector<glm::vec3>& positions) const {
+    return clampRidersOutOfVolumes(node, clampJointOutOfVolumes(node, target, positions), positions);
+}
+
+glm::vec3 IkRig::clampJointOutOfVolumes(int node, glm::vec3 target, const std::vector<glm::vec3>& positions) const {
     const int n = static_cast<int>(positions.size());
     if (node < 0 || node >= n || static_cast<int>(m_volumeClearance.size()) != n) {
         return target;
@@ -952,36 +1061,25 @@ glm::vec3 IkRig::clampOutOfVolumes(int node, glm::vec3 target,
             break;
         }
     }
-    const auto pointOut = [&](const BodyVolume& v, const VolumeAxis& ax, const glm::vec3& P, float clearance,
-                              glm::vec3& push) {
-        const float t = volumeAxisParam(ax, P);
-        const glm::vec3 Q = ax.A + ax.ab * t;
-        const float keep = volumeRadiusAt(v, t) + clearance + 0.001f;
-        const glm::vec3 away = P - Q;
-        const float d = glm::length(away);
-        if (d >= keep) {
-            return false;
-        }
-        glm::vec3 nrm(1.0f, 0.0f, 0.0f);
-        if (d > 1e-5f) {
-            nrm = away / d;
-        } else if (ax.ab2 > 1e-12f) {
-            nrm = glm::cross(ax.ab / std::sqrt(ax.ab2), glm::vec3(0.0f, 1.0f, 0.0f));
-            nrm = glm::length(nrm) > 1e-5f ? glm::normalize(nrm) : glm::vec3(1.0f, 0.0f, 0.0f);
-        }
-        push = nrm * (keep - d);
-        return true;
-    };
     for (const BodyVolume& v : dragVolumes()) {
         const VolumeAxis ax = volumeAxis(v, n, pos);
-        if (!ax.ok || !volumeAppliesJoint(v.applies[static_cast<std::size_t>(node)])) {
-            continue;
+        if (!ax.ok || !volumeAppliesJoint(v.applies[static_cast<std::size_t>(node)]) || volumeYieldsToSkin(v, node)) {
+            continue; // (... or the skin shell answers for this joint here: IkRig::clampOutOfSkin walks it on the skin itself)
         }
         glm::vec3 push;
-        if (pointOut(v, ax, target, m_volumeClearance[static_cast<std::size_t>(node)], push)) {
+        if (pushOutOfVolume(v, ax, target, m_volumeClearance[static_cast<std::size_t>(node)], push)) {
             target += push;
         }
     }
+    return target;
+}
+
+glm::vec3 IkRig::clampRidersOutOfVolumes(int node, glm::vec3 target, const std::vector<glm::vec3>& positions) const {
+    const int n = static_cast<int>(positions.size());
+    if (node < 0 || node >= n || static_cast<int>(m_volumeClearance.size()) != n) {
+        return target;
+    }
+    const auto pos = [&](int i) { return positions[static_cast<std::size_t>(i)]; };
     // The effector's RIDERS (a hand's fingers), carried along with it: where the hand would
     // stand at the target, each rider stands at its current offset from the hand, and the
     // target moves so the deepest of them clears the volume — a cursor pushed into the chest
@@ -1000,12 +1098,12 @@ glm::vec3 IkRig::clampOutOfVolumes(int node, glm::vec3 target,
                 continue;
             }
             for (const int r : riders) {
-                if (v.applies[static_cast<std::size_t>(r)] != kVolumeAppliesRider) {
-                    continue;
+                if (v.applies[static_cast<std::size_t>(r)] != kVolumeAppliesRider || volumeYieldsToSkin(v, r)) {
+                    continue; // (a finger against the torso is the skin shell's: fingers give there)
                 }
                 const glm::vec3 Pr = target + (positions[static_cast<std::size_t>(r)] - positions[static_cast<std::size_t>(node)]);
                 glm::vec3 push;
-                if (pointOut(v, ax, Pr, m_riderClearance, push)) {
+                if (pushOutOfVolume(v, ax, Pr, m_riderClearance, push)) {
                     target += push;
                     moved = true;
                 }
@@ -1016,6 +1114,178 @@ glm::vec3 IkRig::clampOutOfVolumes(int node, glm::vec3 target,
         }
     }
     return target;
+}
+
+glm::vec3 IkRig::walkOutOfVolumes(int node, const glm::vec3& target, const std::vector<glm::vec3>& positions, bool advance) const {
+    const std::size_t n = positions.size();
+    if (kClampNearest || node < 0 || static_cast<std::size_t>(node) >= n || m_volumeClearance.size() != n) {
+        return clampOutOfVolumes(node, target, positions);
+    }
+    // COLLIDE AND SLIDE (2026-12-04; the skin shell's clamp, IkRig::clampOutOfSkin, a day earlier).
+    // "The target, pushed out of whatever it is in by the nearest way" has no memory, and the
+    // nearest way out of a TORSO depends on a hair: a hand dragged in at the waist, in a front
+    // view, has its cursor in the body's own middle plane — as near the belly as the back — and the
+    // way out went to the front one tick and to the back the next, the hand's target 24cm round the
+    // body in a tick and the arm after it, for as long as the hand was held there (the user: "it
+    // avoids the collision, but the model spazes out and twitches ... even though the mouse is
+    // stationary"). The answer is WALKED TO from the last one: steps of kWalkStep toward the
+    // target, each put back outside the volumes by the nearest way — which, a step from the
+    // surface, is the surface it stands on — until the target is reached, a step gets no nearer,
+    // or the tick's travel is spent. So a target taken into the body stops ON it, on the side it
+    // came from, and slides along it as the cursor goes on.
+    // THE TRAVEL A TICK: in free space, and toward a target that is itself outside, what the
+    // cursor moved plus kWalkCatchUp (a walk that has fallen behind makes it up). ALONG A VOLUME,
+    // toward a target inside it, kWalkSlideGain times what the cursor moved AND NOTHING WHILE IT
+    // STANDS STILL: the target slides over the surface as the cursor goes on through the body —
+    // a hand brought up to a cursor inside the skull meets the head's side and goes on up to the
+    // crown — and with the mouse still it does not move at all, whatever the arm, the hand's
+    // turn or the body do meanwhile: what the walk reads of the pose (the forearm's segment)
+    // can push it out, never draw it on. A target that kept sliding toward the nearest point
+    // with the mouse still was a hand that kept moving with the mouse still.
+    // ... EXCEPT WHERE THE CURSOR IS NOT FAR INSIDE (kWalkShallow, kWalkShallowThin): a hand dragged
+    // in one stroke from the hip to the top of the head — the gesture every user makes — meets the
+    // head's side on the way, and its cursor ends a few centimetres under the crown (inside the
+    // clearance a hand keeps from the skull). Left on the side it met, it rested 11-16cm from the
+    // cursor with its palm to the ear. The nearest way out of a point not far under a surface,
+    // with the body going on well beyond it, is ONE way and the same from tick to tick (it is
+    // near a body's middle, as near one side as the other, that it flips), so there the walk goes
+    // on along the surface at the catch-up pace, mouse still or not, until a step gets it no
+    // nearer: over the head's side and onto the crown in a few ticks, and still from there on. It
+    // is still a WALK: head-on it rests, and it never goes through to a far side.
+    // THE RIDERS (a hand's fingers, carried where the hand would stand) are no part of the walk:
+    // what they need changes as the hand turns, so it is asked afresh each tick of the place the
+    // walk has reached, and given back when the hand has turned.
+    SkinClampState* state = nullptr;
+    for (SkinClampState& s : m_volumeClampState) {
+        if (s.node == node) {
+            state = &s;
+        }
+    }
+    const glm::vec3 direct = clampJointOutOfVolumes(node, target, positions);
+    const bool      free = direct == target; // (outside every volume: not moved by a bit)
+    if (free && (state == nullptr || !state->contact)) {
+        // (Outside every volume and nothing in the way last tick: the target is itself, as it always was.)
+        if (advance) {
+            if (state == nullptr) {
+                m_volumeClampState.push_back({});
+                state = &m_volumeClampState.back();
+                state->node = node;
+            }
+            state->at = target;
+            state->asked = target;
+            state->contact = false;
+        }
+        return clampRidersOutOfVolumes(node, target, positions);
+    }
+    const float scale = m_sizeScale;
+    glm::vec3   cur = state != nullptr ? state->at : positions[static_cast<std::size_t>(node)];
+    const float asked = state != nullptr ? glm::length(target - state->asked) : glm::length(target - cur);
+    const bool  contact = state != nullptr && state->contact;
+    static const float kSlideGain = [] {
+        const char* v = std::getenv("IK_JS_VOLUME_WALK_SLIDE"); // (0: along a volume the target stands still; large: it slides to the nearest point at once)
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : kWalkSlideGain;
+    }();
+    static const float kShallow = [] {
+        const char* v = std::getenv("IK_JS_VOLUME_WALK_SHALLOW");
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : kWalkShallow;
+    }();
+    // (DEEP: the cursor well inside a volume, or as near one side of it as the other — the target slides only as the cursor moves.)
+    bool deep = false;
+    if (!free) {
+        const glm::vec3 out = direct - target;
+        deep = glm::length(out) >= kShallow * scale;
+        if (!deep) {
+            const glm::vec3 across = target - out * kWalkShallowThin;
+            deep = clampJointOutOfVolumes(node, across, positions) == across; // (the body ends that near the other way: no one way out)
+        }
+    }
+    const float slide = kSlideGain * asked;           // along a volume, toward a target that is deep inside one
+    const float open = asked + kWalkCatchUp * scale; // in free space, and toward a target that is outside or only just inside
+    // (SHALLOW — toward a cursor only just inside, along the surface: its own pace.)
+    static const float kShallowPace = [] {
+        const char* v = std::getenv("IK_JS_VOLUME_WALK_SHALLOW_PACE");
+        return v != nullptr && *v != 0 ? static_cast<float>(std::atof(v)) : kWalkShallowPace;
+    }();
+    // While the cursor MOVES the target slides with it as under a deep cursor (what it costs is the
+    // slide's, and where it leads the stroke's); as the cursor comes to a stand the walk's own pace
+    // comes in (in full under kWalkShallowStill of cursor travel a tick, none from kWalkShallowMoving).
+    const float standing = 1.0f - glm::smoothstep(kWalkShallowStill * scale, kWalkShallowMoving * scale, asked);
+    const float shallow = std::max(slide, asked + kShallowPace * scale * standing);
+    float       left = contact && deep ? slide : contact && !free ? shallow : open;
+    bool        met = false;
+    const bool  leadCapped = riderHand(node) < 0 && (isFootClass(node) || [&] {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (riderHand(static_cast<int>(i)) == node) {
+                return true; // (a hand: it carries riders)
+            }
+        }
+        return false;
+    }());
+    for (int k = 0; k < kWalkSteps; ++k) {
+        const glm::vec3 to = target - cur;
+        const float     dist = glm::length(to);
+        if (dist < 1.0e-5f || left <= 1.0e-6f) {
+            break;
+        }
+        const float     step = std::min({dist, kWalkStep * scale, left});
+        const glm::vec3 straight = step >= dist ? target : cur + to * (step / dist);
+        const glm::vec3 cand = clampJointOutOfVolumes(node, straight, positions);
+        const bool      pushed = glm::length(cand - straight) > 1.0e-5f;
+        if (pushed && !met) {
+            met = true;
+            if (deep) {
+                left = std::min(left, slide);
+            } else if (!free) {
+                left = std::min(left, shallow);
+            }
+        }
+        if (kVolumeWalkTrace) {
+            std::fprintf(stderr, "[volume-walk] node %d step %d: %.1f mm to go, a step of %.1f, pushed %.1f mm, %.2f mm nearer", node, k, dist * 1000.0f,
+                         step * 1000.0f, glm::length(cand - straight) * 1000.0f, (dist - glm::length(target - cand)) * 1000.0f);
+            std::fputc(10, stderr);
+        }
+        if (dist - glm::length(target - cand) < kWalkLeastGain * step) {
+            break; // (no nearer: it rests against the volume, or has slid as near as the volume lets it)
+        }
+        if ((met || contact) && leadCapped) {
+            // (Along the surface a hand's or a foot's target waits for a joint that something holds
+            // back. The lead is measured to where the joint is ASKED to stand — the place the walk
+            // has reached, moved out by what the riders need there, which is what this function
+            // returns: a hand whose fingers the head holds off stands a hand's clearance from the
+            // walk's own place for as long as it is there, and measured to that place the hand
+            // was 'held back' for good — brought from the hip to the top of the head in one
+            // stroke it met the head's side and its target never moved again, the cursor 16cm on.
+            // IK_JS_VOLUME_WALK_LEAD_UNSERVED is the A/B.)
+            static const bool kLeadUnserved = std::getenv("IK_JS_VOLUME_WALK_LEAD_UNSERVED") != nullptr;
+            const glm::vec3&  here = positions[static_cast<std::size_t>(node)];
+            const float       lead = glm::length((kLeadUnserved ? cand : clampRidersOutOfVolumes(node, cand, positions)) - here);
+            if (lead > kWalkLead * scale && lead > glm::length((kLeadUnserved ? cur : clampRidersOutOfVolumes(node, cur, positions)) - here)) {
+                break;
+            }
+        }
+        left -= pushed ? glm::length(cand - cur) : step; // (along a volume: what the target really went)
+        cur = cand;
+    }
+    {
+        // (Where it rests must itself be outside: the body may have moved since the last tick.)
+        const glm::vec3 out = clampJointOutOfVolumes(node, cur, positions);
+        met = met || glm::length(out - cur) > 1.0e-5f;
+        cur = out;
+    }
+    // (In contact for the next tick while a volume stood in the way of this one, or while the
+    // place reached is not yet the place asked for.)
+    const bool stillHeld = met || glm::length(cur - target) > 1.0e-5f;
+    if (advance) {
+        if (state == nullptr) {
+            m_volumeClampState.push_back({});
+            state = &m_volumeClampState.back();
+            state->node = node;
+        }
+        state->at = cur;
+        state->asked = target;
+        state->contact = stillHeld;
+    }
+    return clampRidersOutOfVolumes(node, cur, positions);
 }
 
 } // namespace pose

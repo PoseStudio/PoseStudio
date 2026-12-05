@@ -1,0 +1,145 @@
+# WRISTS AND ANKLES TIED, AND A HELD DRAG AT REST (2026-12-04).
+#   A. a hand pushed INTO the belly and held there: it rests on the front of the belly, where it
+#      came from, and the drag comes to rest (`dragrest`: the ticks solve nothing until the cursor
+#      moves) — it jumped between the front of the body and the back for as long as it was held;
+#      then the cursor moves on and she follows;
+#   B. a hand held in front of the hip: the elbow is still (it went out and in by a centimetre);
+#   C. a hand dragged in ONE STROKE from the hip to the top of the head: it meets the head's side on
+#      the way, slides on over it — the cursor is only a little way under the crown — and lies on
+#      top, palm down, and rests;
+#   D. the wrists tied in front of her AND the ankles tied — both pairs of joined pins — and the
+#      gestures a tied figure is posed with: the hands pulled into the lap, the hips taken down,
+#      the chest bowed over the hands, a knee drawn out, a hand taken to the side. Each is held for
+#      two seconds: the ties keep their distance, no skin stands in skin, and the drag is at rest
+#      by the end of the hold.
+# `tickwork` is the last tick's solver work (passes and trials; 0 at rest).
+# The A/Bs (tools/ikharness/README.md has the list): IK_JS_VOLUME_CLAMP_NEAREST=1 for A as it was
+# (the hand's target flips from front to back), IK_NO_DRAG_REST=1 (no `dragrest` line holds),
+# IK_JS_AKIMBO_PULLS_IN=1 for B.
+
+# --- A. A hand held inside the belly ---------------------------------------------------------
+view front
+press lHand
+dragw -0.47 0.04 0.0 40 150
+report hand_in_the_belly
+expect dragrest == 1
+expect tickwork == 0
+expect steps == 0
+orbit 40 -10
+shot 01_hand_held_in_the_belly
+view front
+# ... the cursor moves again, and she follows; held, she rests again.
+dragw 0.10 0.10 0.30 20 100
+expect grab < 5
+expect dragrest == 1
+shot 02_and_follows_again
+release
+reset
+
+# --- B. A hand held in front of the hip ------------------------------------------------------
+view front
+press lHand
+dragw -0.35 -0.10 0.10 40 150
+expect dragrest == 1
+expect steps == 0
+shot 03_hand_in_front_of_the_hip
+release
+reset
+
+# --- C. A hand dragged to the top of the head, in one stroke ---------------------------------
+view front
+press rHand
+dragw 0.51 0.66 -0.02 60 100
+report hand_on_head
+expect palm.rHand.y < -0.8
+expect dragrest == 1
+expect steps == 0
+shot 04_hand_on_top_of_the_head
+release
+reset
+
+# --- D. Wrists and ankles tied -----------------------------------------------------------------
+view front
+press lHand
+dragw -0.46 0.10 0.22 40 20
+release
+press rHand
+dragw 0.46 0.10 0.22 40 20
+release
+join lHand rHand
+press lFoot
+dragw -0.26 0.0 0.0 40 20
+release
+join lFoot rFoot
+expect joined == 2
+orbit 30 -10
+shot 05_wrists_and_ankles_tied
+view front
+# The hands pulled down and back, into the lap.
+press lHand
+dragw 0.0 -0.32 -0.20 40 120
+report tied_lap
+expect joinerror < 0.5
+expect skindepth < 3
+expect jump < 60
+expect dragrest == 1
+orbit 30 -15
+shot 06_tied_hands_in_the_lap
+view front
+release
+# The hips taken down.
+press hip
+dragw 0.0 -0.35 0.0 40 120
+report tied_hips_down
+expect joinerror < 0.5
+expect skindepth < 3
+expect jump < 80
+expect dragrest == 1
+orbit 60 -10
+shot 07_tied_crouch
+view front
+release
+# The chest bowed over the tied hands.
+press chest_2
+dragw 0.0 -0.12 0.25 40 120
+report tied_bow
+expect joinerror < 0.5
+expect skindepth < 3
+expect jump < 110
+orbit 70 -5
+shot 08_tied_bow
+view front
+release
+# A knee drawn forward and out.
+press lShin
+dragw 0.10 0.05 0.15 40 120
+report tied_knee
+expect joinerror < 0.5
+expect skindepth < 3
+expect jump < 110
+expect dragrest == 1
+orbit 40 -10
+shot 09_tied_knee_out
+view front
+release
+# A hand taken to the side: the other comes along.
+# (The jump gate reads 85 since 2026-12-04, where it read 60. Nine ticks into the hold the hand
+# turns onto what it has come to rest against, 30 degrees of wrist over four ticks, the fingertips
+# 56-79 mm in the fastest of them: 56.5 before the arm rested on the trunk's own skin, 62 with it,
+# 76 with that switched off (IK_SKIN_NO_ARM_TRUNK=1), and 79, 74, 56 and 62 with the solver's
+# opt-in kink iteration capped at one, three, four and not at all (IK_JS_CONTACT_KINK_ROWS=1,
+# IK_JS_CONTACT_KINK_MOST). The gesture ends the gallery's whole chain of tied drags and its
+# number moves with anything that moves an earlier one: the gate is the guard against a stall's
+# pop, which read 110.)
+press lHand
+dragw 0.25 0.05 0.0 40 120
+report tied_hand_side
+expect joinerror < 0.5
+expect skindepth < 3
+expect jump < 85
+expect dragrest == 1
+shot 10_tied_hand_to_the_side
+release
+unjoin lHand rHand
+unjoin lFoot rFoot
+reset

@@ -27,6 +27,10 @@ inline float g_breastStrength = 1.0f;
 /// A multiplier on the breasts' DYNAMIC response alone — a jolt's and a landing's — on top of
 /// the strength (the tab's Bounce, 0-200 %).
 inline float g_breastBounce = 1.0f;
+/// How far a breast GIVES AND CHANGES SHAPE under a limb that presses on it (the tab's Squish,
+/// 0-200 %; armaturebreastsquash.cpp): 0 = it moves out of the limb's way as one piece and no
+/// further than its jiggle goes, 1 = the calibrated squash — by its size — and above 1 more of it.
+inline float g_breastSquish = 1.0f;
 /// The buttocks jiggle with the hips' movement (never a hang).
 inline bool  g_buttockMotion = false;
 /// A multiplier on the buttocks' jiggle (the tab's Softness of their own).
@@ -57,6 +61,8 @@ inline void  setFoldContact(bool on, float strength = 1.0f) {
 }
 inline float breastStrength() { return g_breastStrength; }
 inline float breastBounce() { return g_breastBounce; }
+inline float breastSquish() { return g_breastSquish; }
+inline void  setBreastSquish(float squish) { g_breastSquish = clampShare(squish); }
 inline float buttockStrength() { return g_buttockStrength; }
 inline float thighStrength() { return g_thighStrength; }
 inline void  setEnabled(bool on) { g_enabled = on; }

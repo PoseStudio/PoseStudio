@@ -151,11 +151,12 @@ bool Armature::hasPinnedBones() const {
             return true;
         }
     }
-    return false;
+    return hasJoinedPins(); // (joints pinned to each other are pins too: "Unpin All" takes them)
 }
 
 void Armature::unpinAllBones() {
     m_bonePinned.assign(m_bonePinned.size(), 0);
+    clearJoinedPins();
 }
 
 } // namespace pose

@@ -71,7 +71,7 @@ folder — and never reads content from your disk unless you start it in one of 
 | `displace-check` | `DisplaceCheck` | `displace/` | displacement in a render: subdivision, welding, the height's sampling, shared borders, normals | `--digest` |
 | `figure-shape-check` | `FigureCheck` | `figurecheck/` | the native figure importer (`.duf` / `.dsf`): a character's shape, limits, scale, skin and materials, on a synthetic library | `--report`, `--dump <preset> [content root…]` |
 | `fold-contact-check` | `FoldContactCheck` | `foldcontact/` | the flesh pressed at a folded knee or elbow: the frame, the press, the spread, the lips, the shading | `--hash` |
-| `ground-sampler-check` | `GroundSamplerCheck` | `groundsampler/` | a model's surface on the CPU as posed: its lowest point (the Ground button), what a click's ray meets first | |
+| `ground-sampler-check` | `GroundSamplerCheck` | `groundsampler/` | a model's surface on the CPU as posed: its lowest point (the Ground button), what a click's ray meets first, and how deep the body is under it — where the ray leaves the part it entered, and by whose skin (a joined pin's point dragged onto it) | |
 | `gutter-check` | `GutterCheck` | `gutters/` | the import's gutter fill of a texture's unused background | |
 | `import-check` | `ImportCheck` | `importcheck/` | the model readers — OBJ, glTF / GLB / VRM, FBX, USD, Gaussian splats — and what they share, on files the tool writes, sound and damaged | `--digest <file>…` |
 | `material-file-check` | `MaterialFileCheck` | `materialfile/` | the saved material (`.psm`), the material's JSON codec value by value, and the ball a material's icon is drawn on | |

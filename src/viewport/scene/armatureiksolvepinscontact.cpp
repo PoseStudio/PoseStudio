@@ -373,9 +373,53 @@ void Armature::ikPinRowLiveContact(IkSolveScratch& s, IkPinRowState& st) {
             // arm relaxes, the hand is back on the floor, the hold returns: a relaxation
             // oscillator, 3-4cm at the fingertips on alternate ticks under a held sit. Eased,
             // it settles where the two agree.)
+            // (... AND UNDER A STILL TARGET THE SEAT'S STEP IS HALVED EACH TIME ITS FADE REVERSES,
+            // 2026-12-03; IK_JS_FADE_STEP_FIXED is the A/B. The ease is an under-relaxed fixed-point
+            // iteration — the hold decides the pose, the pose decides the hold — and it settles
+            // only where the pose answers the hold gently. Where it answers steeply it does not, at
+            // any fixed step: a figure sitting on the floor with BOTH HANDS PINNED, her chest pulled
+            // back past what the arms give, hangs between her pinned hands and her feet with the
+            // seat a centimetre or three off the floor — the middle of the fade's six decades — and
+            // swings on her taut arms as the seat's hold comes and goes: a five-tick cycle under a
+            // still cursor, the rise 10-29mm, the hold 600-6000/m^2, 14mm at a knee every tick and
+            // the solves out of iterations (found with the pins that hold under a trunk drag: until
+            // then such pins sat the drag out and nothing held a seated body up). A reversal under
+            // a target that stands still is that cycle and nothing else, so each one halves the
+            // step: the swings shrink geometrically and she comes to rest — a still cursor gives a
+            // still figure. The step is whole again the moment the target moves, so nothing about a
+            // MOVING drag changes, and a hold whose fade goes one way never meets it. And the same
+            // cycle was older than those pins: a sit reclined by the chest with nothing pinned kept
+            // a knee trembling 3-27mm a tick through its hold on five of the eight reference rigs,
+            // and on through the settle to its 120-tick cap.
+            // THE SEAT ALONE (the pelvis girdle's contact: IkRig::isGirdleJoint): it is the contact
+            // a body SWINGS on. For every contact, as it stood for an hour, the floor gallery's
+            // prone-up — hands on the floor under a rising chest, the documented knife edge —
+            // landed in another basin and she stood up from it with an arm held out behind her;
+            // a hand's fade keeps its fixed step and that chain is pixel for pixel what it was.)
             static const bool kNoFadeEase = std::getenv("IK_JS_NO_FADE_EASE") != nullptr; // A/B probe
+            static const bool kFadeStepFixed = std::getenv("IK_JS_FADE_STEP_FIXED") != nullptr; // A/B probe: as before 2026-12-03
             if (!kNoFadeEase && node < m_jsContactGone.size()) {
-                gone = glm::mix(m_jsContactGone[node], gone, 0.35f);
+                float step = kContactFadeStep;
+                if (!kFadeStepFixed && node < m_jsContactFadeStep.size() && node < m_jsContactFadeWent.size() &&
+                    (static_cast<int>(node) == root || rig.isGirdleJoint(pin.node))) {
+                    float&       kept = m_jsContactFadeStep[node];
+                    signed char& went = m_jsContactFadeWent[node];
+                    if (!m_jsGoalStill) {
+                        kept = kContactFadeStep;
+                        went = 0;
+                    } else {
+                        const float       want = gone - m_jsContactGone[node];
+                        const signed char way = want > kContactFadeReversal ? 1 : want < -kContactFadeReversal ? -1 : 0;
+                        if (way != 0 && went != 0 && way != went) {
+                            kept *= 0.5f;
+                        }
+                        if (way != 0) {
+                            went = way;
+                        }
+                    }
+                    step = kept;
+                }
+                gone = glm::mix(m_jsContactGone[node], gone, step);
                 m_jsContactGone[node] = gone;
             }
             // ... and as the BODY gets up (m_jsRootRise: a function of the cursor alone). Read off

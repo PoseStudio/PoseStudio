@@ -28,16 +28,20 @@ lShldrBend -40 0 3.2
 rShldrBend -40 0 -3.2
 @trans:hip 0 -0.31 0.12
 @pin:lHand 0.21 0.95 0.14
+@join:lHand|rHand 1 0 0
+@join1:lHand|rHand|lForearmTwist 0.004 -0.012 0.09
 ```
 
-Three kinds of row can appear:
+Five kinds of row can appear:
 
 | Row | Meaning |
 | --- | --- |
 | `bone rx ry rz` | The bone's rotation in degrees, in the figure's own rotation order for that joint. |
 | `@trans:bone x y z` | A bone's position offset in metres (full-body IK writes one for the root: a crouch, a walk). |
 | `@pin:bone x y z` | A pinned joint and where it is held. |
+| `@join:` + two bone names | Two joints [pinned together](posing.md#pinning-joints-together). The two names stand after `@join:` with a vertical bar between them, as in the example above; the three numbers are not used. |
+| `@join1:` or `@join2:` + three bone names | A [pin point](posing.md#moving-a-pin-point) that was moved off its joint: `@join1:` for the end of the first joint named, `@join2:` for the second's. After the two joints comes the bone the point now rides on, and the three numbers are the point's offset from that bone's joint, in metres, in that bone's own frame. An end that was never moved has no such row. |
 
 A row is one line: the name, then three numbers. The name is everything before the last three numbers, so a bone name may contain spaces — `Left Hand 0 12.5 0` is a row for the bone *Left Hand* — as the bones a character from an FBX, glTF or USD file keeps under its own names sometimes do. Blank lines are skipped. PoseStudio writes each number with enough digits to load back exactly, so a number in a saved file may read `12.3000002` rather than `12.3`; the two load alike.
 
-Loading starts from the rest pose and applies the rows: a joint the file does not name returns to rest, a row naming a bone the figure does not have is ignored, and the pins in the file replace the current ones. A file with a damaged row — a missing number, a non-numeric value, a last line cut short — is rejected whole (*Could not read the pose file*, with the file's name) rather than half applied. Rotations are wrapped into ±360° on load and then clamped to each joint's limits.
+Loading starts from the rest pose and applies the rows: a joint the file does not name returns to rest, a row naming a bone the figure does not have is ignored, and the pins in the file — of both kinds — replace the current ones. A file with a damaged row — a missing number, a non-numeric value, a last line cut short — is rejected whole (*Could not read the pose file*, with the file's name) rather than half applied. Rotations are wrapped into ±360° on load and then clamped to each joint's limits.

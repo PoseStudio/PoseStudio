@@ -75,7 +75,20 @@ struct BodyVolume {
     /// or an arm lowered past the head read as centimetres inside, which held the arms off
     /// the body (the all-fours hands never came down).
     bool              segments = false;
+    /// Per node (empty: none): 1 = THE SKIN SHELL ANSWERS FOR THIS NODE HERE (IkRig::buildSkinShell)
+    /// — a hand, its fingers and the forearm's middle against the TORSO: the capsule is a hull
+    /// round the trunk, centimetres off the skin wherever the body is hollow (the small of the
+    /// back, the chest between and above the breasts, the lower belly), and a hand kept out of
+    /// the hull could not be laid on the body there. A reader that also reads the skin (the
+    /// solve's rows, the drag target's clamp, the dials' stop) passes such a node over; one that
+    /// does not (the idle arms' hang) keeps the capsule.
+    std::vector<char> skinCovers;
 };
+
+/// Whether the skin shell answers for @p node against @p v (BodyVolume::skinCovers).
+inline bool volumeYieldsToSkin(const BodyVolume& v, int node) {
+    return !v.skinCovers.empty() && v.skinCovers[static_cast<std::size_t>(node)] != 0;
+}
 
 /// Whether @p v tests the SEGMENT into a joint that applies to it as @p applies.
 inline bool volumeAppliesSegment(const BodyVolume& v, char applies) {

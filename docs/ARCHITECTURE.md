@@ -274,7 +274,14 @@ solver (`JointSolver`: a regularized least-squares solve directly on the joints'
 policy — what is planted, when a foot steps, when the figure lifts off, the body's collision
 volumes); `rigroles*` and `rigconformer` are the rig standard (what each bone *is*, by structure —
 `docs/RIG_STANDARD.md`); `balancecontroller`, `skeletongraph`, `bodyvolume.h`, `bodymesh`,
-`ikmath`, `namerules`, `cursorfilter.h` are their parts. Tuning constants live in
+`ikmath`, `namerules`, `cursorfilter.h` are their parts. Self-collision is two things side by
+side: the BODY VOLUMES (`bodyvolume.h`, `ikrigvolumes.cpp`: tapered capsules — an arm out of the
+torso, a leg out of the other leg) and THE SKIN SHELL (`skinshell.{h,cpp}`: per bone a
+signed-distance field of the figure's own skin and a set of probes on it, built once per figure;
+`ikrigskin.cpp`: which parts are asked about which, the contacts a pose has, and the drag
+target's walk round what is in its way) for the pairs capsules cannot serve, or serve too
+loosely — hands, feet, an arm against a leg, a leg that is being moved against the other
+leg, limbs pinned to each other. Tuning constants live in
 `ik/ikrig_constants.h` and `scene/armatureiksolvetuning.h`, each with its reason.
 
 **`import/` — the file readers.** No Qt; a reader never decodes an image.
@@ -321,15 +328,15 @@ in the file whose concern it is, with its declaration under that file's banner.*
 | Class | Its files | Where the map is | Notes for an addition |
 | --- | --- | --- | --- |
 | `VulkanWindow` | `vulkanwindow.cpp` (lifecycle) and `vulkanwindow_<concern>.cpp`: `_input`, `_camera`, `_ik`, `_pose`, `_undo`, `_project`, `_environment`, `_materials`, `_materialfile`, `_lights`, `_render`, `_traced`, `_toon`, `_vr`, `_bench`, `_script*` | the file comment of `vulkanwindow.h` | Input handlers only *route*; the gesture lives in the concern's file. A script command or metric that drives a single feature is defined in that feature's file. |
-| `Armature` | `armature.cpp` and `armature<part>.cpp` — structure, selection, dials, the IK drag's lifecycle (`armatureik.cpp`), the per-tick solve (`armatureiksolve*.cpp`), the post-steps (`armatureikhang*.cpp`, `armatureikhead.cpp`), the soft body (`armaturesoftbody.cpp` and its parts) | the file comment of `armature.h`; the solve's stages in the file comment of `armatureiksolve.cpp` | Functions are grouped by defining file, **data by lifetime** (each banner says when its members are valid and who resets them). A new solve stage is a member function called from `solveIk` in order; a value two stages share goes into `IkSolveScratch` (`armatureiksolvestate.h`); a number goes into `armatureiksolvetuning.h` with its reason. |
-| `IkRig` | `ikrig.cpp` (build), `ikrigstructure.cpp`, `ikrigvolumes.cpp`, `ikrigdrag.cpp`, `ikrigpolicy.cpp`, `ikrigstepping.cpp`, `ikrigcontacts.cpp`, over `ikrig_constants.h` | the file comment of `scene/ik/ikrig.h` | A new function goes under its file's banner; a new data member at the **end** of the data. |
+| `Armature` | `armature.cpp` and `armature<part>.cpp` — structure, selection, the joined pins and their movable pin points (`armaturejoinedpins.cpp`), dials, the IK drag's lifecycle (`armatureik.cpp`), the per-tick solve (`armatureiksolve*.cpp`), the post-steps (`armatureikhang*.cpp`, `armatureikhead.cpp`), the soft body (`armaturesoftbody.cpp` and its parts) | the file comment of `armature.h`; the solve's stages in the file comment of `armatureiksolve.cpp` | Functions are grouped by defining file, **data by lifetime** (each banner says when its members are valid and who resets them). A new solve stage is a member function called from `solveIk` in order; a value two stages share goes into `IkSolveScratch` (`armatureiksolvestate.h`); a number goes into `armatureiksolvetuning.h` with its reason. |
+| `IkRig` | `ikrig.cpp` (build), `ikrigstructure.cpp`, `ikrigvolumes.cpp`, `ikrigskin.cpp`, `ikrigdrag.cpp`, `ikrigpolicy.cpp`, `ikrigstepping.cpp`, `ikrigcontacts.cpp`, over `ikrig_constants.h` | the file comment of `scene/ik/ikrig.h` | A new function goes under its file's banner; a new data member at the **end** of the data. |
 | `Scene` | `scene.cpp` (the only one that records draw commands), `scenepicking.cpp`, `sceneposing.cpp`, `scenematerials.cpp` | `scene.h` | Posing calls here are forwarders to the active figure. |
 | `Model` | `model.cpp`, `modelmaterials.cpp`, `modelbake.cpp`, `foldcontactfields.cpp`; its constructor's helpers are free functions in `zoneclass`, `softbodyfields`, `foldcontactfields` | `model.h` | New posing behaviour belongs in `Armature`, never in `Model` (see section 5). |
 | `VulkanRenderer` | `vulkanrenderer.cpp` (the frame and the frame graph), `vulkanrenderer_vr.cpp`, `vulkanrenderer_offscreen.cpp`, over `vulkanrenderer_detail.h` | `vulkanrenderer.h` | A new pass is a step of `recordScenePasses`, so that VR Mode and the offscreen renders get it too. |
 | `AssetManagerWidget` | `assetmanagerwidget.cpp`, `assetmanagerwidget_tree.cpp`, `assetmanagerwidget_menus.cpp`, `assetmanagerwidget_files.cpp` | `assetmanagerwidget.h` | The class is built twice (both library tabs): anything added is added to both. What differs between them is read from its `AssetManagerScope`, in the few places `assetmanagerwidget.cpp`'s file comment lists. |
 | `MaterialPanel` | `materialpanel.cpp` (the mirror and the edits), `materialpanel_build.cpp`, `materialpanel_slots.cpp`, `materialpanel_files.cpp` | `materialpanel.h` | |
 | The script runner (part of `VulkanWindow`) | `vulkanwindow_script.cpp` (the step driver), `vulkanwindow_script_commands.cpp`, `vulkanwindow_script_metrics.cpp`, over `vulkanwindow_script_detail.h` and `ikscript.h` | the three files' comments | A command is one branch of its family; a metric one branch of its family; both get a row in `tools/ikscripts/README.md`. |
-| The IK harness (a tool, `namespace ikharness`) | `ikharness.cpp` (main), `report`, `simulator` with `scenariorun` (class `ScenarioRun`), `unitphases`, `realphases.cpp` with `realphases_basic.cpp`, `realphases_arm.cpp`, `realphases_floor.cpp`, `realphases_legs.cpp`, `realphases_trunk.cpp` (class `RealPhases`) | `tools/ikharness/README.md`, "The files" | "Adding a phase" in that README. |
+| The IK harness (a tool, `namespace ikharness`) | `ikharness.cpp` (main), `report`, `simulator` with `scenariorun` (class `ScenarioRun`), `unitphases`, `realphases.cpp` with `realphases_basic.cpp`, `realphases_arm.cpp`, `realphases_floor.cpp`, `realphases_legs.cpp`, `realphases_skin.cpp`, `realphases_tied.cpp`, `realphases_touch.cpp`, `realphases_trunk.cpp` (class `RealPhases`) | `tools/ikharness/README.md`, "The files" | "Adding a phase" in that README. |
 
 Smaller modules follow the same pattern without a class: the cartoon map (`toonmap.cpp` with
 `toonmapfilter.cpp`, `toonmaptone.cpp`, `toonmapeye.cpp` over `toonmap_detail.h`), the fold
@@ -506,6 +513,10 @@ that exist:
 | A gzip header; a spline through knots | `util/gzipheader.h`, `util/knotspline.h` |
 | Composing a joint's Euler pose, and its inverse | `eulerMatrix` / `eulerFromMatrix` in `scene/ik/ikmath.h` |
 | Reading a bone's name (side, digit, twist words) | `scene/ik/namerules.h` |
+| Whether one body part's skin is inside another's, and which way is out | `scene/ik/skinshell.h` (the fields and probes), `IkRig::skinContacts` / `skinDepth` (`ik/ikrigskin.cpp`) |
+| How far a hand or a forearm stands from the torso's skin | `Armature::skinGapToTrunk` → `IkRig::skinGapToTrunk` (`ik/ikrigskin.cpp`); the scripts' `skingap.<bone>`. For any point: `Armature::trunkSkinAt` (what the harness aims its touch gestures by) |
+| What a limb pressing on a breast does | `scene/armaturebreastcontact.cpp`: the give the posing allows (`updateBreastGive` → `IkRig::setSkinGive`, a firm core under the skin's field) and the breast's own answer (`breastContactProject`, from `tickBreasts` and `refreshBreastContacts`) |
+| How a pressed breast changes shape | `scene/armaturebreastsquash.cpp`: the strain a push puts the breast in (`breastSquashOf`, `updateBreastSquash`), where its body stands (`setupBreastSquash`), how much of a push the skin at a place takes (`breastBodyShare`, `breastAcross`, `breastFirmness`), and the twelve squash fields and three carry fields a breast's skin shows it by (`breastSquashFieldAt` → `softBodyFieldsOf` in `scene/softbodyfields.cpp`); the tab's **Squish** dial is `softbody::breastSquish()` |
 | What each bone is to the rig (its role) | `scene/ik/rigroles.h`; the standard is `docs/RIG_STANDARD.md` |
 | Which file extension takes which import route | `core/importformats.h` |
 | Comparing and cleaning paths; names hidden from the browsers | `core/pathrules.h`, `core/hiddennames.h` |

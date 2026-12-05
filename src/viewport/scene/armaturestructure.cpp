@@ -266,9 +266,60 @@ bool Armature::rigidSegment(int bone, int& nearJoint, int& farJoint) const {
     return farJoint >= 0 && farJoint != nearJoint;
 }
 
+float Armature::skinPenetration(bool fingers, int* probeBone, int* fieldBone, bool everyPair) const {
+    if (probeBone != nullptr) {
+        *probeBone = -1;
+    }
+    if (fieldBone != nullptr) {
+        *fieldBone = -1;
+    }
+    if (!m_ikRig || m_ikRig->skin() == nullptr) {
+        return 0.0f;
+    }
+    const std::size_t      n = m_bones.size();
+    std::vector<glm::vec3> at(n);
+    std::vector<glm::mat3> turned(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        at[i] = glm::vec3(m_poseGlobal[i][3]);
+        turned[i] = glm::mat3(m_poseGlobal[i]);
+    }
+    return m_ikRig->skinDepth(at, turned, nullptr, probeBone, fieldBone, everyPair, fingers ? 0.0f : 1.0e9f);
+}
+
+float Armature::skinGapToTrunk(int bone, int* fieldBone) const {
+    if (fieldBone != nullptr) {
+        *fieldBone = -1;
+    }
+    if (!m_ikRig || m_ikRig->skin() == nullptr) {
+        return 1.0e9f;
+    }
+    const std::size_t      n = m_bones.size();
+    std::vector<glm::vec3> at(n);
+    std::vector<glm::mat3> turned(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        at[i] = glm::vec3(m_poseGlobal[i][3]);
+        turned[i] = glm::mat3(m_poseGlobal[i]);
+    }
+    return m_ikRig->skinGapToTrunk(at, turned, bone, fieldBone);
+}
+
+bool Armature::trunkSkinAt(const glm::vec3& point, float& distance, glm::vec3& outward) const {
+    if (!m_ikRig || m_ikRig->skin() == nullptr) {
+        return false;
+    }
+    const std::size_t      n = m_bones.size();
+    std::vector<glm::vec3> at(n);
+    std::vector<glm::mat3> turned(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        at[i] = glm::vec3(m_poseGlobal[i][3]);
+        turned[i] = glm::mat3(m_poseGlobal[i]);
+    }
+    return m_ikRig->skinDistanceToTrunk(point, at, turned, distance, outward);
+}
+
 // --- The FK collision stop's measure ----------------------------------------------------------
 
-float Armature::fkVolumeDepth(int rotatedBone) const {
+float Armature::fkVolumeDepth(int rotatedBone, bool withSkin) const {
     if (!m_ikRig || rotatedBone < 0 || rotatedBone >= static_cast<int>(m_bones.size())) {
         return 0.0f;
     }
@@ -283,6 +334,8 @@ float Armature::fkVolumeDepth(int rotatedBone) const {
     const auto pos = [&](int i) { return glm::vec3(m_poseGlobal[static_cast<std::size_t>(i)][3]); };
     float worst = 0.0f;
     static const bool kDepthTrace = std::getenv("IK_FK_DEPTH_TRACE") != nullptr; // which pair stops an FK turn
+    static const bool kSkinRowsOff = std::getenv("IK_JS_NO_SKIN_ROWS") != nullptr; // A/B probe: the skin shell asks nothing of the posing
+    const bool        skinAnswers = withSkin && !kSkinRowsOff && m_ikRig->skin() != nullptr;
     for (const BodyVolume& v : m_ikRig->bodyVolumes()) {
         const VolumeAxis ax = volumeAxis(v, n, pos);
         if (!ax.ok) {
@@ -293,6 +346,9 @@ float Armature::fkVolumeDepth(int rotatedBone) const {
             const char applies = v.applies[static_cast<std::size_t>(i)];
             if (!applies || (inSub[static_cast<std::size_t>(i)] != 0) == volumeMoves) {
                 continue; // no relative motion: this rotation cannot change the pair
+            }
+            if (skinAnswers && volumeYieldsToSkin(v, i)) {
+                continue; // (a hand or a forearm's middle against the torso: the skin's own reading, below)
             }
             const glm::vec3 P = pos(i);
             const float t = volumeAxisParam(ax, P);
@@ -319,6 +375,27 @@ float Armature::fkVolumeDepth(int rotatedBone) const {
             }
             worst = std::max(worst, pair);
         }
+    }
+    // ... and THE SKIN SHELL (skinshell.h): the pairs the capsules leave open — an arm against a
+    // leg, a foot, a hand — by the skin itself, for the pairs this turn moves against each other.
+    static const bool kNoSkinRows = std::getenv("IK_JS_NO_SKIN_ROWS") != nullptr; // A/B probe: the skin shell asks nothing of the posing
+    if (withSkin && m_ikRig->skin() != nullptr && !kNoSkinRows) {
+        std::vector<glm::vec3>& at = m_fkPosBuf;
+        std::vector<glm::mat3>& turned = m_fkRotBuf;
+        at.resize(static_cast<std::size_t>(n));
+        turned.resize(static_cast<std::size_t>(n));
+        for (int i = 0; i < n; ++i) {
+            at[static_cast<std::size_t>(i)] = pos(i);
+            turned[static_cast<std::size_t>(i)] = glm::mat3(m_poseGlobal[static_cast<std::size_t>(i)]);
+        }
+        int         probeBone = -1, fieldBone = -1;
+        const float skinDeep = m_ikRig->skinDepth(at, turned, &inSub, &probeBone, &fieldBone, false, m_ikRig->skinFingerGive());
+        if (kDepthTrace && skinDeep > 1.0e-3f && probeBone >= 0 && fieldBone >= 0) {
+            std::fprintf(stderr, "[fk-depth] rotated %s: %s's skin inside %s's by %.1f mm", m_boneNames[static_cast<std::size_t>(rotatedBone)].c_str(),
+                         m_boneNames[static_cast<std::size_t>(probeBone)].c_str(), m_boneNames[static_cast<std::size_t>(fieldBone)].c_str(), skinDeep * 1000.0f);
+            std::fputc(10, stderr);
+        }
+        worst = std::max(worst, skinDeep);
     }
     return worst;
 }

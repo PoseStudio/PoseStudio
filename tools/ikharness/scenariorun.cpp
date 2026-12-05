@@ -22,11 +22,13 @@
 #include "cursorfilter.h"
 #include "ikmath.h"
 #include "ikrig.h"
+#include "softbodysettings.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -68,6 +70,10 @@ const bool kVolTrace = std::getenv("IK_HARNESS_VOLUME_TRACE") != nullptr;
 const bool kArmTrace = std::getenv("IK_HARNESS_ARM_TRACE") != nullptr;
 /// IK_HARNESS_TRUNK_TRACE=1: the cursor, the grab, the hip, a knee, the pins and the spine, per tick.
 const bool kTrunkTrace = std::getenv("IK_HARNESS_TRUNK_TRACE") != nullptr;
+/// IK_HARNESS_SOFT_BREASTS=1: EVERY scenario runs with the soft body's breasts on, as the
+/// application ships (a lever: what a full bust does to a gesture when it gives, beside what it
+/// does rigid — the harness's own default, the engine as it was).
+const bool kSoftBreastsEverywhere = std::getenv("IK_HARNESS_SOFT_BREASTS") != nullptr;
 /// IK_HARNESS_LEG_TRACE=1: the leg diagnostics per tick (and IK_HARNESS_EULER_TICKS's channels).
 const bool kLegTrace = std::getenv("IK_HARNESS_LEG_TRACE") != nullptr;
 
@@ -80,10 +86,30 @@ float wrapDeg(float d) {
 
 } // namespace
 
+ScenarioRun::SoftBreasts::SoftBreasts(bool want)
+    : on(want),
+      wasEnabled(softbody::g_enabled),
+      wasMotion(softbody::g_breastMotion),
+      wasStrength(softbody::g_breastStrength),
+      wasBounce(softbody::g_breastBounce) {
+    if (on) {
+        softbody::setEnabled(true);
+        softbody::setBreastMotion(true, 1.0f, 1.0f);
+    }
+}
+
+ScenarioRun::SoftBreasts::~SoftBreasts() {
+    if (on) {
+        softbody::setEnabled(wasEnabled);
+        softbody::setBreastMotion(wasMotion, wasStrength, wasBounce);
+    }
+}
+
 ScenarioRun::ScenarioRun(const std::vector<ArmatureBone>& baseBones_, const Scenario& sc_, bool verbose_)
     : baseBones(baseBones_),
       sc(sc_),
       verbose(verbose_),
+      softBreasts(sc_.softBreasts || kSoftBreastsEverywhere),
       // One scaled copy for the whole run (a child-scale scenario); the base list otherwise.
       scaled(sc_.scale == 1.0f ? std::vector<ArmatureBone>{} : scaledBones(baseBones_, sc_.scale)),
       bones(sc_.scale == 1.0f ? baseBones_ : scaled) {
@@ -212,6 +238,39 @@ bool ScenarioRun::applyUserPins() {
         arm.setSelectedBone(idx);
         arm.togglePinSelectedBone();
     }
+    for (std::size_t k = 0; k < sc.joined.size(); ++k) {
+        const auto& [first, second] = sc.joined[k];
+        const int a = resolveBone(arm, first);
+        const int b = resolveBone(arm, second);
+        if (a < 0 || b < 0) {
+            r.error = "joined-pin bone not found: " + (a < 0 ? first : second);
+            return false;
+        }
+        if (!arm.pinBonesTogether(a, b)) {
+            r.error = "the joints cannot be pinned together: " + first + " + " + second;
+            return false;
+        }
+        // Its PIN POINTS, where the scenario moves them (Scenario::joinedPoints).
+        if (k >= sc.joinedPoints.size()) {
+            continue;
+        }
+        const int pin = arm.findJoinedPin(a, b);
+        const Scenario::JoinedPoints& points = sc.joinedPoints[k];
+        const std::string* const      onto[2] = {&points.boneA, &points.boneB};
+        const float                   shares[2] = {points.shareA, points.shareB};
+        const int                     joints[2] = {a, b};
+        for (int side = 0; side < 2; ++side) {
+            if (onto[side]->empty()) {
+                continue;
+            }
+            const int bone = resolveBone(arm, *onto[side]);
+            const int end = arm.joinedPins()[static_cast<std::size_t>(pin)].a == joints[side] ? 0 : 1;
+            if (bone < 0 || !arm.setJoinedPinPointOnSegment(static_cast<std::size_t>(pin), end, bone, shares[side])) {
+                r.error = "the pin point cannot be moved onto: " + *onto[side];
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -294,6 +353,10 @@ bool ScenarioRun::beginDrag() {
         return false;
     }
     rig = arm.ikRig();
+    // (What the pose brings with it — the drag's own is what it adds. The drag has just allowed
+    // each overlap it found, so the measure itself reads nothing of them: the deepest allowance is
+    // how deep the pose stood.)
+    r.skinPenetrationStart = std::max(skinPenetration(arm), static_cast<double>(rig->skinDeepestAllowance()));
     // The STANDING contacts (the feet): a floor contact the pose made — a kneeling knee, a hand
     // on the floor, seeded as a live pin — may lift off, which is not a foot drifting.
     for (std::size_t p = 0; p < rig->pins().size(); ++p) {
@@ -340,6 +403,16 @@ void ScenarioRun::captureDragStart() {
         userPinIdx.push_back(idx);
         userPinPos.push_back(arm.boneWorldPosition(static_cast<std::size_t>(idx)));
         userPinRot.push_back(glm::mat3(arm.poseGlobal(static_cast<std::size_t>(idx))));
+    }
+    // Joined-pin state: each pair's bones and how far apart they stand at the press — its two PIN
+    // POINTS where the scenario moved them (joinedPin: the Armature's pin, -1 for a pair whose
+    // points are its joints, measured off the joints themselves as ever).
+    for (std::size_t k = 0; k < sc.joined.size(); ++k) {
+        const int a = resolveBone(arm, sc.joined[k].first);
+        const int b = resolveBone(arm, sc.joined[k].second);
+        joinedIdx.emplace_back(a, b);
+        joinedPin.push_back(k < sc.joinedPoints.size() ? arm.findJoinedPin(a, b) : -1);
+        joinedDist.push_back(joinedDistanceNow(k));
     }
     hip = resolveBone(arm, "hip");
     head = resolveBone(arm, "head");
@@ -495,10 +568,29 @@ bool ScenarioRun::dragTick() {
         return false;
     }
     PhaseStats& ph = r.phases[seg];
+    const auto tickBegan = std::chrono::steady_clock::now();
     const bool moved = arm.dragIkTo(filter.update(raw));
+    {
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - tickBegan).count();
+        r.tickSeconds += took;
+        r.tickSecondsMax = std::max(r.tickSecondsMax, took);
+        ++r.tickCount;
+        // (IK_HARNESS_TICK_TIME=2: every tick's own time, on stderr — between two of these lines
+        // lies whatever the engine's traces printed for that tick, so a slow tick can be read.)
+        static const char* const everyTick = std::getenv("IK_HARNESS_TICK_TIME");
+        if (everyTick != nullptr && everyTick[0] == '2') {
+            std::fprintf(stderr, "[tick] %d took %.2f ms\n", tick, took * 1000.0);
+        }
+    }
     ++ph.ticks;
     if (moved) {
         ++ph.movedTicks;
+    }
+    {
+        const int work = arm.ikTickWork(); // (the solver's passes and trials this tick: every descent's)
+        ph.workSum += work;
+        ph.workMax = std::max(ph.workMax, work);
+        ph.idleRun = work == 0 ? ph.idleRun + 1 : 0;
     }
     const glm::vec3 eff = arm.ikGrabPointWorld();
     measureEffector(ph, eff);
@@ -588,6 +680,10 @@ void ScenarioRun::measureJoints(PhaseStats& ph, const glm::vec3& eff) {
     if (kJumpTrace && tickJump > kJumpDumpM && g_jumpDumps < kJumpDumpLimit) {
         dumpJump(tickJump, tickJumpJoint, eff);
     }
+    // (PhaseStats::quietRun: a tick in which no joint moved more than a twentieth of a millimetre
+    // is a quiet one — what a hold that has come to rest ends in a run of.)
+    constexpr double kQuietJoint = 5.0e-5;
+    ph.quietRun = tickJump < kQuietJoint ? ph.quietRun + 1 : 0;
 }
 
 void ScenarioRun::dumpJump(double tickJump, std::size_t tickJumpJoint, const glm::vec3& eff) {
@@ -622,6 +718,7 @@ void ScenarioRun::measureVolumes() {
         r.volumePenetrationNode = volumeWorstNode;
         r.volumePenetrationTick = tick;
     }
+    measureSkin(tick);
     {
         const double rd = riderDepth();
         if (rd > r.riderPenetrationMax) {
@@ -665,6 +762,23 @@ void ScenarioRun::measureUserPins() {
         const glm::vec3 p = arm.boneWorldPosition(j);
         r.userPinDistMax = std::max(r.userPinDistMax, static_cast<double>(glm::length(p - userPinPos[k])));
         r.userPinRotMaxDeg = std::max(r.userPinRotMaxDeg, rotationAngleDeg(userPinRot[k], glm::mat3(arm.poseGlobal(j))));
+    }
+    measureJoinedPins();
+}
+
+float ScenarioRun::joinedDistanceNow(std::size_t k) const {
+    if (joinedPin[k] >= 0) {
+        const std::size_t pin = static_cast<std::size_t>(joinedPin[k]);
+        return glm::length(arm.joinedPinPointWorld(pin, 0) - arm.joinedPinPointWorld(pin, 1));
+    }
+    return glm::length(arm.boneWorldPosition(static_cast<std::size_t>(joinedIdx[k].first)) -
+                       arm.boneWorldPosition(static_cast<std::size_t>(joinedIdx[k].second)));
+}
+
+void ScenarioRun::measureJoinedPins() {
+    for (std::size_t k = 0; k < joinedIdx.size(); ++k) {
+        const float now = joinedDistanceNow(k);
+        r.joinedDevMax = std::max(r.joinedDevMax, static_cast<double>(std::abs(now - joinedDist[k])));
     }
 }
 
@@ -862,6 +976,7 @@ void ScenarioRun::atMouseUp() {
                              r.dragEndPos[static_cast<std::size_t>(hip)].y;
     }
     r.restingMiss = glm::length(r.grabEnd - servable(raw));
+    r.targetHeldBack = glm::length(servable(raw) - raw);
 }
 
 void ScenarioRun::runSettle() {
@@ -883,6 +998,7 @@ void ScenarioRun::runSettle() {
                 r.volumePenetrationNode = volumeWorstNode;
                 r.volumePenetrationTick = -1 - r.settleTicks;
             }
+            measureSkin(-1 - r.settleTicks);
             const double rd = riderDepth();
             if (rd > r.riderPenetrationMax) {
                 r.riderPenetrationMax = rd;
@@ -911,6 +1027,7 @@ void ScenarioRun::runSettle() {
             r.userPinStepMax = std::max(r.userPinStepMax, static_cast<double>(glm::length(arm.boneWorldPosition(j) - before[j])));
             r.userPinDistMax = std::max(r.userPinDistMax, static_cast<double>(glm::length(arm.boneWorldPosition(j) - userPinPos[k])));
         }
+        measureJoinedPins();
         r.footRotMaxDeg = std::max(r.footRotMaxDeg, footRotNow());
         r.handsMinY = std::min(r.handsMinY, handsNow());
         if (++guard > 200) { // (never reached: the Armature ends a settle within 120 ticks)
@@ -996,6 +1113,45 @@ void ScenarioRun::assembleResult() {
     }
     r.volumePenetrationEnd = volumeDepth();
     r.riderPenetrationEnd = riderDepth();
+    r.skinPenetrationEnd = skinPenetration(arm);
+    r.skinHeldEnd = skinHeldPenetration(arm);
+    r.skinLegsEnd = skinLegsPenetration(arm);
+    {
+        // The arms against the trunk's skin, and the breasts under a limb (RunResult has what each is).
+        const char* const handNames[2] = {"lHand", "rHand"};
+        const char* const forearmNames[2] = {"lForeArm", "rForeArm"};
+        for (int s = 0; s < 2; ++s) {
+            const int parts[2] = {resolveBone(arm, handNames[s]), resolveBone(arm, forearmNames[s])};
+            for (int p = 0; p < 2; ++p) {
+                if (parts[p] >= 0) {
+                    const float gap = arm.skinGapToTrunk(parts[p]);
+                    r.trunkGapEnd[s][p] = gap < 1.0e8f ? static_cast<double>(gap) : RunResult::kNoTrunkGap;
+                }
+            }
+            if (parts[0] >= 0) {
+                float           distance = 0.0f;
+                glm::vec3       outward(0.0f);
+                const glm::vec3 palm = arm.handPalmNormal(parts[0]);
+                if (glm::length(palm) > 0.5f && arm.trunkSkinAt(arm.boneWorldPosition(static_cast<std::size_t>(parts[0])), distance, outward) &&
+                    distance < 0.12f) {
+                    r.palmOffSkinEndDeg[s] = static_cast<double>(glm::degrees(std::acos(glm::clamp(glm::dot(palm, -outward), -1.0f, 1.0f))));
+                }
+            }
+            r.breastFullness[s] = static_cast<double>(arm.breastFullnessOf(s));
+            r.breastPushEnd[s] = static_cast<double>(arm.breastContactPushMm(s));
+            r.breastResidualEnd[s] = static_cast<double>(arm.breastContactResidualMm(s));
+            r.breastTouchesEnd[s] = arm.breastContactTouches(s);
+            r.breastUpEnd[s] = static_cast<double>(arm.breastUpMm(s));
+        }
+    }
+    r.fingerPenetrationEnd = skinPenetration(arm, nullptr, nullptr, true);
+    if (verbose && r.skinPenetrationMax > 0.001) {
+        std::printf("  skin penetration: %.1f mm as the drag began, worst %.1f mm (%s's skin in %s's, tick %d), %.1f mm at the end\n",
+                    r.skinPenetrationStart * 1000.0, r.skinPenetrationMax * 1000.0,
+                    r.skinPenetrationProbe >= 0 ? arm.boneName(static_cast<std::size_t>(r.skinPenetrationProbe)).c_str() : "?",
+                    r.skinPenetrationField >= 0 ? arm.boneName(static_cast<std::size_t>(r.skinPenetrationField)).c_str() : "?",
+                    r.skinPenetrationTick, r.skinPenetrationEnd * 1000.0);
+    }
     if (verbose && r.riderPenetrationMax > 0.001) {
         std::printf("  rider penetration: worst %.1f mm at %s, %.1f mm at the end\n", r.riderPenetrationMax * 1000.0,
                     r.riderPenetrationNode >= 0 ? arm.boneName(static_cast<std::size_t>(r.riderPenetrationNode)).c_str() : "?",
@@ -1038,6 +1194,12 @@ void ScenarioRun::printProfile() const {
     std::printf("         settle %d ticks, max step %.1f mm, worst pin %.1f mm; steps %d; suspended %d\n",
                 r.settleTicks, r.settleMaxStep * 1000.0, r.settleWorstPinErr * 1000.0, r.stepsTaken,
                 r.suspended ? 1 : 0);
+    // IK_HARNESS_TICK_TIME: the engine's own time a tick of the measured drag (never in a compared report).
+    static const bool tickTime = std::getenv("IK_HARNESS_TICK_TIME") != nullptr;
+    if (tickTime && r.tickCount > 0) {
+        std::printf("         tick work: mean %.2f ms, worst %.2f ms over %d ticks\n", r.tickSeconds * 1000.0 / r.tickCount,
+                    r.tickSecondsMax * 1000.0, r.tickCount);
+    }
 }
 
 // --- The measurements (each reads the armature's current pose)
@@ -1152,7 +1314,12 @@ glm::vec3 ScenarioRun::servable(const glm::vec3& cursor) const {
     for (std::size_t i = 0; i < n; ++i) {
         current[i] = arm.boneWorldPosition(i);
     }
-    return rig->clampOutOfVolumes(r.grabIndex, cursor, current);
+    // ... and out of the SKIN of the parts the capsules do not cover (IkRig::clampOutOfSkin: a
+    // hand brought to a thigh rests ON it), as Armature::dragIkTo does after the volumes' clamp.
+    // (Both WALKED, from where the engine's own target last stood and without moving it on: what
+    // the body can be asked for is the place on the surface the target has reached, not the
+    // nearest way out of the body from the cursor.)
+    return rig->clampOutOfSkin(r.grabIndex, rig->walkOutOfVolumes(r.grabIndex, cursor, current, false), current, false);
 }
 
 // Body-volume penetration (see RunResult::volumePenetrationMax): the deepest tested joint
@@ -1165,6 +1332,26 @@ double ScenarioRun::volumeDepth() {
 
 double ScenarioRun::riderDepth() {
     return volumePenetration(arm, &riderWorstNode, nullptr, true);
+}
+
+void ScenarioRun::measureSkin(int atTick) {
+    int          probeBone = -1, fieldBone = -1;
+    const double depth = skinPenetration(arm, &probeBone, &fieldBone);
+    if (depth > r.skinPenetrationMax) {
+        r.skinPenetrationMax = depth;
+        r.skinPenetrationProbe = probeBone;
+        r.skinPenetrationField = fieldBone;
+        r.skinPenetrationTick = atTick;
+    }
+    r.fingerPenetrationMax = std::max(r.fingerPenetrationMax, skinPenetration(arm, nullptr, nullptr, true));
+    const double held = skinHeldPenetration(arm, &probeBone, &fieldBone);
+    if (held > r.skinHeldMax) {
+        r.skinHeldMax = held;
+        r.skinHeldProbe = probeBone;
+        r.skinHeldField = fieldBone;
+        r.skinHeldTick = atTick;
+    }
+    r.skinLegsMax = std::max(r.skinLegsMax, skinLegsPenetration(arm));
 }
 
 double ScenarioRun::footRotNow() const {

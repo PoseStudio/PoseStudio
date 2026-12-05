@@ -40,6 +40,11 @@ const bool   kPlaneTrace = std::getenv("IK_JS_PLANE_TRACE") != nullptr;         
 const bool   kNoTwins = std::getenv("IK_JS_FLESH_NO_TWINS") != nullptr;          // A/B probe
 const bool   kBareCaps = std::getenv("IK_JS_BARE_JOINT_CAPS") != nullptr;        // A/B probe
 const bool   kSegmentRowsCut = std::getenv("IK_JS_SEGMENT_ROWS_CUT") != nullptr; // A/B probe
+const bool   kSegmentRowNearest = std::getenv("IK_JS_SEGMENT_ROW_NEAREST") != nullptr; // A/B probe: a segment's row at its point nearest the capsule's axis, not its deepest
+const bool   kNoSegmentAllow = std::getenv("IK_JS_SEGMENT_ROW_NO_ALLOWANCE") != nullptr; // A/B probe: a segment's row found inside its volume when a drag begins asks to be OUT, at once
+const bool   kNoSkinRows = std::getenv("IK_JS_NO_SKIN_ROWS") != nullptr;         // A/B probe: the skin shell asks nothing of the solve
+const double kSkinRowWeightShare = envOr("IK_JS_SKIN_ROW_SHARE", kSkinRowShare); // lever: a skin row's weight as a share of a plane row's
+const bool   kSkinRowReach = std::getenv("IK_JS_SKIN_ROWS_IN_BAND_ONLY") == nullptr; // A/B probe: a skin row enters a step's model from its contact band alone
 } // namespace
 
 /// The BALANCE row: the support polygon (grown into, a stepping foot kept in it), the slack ramp, the hinge's and the follow's release, the seat that keeps no balance.
@@ -349,6 +354,9 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
     // and everything the rig exempts from a volume stays exempt (IkRig::dragVolumes: the
     // pairs masked at bind and at drag start, the fingers against the limbs).
     static const bool kNoPlanes = std::getenv("IK_JS_NO_PLANES") != nullptr; // A/B probe
+    // A/B probe: a hand or a foot counts as touching from ANY reading of the plane source, a
+    // refused trial's included, and every trial is read in full — the rule until 2026-12-03 (below).
+    static const bool kSkinEndAnyRead = std::getenv("IK_JS_SKIN_END_ANY_READ") != nullptr;
     std::vector<char>& floorExempt = s.floorExempt;
     std::vector<float>& floorScale = s.floorScale; // a joint's floor rows at less than their weight: a foot LETTING GO (below)
     std::vector<float>& floorAllow = s.floorAllow; // ... and forgiven the depth they were FOUND at (m): a row that comes in on a joint already through its surface asks only that it go no deeper
@@ -458,7 +466,12 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
     // for the prone hold's hand twitch and dropped, a finger jumping 126mm mid-drag on the base
     // rig once the torso could lie through the hand.)
     for (const HangArm& arm : m_jsHangArms) {
-        bool held = false;
+        // (... AND AN ARM WITH A JOINED PIN IN IT IS THE SOLVE'S — its wrist tied to the other, a hand
+        // pinned to a knee: both limbs of a pair are unknowns (armaturejoinedpins.cpp) — so its rows
+        // stand like any posed limb's. Counted as a hanging arm because nothing in the RIG's pins
+        // holds it, tied wrists resting in the lap had neither the volumes' rows nor the skin's:
+        // a crouch brought the thighs up 6cm through both forearms. 2026-12-03.)
+        bool held = !m_ikJoined.empty() && joinedBelow(arm.socket);
         for (const IkEffector& pin : pins) {
             for (int cur = pin.node; cur >= 0 && !held; cur = m_bones[static_cast<std::size_t>(cur)].parent) {
                 held = cur == arm.socket;
@@ -507,8 +520,13 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
     if (!kNoPlanes) {
         // (The exemptions and the ceilings are the scratch's, captured by REFERENCE: copied into the
         // std::function they were four n-vectors allocated per tick; the scratch outlives the solve.)
-        problem.planeSource = [this, &rig, &solver, &s, &floorExempt, &floorScale, &floorAllow, &volumeExempt, floorY, root, n, &handCeilings](
-                                  const JointSolver::Frames& f, std::vector<JointPlaneTask>& out) {
+        // (ONE source, read two ways: in full — every row within its margin, for a linearization
+        // — and for a pose's COST alone, which is what a trial is judged by (JointSolver::Problem::
+        // planeCostSource): the skin's rows are then asked for at the margin a cost needs,
+        // IkRig::skinCostMargin, where the full reading walks every probe within two centimetres.
+        // The floor's and the volumes' rows are cheap and are given whole either way.)
+        const auto source = [this, &rig, &solver, &s, &floorExempt, &floorScale, &floorAllow, &volumeExempt, floorY, root, n, &handCeilings](
+                                const JointSolver::Frames& f, std::vector<JointPlaneTask>& out, bool forCost) {
             const int count = static_cast<int>(n);
             for (const auto& [node, height, share] : handCeilings) {
                 JointPlaneTask ceiling;
@@ -663,7 +681,35 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
                 }
             }
             const auto pos = [&f](int i) { return glm::vec3(f.pos[static_cast<std::size_t>(i)]); };
+            // A SEGMENT'S ROW FOUND INSIDE ITS VOLUME WHEN THE DRAG BEGINS ASKS ONLY THAT IT GO NO
+            // DEEPER (2026-12-04; m_jsSegmentAllow, IK_JS_SEGMENT_ROW_NO_ALLOWANCE is the A/B). An idle
+            // arm is the hang's, stopped at the body by the hang's own measure (fkVolumeDepth: the
+            // segment's point NEAREST the capsule's axis), and none of these rows' business — until
+            // the next drag takes hold of it, or ties it: then its row, which stands where the
+            // segment is DEEPEST, read an upper arm resting against the chest as 5.9mm inside it, at
+            // the weight of a hard row. A crouch begun with the wrists tied in the lap started at a
+            // cost of 368 and threw the arm out in its first tick (40-97mm at a hand on the base
+            // rigs; 10 before the row moved to the deepest point). The floor's rows' lesson (the
+            // letting-go foot, m_jsFootAllow): a row that comes in on a part already through its
+            // surface forgives what it found. What is forgiven is the row's own reading — depth by
+            // ramp at the deepest point — taken at the drag's first linearization, the pose as the
+            // press found it; the row's residual is its reading less that. AND IT IS PAID BACK
+            // (kSegmentAllowStep a tick, dragIkTick): the segment comes out over a few ticks and
+            // nothing stays inside. Kept for the whole drag, as first built, an arm lying under a
+            // prone chest was never pushed out from under it, and the in-app floor gallery's
+            // push-up off the belly ended in another pose — a forearm 118mm in one tick of a hold,
+            // an arm flung out behind her, a shin 324mm as she stood up.
+            const bool        skinAnswers = !kNoSkinRows && rig.skin() != nullptr;
+            const std::size_t volumeCount = rig.dragVolumes().size();
+            const bool        allowCapture = !kSegmentRowNearest && !kNoSegmentAllow && !forCost && !m_jsSegmentAllowValid;
+            if (allowCapture) {
+                m_jsSegmentAllow.assign(volumeCount * n, 0.0f);
+            }
+            const bool  allowed = !kSegmentRowNearest && !kNoSegmentAllow && (allowCapture || m_jsSegmentAllowValid) &&
+                                  m_jsSegmentAllow.size() == volumeCount * n;
+            std::size_t volumeIndex = 0;
             for (const BodyVolume& v : rig.dragVolumes()) {
+                const std::size_t vi = volumeIndex++;
                 const VolumeAxis ax = volumeAxis(v, count, pos);
                 if (!ax.ok) {
                     continue;
@@ -700,6 +746,9 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
                     if (!applies || volumeExempt[static_cast<std::size_t>(i)]) {
                         continue; // (a hanging arm's joint — see above)
                     }
+                    if (skinAnswers && volumeYieldsToSkin(v, i)) {
+                        continue; // (a hand, its fingers, a forearm's middle against the torso: the SKIN's rows below — BodyVolume::skinCovers)
+                    }
                     const glm::vec3 P = pos(i);
                     const float t = volumeAxisParam(ax, P);
                     const float clearance =
@@ -724,6 +773,83 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
                         float sPar = 0.0f;
                         float tPar = 0.0f;
                         closestSegmentPoints(pos(par), P, ax.A, ax.B, sPar, tPar);
+                        const float flesh = std::max(kVolumeSegmentFlesh * segR, clearance);
+                        const auto  rampAt = [](float u) {
+                            return kSegmentRowsCut ? 1.0f
+                                                   : glm::smoothstep(0.02f, kSegmentRowRamp, u) * (1.0f - glm::smoothstep(1.0f - kSegmentRowRamp, 0.98f, u));
+                        };
+                        // THE ROW STANDS WHERE THE SEGMENT IS DEEPEST, NOT WHERE IT IS NEAREST THE AXIS
+                        // (2026-12-04; IK_JS_SEGMENT_ROW_NEAREST is the row as it was). What the row
+                        // costs is its depth by its ramp, and both change ALONG the segment: the
+                        // capsules taper, and the ramp falls toward the segment's ends. The point of
+                        // the segment nearest the capsule's axis is neither's maximum — and where a
+                        // segment lies nearly PARALLEL to a capsule (an upper arm down the side of the
+                        // chest, the wrists tied in the lap) that point runs a centimetre along the
+                        // segment for a hundredth of a degree of tilt. The row's cost then moved with
+                        // a term its plane knows nothing of — a millimetre of slide, four hundredths
+                        // of a millimetre deeper, where the model had it a hundredth shallower — and
+                        // judged by its own rows no step was downhill at any damping, from a ten
+                        // thousandth to ten thousand million: a crouch with tied wrists stood still
+                        // 2cm into its 33 on one character, the hips' cursor leaving her behind (the
+                        // skin round's two that wedged, and the manual's caveat). Of a set of
+                        // continuous costs the GREATEST is continuous, and to first order it moves as
+                        // the row at that point moves: the slide costs nothing. So the row is put
+                        // where depth x ramp is greatest (the least clearance, for a segment that is
+                        // clear all along): nine samples and the nearest point, then a golden-section
+                        // search between the best one's neighbours.
+                        if (!kSegmentRowNearest) {
+                            const glm::vec3 from = pos(par);
+                            const glm::vec3 along = P - from;
+                            const float     widest = std::max(volumeRadiusAt(v, 0.0f), volumeRadiusAt(v, 1.0f)) + flesh;
+                            // (Nothing of the segment within the margin of the capsule's widest: no row either way.)
+                            if (glm::length(from + along * sPar - (ax.A + ax.ab * tPar)) - widest > static_cast<float>(kPlaneMargin)) {
+                                continue;
+                            }
+                            const auto scoreAt = [&](float u) {
+                                const glm::vec3 p = from + along * u;
+                                const float     t = volumeAxisParam(ax, p);
+                                const float     depth = volumeRadiusAt(v, t) + flesh - glm::length(p - (ax.A + ax.ab * t));
+                                return depth > 0.0f ? depth * rampAt(u) : depth;
+                            };
+                            constexpr int   kSamples = 8;
+                            constexpr float kFirst = 0.02f, kLast = 0.98f;
+                            const float     spacing = (kLast - kFirst) / static_cast<float>(kSamples);
+                            float           best = glm::clamp(sPar, kFirst, kLast);
+                            float           bestScore = scoreAt(best);
+                            for (int k = 0; k <= kSamples; ++k) {
+                                const float u = kFirst + spacing * static_cast<float>(k);
+                                const float score = scoreAt(u);
+                                if (score > bestScore) {
+                                    best = u;
+                                    bestScore = score;
+                                }
+                            }
+                            float           lo = std::max(best - spacing, kFirst), hi = std::min(best + spacing, kLast);
+                            constexpr float kGolden = 0.6180339887f;
+                            float           c = hi - kGolden * (hi - lo), d = lo + kGolden * (hi - lo);
+                            float           scoreC = scoreAt(c), scoreD = scoreAt(d);
+                            for (int k = 0; k < 24; ++k) {
+                                if (scoreC > scoreD) {
+                                    hi = d;
+                                    d = c;
+                                    scoreD = scoreC;
+                                    c = hi - kGolden * (hi - lo);
+                                    scoreC = scoreAt(c);
+                                } else {
+                                    lo = c;
+                                    c = d;
+                                    scoreC = scoreD;
+                                    d = lo + kGolden * (hi - lo);
+                                    scoreD = scoreAt(d);
+                                }
+                            }
+                            const float refined = 0.5f * (lo + hi);
+                            if (scoreAt(refined) >= bestScore) {
+                                best = refined;
+                            }
+                            sPar = best;
+                            tPar = volumeAxisParam(ax, from + along * sPar);
+                        }
                         if (sPar > 0.02f && sPar < 0.98f) { // the ends are the joint tests'
                             // (... and the row COMES IN from each end over kSegmentRowRamp of the
                             // segment, 2026-09-28: cut in at full strength 2% along, it made the
@@ -734,16 +860,109 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
                             // rows it makes) no step across that line is downhill, however small:
                             // the male rig's prone descent stood still for twelve ticks under a
                             // leaving cursor and let go 13cm at once. IK_JS_SEGMENT_ROWS_CUT.)
-                            const double ramp = kSegmentRowsCut
-                                                    ? 1.0
-                                                    : static_cast<double>(glm::smoothstep(0.02f, kSegmentRowRamp, sPar) *
-                                                                          (1.0f - glm::smoothstep(1.0f - kSegmentRowRamp, 0.98f, sPar)));
+                            const double ramp = static_cast<double>(rampAt(sPar));
                             const glm::vec3 onSeg = glm::mix(pos(par), P, sPar);
                             const std::size_t pb = static_cast<std::size_t>(par);
-                            emit(par, glm::transpose(f.rot[pb]) * (glm::dvec3(onSeg) - f.pos[pb]), onSeg,
-                                 ax.A + ax.ab * tPar,
-                                 volumeRadiusAt(v, tPar) + std::max(kVolumeSegmentFlesh * segR, clearance), ramp);
+                            const glm::vec3 onAxis = ax.A + ax.ab * tPar;
+                            float           radius = volumeRadiusAt(v, tPar) + flesh;
+                            if (allowed) {
+                                float& allow = m_jsSegmentAllow[vi * n + static_cast<std::size_t>(i)];
+                                if (allowCapture) {
+                                    // (Under half a millimetre the row is left as it is: it costs
+                                    // next to nothing there, and a forgiven hair is a changed problem
+                                    // for every drag that begins with an arm resting on the chest.)
+                                    constexpr float kLeastForgiven = 0.0005f;
+                                    const float     found = (radius - glm::length(onSeg - onAxis)) * static_cast<float>(ramp);
+                                    allow = found > kLeastForgiven ? found : 0.0f;
+                                    static const bool kAllowTrace = std::getenv("IK_JS_SEGMENT_ALLOW_TRACE") != nullptr;
+                                    if (kAllowTrace && allow > 0.0f) {
+                                        std::fprintf(stderr, "[js-segment-allow] %s-%s in %s-%s: %.1fmm inside at %.2f along (ramp %.2f): %.1fmm forgiven",
+                                                     m_boneNames[pb].c_str(), m_boneNames[static_cast<std::size_t>(i)].c_str(),
+                                                     m_boneNames[static_cast<std::size_t>(v.a)].c_str(), v.b >= 0 ? m_boneNames[static_cast<std::size_t>(v.b)].c_str() : "-",
+                                                     (radius - glm::length(onSeg - onAxis)) * 1000.0f, sPar, ramp, allow * 1000.0f);
+                                        std::fputc(10, stderr);
+                                    }
+                                }
+                                if (allow > 0.0f && ramp > 1e-4) {
+                                    radius -= allow / static_cast<float>(ramp); // (the row's residual is depth x ramp: less what the press found)
+                                }
+                            }
+                            emit(par, glm::transpose(f.rot[pb]) * (glm::dvec3(onSeg) - f.pos[pb]), onSeg, onAxis, radius, ramp);
                         }
+                    }
+                }
+            }
+            if (allowCapture) {
+                m_jsSegmentAllowValid = 1;
+            }
+            // THE SKIN SHELL (skinshell.h; IkRig::skinContacts, 2026-12-03): the pairs the capsules
+            // leave open — an arm against a leg, a foot or a hand against the other limb, a shin or a
+            // foot against the trunk, and every part of two limbs pinned to each other — are kept
+            // apart by the SKIN ITSELF: each probe (a point of one part's skin, rigid with its bone)
+            // that stands within the margin of another part's skin gets a row whose plane is that
+            // skin's tangent there, riding the bone that carries it. A hanging arm's bones are left
+            // out on both sides, as they are of the volumes' rows (the hang's own stop reads the same
+            // skin: fkVolumeDepth). IK_JS_NO_SKIN_ROWS / IK_NO_SKIN_SHELL are the A/B.
+            if (!kNoSkinRows && rig.skin() != nullptr) {
+                std::vector<glm::vec3>& at = s.skinPos;
+                std::vector<glm::mat3>& turned = s.skinRot;
+                at.resize(n);
+                turned.resize(n);
+                for (std::size_t i = 0; i < n; ++i) {
+                    at[i] = glm::vec3(f.pos[i]);
+                    turned[i] = glm::mat3(f.rot[i]);
+                }
+                rig.skinContacts(at, turned, forCost ? rig.skinCostMargin() : static_cast<float>(kPlaneMargin), &volumeExempt, s.skinContacts);
+                for (const IkRig::SkinContact& c : s.skinContacts) {
+                    if (kPlaneTrace && c.clear < 0.001f) {
+                        std::fprintf(stderr, "[js-plane] %s's skin against %s's: %.1fmm inside (%.1fmm allowed)\n",
+                                     m_boneNames[static_cast<std::size_t>(c.probeBone)].c_str(),
+                                     m_boneNames[static_cast<std::size_t>(c.fieldBone)].c_str(), c.depth * 1000.0f, (c.clear + c.depth) * 1000.0f);
+                    }
+                    if (kSkinEndAnyRead) {
+                        for (const int end : {rig.skinEndJoint(c.probeBone), rig.skinEndJoint(c.fieldBone)}) {
+                            if (end >= 0 && static_cast<std::size_t>(end) < m_jsSkinEndTouched.size()) {
+                                m_jsSkinEndTouched[static_cast<std::size_t>(end)] = 1;
+                            }
+                        }
+                    }
+                    JointPlaneTask row;
+                    row.bone = c.probeBone;
+                    row.offset = glm::dvec3(c.probe);
+                    row.refBone = c.fieldBone;
+                    row.planePoint = glm::dvec3(c.surface);
+                    row.normal = glm::dvec3(c.normal);
+                    row.weight = kPlaneWeight * kSkinRowWeightShare * static_cast<double>(c.weight);
+                    row.reach = kSkinRowReach ? kPlaneMargin : 0.0;
+                    row.compliant = true; // (a contact at rest is a task met: the fold retry's trigger)
+                    out.push_back(row);
+                }
+            }
+        };
+        problem.planeSource = [source](const JointSolver::Frames& f, std::vector<JointPlaneTask>& out) { source(f, out, false); };
+        if (kSkinEndAnyRead) {
+            problem.trialsReadInFull = true; // (the source remembers: it must be asked about every trial)
+        } else {
+            problem.planeCostSource = [source](const JointSolver::Frames& f, std::vector<JointPlaneTask>& out) { source(f, out, true); };
+        }
+        // A HAND OR A FOOT THAT TOUCHES TURNS AT ITS OWN JOINT (ikChooseUnknowns reads the flags at
+        // the next tick) — read off the rows of the poses the descent STOOD AT: where a solve
+        // starts, and every trial it accepts. Until 2026-12-03 the flags were set inside the
+        // source, at every reading of it, so a trial the descent REFUSED — a pose the body never
+        // took, as often a wild one from an undamped step — could mark a hand or a foot as
+        // touching for the rest of the drag (on three reference rigs a lifted figure's ankles
+        // joined the solve that way with her feet never within the margin of anything). The poses
+        // a solve passes through are what it was in; and a source that remembers nothing may be
+        // asked as seldom as the descent likes, which is what the lean trials rest on
+        // (JointSolver::Problem::planeCostSource). IK_JS_SKIN_END_ANY_READ is the A/B.
+        problem.planesStoodAt = [this, &rig](const std::vector<JointPlaneTask>& rows) {
+            for (const JointPlaneTask& row : rows) {
+                if (!row.compliant) {
+                    continue;
+                }
+                for (const int end : {rig.skinEndJoint(row.bone), rig.skinEndJoint(row.refBone)}) {
+                    if (end >= 0 && static_cast<std::size_t>(end) < m_jsSkinEndTouched.size()) {
+                        m_jsSkinEndTouched[static_cast<std::size_t>(end)] = 1;
                     }
                 }
             }

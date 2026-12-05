@@ -277,6 +277,34 @@ void testJointSolver(Report& report) {
         pitched.orientations[0].target = about2 * about0 * frames.rot[8];
     }
     const double jacobianErrorPitched = solver.jacobianError(pose, pitched);
+    // ... and the LINK rows (JointLinkTask: two points held a distance apart — the joined pins): a
+    // pair off its distance on two limbs, a pair one of whose points hangs below the other's bone
+    // (a channel above both turns the pair and must cost nothing), and a pair held ON each other
+    // (distance 0, the points apart: the row's vector form).
+    JointSolver::Problem linked = problem;
+    {
+        JointLinkTask limbs;
+        limbs.boneA = 5;
+        limbs.offsetA = glm::dvec3(0.02, 0.0, 0.01);
+        limbs.boneB = 8;
+        limbs.distance = glm::length(frames.pos[5] + frames.rot[5] * limbs.offsetA - frames.pos[8]) - 0.03;
+        limbs.weight = 7.0;
+        linked.links.push_back(limbs);
+        JointLinkTask chain;
+        chain.boneA = 4;
+        chain.boneB = 2;
+        chain.offsetB = glm::dvec3(0.0, 0.05, 0.03);
+        chain.distance = glm::length(frames.pos[4] - (frames.pos[2] + frames.rot[2] * chain.offsetB)) + 0.02;
+        chain.weight = 5.0;
+        linked.links.push_back(chain);
+        JointLinkTask onEachOther;
+        onEachOther.boneA = 5;
+        onEachOther.boneB = 7;
+        onEachOther.distance = 0.0;
+        onEachOther.weight = 2.0;
+        linked.links.push_back(onEachOther);
+    }
+    const double jacobianErrorLinked = solver.jacobianError(pose, linked);
 
     // 3. A reach with the foot pinned, then the target brought BACK: the pose returns.
     JointSolver::Problem drag;
@@ -323,10 +351,53 @@ void testJointSolver(Report& report) {
             returnError = std::max(returnError, std::abs(pose.eulerDeg[i][a] - start.eulerDeg[i][a]));
         }
     }
+    // 4. Two joints LINKED and one of them dragged: the other follows, the distance kept — and
+    // brought back, the pose returns (a link is a row like any other: the pose is still a function
+    // of the targets).
+    double linkDeviation = 0.0, linkPartnerTravel = 0.0, linkReturnError = 0.0;
+    {
+        JointSolver::Pose linkedPose = start;
+        solver.forwardKinematics(linkedPose, frames);
+        const glm::dvec3 footThen = frames.pos[8];
+        JointSolver::Problem tie;
+        tie.dofs = problem.dofs;
+        JointLinkTask link;
+        link.boneA = 5;
+        link.boneB = 8;
+        link.distance = glm::length(frames.pos[5] - frames.pos[8]);
+        link.weight = 1.0e8;
+        tie.links.push_back(link);
+        JointPositionTask pull;
+        pull.bone = 5;
+        pull.target = frames.pos[5];
+        pull.weight = 1.0e4;
+        pull.huber = 0.05;
+        tie.positions.push_back(pull);
+        const glm::dvec3 handThen = frames.pos[5];
+        for (int tick = 1; tick <= 40; ++tick) {
+            const double f = tick <= 20 ? tick / 20.0 : (40 - tick) / 20.0;
+            tie.positions[0].target = handThen + glm::dvec3(0.25, 0.20, 0.10) * f;
+            solver.solve(linkedPose, tie, settings);
+            solver.forwardKinematics(linkedPose, frames);
+            linkDeviation = std::max(linkDeviation, std::abs(glm::length(frames.pos[5] - frames.pos[8]) - link.distance));
+            if (tick == 20) {
+                linkPartnerTravel = glm::length(frames.pos[8] - footThen);
+            }
+        }
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            for (int a = 0; a < 3; ++a) {
+                linkReturnError = std::max(linkReturnError, std::abs(linkedPose.eulerDeg[i][a] - start.eulerDeg[i][a]));
+            }
+        }
+    }
     report.phase("[unit] joint-space solver",
                  {gateMax("FK vs the engine's composition (m)", fkError, 1e-5),
                   gateMax("analytic Jacobian vs finite differences", jacobianError, 1e-4),
                   gateMax("... with the per-axis hold 80 degrees off its target", jacobianErrorPitched, 1e-4),
+                  gateMax("... with three link rows (two limbs, a chain, two points on each other)", jacobianErrorLinked, 1e-4),
+                  gateMax("two joints linked, one dragged 34cm: their distance changed (mm)", linkDeviation * 1000.0, 0.01),
+                  gateMin("... the other joint came along (mm)", linkPartnerTravel * 1000.0, 50.0),
+                  gateMax("... pose error after the target returned (deg)", linkReturnError, 0.02),
                   gateMax("hand miss at the reach (mm)", missAtReach * 1000.0, 0.05),
                   gateMax("pinned foot slip at the reach (mm)", pinAtReach * 1000.0, 0.01),
                   gateMax("pose change over 5 still ticks (deg)", worstStill, 1e-3),

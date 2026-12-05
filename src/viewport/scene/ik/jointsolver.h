@@ -50,6 +50,7 @@
 
 #include <glm/glm.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -132,6 +133,17 @@ struct JointPlaneTask {
     glm::dvec3 planePoint{0.0};
     glm::dvec3 normal{0.0, 1.0, 0.0};
     double     weight = 1.0;   ///< Per m^2.
+    /// A COMPLIANT row: one that is MEANT to rest a little pressed (the skin shell's — a hand
+    /// lying against a thigh gives a fraction of a millimetre), so what it costs at rest is no
+    /// "task still unmet" for the fold retry (JointSolver::solve).
+    bool   compliant = false;
+    /// From how far out a CLEAR row comes into a step's model when the step would cross it (m).
+    /// 0 = the contact band alone (jointsolver.cpp's kContactBand: a capsule's tangent plane
+    /// centimetres from its surface is a poor stand-in for it). A row made from a skin field —
+    /// the tangent of the surface nearest the very point it holds — is a fair one from its
+    /// whole margin, and left out of the model there, a step the hard rows dictate (which no
+    /// damping shortens) carried its point straight through: refused at every damping.
+    double     reach = 0.0;
 };
 
 /// A soft COUPLING of two channels, in joint space: scaleA (a - refA) is held equal to
@@ -147,6 +159,25 @@ struct JointCouplingTask {
     double refA = 0.0;   ///< Radians.
     double refB = 0.0;
     double weight = 1.0; ///< Per unit^2 of the scaled difference.
+};
+
+/// TWO points, each rigidly attached to a bone (its joint, or an offset from it in the bone's
+/// frame), held a fixed DISTANCE apart: joints pinned TO EACH OTHER and to nothing in the world
+/// (the Armature's joined pins — wrists tied together, a hand kept on a knee). Three rows, the
+/// vector e = (L - distance) n with D = xA - xB, L = |D|, n = D / L, held at zero: its cost is
+/// weight (L - distance)^2 and its exact derivative is [n n^T + (1 - distance / L)(1 - n n^T)] dD
+/// — the distance's own row along n, and across it a share that is nothing while the distance is
+/// kept and the whole of dD for a distance of zero (two points held on each other: a plain
+/// scalar row has no direction there, and a model that cannot see the row is a trap — every
+/// step it proposes is refused by the true cost). A channel that carries both points turns D
+/// without changing its length and costs nothing.
+struct JointLinkTask {
+    int        boneA = -1;
+    glm::dvec3 offsetA{0.0};
+    int        boneB = -1;
+    glm::dvec3 offsetB{0.0};
+    double     distance = 0.0; ///< Metres.
+    double     weight = 1.0;   ///< Per m^2.
 };
 
 /**
@@ -168,7 +199,8 @@ public:
         std::vector<JointPositionTask>    positions;
         std::vector<JointOrientationTask> orientations;
         std::vector<JointPlaneTask>       planes;
-        std::vector<JointCouplingTask>    couplings; ///< (their rows come last, after the balance row)
+        std::vector<JointCouplingTask>    couplings; ///< (their rows come after the balance row)
+        std::vector<JointLinkTask>        links;     ///< (three rows each, last of all)
         /// Added to the centre of mass (x, z) before the balance row measures it: what the caller
         /// knows about the weight that the pose does not say (Armature: the idle arms' hang).
         glm::dvec2                        comShift{0.0};
@@ -176,6 +208,35 @@ public:
         /// (a body volume's tangent plane, the contact normal, follows the joint around the
         /// capsule); `planes` is then only the rows' initial set.
         std::function<void(const Frames&, std::vector<JointPlaneTask>&)> planeSource;
+        /// Optional, beside planeSource: the rows a pose's COST is made of and no other — every
+        /// row of planeSource's that the pose is inside, or within a hair of, in planeSource's
+        /// own order (it may give more of them, never fewer, and never another row). The descent
+        /// judges a TRIAL by these — a row the pose stands clear of costs nothing — and reads
+        /// planeSource itself only for a trial it accepts. Unset: planeSource judges the trials.
+        std::function<void(const Frames&, std::vector<JointPlaneTask>&)> planeCostSource;
+        /// Optional: handed the rows of every pose the descent STANDS AT — where it starts, and
+        /// each trial it accepts — and never a refused trial's. What a caller remembers of the
+        /// contacts a solve was in is read here, not in planeSource: which trials planeSource is
+        /// asked about is the descent's own business (a trial may be refused before it is read).
+        std::function<void(const std::vector<JointPlaneTask>&)> planesStoodAt;
+        /// Every trial is read through planeSource, in full, refused or not — for a caller whose
+        /// planeSource REMEMBERS what it is asked (an A/B of the Armature's: the contact flags
+        /// set at every reading, as they were before planesStoodAt). Costs what the lean trials save.
+        bool trialsReadInFull = false;
+        /// BESIDE A SKIN CONTACT (a compliant row among planeSource's at the descent's start) a
+        /// descent ends, converged, once two steps running each took less than this share off
+        /// the cost: at rest by its cost, the rest of the valley left to the next call. 0: it
+        /// runs to its step tolerance or out of iterations, as every other descent does — what a
+        /// caller asks for when the target stands still and the pose is to come to rest.
+        double crawlShare = 0.0;
+        /// ... and no sooner than after crawlBudget / (its one-sided rows) iterations, between two
+        /// and sixteen: a small problem, whose iterations are cheap, runs on to where it rests.
+        /// 0: no such floor (the crawl ends a descent whenever it is seen).
+        double crawlBudget = 0.0;
+        /// The caller's word that the target it is solving for stands where it stood at the last
+        /// call (a held drag). Beside a skin contact the fold retry sits out longer runs of calls
+        /// then: the problem it lost on is the problem it would be asked again (solve()).
+        bool targetStill = false;
         // BALANCE (optional): the centre of mass' ground projection kept inside the support
         // polygon (counter-clockwise, x = X, y = Z), inset by the margin. One row, one-sided
         // like a plane row: the distance outside the polygon, nothing while balanced.
@@ -209,12 +270,22 @@ public:
         int    iterations = 0;
         double cost = 0.0;
         bool   converged = false;
+        /// What the call COST, in a number that is the same on every machine (a time is not):
+        /// the passes of the step's active set — one factorization each — and the trials — a
+        /// pose's kinematics and cost each — of EVERY descent it ran: the first, one continued
+        /// beside a contact, and the fold retry's kicked one whether or not it was kept. The two
+        /// are nine tenths of a solve's time (Armature::ikTickWork; the harness gates on it).
+        int    work = 0;
     };
 
     void setSkeleton(std::vector<JointSolverBone> bones);
 
     /// Forward kinematics of @p pose — the Armature's composition, in double.
     void forwardKinematics(const Pose& pose, Frames& frames) const;
+
+    /// Forgets what solve() remembers from call to call beside a skin contact (the working damping,
+    /// the fold retry's run of losses): a new drag starts from nothing.
+    void forgetContactMemory() const;
 
     /// Solves @p problem on @p pose in place (the warm start) and leaves the result there.
     Result solve(Pose& pose, const Problem& problem, const Settings& settings) const;
@@ -270,7 +341,14 @@ private:
     /// The box of @p problem's DoFs in their own units (radians / metres).
     void dofBounds(const Problem& problem, std::vector<double>& lo, std::vector<double>& hi) const;
     /// One Levenberg-Marquardt descent from @p pose (see solve).
-    Result descend(Pose& pose, const Problem& problem, const Settings& settings) const;
+    /// What a descent may be held to beyond its settings: given up after @p giveUpAfter iterations
+    /// while its cost still stands at or above @p giveUpAbove (the fold retry's kicked descent,
+    /// beside a skin contact: see solve()).
+    struct DescentLimit {
+        int    giveUpAfter = 0;      ///< 0: never given up
+        double giveUpAbove = 0.0;
+    };
+    Result descend(Pose& pose, const Problem& problem, const Settings& settings, const DescentLimit* limit = nullptr) const;
     // descend's traces, each behind its env probe (jointsolver.cpp says what each prints).
     void traceTrialPlanes(int attempt, double cost0, double costTrial, const Pose& trial, const Problem& problem,
                           const ComModel& com, const std::vector<JointPlaneTask>& planes,
@@ -307,10 +385,39 @@ private:
     struct Workspace {
         std::vector<double>           lo, hi, ref, r, rTrial, rLinear, J, planeClear, q, pull, dInv, step, d0, M, rhs;
         std::vector<std::size_t>      act;       ///< descend: the rows IN the model this pass (M and rhsAct are theirs)
-        std::vector<double>           Jd, rhsAct; ///< descend: J D^-1 over the active rows; their multipliers
+        std::vector<double>           Jd, rhsAct; ///< descend: one active row of J D^-1; the active rows' multipliers
+        /// descend's GRAM CACHE (see the passes there): row a . D^-1 . row b for a >= b, each ROW
+        /// good while its stamp is the epoch's — an epoch being one Jacobian and one D^-1.
+        std::vector<double>           gram;
+        std::vector<std::uint32_t>    gramStamp;  ///< (per ROW: the epoch its products were made in)
+        std::vector<double>           Jt;         ///< descend: J by columns
+        std::vector<double>           rhsAll;     ///< descend: r - J d0, every row
+        std::vector<double>           cholCol;    ///< choleskySolveWide's scratch
+        /// WHAT THE SOLVER REMEMBERS FROM CALL TO CALL, beside a skin contact (forgetContactMemory()
+        /// clears it; a problem with no compliant row neither reads nor writes it): the damping
+        /// the last descent was working at, and the fold retry's run of losses — how many in a
+        /// row, how many calls it sits out for them, which channels it kicked and what the unmet
+        /// tasks cost when it last ran.
+        double                        contactDamping = 0.0;
+        int                           retryLosses = 0, retrySitsOut = 0;
+        int                           freshLosses = 0, freshSitsOut = 0; ///< The fresh ladder's (descend): refused runs, and descents it still sits out.
+        int                           kinkLosses = 0, kinkSitsOut = 0;   ///< The kink iteration's (descend), likewise.
+        std::vector<JointPlaneTask>   refusedRows; ///< descend: the rows of the smallest REFUSED trial an iteration read (where the kink's other rows are found).
+        std::vector<JointPlaneTask>   kinkRows;    ///< descend: the compliant rows a refused trial made that the pose's own set has no twin of.
+        std::vector<double>           costCurve; ///< A limited descent's cost after each of its iterations (what its give-up reads its pace off).
+        std::uint64_t                 retryKicked = 0;
+        double                        retryTaskCost = 0.0;
+        std::uint32_t                 gramEpoch = 0;
+        /// descend: per row of J the columns that are not exactly zero, as bits (nzWords words a
+        /// row), and the columns that are free this pass.
+        std::vector<std::uint64_t>    nz, freeCols;
+        std::vector<double>           lift;      ///< descend: J^T times the multipliers, per channel
+        std::vector<double>           dInvFree, d0Free; ///< descend: a damping's D^-1 and posture step, per channel, before any is blocked
+        std::vector<double>           planeBand; ///< descend: each one-sided row's entry band, per linearization
         std::vector<char>             rowOff, rowEntered, blocked;
         std::vector<char>             frozen;    ///< descend: the DoFs out of the whole descent (a non-finite stiffness)
         std::vector<JointPlaneTask>   planes, trialPlanes;
+        std::vector<JointPlaneTask>   retryPlanes; ///< solve: the rows at the pose a descent ended in (the fold retry's reading of the compliant ones)
         Pose                          trial;
         Pose                          kicked;    ///< solve: the fold retry's starting pose
         Frames                        frames, trialFrames;
@@ -326,6 +433,8 @@ private:
         std::vector<OrientationTerms> ori;       ///< linearize: each orientation row's terms
         std::vector<glm::dvec3>       plX, plP, plN; ///< linearize: each plane row's point, plane point and normal
         std::vector<double>           plSw;      ///< ... and its weight's root
+        std::vector<glm::dvec3>       lkA, lkB, lkN; ///< linearize: each link's two points and the unit vector between them
+        std::vector<double>           lkT, lkSw; ///< ... its share across that vector, and its weight's root
     };
     mutable Workspace m_ws;
 

@@ -83,6 +83,16 @@ constexpr float kSupportGrowStep = 0.01f;
 /// shoulder), an unlimited one as kFreeRangeDeg.
 constexpr double kLimbStiffness = 1.0;
 constexpr double kPinLimbStiffness = 0.25;
+/// THE SKIN SHELL's rows (IkRig::skinContacts, in the plane source) weigh this share of a plane
+/// row's 1e7: 3e5 per m^2 on the probe's depth. COMPLIANT on purpose. At the floor's weight a
+/// contact between two limbs that a joined pin (4e8) also holds together left the solve nothing
+/// to trade: every step that helped one row hurt the other a hundredfold, the descent crawled,
+/// and the pose hopped when it broke through. At this share the skin gives a fraction of a
+/// millimetre under the loads a drag makes (measured penetration under 1mm in every scenario
+/// of the round, at 1e7, 1e6, 3e5 and 1e5 alike) and the solve converges. Compared on the eight
+/// reference rigs at 0.01 / 0.03 / 0.1 while the round was in the making: 12 / 7 / 13 gates past
+/// their limits (none at 0.03 once the rest of it stood). IK_JS_SKIN_ROW_SHARE.
+constexpr double kSkinRowShare = 0.03;
 constexpr double kTrunkStiffness = 40.0;
 constexpr double kPinLimbTwistScale = 256.0;
 constexpr double kRootStiffness = 4500.0; // per m^2: a hand pull barely moves the pelvis (under 1cm on every rig)
@@ -562,6 +572,66 @@ constexpr float kHandTautReachBand = 0.03f;
 /// release: at a tenth a tick the brow still moved 83mm in one tick, at a twentieth 77, at a
 /// thirtieth 31 (m_jsHandUnload; IK_JS_HANDUNLOADSTEP is the lever, the switch probe disables it).
 constexpr float kHandUnloadStep = 0.03f;
+/// A LIVE CONTACT'S FADE IS EASED (ikPinRowLiveContact): the share of the way its hold goes toward
+/// what the joint's rise asks, a tick — the literal 0.35 until 2026-12-03, when the step became
+/// adaptive under a still target (halved at every reversal there: the fade's own comment) and needed
+/// a name. kContactFadeReversal is how far the fade must be asked the other way to count as one
+/// (of its 0..1): under it the two readings agree and nothing reverses.
+constexpr float kContactFadeStep = 0.35f;
+constexpr float kContactFadeReversal = 1.0e-3f;
+
+/// BESIDE A SKIN CONTACT A DESCENT ENDS WHERE IT CRAWLS (2026-12-04; JointSolver::Problem::crawlShare,
+/// set in Armature::ikSolve; IK_JS_CONTACT_CRAWL and IK_JS_CONTACT_CRAWL_STILL, 0 = never): two
+/// steps running that each take less than this share off the cost end it, converged. With the
+/// wrists and the ankles tied and the hands pulled into the lap a tick's two descents ran thirty-two
+/// iterations for the last two-thousandth of the cost — and the target moves again next tick.
+/// Under a target that STANDS STILL the pose is to come to rest, and a descent cut that short kept
+/// creeping a tenth of a millimetre a tick for most of a second (measured at 1e-3; at 3e-3 it never
+/// rested): the share comes DOWN to kContactCrawlShareStill there, by kContactCrawlStillDecay a tick
+/// from the tick the target stopped (sixteen ticks: a quarter of a second). At once, as it stood
+/// for a day, the first ticks of every hold were the slow ones — the follower just arrived, the
+/// pose still a way from where it rests, and each tick asked to finish the job: 17-19 ms four ticks
+/// running where the moving ticks before them took 3.
+/// AND IT GOES BACK UP once the body has had its time to arrive (kContactCrawlSettleTicks after the
+/// target stopped; IK_JS_CONTACT_CRAWL_STAYS_DOWN is the A/B): at the still share for as long as the
+/// button was down, a hold whose valley is rough at just that scale — steps worth four to seven
+/// hundred-thousandths of the cost, a hair over the share — was never cut: on one character of the
+/// sweep, wrists and ankles tied and the hands held in the lap, most ticks took their two crawling
+/// steps (six hundredths of a millimetre at a fingertip) and every thirtieth or so ran thirty-one
+/// iterations — 14 ms, a wrist turned a degree — which also kept the drag from ever being at rest.
+constexpr double kContactCrawlShare = 1.0e-3;
+constexpr double kContactCrawlShareStill = 3.0e-5;
+constexpr double kContactCrawlStillDecay = 0.8;
+/// ... AND ONLY WHERE THE PROBLEM IS A LARGE ONE (JointSolver::Problem::crawlBudget;
+/// IK_JS_CONTACT_CRAWL_BUDGET, 0 = whatever its size): a descent is not ended for crawling before
+/// kContactCrawlBudget / (its one-sided rows) iterations, between two and sixteen. A hundred and
+/// thirty rows in the band — tied hands in the lap, a bow onto them — are cut at the sixth; thirty
+/// run to the end, as they always did, and leave nothing behind. The floor stands while the target
+/// moves and for kContactCrawlSettleTicks ticks after it stops (the body arriving); past that a
+/// held pose is cut as soon as it crawls, which is what brings a drift along a flat valley — tied
+/// hands turning about each other under a held bow, half a millimetre a tick for as long as the
+/// button was down — to rest.
+constexpr double kContactCrawlBudget = 800.0;
+constexpr int    kContactCrawlSettleTicks = 20;
+
+/// A DRAG AT REST IS NOT SOLVED AGAIN UNTIL THE CURSOR MOVES (2026-12-04; Armature::dragIkTo,
+/// IK_NO_DRAG_REST is the A/B). After kRestTicks ticks running in which the cursor moved less
+/// than kRestCursorMove, no joint moved more than kRestJointMove (figure-scaled: under what the
+/// eye sees, over what a descent that has arrived still shuffles), and nothing the tick paces
+/// was under way (a pin or a share easing, the follower, a step, a lift, the soft body — a
+/// post-step that is under way moves joints, and is seen by that), the tick does nothing at all
+/// until the cursor moves again. kRestTicks is longer than every ease the solve paces (the
+/// slowest go 0.03 a tick: 34 ticks) and every count the rig keeps (a step's 12 ticks, a
+/// lift-off's 15), so nothing that was still to happen is cut off. IK_REST_TRACE prints, tick by
+/// tick, what keeps a held drag from resting.
+constexpr int   kRestTicks = 45;
+constexpr float kRestCursorMove = 1.0e-6f;
+constexpr float kRestJointMove = 1.5e-4f;
+
+/// THE CURSOR'S OWN SPEED (m a tick, model space; Armature::m_jsCursorSpeed): the largest of this
+/// tick's move and kCursorSpeedDecay of the last tick's reading — it outlasts a stop by the few
+/// ticks the follower takes to arrive. The hand lay's gate reads it beside the target's.
+constexpr float kCursorSpeedDecay = 0.7f;
 /// THE TRAILING HAND LETS GO UNDER A DESCENT (2026-10-29; the live-contact block): under a pelvis drag
 /// going DOWN (m_jsTargetDown), a hand contact whose arm is TAUT and whose wrist lies BEHIND its
 /// shoulder along the figure's heading — the body slid forward OVER it — is a leash, not a support: in
@@ -786,6 +856,10 @@ constexpr float kBallHeightFraction = 0.45f;
 /// A pin target the rig MOVED (ground healing, a heel lift, a landing, a slide) is approached
 /// at this pace rather than jumped to; faster than the stepper's own 1.5cm/tick swing.
 constexpr float kPinEaseStep = 0.025f;
+/// What a limb segment's row against a body volume forgave at the press (Armature::m_jsSegmentAllow,
+/// ikPlaneRows: its reading where the drag's first linearization found the segment inside) is paid
+/// back at this much a tick (m, figure-scaled): 3cm a second.
+constexpr float kSegmentAllowStep = 0.0005f;
 /// A limb asks the BODY up only by what lies beyond this share of its reach (see the rise in
 /// dragIkTick): a straight arm is not a comfortable one, so a little short of the whole.
 constexpr float kLimbReachShare = 0.95f;

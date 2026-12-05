@@ -302,6 +302,7 @@ void VulkanWindow::releaseVulkan() {
     m_ik = IkDragState{};
     m_pointer = PointerState{};
     m_lightDrag = LightDrag{}; // (a marker's drag; an open light EDIT stays — the lights are remembered, not the renderer's)
+    m_pinDrag = PinPointDrag{}; // (a joined pin's marker: its figure goes with the renderer)
     m_transformEdit = false;   // (an open dial edit dies with the figure it turned)
     m_editStaticModel = -1;
     for (bool& valid : m_dialAskedValid) {

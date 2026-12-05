@@ -77,6 +77,11 @@ struct Scenario {
     /// itself moves the whole figure as she is posed; anything else is SCOPED — the grabbed
     /// chain alone moves. The preludes stay whole-body drags.
     bool                  scoped = false;
+    /// The soft body's BREASTS are on for this run (softbody::setBreastMotion, Softness and Bounce
+    /// at 100 %; back as they were when the run ends): off in the core, so every other scenario
+    /// runs the engine with rigid breasts — this one is how a limb pressing on a breast is tested
+    /// (armaturebreastcontact.cpp; RunResult::breastPushEnd and the rows beside it).
+    bool                  softBreasts = false;
     std::vector<PreludeDrag> before;            // drags made and released before the measured one
     /// The measured drag takes the grabbed joint back to where it sat BEFORE the preludes (the
     /// rest pose, pre-pose included): every non-zero waypoint offset is replaced by that one.
@@ -84,6 +89,20 @@ struct Scenario {
     bool                  toRest = false;
     std::vector<Waypoint> path;                 // starts with {0, 0, "start"}
     std::vector<std::string> userPins;          // pinned before the drag
+    /// JOINED PINS: pairs of joints pinned TO EACH OTHER (Armature::pinBonesTogether), set where
+    /// the user pins are — before the drag, or after the preludes with pinsAfterBefore.
+    std::vector<std::pair<std::string, std::string>> joined;
+    /// ... and where their PIN POINTS are moved to (Armature::setJoinedPinPointOnSegment): for
+    /// joined[k], joinedPoints[k] names a bone and a share of the way along its rigid limb
+    /// segment for the first joint's end and for the second's ("" = that end stays at its joint).
+    /// May be shorter than `joined`: the pins beyond its end keep both points at their joints.
+    struct JoinedPoints {
+        std::string boneA;
+        float       shareA = 0.0f;
+        std::string boneB;
+        float       shareB = 0.0f;
+    };
+    std::vector<JoinedPoints> joinedPoints;
     /// The pins go on AFTER the preludes (Scenario::before) — "sit her down, THEN pin the hips":
     /// set before them, a pin on the pelvis holds the prelude's own hip drag where it stands.
     bool                  pinsAfterBefore = false;
@@ -118,6 +137,16 @@ struct PhaseStats {
     double      effSpeedDownMax = 0.0; // worst single-tick decrease
     double      cursorSpeedUpMax = 0.0, cursorSpeedDownMax = 0.0;
     int         movedTicks = 0;        // ticks the solve changed the pose
+    /// The solver's work (Armature::ikTickWork: the passes and trials of every descent a tick ran
+    /// — the same on every machine, where a time is not): summed, and the worst tick's.
+    long        workSum = 0;
+    int         workMax = 0;
+    /// At the segment's end: for how many ticks running no joint has moved more than kQuietJoint
+    /// (a hold that has come to rest), and for how many the solver has done no work at all (the
+    /// drag AT REST: Armature::dragIkTo, kRestTicks).
+    int         quietRun = 0;
+    int         idleRun = 0;
+    double      workMean() const { return ticks > 0 ? static_cast<double>(workSum) / ticks : 0.0; }
     double      lagMean() const { return ticks > 0 ? lagSum / ticks : 0.0; }
 };
 
@@ -143,6 +172,11 @@ struct RunResult {
     glm::vec3                grabStart{0.0f}, grabEnd{0.0f};
     glm::vec3                grabEulerStart{0.0f}, grabEulerEnd{0.0f}; // the grabbed bone's pose (deg)
     double                   restingMiss = 0.0;       // |grab - cursor| at the end of the drag
+    /// How far THE BODY ITSELF holds the drag's target from the cursor at the end of the drag (m):
+    /// the cursor against where the rig lets it go (IkRig::clampOutOfVolumes, clampOutOfSkin) — a
+    /// cursor inside a thigh asks for the hand ON the thigh. A gesture whose cursor the body stands
+    /// in the way of is not a gesture that failed; restingMiss is measured from the same place.
+    double                   targetHeldBack = 0.0;
     double                   headJumpMax = 0.0;       // the HEAD's worst single-tick move over the drag
     // The head's LOOK direction over the horizon (degrees, negative = down) and its sideways tilt,
     // at the measured drag's start, at mouse-up and at the end (after the settle); -999 without a head.
@@ -204,6 +238,9 @@ struct RunResult {
     double                   userPinStepMax = 0.0;    // worst per-tick displacement of a pinned joint THROUGH THE SETTLE (0 when the settle has no tick)
     double                   userPinDistMax = 0.0;    // worst distance from its pin position
     double                   userPinRotMaxDeg = 0.0;  // worst world-rotation deviation
+    // Joined pins (Scenario::joined): the worst change of a pair's distance since the press, over
+    // the drag and its settle — read off the joints themselves, not the Armature's own measure.
+    double                   joinedDevMax = 0.0;
     // Everything, for ad-hoc checks: at drag start, at mouse-up (before the settle), after it.
     // (These and the other per-bone vectors are sized to the skeleton before the run can fail,
     // so a phase that indexes one of a failed run reads a zero, not past an empty vector.)
@@ -227,6 +264,58 @@ struct RunResult {
     double                   volumePenetrationEnd = 0.0;
     int                      volumePenetrationNode = -1; // the joint deepest inside at the worst tick
     int                      volumePenetrationTick = -1; // ... and that tick (negative = a settle tick, -1-k)
+    /// SKIN PENETRATION (the skin shell, IkRig::skinDepth over every pair of parts of two different
+    /// limbs, a shin or a foot against the trunk and the head): the deepest any point of one
+    /// part's skin stood inside another part's skin — as the drag BEGAN (a pose may begin with
+    /// its limbs in each other: that much is the pose's), at its worst through the drag and the
+    /// settle, and at the end. What a drag ADDED is the difference.
+    double                   skinPenetrationStart = 0.0;
+    double                   skinPenetrationMax = 0.0;
+    double                   skinPenetrationEnd = 0.0;
+    double                   fingerPenetrationMax = 0.0; // ... and with the FINGERS' skin counted (held softly: fingers give)
+    double                   fingerPenetrationEnd = 0.0;
+    /// ... and over the pairs THE DRAG HOLDS, beyond what each was allowed as the drag found it
+    /// (skinHeldPenetration): what the skin shell promises — the collision phases' gate — at its
+    /// worst through the drag and the settle, at the end of the drag's hold, and at the very end.
+    double                   skinHeldMax = 0.0;
+    double                   skinHeldEnd = 0.0;
+    int                      skinHeldProbe = -1; // the worst tick's pair: whose skin ...
+    int                      skinHeldField = -1; // ... stood inside whose
+    int                      skinHeldTick = -1;
+    /// The engine's own time in the measured drag's ticks (Armature::dragIkTo alone, none of the
+    /// harness's measuring): the sum and the worst, in seconds, and how many ticks. Reported only
+    /// under IK_HARNESS_TICK_TIME (a time is not repeatable: it must not be in a compared report).
+    double                   tickSeconds = 0.0;
+    double                   tickSecondsMax = 0.0;
+    int                      tickCount = 0;
+    /// ... and one LEG's skin inside the other's, beyond the bind's (IkRig::skinDepthLegs): knee in
+    /// knee, shin in shin — at its worst through the drag and the settle, and at the end.
+    double                   skinLegsMax = 0.0;
+    double                   skinLegsEnd = 0.0;
+    /// THE ARM AGAINST THE TRUNK'S SKIN at the very end (Armature::skinGapToTrunk): how far the skin
+    /// of each hand's palm ([side][0]) and of each forearm ([side][1]) stands from the trunk's skin
+    /// (m; negative inside it; kNoTrunkGap where it is out of the measure's reach or the rig has no
+    /// shell) — side 0 the left arm, 1 the right.
+    static constexpr double  kNoTrunkGap = 9.0;
+    double                   trunkGapEnd[2][2] = {{kNoTrunkGap, kNoTrunkGap}, {kNoTrunkGap, kNoTrunkGap}};
+    /// How far each hand's PALM faces away from the trunk's skin under it, at the very end (deg; 0:
+    /// the palm lies flat on that skin; -1 where the hand is more than 12cm from the trunk's skin
+    /// or the rig has no shell): the palm's normal against the skin's own inward normal at the
+    /// wrist (Armature::trunkSkinAt) — the surface a hand lies on, where a fixed direction (the
+    /// chest's "straight back") is the wrong one on a full bust.
+    double                   palmOffSkinEndDeg[2] = {-1.0, -1.0};
+    /// A LIMB PRESSING ON A BREAST, at the very end (Scenario::softBreasts; side 0 left, 1 right):
+    /// that breast's fullness (0 = none on this figure), how far the contact has moved it (mm), how
+    /// deep a limb still stands in it as shown (mm), how many points of the limbs' skin press on
+    /// it, and how far it has gone up the chest (mm).
+    double                   breastFullness[2] = {0.0, 0.0};
+    double                   breastPushEnd[2] = {0.0, 0.0};
+    double                   breastResidualEnd[2] = {0.0, 0.0};
+    int                      breastTouchesEnd[2] = {0, 0};
+    double                   breastUpEnd[2] = {0.0, 0.0};
+    int                      skinPenetrationProbe = -1; // the bone whose skin was deepest inside at the worst tick ...
+    int                      skinPenetrationField = -1; // ... and the bone whose skin it was inside
+    int                      skinPenetrationTick = -1;
     /// The same for the hands' RIDERS (fingers, thumbs) — kept apart: the solver places no
     /// rider, so a hand turning at a chest sweeps its fingers through for a few ticks.
     double                   riderPenetrationMax = 0.0;
@@ -276,6 +365,16 @@ int resolveBone(const pose::Armature& arm, const std::string& canonical);
 /// The deepest penetration (m) of any tested joint into any of the rig's body volumes in the
 /// armature's CURRENT pose (0 without a rig). The FK collision phase's measure.
 /// @p riders: false = the solved joints (and their segments), true = the hands' riders only.
+/// The skin shell's measure of @p arm's pose (IkRig::skinDepth, every pair of two limbs' parts):
+/// how deep any probe stands inside another part's skin (m), with the worst pair's bones.
+/// @p fingers: with the FINGERS' skin counted too (the solve holds a finger softly — fingers give —
+/// so the gated measure leaves them out and they are reported beside it).
+double skinPenetration(const pose::Armature& arm, int* probeBone = nullptr, int* fieldBone = nullptr, bool fingers = false);
+/// ... and over what the drag in hand HOLDS (IkRig::skinDepthHeld: the rig's pairs and those of
+/// limbs pinned to each other, beyond what each pair was allowed as the drag found it; no fingers).
+double skinHeldPenetration(const pose::Armature& arm, int* probeBone = nullptr, int* fieldBone = nullptr);
+/// ... and one leg's skin inside the other leg's, beyond the bind's (IkRig::skinDepthLegs).
+double skinLegsPenetration(const pose::Armature& arm);
 double volumePenetration(const pose::Armature& arm, int* worstNode = nullptr, int* worstVolume = nullptr,
                          bool riders = false);
 /// The rig's own name for @p canonical (see resolveBone), or the canonical name when absent.

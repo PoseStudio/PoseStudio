@@ -1,0 +1,188 @@
+# THE ARM ON THE BODY, AND A LIMB ON A BREAST (2026-12-04).
+# (1) A hand brought to the back, the belly or the chest comes to rest ON the trunk's own skin: the
+#     forearm and the hand are asked about the skin itself, where the torso's body volumes — a hull
+#     of capsules — held the hand 2-5 cm off it. `skingap.<bone>`: how far the skin of that bone's
+#     part (a hand's palm, a forearm) stands from the trunk's skin as sculpted (mm; negative =
+#     inside it; 9999 = out of the measure's reach).
+# (2) With the soft body on (as the application ships) a limb that comes against a breast moves
+#     it out of the way, and from underneath lifts it. `breastpushl` / `breastpushr`: how far the
+#     contact has moved that breast (mm); `breastinl` / `breastinr`: how deep a limb still stands
+#     in it AS SHOWN (mm); `breasttouchl` / `breasttouchr`: how many points of the limbs' skin
+#     press on it; `breastupl` / `breastupr`: how far it has gone up the chest (mm).
+#   A. the hand laid on the small of the back;      B. the hand laid on the lower belly;
+#   C. the hand on the chest between the breasts;   D. an arm pressed across the breasts;
+#   E. a forearm under the breasts, raised into them;  F. the same pose with the soft body off;
+#   G. THE SQUASH (2026-12-05): the lifted breast has changed shape — compressed along the push,
+#      swollen across it — by the Soft Body tab's Squish dial. `breastsquashl` / `breastsquashr`:
+#      how far it is compressed (percent of its extent along the push); `breastbulgel` /
+#      `breastbulger`: how far it swells across the push at its widest (mm).
+# The gestures are sized for the base figure. Every drag is three legs, as a user makes it with
+# the wheel: out in front of (or behind) the body, across to the place, then in. The camera is
+# moved only after a release (the cursor is a pixel while a drag is held).
+# A/B: IK_SKIN_NO_ARM_TRUNK=1 is the arm against the capsules alone (sections A and B fail on
+# their gap); POSESTUDIO_BREAST_NO_CONTACT=1 is the breasts as they were (D and E fail);
+# POSESTUDIO_BREAST_NO_SQUASH=1 is a breast that moves as one piece (G fails).
+
+# --- A. The hand laid on the small of the back -------------------------------------------------
+view front
+press lHand
+dragw 0.0 0.0 -0.30 30 5
+dragw -0.50 0.06 0.0 40 5
+dragw 0.0 0.0 0.30 40 80
+report hand_on_the_back
+expect skingap.lHand < 10
+expect skingap.lHand > -4
+expect head < 40
+expect jump < 60
+release
+expect skingap.lHand < 10
+view back
+closeup abdomenUpper 0.45
+orbit 55 -5
+shot 01_hand_on_the_small_of_the_back
+view left
+closeup abdomenUpper 0.45
+shot 02_hand_on_the_back_side
+reset
+
+# --- B. The hand laid on the lower belly -------------------------------------------------------
+view front
+press rHand
+dragw 0.0 0.0 0.30 30 5
+dragw 0.47 -0.02 0.0 40 5
+dragw 0.0 0.0 -0.24 40 80
+report hand_on_the_belly
+expect skingap.rHand < 10
+expect skingap.rHand > -4
+expect head < 40
+expect jump < 60
+release
+expect skingap.rHand < 10
+view front
+closeup abdomenUpper 0.45
+orbit 35 -15
+shot 03_hand_on_the_belly
+view left
+closeup abdomenUpper 0.45
+shot 04_hand_on_the_belly_side
+reset
+
+# --- C. The hand on the chest between the breasts: the forearm crosses a breast, which gives ----
+view front
+press lHand
+dragw 0.0 0.0 0.30 30 5
+dragw -0.52 0.26 0.0 40 5
+dragw 0.0 0.0 -0.26 40 80
+report hand_on_the_chest
+expect skingap.lHand < 12
+# (The gap is read against the skin AS SCULPTED, and the hand's edge lies on the inner side of a
+# breast, which gives: -4 mm since the breasts squash, +7 while they moved as one piece. What must
+# not happen is a hand sunk past what a breast gives — and nothing left standing in one, below.)
+expect skingap.lHand > -15
+expect breastinl < 3
+expect breastinr < 3
+expect head < 40
+expect jump < 60
+release
+view front
+closeup chest 0.40
+orbit -30 -10
+shot 05_hand_on_the_chest
+view left
+closeup chest 0.40
+shot 06_hand_on_the_chest_side
+reset
+
+# --- D. An arm pressed across the breasts: they move out of the way, and nothing is left inside -
+# (The LEFT hand to the RIGHT breast, the forearm across both. Pressed 7 cm further the hand cannot
+# go through the breast and the arm goes OVER it instead: the elbow lifts to shoulder height.)
+view front
+press lHand
+dragw 0.0 0.0 0.30 30 5
+dragw -0.58 0.20 0.0 40 5
+dragw 0.0 0.0 -0.20 40 80
+report hand_pressed_onto_a_breast
+expect breasttouchr > 0
+expect breastpushr > 6
+expect breastinr < 3
+expect breastinl < 3
+expect head < 40
+expect jump < 60
+release
+# ... and it stays pressed once the drag is over (the breast at rest against the hand).
+expect breastpushr > 6
+expect breastinr < 3
+view front
+closeup chest 0.45
+orbit 35 -8
+shot 07_arm_pressed_across_the_breasts
+view front
+closeup chest 0.45
+shot 08_arm_pressed_front
+reset
+# (Reset Pose took the hand away: the breast is back where it was sculpted.)
+expect breastpushr < 0.5
+
+# --- E. A forearm under the breasts, raised into them: they are lifted --------------------------
+view front
+press lHand
+dragw 0.0 0.0 0.30 30 5
+dragw -0.56 0.09 0.0 40 5
+dragw 0.0 0.0 -0.17 40 30
+release
+press lForeArm
+dragw 0.0 -0.12 0.0 30 30
+release
+closeup chest 0.40
+shot 09_forearm_under_the_breasts
+view front
+press lHand
+dragw 0.0 0.10 0.0 40 60
+report forearm_raised_into_the_breasts
+expect breastupr > 5
+expect breastpushr > 10
+expect breastinr < 3
+expect breastinl < 3
+expect jump < 60
+release
+expect breastupr > 5
+expect breastinr < 3
+view front
+closeup chest 0.40
+shot 10_forearm_raised_front
+orbit -40 -5
+shot 11_forearm_raised_quarter
+view left
+closeup chest 0.40
+shot 12_forearm_raised_side
+
+# --- F. The same pose with the soft body off: the breasts are as sculpted (and the limb in them) -
+ui check softbody.enabled 0 0
+expect breastpushr < 0.5
+shot 13_soft_body_off_side
+view front
+closeup chest 0.40
+orbit -40 -5
+shot 14_soft_body_off_quarter
+ui check softbody.enabled 0 1
+expect breastpushr > 10
+expect breastinr < 3
+
+# --- G. The squash: the lifted breast has changed shape, by the tab's Squish --------------------
+expect breastsquashr > 10
+expect breastbulger > 3
+# (Squish 0: the breast moves as one piece — no change of shape, and further, to be out of the way.)
+ui set softbody.breastsquish 0 0
+expect breastsquashr < 0.5
+expect breastbulger < 0.5
+expect breastpushr > 10
+shot 15_squish_0_quarter
+# (Squish 200: the same press, twice the swell beside it.)
+ui set softbody.breastsquish 0 200
+expect breastsquashr > 10
+expect breastbulger > 8
+shot 16_squish_200_quarter
+ui set softbody.breastsquish 0 100
+expect breastsquashr > 10
+expect breastbulger < 10
+reset

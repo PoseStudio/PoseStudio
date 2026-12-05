@@ -49,6 +49,7 @@ bool IkRig::beginDrag(int effectorNode, const std::vector<glm::vec3>& positions,
     m_effector = effectorNode;
     m_grabbed = effectorNode;
     m_girdleGrab = false;
+    m_volumeClampState.clear(); // (walkOutOfVolumes: where each dragged joint's target last stood)
     m_seatPin = -1;
     m_groundOffsetY = groundOffsetY;
 
@@ -198,6 +199,7 @@ bool IkRig::beginDrag(int effectorNode, const std::vector<glm::vec3>& positions,
     // reference (shared with a LANDING out of suspension — see plantContacts).
     plantContacts(contactNodes, positions, userPins, /*dragStart=*/true);
     maskOverlappingVolumes(positions);
+    beginSkinDrag(positions); // (the skin shell's pairs of this drag, and what each is found overlapping by)
     return true;
 }
 
@@ -408,9 +410,9 @@ std::size_t IkRig::addUserPins(const std::vector<int>* userPins, const std::vect
     // USER pins: joints the user explicitly pinned are held exactly where they are — no ground
     // healing (the pin is wherever the user left it), no lift-reach release, and they are never
     // stepped (a pinned foot is intent, even when it stands on the ground). A pin on the
-    // effector or inside its subtree would fight the drag itself, so it sits out this drag:
-    // dragging a pinned hand simply moves the pin. A user pin that coincides with a contact
-    // pin takes the contact's place with user semantics.
+    // dragged joint itself sits out this drag — dragging a pinned hand simply moves the pin —
+    // and no other does (below). A user pin that coincides with a contact pin takes the
+    // contact's place with user semantics.
     m_pinUser.assign(m_pins.size(), 0);
     std::size_t userPinCount = 0;
     if (userPins != nullptr) {
@@ -421,38 +423,56 @@ std::size_t IkRig::addUserPins(const std::vector<int>* userPins, const std::vect
             if (m_girdleGrab && u == m_grabbed) {
                 continue; // (the grabbed joint itself, promoted to the pelvis: dragging a pin moves it)
             }
-            // The subtree exclusion is for LIMB drags (a pinned toe under a dragged foot would
-            // fight the drag). A PELVIS drag has the whole body in its subtree — there the user
-            // pins are exactly the anchors the drag must respect (a crouch under a held hand).
-            // (... for the effector and for each of THE GROUP's secondaries: a pinned toe under a
-            // second dragged foot would fight that foot's row as it would the first's.)
-            const auto inSubtreeOf = [&](int eff) {
-                if (eff == m_pelvis) {
-                    return false;
-                }
-                // (... and a SCOPED TRUNK drag — Ctrl on the chest, the abdomen, the neck, 2026-10-28:
-                // the chain alone moves, and a pin below it is what the user asked to hold — the
-                // solve serves it with the pinned limb's own bones, which hang below the effector
-                // and are unknowns for that: a pinned hand stays while the chest bends toward it and
-                // its arm folds, and when the arm runs out the pin stops the chest. A PLAIN trunk
-                // drag leaves such a pin out, as before: the body follows the chest there.)
-                if (m_scoped && eff == m_effector && effectorIsTrunk()) {
-                    return false;
-                }
-                return isUnder(u, eff);
-            };
-            static const bool kFixedHoldReach = std::getenv("IK_PIN_HOLD_FIXED_REACH") != nullptr; // A/B probe
+            // A PIN HOLDS UNDER EVERY DRAG OF ANOTHER JOINT (2026-12-03; the user, with both hands
+            // pinned and the chest dragged: "dragging the chest causes the hands to ignore the
+            // pinning. Pinned joints should never move regardless of what other body part is being
+            // pulled on"). The only pin that sits a drag out is the one ON a dragged joint — the
+            // effector, one of THE GROUP's secondaries, a girdle joint grabbed and promoted to the
+            // pelvis (above): dragging a pinned joint moves its pin. Until then two more did:
+            //
+            // (1) UNDER A TRUNK JOINT. Every pin in the dragged joint's subtree that was not below it
+            // in its own limb sat out — which is every pinned hand under a dragged chest or upper
+            // chest (and under a pectoral's grab, promoted to the chest: what a click on the chest
+            // finds as often as not), and a pinned head under either. The rule had been written for
+            // limb drags ("a pin inside the effector's subtree would fight the drag") and kept for
+            // the trunk so that the body could follow a dragged chest freely: both hands pinned and
+            // the chest taken 15cm sideways and 10 forward moved them 26-33cm on the eight rigs. The
+            // pelvis drag was excepted from the first (a crouch under a held hand), a Ctrl drag of
+            // the torso on 2026-10-28; a plain one is no different — the pinned limb's bones hang
+            // below the effector on the pin's own path and are unknowns of the solve, so the arm
+            // folds or straightens to keep the hand, and when it runs out the pin stops the chest
+            // (0.0002-0.005mm now: the harness's pin-hands-trunk phases).
+            // IK_TRUNK_DRAG_DROPS_PINS is the A/B: that rule as it was.
+            //
+            // (2) CLOSE BELOW THE DRAGGED JOINT IN ITS OWN LIMB (belowInItsLimb, nearer than
+            // kEffectorPinHoldReach or kEffectorPinHoldShare of the limb): a pinned toe under a
+            // dragged foot, a pinned fingertip under a dragged hand — "they fight the drag itself".
+            // They do, and that is what a pin is for: the foot then turns about its pinned toe (the
+            // heel comes up 7cm of a 10cm pull and rests), the hand about its fingertip, and the pin
+            // stays to a thousandth of a millimetre where it rode 14 and 21cm along. Further down
+            // the limb a pin always held (a pinned hand under a dragged elbow: what the joint
+            // swivels about). IK_PIN_NEAR_SITS_OUT is the A/B: that rule as it was.
+            static const bool kTrunkDropsPins = std::getenv("IK_TRUNK_DRAG_DROPS_PINS") != nullptr; // A/B probe: as before 2026-12-03
+            static const bool kNearSitsOut = std::getenv("IK_PIN_NEAR_SITS_OUT") != nullptr;        // A/B probe: as before 2026-12-03
+            static const bool kFixedHoldReach = std::getenv("IK_PIN_HOLD_FIXED_REACH") != nullptr;  // A/B probe (of the near rule's reach)
             const float limbLength = pathLenToRoot(u) - pathLenToRoot(limbJunction(u));
             const float holdReach = kFixedHoldReach ? kEffectorPinHoldReach * m_sizeScale
                                                     : std::min(kEffectorPinHoldReach * m_sizeScale, kEffectorPinHoldShare * limbLength);
-            bool sitsOut = inSubtreeOf(m_effector) && (!belowEffectorInItsLimb(u) || pathLenToEffector(u) < holdReach);
+            const auto sitsOutUnder = [&](int eff, float pathLen) {
+                if (eff == m_pelvis || !isUnder(u, eff)) {
+                    return false; // (never: a pin beside the dragged joint, or anywhere under a pelvis drag)
+                }
+                if (belowInItsLimb(u, eff)) {
+                    return kNearSitsOut && pathLen < holdReach; // (2)
+                }
+                return kTrunkDropsPins && !(m_scoped && eff == m_effector && effectorIsTrunk()); // (1)
+            };
+            bool sitsOut = sitsOutUnder(m_effector, pathLenToEffector(u));
             for (std::size_t k = 0; k < m_secondaries.size() && k < m_secAncestor.size() && !sitsOut; ++k) {
-                sitsOut = inSubtreeOf(m_secondaries[k]) &&
-                          (!belowInItsLimb(u, m_secondaries[k]) ||
-                           pathLenToChain(u, m_secAncestor[k], m_secAncestorLen[k]) < holdReach);
+                sitsOut = sitsOutUnder(m_secondaries[k], pathLenToChain(u, m_secAncestor[k], m_secAncestorLen[k]));
             }
             if (sitsOut) {
-                continue; // (further down the dragged joint's own limb it HOLDS: see kEffectorPinHoldReach)
+                continue; // (only under one of the two A/B probes)
             }
             const glm::vec3& held = positions[static_cast<std::size_t>(u)];
             IkEffector userPin{u, held, 1.0f, -1.0f};

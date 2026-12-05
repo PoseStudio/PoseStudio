@@ -16,6 +16,9 @@ Every control in one place. "Viewport focus" means you have clicked in the 3D vi
 | Left-drag | on a light's marker | Move the light in the plane facing you. A light aimed at the figure stays aimed at it. |
 | Wheel | during a left-drag of a light | Move the light toward or away from the camera. |
 | Right-click | on a light's marker | The light's menu: Aim at Subject, Switch Off / Switch On, Delete Light. |
+| Left-drag | on the violet marker at an end of a tie ([joints pinned together](posing.md#moving-a-pin-point)) | Move that end — its pin point — to another place on the body: it lands in the middle of the part under the pointer. Nothing is posed; the tie becomes as long as its ends are apart. |
+| Wheel | during a left-drag of a tie's marker | How deep the pin point sits in the part under the pointer: down, to the skin on your side; up, toward the far side. |
+| Right-click | on a tie's marker | Its menu: Move Pin Point Back to Joint, Unpin from Each Other. |
 | Left-click | on a joint | Select the joint (and make its figure the active one). A click on the face selects the head; a click on the palm or the back of the hand selects the hand. |
 | Shift + left-click | on a joint | Add the joint to the selection, or take a selected joint out of it again. |
 | Shift + left-drag | on a selected joint | Move all the selected joints together, by the same amount; the body follows as in a plain drag. |
@@ -42,6 +45,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | Key | Needs | Action |
 | --- | --- | --- |
 | `P` | viewport focus, a joint selected | Pin or unpin the selected joint |
+| `Shift+P` | viewport focus, two or more joints selected (`Shift` + click) | Pin the selected joints together — to each other, not to the scene; again to release them. With one joint selected: release everything it is pinned to |
 | `B` | a joint selected | Bend the joint with the mouse: move to turn it, click to keep |
 | `S` | a joint selected | The same for Side-Side |
 | `T` | a joint selected | The same for Twist |

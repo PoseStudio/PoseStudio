@@ -35,6 +35,7 @@
 #include <glm/glm.hpp>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pose {
@@ -67,11 +68,26 @@ struct ProjectMaterial {
     }
 };
 
+/// One saved JOINED PIN: the two joints pinned to each other, by bone name, and where each end
+/// is attached — its PIN POINT: the bone that carries it ("" = the end is at its joint, where
+/// every pin starts) and the point's offset from that bone's joint in the bone's frame (metres).
+struct ProjectJoinedPin {
+    std::string a;
+    std::string b;
+    std::string pointBoneA;
+    std::string pointBoneB;
+    glm::vec3   pointOffsetA{0.0f};
+    glm::vec3   pointOffsetB{0.0f};
+};
+
 /// One saved figure: its source file plus the state to restore onto the re-imported model.
 struct ProjectFigure {
     std::string          source;   ///< Absolute path of the imported file (any format the application imports).
     PoseRows             pose;     ///< The pose snapshot's rotation rows: (bone name, Euler degrees).
     std::vector<std::string> pins; ///< The user's pinned bone names (the snapshot's @pin: rows).
+    /// The JOINED PINS: joints pinned to each other (the snapshot's @join: rows), each with its
+    /// two PIN POINTS where they were moved off their joints (the @join1: / @join2: rows).
+    std::vector<ProjectJoinedPin> joinedPins;
     std::string          rootBone; ///< The bone carrying the saved pose translation ("" = none).
     glm::vec3            rootTranslation{0.0f}; ///< The skeleton root's pose translation (@trans: row).
     glm::vec3            translation{0.0f};     ///< The model transform's translation part.

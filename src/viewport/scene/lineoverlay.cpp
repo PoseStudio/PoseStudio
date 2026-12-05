@@ -43,6 +43,8 @@ constexpr float kGridLineGrey = 0.16f;
 
 const glm::vec3 kUserPinColor(1.0f, 0.55f, 0.12f);    // a user pin's orange — and the selected light's
 const glm::vec3 kContactPinColor(0.25f, 0.9f, 0.95f); // a drag's ground-contact pins
+const glm::vec3 kJoinedPinColor(0.80f, 0.45f, 1.0f);  // joints pinned to each other: the tie and its two ends
+const glm::vec3 kJoinedPinLitColor(1.0f, 0.86f, 1.0f); // ... and the end under the cursor or being moved
 
 // Screen-roughly-constant overlay marker radius, so a joint or light marker keeps a consistent
 // on-screen size as you dolly in/out: a small fraction of its distance to the camera in a
@@ -161,8 +163,10 @@ void emitSkeleton(LineWriter& out, const Model& fig, bool showSkeleton, const Ma
 
 /// An orange marker on every USER-pinned joint of every figure, always shown — a pin persists
 /// across drags, and the user must see where it is.
-void emitUserPins(LineWriter& out, const std::vector<std::unique_ptr<Model>>& models, const MarkerScale& scale) {
-    for (const std::unique_ptr<Model>& anyFig : models) {
+void emitUserPins(LineWriter& out, const std::vector<std::unique_ptr<Model>>& models, const MarkerScale& scale,
+                  const PinPointRef& mark) {
+    for (std::size_t m = 0; m < models.size(); ++m) {
+        const std::unique_ptr<Model>& anyFig = models[m];
         if (!anyFig->hasSkeleton()) {
             continue;
         }
@@ -170,6 +174,21 @@ void emitUserPins(LineWriter& out, const std::vector<std::unique_ptr<Model>>& mo
             if (anyFig->isBonePinned(i)) {
                 const glm::vec3 c = anyFig->boneWorldPosition(i);
                 out.octahedron(c, 0.45f * scale.radius(c), kUserPinColor);
+            }
+        }
+        // JOINED PINS: a violet tie between the two PIN POINTS — at the pin's joints until a point
+        // is moved (Armature::setJoinedPinPoint) — with a marker at each end, smaller than a user
+        // pin's so a joint that is pinned both ways shows both. The marker under the cursor, or
+        // being dragged, is drawn larger and lighter: it is a handle, and says so.
+        for (std::size_t p = 0; p < anyFig->joinedPins().size(); ++p) {
+            if (!out.fits(2)) {
+                break;
+            }
+            const glm::vec3 ends[2] = {anyFig->joinedPinPointWorld(p, 0), anyFig->joinedPinPointWorld(p, 1)};
+            out.line(ends[0], ends[1], kJoinedPinColor);
+            for (int end = 0; end < 2; ++end) {
+                const bool lit = mark == PinPointRef{static_cast<int>(m), static_cast<int>(p), end};
+                out.octahedron(ends[end], (lit ? 0.5f : 0.3f) * scale.radius(ends[end]), lit ? kJoinedPinLitColor : kJoinedPinColor);
             }
         }
     }
@@ -302,7 +321,7 @@ LineOverlay::~LineOverlay() = default;
 void LineOverlay::record(VkCommandBuffer cmd, const Camera& camera, VkDescriptorSet cameraSet,
                          const std::vector<std::unique_ptr<Model>>& models,
                          const Model* activeFigure, const std::vector<SceneLight>& lights,
-                         int selectedLight, uint32_t frameIndex) {
+                         int selectedLight, const PinPointRef& pinPointMark, uint32_t frameIndex) {
     VulkanBuffer& lineBuffer = m_vertexBuffers[frameIndex];
     const MarkerScale scale{camera.position(), camera.projectionIsOrthographic(), camera.distance()};
     const bool        lightSelected = selectedLight >= 0 && static_cast<std::size_t>(selectedLight) < lights.size();
@@ -318,7 +337,7 @@ void LineOverlay::record(VkCommandBuffer cmd, const Camera& camera, VkDescriptor
     if (activeFigure != nullptr) {
         emitSkeleton(out, *activeFigure, m_showSkeleton, scale);
     }
-    emitUserPins(out, models, scale);
+    emitUserPins(out, models, scale, pinPointMark);
     emitPointers(out, m_pointerLines, scale);
     for (std::size_t i = 0; i < lights.size(); ++i) {
         const bool selected = static_cast<int>(i) == selectedLight;

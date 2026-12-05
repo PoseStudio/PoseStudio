@@ -95,6 +95,9 @@ posestudio_check_tool(PoseStudioIkHarness ik-harness
         tools/ikharness/realphases_arm.cpp    # ... the arms, the lift-off
         tools/ikharness/realphases_floor.cpp  # ... crouches, contacts, the kneel family, sitting
         tools/ikharness/realphases_legs.cpp   # ... self-collision, the feet, limb drags, pelvis drags
+        tools/ikharness/realphases_skin.cpp   # ... the skin shell: parts against parts
+        tools/ikharness/realphases_tied.cpp   # ... wrists and ankles tied; a held drag at rest
+        tools/ikharness/realphases_touch.cpp  # ... the arm laid on the body's own skin; a limb pressing on a breast
         tools/ikharness/realphases_trunk.cpp  # ... the trunk
     INCLUDES
         tools/ikharness

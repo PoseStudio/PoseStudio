@@ -36,6 +36,9 @@ here, pictures there. A posing change is run here on every rig, and then looked 
 | `realphases_arm.cpp` | the arms, lifting her off the floor |
 | `realphases_floor.cpp` | crouches, live contacts, the kneel family, sitting |
 | `realphases_legs.cpp` | self-collision, the feet, knee and elbow drags, pelvis drags |
+| `realphases_skin.cpp` | the skin shell: parts dragged, pinned or tied against each other |
+| `realphases_tied.cpp` | wrists and ankles tied at once (seven gestures, with the solver's work a tick), and held drags that must come to rest |
+| `realphases_touch.cpp` | the arm laid on the trunk's own skin (the back, the belly, the upper chest), and — the only phases run with the soft body's breasts on — a limb pressing on a breast |
 | `realphases_trunk.cpp` | the trunk |
 | `sweep/` | the character sweep: `dump.sh`, `run.sh`, `summarize.py` (below) |
 
@@ -68,7 +71,14 @@ PoseStudioIkHarness <dump> --verbose        ... with the information rows and mo
 PoseStudioIkHarness <dump> --only kneel     the phases whose key contains "kneel"
 PoseStudioIkHarness <dump> --only =kneel    the phases of exactly that key
 PoseStudioIkHarness --list                  the keys, by family, in running order
+PoseStudioIkHarness <dump> --skin-slices <folder>   the skin shell's fields as pictures, and nothing else
 ```
+
+`--skin-slices` writes one `.ppm` per bone that has a skin field (the folder is made if it is not
+there): three middle slices of the field side by side — inside the skin red, outside grey with a
+ring every centimetre, the surface black, a node that is not this bone's own skin tinted blue —
+and prints the shell's size, its build time and its self-check. It is how to LOOK at what the
+solve is asked to keep parts out of.
 
 The dump may also be named in `POSESTUDIO_IK_SKELETON`; an argument wins. The exit code is 0 when
 no phase failed, 1 when one did, 2 for a command line the tool does not understand (it prints its
@@ -100,12 +110,15 @@ related gestures). `--list` prints them from the code itself:
 | live contacts, the kneel | `hands-plant`, `hands-rise`, `kneel` |
 | from a kneel | `kneel-allfours`, `allfours-up`, `prone`, `kneel-heels`, `kneel-limb`, `repeat`, `lunge`, `kneel-stand`, `kneel-foot-up`, `sit-stand` |
 | self-collision | `arm-across`, `leg-across`, `arm-vs-arm`, `shin-across`, `legs-cross`, `fk-collide` |
+| the skin shell | `skin-collide` (six phases: a hand pushed into a thigh and across the lap; the wrists tied and pulled into the lap, and a crouch with them there; a foot dragged through the other foot; the ankles tied; a hand tied to its thigh through a crouch; leg against leg — a knee dragged into the other knee, with the knees of a sit on the floor reported beside it — each gated on how deep one part's skin stands inside another's) |
+| wrists and ankles tied; a held drag at rest | `tied-both` (seven phases, one a gesture, each from the same scene — the wrists tied in front of her, the ankles tied: the hands pulled into the lap, the hips taken down, the hands raised, the chest bowed, a knee drawn out, a foot taken forward, a hand taken to the side — gated on the ties, the skin, the jumps, the hold coming to rest and, where the solver as it was and as it is are far apart on every rig, its work a tick), `hold-rest` (three phases: a hand held with the cursor inside the belly, a hand held in front of the hip, and a held drag that rests and follows again when the cursor moves) |
+| the arm on the body; a limb on a breast | `arm-touch` (three phases: the hand laid on the small of the back, on the lower belly and on the upper chest — each three legs, out, across, in, AIMED AT THE BODY'S OWN SKIN: the place is found by marching to the trunk's skin on a probe of the figure, `Armature::trunkSkinAt`, and the cursor ends four centimetres under it — gated on how far the palm's skin stands from the trunk's skin at the end, `RunResult::trunkGapEnd`, and on how far the head was pushed AWAY from the hand: the body is not pushed over by its own arm; a body that bows TOWARD a place its arm cannot reach is the reach's own and is reported), `breast-press` (two phases, `Scenario::softBreasts`: a hand pressed onto the far breast moves it and leaves no limb standing in it as shown; a hand raised under its own side's breast lifts it — sized by the breast's own underside and by how far it gives, `Armature::breastGiveUpOf`, and gated from two thirds of the base figure's fullness — skipped on a figure with no breast on the side asked about) |
 | sitting on the floor | `sit`, `floor-seat` |
 | the feet | `deep-crouch`, `hover-heal`, `strained-release`, `foot-lift`, `foot-place` |
 | knee and elbow drags | `knee-drag`, `elbow-drag` |
 | pelvis drags | `hip-sway`, `hip-hinge`, `girdle-grab`, `hip-back-walk`, `walk`, `chest-step` |
 | the trunk | `reach-down`, `lifted-foot`, `limb-grab`, `crouch-lean`, `posed-start`, `seated`, `trunk-bow`, `trunk-bow-up`, `head-right`, `trunk-follow` |
-| user pins, tremble | `pin-hand-drag`, `pin-hand-crouch`, `pin-foot-chest`, `tremble-slow`, `tremble-med` |
+| user pins, tremble | `pin-hand-drag`, `pin-hand-crouch`, `pin-foot-chest`, `pin-hands-trunk` (three phases: pinned hands under chest and head drags, no lift-off against a pin, a pinned toe or fingertip under its own foot's or hand's drag), `joined-pins` (four phases: the wrists pinned to each other and an elbow, a hand, the hips and a Ctrl-drag pulled; one wrist pinned to the world as well; the PIN POINTS moved off their joints — cuffs up the forearms, a tie between the palms; the pairs' bookkeeping, their pin points and the snapshot's rows), `tremble-slow`, `tremble-med` |
 | what a grab lands on | `eye-grab`, `pectoral-grab`, `digit` |
 | the soft body's fields | `fold-weights`, `thigh-field` |
 | the tail | `head-straighten`, `child`, `landing`, `hold-still` |
@@ -120,6 +133,10 @@ PoseStudioIkHarness <dump> --custom <bone> <dx> <dy> <dz> <moveTicks> <holdTicks
         [--before <bone> <dx> <dy> <dz>]... a drag made and RELEASED before the measured one
         [--share <0..1>]                    grab the bone's body that share of the way along its segment
         [--pin-after]                       set the pins after the --before drags, not before them
+        [--ctrl]                            make the drag with Ctrl held (the grabbed chain alone; the hips: the figure move)
+        [--join <bone> <bone>]...           pin the two joints TO EACH OTHER (a joined pin), where the pins are set
+        [--join-at <bone> <share> <bone> <share>]   the PIN POINTS of the --join before it: each moved onto that bone's limb
+                                            segment, that share of the way along it ("-" for a bone: that end stays at its joint)
         [--to-rest]                         take the joint back to where it sat before the --before drags
         [--return <ticks>]                  bring the cursor back to the start, then hold
         [--hover <m>] [--scale <s>]         a hovering figure; a scaled skeleton
@@ -145,7 +162,7 @@ reference generation's, e.g. `lHand`, `chest`, `hip`) or by the rig's own id.
 [FAIL] [real] ...
        hand-to-cursor at rest (mm)           31.2000  <= 5.0000   <-- FAIL
 [SKIP] [real] ... (the reason)
-175 phase(s): 0 failed, 0 skipped
+204 phase(s): 0 failed, 0 skipped
 ```
 
 - A phase is one line — `[PASS]`, `[FAIL]` or `[SKIP] name (why)` — and its rows under it.
@@ -181,9 +198,111 @@ Environment variables that make a run print more. None changes a measurement.
 | `IK_HARNESS_EULER_TICKS="lThigh,lShin"` | with the leg trace: those bones' channels every tick |
 | `IK_HARNESS_ARM_TRACE=1` | the left arm's channels and the hand's place, every tick |
 | `IK_HARNESS_TRUNK_TRACE=1` | the cursor, the grab, the hip, a knee, the pins and the spine, every tick |
+| `IK_HARNESS_SOFT_BREASTS=1` | lever: EVERY scenario runs with the soft body's breasts on, as the application ships (the harness's default is the engine as it was: off, but for the phases that ask). What a full bust does to a gesture when it gives, beside what it does rigid |
+| `IK_HARNESS_TICK_TIME=1` | with `--verbose`: after each scenario, the engine's own time per tick of the measured drag (mean and worst, in ms). The application's budget is 16 ms a tick. Timings differ from run to run, so a report made with it is not one to compare byte for byte. `=2` also prints every tick's own time on stderr (`[tick] <n> took <ms>`): whatever the engine's traces printed for a tick lies between two of those lines, so a slow tick can be read (with `IK_JS_LM_TRACE=1`: how many descents, dampings and trials it took) |
+| `IK_JS_TIME_TRACE=1` | prints, when the run ends, where the solver's time went — the plane source at a linearization and at a trial, the linearization, the step's passes (and of them the factorization), a trial's kinematics and cost — and how often each ran: descents, iterations, dampings, passes, trials, how many trials were refused and how many of those unread. Read it before a solver change is made for speed |
 | `IK_HARNESS_VOLUME_TRACE=1` | the deepest joint inside a body volume, every tick |
 | `IK_HARNESS_PENETRATION_TRACE=1` | every joint that goes over 1 cm through the floor, as it does |
 | `IK_HARNESS_ASYMMETRY_TRACE=1` | the left/right pairs over 2 cm apart at a run's start; `=2` also the worst pair per tick once it passes 5 mm |
+
+THE SKIN SHELL has probes of its own, read by the engine (so they work in the application too):
+
+| Variable | Does |
+| --- | --- |
+| `IK_SKIN_TRACE=1` | prints the shell as it is built (a line per field), the pairs of parts a rig asks about, and each tick the drag target is held off the cursor by skin (and whose) |
+| `IK_SKIN_WALK_TRACE=1` | prints every step of the drag target's walk toward the cursor: how far it has to go, what the skin pushed it back by, whose skin against whose — what to read when a dragged joint will not go where it is asked |
+| `IK_JS_NO_SKIN_ROWS=1` | A/B: the solve gets no row from the shell |
+| `IK_JS_NO_SKIN_CLAMP=1` | A/B: the drag target is not kept out of skin |
+| `IK_NO_SKIN_SHELL=1` | A/B: no shell is built at all (the skin measures then read 0) |
+| `IK_SKIN_NO_REDISTANCE=1` | A/B: the fields as first written, not made true distances |
+| `IK_SKIN_CLAMP_WHOLE_PART=1` | A/B: a dragged elbow's or knee's whole segment is carried with the drag target |
+| `IK_SKIN_NO_ARM_TRUNK=1` | A/B: a forearm and a hand are kept out of the torso by the body volumes' hull alone, as before 2026-12-04 (the `arm-touch` phases then fail on their gap — all three on the base figure, one to three on every reference rig: the hand stands centimetres off the skin, or inside it at the buttocks) |
+| `IK_SKIN_CLAMP_PALM_ONLY=1` | A/B: against the trunk the dragged hand's target is placed for its palm alone, not for its fingers and its forearm too (the trunk then leans away from its own arm) |
+| `IK_SKIN_CLAMP_LEVER=<share>` | lever: against the trunk the hand's target answers for the forearm's skin from this share of the way from the elbow to the wrist on (0.3; nearer the elbow it is the rows'). Higher brings the palm nearer the chest and leans the trunk away from the arm |
+| `IK_SKIN_WALK_TRUNK_AS_LIMB=1` | A/B: along the trunk's skin the drag target keeps creeping at the release pace while the cursor stands, as it does along a limb (a hand held inside the belly then never comes to rest) |
+| `IK_SKIN_WALK_TRUNK_PACE=<m>` | lever: toward a cursor only just under the trunk's skin the target goes on this far a tick once the cursor stands (2.5 cm) |
+| `IK_SKIN_NO_FINGER_ROWS_ON_TRUNK=1` | cost switch (not the default): the fingers make no rows against the trunk — an eighth of the skin walk's time with both hands at the body, and one knife-edge gesture moved (a hand taken from the hip to the top of the head in one stroke) |
+| `IK_JS_HAND_LAY_NO_SKIN=1` | A/B: the hand lay reads the body volumes alone for the surface a hand lies on, not the trunk's skin |
+| `IK_JS_HAND_LAY_SKIN_AT_TARGET=1` | A/B: ... and reads that skin at the wrist's own target alone, not also where the pointer has the grabbed point (a hand brought behind the back in one stroke then arrives edge-on, its wrist a hand's width off the skin and out of the skin's reach, and stays so) |
+| `IK_SKIN_HULL_TRACE=1` | prints, at the rig's build, how far the torso volumes' hull stands off the trunk's skin for a hand brought straight at it, on a grid over the front and the back (the measurement the arm-on-skin rule came from) |
+| `POSESTUDIO_BREAST_NO_CONTACT=1` | A/B: a limb does not move a breast, and the posing keeps limbs out of the breast as sculpted (the `breast-press` phases fail) |
+| `POSESTUDIO_BREAST_NO_SQUASH=1` | A/B: THE SQUASH off, all of it — a pressed breast moves as one piece and gives no further than its jiggle goes, its firm core is the skin moved in by the give, a deep touch is answered along the skin's normal, and between ticks it is read from the pose's rest every time (the application as before 2026-12-05) |
+| `POSESTUDIO_BREAST_CORE_BY_GIVE=1` | A/B: the breast's firm core as the skin moved in by its give along the way from the chest wall (now: where the breast still is once it has gone out of the way of a limb at that place — with a give deeper than the breast is thick the old core let a forearm through a full breast) |
+| `POSESTUDIO_BREAST_CORE_ANY_MOVE=1` | A/B: the firm core as the round first had it — a limb let in wherever ANY move of the breast uncovers the place (a thumb in under a full breast and the palm of the same hand in over it, each by a move of its own: 4-9 mm left in the breast on five characters of the sweep) |
+| `POSESTUDIO_BREAST_CORE_SLIGHT_AS_FULL=1` | A/B: a SLIGHT breast's firm core by the limb's own move too, as a full one's is (now: by its softness to a limb a breast's core goes from the any-move rule, in full up to a softness of 0.55, to the limb's own move from 0.8 on — a low dome is pressed wherever a limb lies on it, and read by the limb's own move a palm was let 5 mm into a slight breast where the round before let it 13: four slight busts moved half as far under a pressed hand as they had) |
+| `POSESTUDIO_BREAST_DEEP_BY_NORMAL=1` | A/B: a touch deep in a breast answered along the skin's own normal there (now: along THE ONE WAY, below) |
+| `POSESTUDIO_BREAST_CONTACT_EACH_FOR_ITSELF=1` | A/B: no ONE WAY — every deep touch searches its own way out and every press has its say (now: the way is settled once for everything that stands deep in the breast's body, and a limb whose own way out is against it takes no part: the points of one hand lying through a full breast had asked for five ways and cancelled, a wrist left 27-38 mm in a breast that had moved a quarter of what it could) |
+| `POSESTUDIO_BREAST_GUARDS_IN_FULL=1`, `POSESTUDIO_BREAST_GUARDS_BY_UNDERSIDE=1` | A/Bs: a limb standing outside the sculpted breast objects in full to a move that enters it, whatever share of the move its skin takes / by the breast's firmness as a press does (now: by how far the skin there stands out of the chest wall — the skin of the fold under a full breast is the wall's and has no veto) |
+| `POSESTUDIO_BREAST_NO_GUARDS=1` | DIAGNOSIS ONLY: nothing a breast is moved into objects (is a move being taken back by the guards, or do the presses disagree?) |
+| `POSESTUDIO_BREAST_FINGERS_AS_LIMBS=1` | A/B: a finger's or a toe's skin moves a breast like any limb's and counts as a limb left standing in it (now: FINGERS GIVE, as in the posing — a finger nudges the breast by 8 mm at most and beyond that sinks in, has no vote on the one way, is no guard, and is not counted: a thumb standing up under a full breast had shoved it 58 mm, and most of what the sweep counted as left in a breast was a thumb's skin) |
+| `POSESTUDIO_BREAST_OUTWARD_ANSWERS=1` | A/B: a touch may be answered by a move of the breast OUT of the chest, and a limb lying on skin that faces partly into the chest objects to a press into it (now: neither — a hand lying on top of a breast took back the whole press of the palm in front, and a breast under a hand laid flat on it did not flatten) |
+| `POSESTUDIO_BREAST_BODY_BY_WEIGHT=1` | A/B: a pressed breast's body by its skin weight alone — no shear from its base sideways, no firm base (a full breast pushed toward the sternum then leaves a stretched sheet of skin at its outer side, and an upper arm against its base throws it to its limits) |
+| `POSESTUDIO_BREAST_STATIC_FROM_SCRATCH=1` | A/B: between ticks (a dial, `B` / `S` / `T`, the end of a drag) a breast's contact read from the pose's rest every time (now: from where it was left, let back toward its rest a little at a time — a breast a hand had lifted was otherwise found under the hand one dial step later) |
+| `POSESTUDIO_BREAST_PUSH_UNCAPPED=1` | A/B: a touch asks the breast for whatever takes ITS skin off the limb, however little that skin goes with the breast (as before 2026-12-05's second look: an upper arm a millimetre into a breast's outer base walked the whole breast to its limit). The default caps what a touch may ask in all at its own intrusion into the breast where no limb has moved it, by `POSESTUDIO_BREAST_PUSH_GAIN` (1.15) and the touch's say. |
+| `POSESTUDIO_BREAST_PUSH_UNFILTERED=1` | A/B: a limb's push on a breast is put where the contact's reading says, tick by tick (the reading's every change is a jump). The default leads it there: a target held with slack, moving no faster than `POSESTUDIO_BREAST_PUSH_LEAD` (0.30 m/s; 0 = no limit), followed by a critically damped follower — `POSESTUDIO_BREAST_PUSH_OUT` (38 rad/s) as a limb presses in, `POSESTUDIO_BREAST_PUSH_BACK` (20) as it gives way. |
+| `POSESTUDIO_BREAST_SWEEPS_IN_FULL=1` | A/B: each sweep of the breast contact's solve gives every touch all of what is still missing (between a palm and fingers that ask opposite things the last ask wins, and the breast flips from one end of its room to the other as they trade a millimetre). The default gives less each time round, so it comes to rest between them. |
+| `POSESTUDIO_BREAST_ANSWER_POWER=2` | A/B (a lever: 1 is the default): a touch on a breast answered toward where the breast has room by its room SQUARED — a full breast, with twice the room across the chest that it has into it, then answers a palm pressed into its front mostly sideways (four centimetres across the chest where a centimetre and a half of flattening does). |
+| `POSESTUDIO_BREAST_WAY_BY_ROOM=1` | A/B: the one way a breast goes for what stands deep in it chosen by the least SHARE of its room that way (now: the shortest way it has room for at all). |
+| `POSESTUDIO_BREAST_CORE_SHARE=<share>` | lever: how much of its limits the breast is taken to for its firm core (0.7: a limb that touches a breast in two places asks for two moves at once, and at 0.8 a wrist or a thumb stayed 4-9 mm in a breast at its limits on full-busted characters) |
+| `POSESTUDIO_BREAST_SQUASH_UP` / `_SIDE` / `_DOWN` / `_IN=<share>` | levers: how far a squashing breast gives each way, as shares of its own height, width and depth at the base female's softness (0.34 / 0.30 / 0.23 / 0.41) |
+| `POSESTUDIO_BREAST_SQUASH_SHARE` / `_MOST` / `_BULGE` | levers: how much of a push a breast of size 0 takes up by changing shape (0.55; +0.25 per unit of fullness), the most it is compressed (0.34 of its extent), and how much of the lost volume comes out as bulge (1) |
+| `POSESTUDIO_BREAST_BODY_FROM` / `_FULL`, `POSESTUDIO_BREAST_UNDER_FROM` / `_FULL` / `_WIDE` / `_WIDE_GONE` | levers: where a breast shears from (shares of how far its apex stands out of the chest wall: 0 .. 0.45) and where its underside counts as under it (shares of its half-height below its middle 0 .. 0.45, within 0.80 .. 1.15 of its half-width) |
+| `POSESTUDIO_BREAST_SHARE_BLEND=<m>`, `POSESTUDIO_BREAST_SHARE_TRACE=1` | lever: the distance over which a breast bone's skin weight is taken to fade across its patch's edge, at the base female's size (0.072) / prints, at import, that estimate against the vertices' real weights, by tenths |
+| `POSESTUDIO_BREAST_CONTACT_ROUNDS` / `_SWEEPS` | levers: how many times a contact reading re-reads the touches (3) and sweeps them (4) |
+| `POSESTUDIO_BREAST_CONTACT_TRACE=1` | prints each breast's contact as it changes: how far it was pushed and which way, how many points of the limbs' skin press on it, how deep one still stands in it and whose (`=2`: also each reading's one way, every round's move with what the presses and the guards each added to it, and every ask that added over 4 mm or is left standing at the end) |
+| `POSESTUDIO_BREAST_CONTACT_DOWN=<share>` | lever: how far a limb may push a breast DOWN the chest, as a share of its sideways and upward give (0.4) |
+| `IK_SKIN_LEGS_FEET_ONLY=1` | A/B: a leg that is dragged or turned is asked about by its foot alone, as two legs that stand are (its knee, shin and thigh meet the other leg at the body volumes' capsules) |
+| `IK_SKIN_WALK_NO_LEAD_CAP=1` | A/B: along the skin the drag target no longer waits for its joint (it may creep centimetres ahead of a part that something else holds back, and snap) |
+| `IK_SKIN_TIME_TRACE=1` | prints, when the run ends, how often the shell was asked (for the solve's rows, for the drag target, for a depth), how long that took, and how many probes it reached, put to a field, read in full and found within the margin; and a line of the running totals at every drag's start, so one drag's share is the difference of two |
+| `IK_SKIN_NO_CLUSTER_CULL=1` | A/B of cost alone: every probe within a field's reach is read in full, one after another, as before the walk passed over whole clusters, asked the field's floor first and read each cluster's deepest probe alone. The answers are the same to the bit — a report made with it must compare equal |
+| `IK_JS_DENSE_PASSES=1` | A/B of cost alone: every pass of a step builds its matrix afresh, row pair by row pair, and factors it entry by entry, as before the passes' arithmetic was made to run wide. Same to the bit |
+| `IK_JS_SKIN_END_ANY_READ=1` | A/B of a RULE, not of cost: a hand or a foot counts as touching — and its own joint joins the solve for the rest of the drag — from any reading of the plane source, a refused trial's included, as until 2026-12-03 (now: from the poses the descent stood at). Every trial is then read in full. With it the reports are, byte for byte, those of the engine before the efficiency round: the proof that nothing else in that round changed an answer |
+| `IK_JS_FULL_TRIAL_PLANES=1` | A/B of cost alone: every trial reads the plane source in full, as before a trial was refused unread where its cost already said so and judged by its cost rows otherwise. Same to the bit |
+| `IK_JS_SKIN_ROW_SHARE=<share>` | lever: a skin row's weight as a share of a floor row's (0.03) |
+
+With the first two A/Bs set together the `skin-collide` phases fail on every rig: the gestures
+as they were, parts through parts. With `IK_SKIN_LEGS_FEET_ONLY=1` the leg-against-leg phase
+fails on every rig (a knee stands 15-50 mm inside the other knee).
+
+THE SOLVE BESIDE A SKIN CONTACT, A HELD DRAG AT REST AND THE WALKED VOLUME CLAMP (2026-12-04) each
+have an A/B, read by the engine. These change what a tick ends in, so a report made with one is
+not the default's; with ALL of the A/Bs below set, the phases that existed before that day
+print what they printed then.
+
+| Variable | Does |
+| --- | --- |
+| `IK_JS_CONTACT_DAMPING_FRESH=1` | A/B: every descent starts its damping from nothing and lowers it after every step, as before the damping beside a contact was remembered from one descent to the next (with it no descent counts as a contact descent: the crawl's cut and the fresh ladder are off too) |
+| `IK_JS_CONTACT_DAMPING_CARRIES_LAST=1` | A/B: the damping carried to the next descent is the last step's, not the one the descent would have tried next |
+| `IK_JS_CONTACT_NO_FRESH_LADDER=1` | A/B: a remembered damping that finds no step ends the descent (now: one more iteration from a fresh damping, the rungs the memory skipped) |
+| `IK_JS_CONTACT_KINK_ROWS=1` | opt-in, NOT the default: a descent that ends kinked at the skin's cost — every step it proposes refused, or taken far up its ladder — gets one iteration whose model also holds the skin rows of the step it refused. Built for a stall of the tied gallery that turned out to have other causes; on the reference rigs it helps one tied gesture and hurts another, and on the custom characters it makes four worse in the tied and cuffed phases |
+| `IK_JS_CONTACT_KINK_MOST=<n>` | lever: ... no more than `n` such iterations a descent (3) |
+| `IK_JS_CONTACT_CRAWL=<share>` | lever: two steps running that each take less than this share off the cost end a descent beside a contact (0.001; `0` = never) |
+| `IK_JS_CONTACT_CRAWL_STILL=<share>` | lever: ... the share it comes down to under a target that stands still (0.00003; `0` = a held descent is never cut) |
+| `IK_JS_CONTACT_CRAWL_STAYS_DOWN=1` | A/B: ... and stays at for as long as the target stands (now: back up once the body has had its time to arrive) |
+| `IK_JS_CONTACT_CRAWL_BUDGET=<n>` | lever: a descent is not cut for crawling before `n` / (its one-sided rows) iterations, between two and sixteen (800; `0` = whatever its size) |
+| `IK_JS_CONTACT_RETRY_EVERY_CALL=1` | A/B: the fold retry never sits a call out under a still target |
+| `IK_JS_CONTACT_RETRY_RUNS_OUT=1` | A/B: ... and its kicked descent is never given up early |
+| `IK_JS_SEGMENT_ROW_NEAREST=1` | A/B: a limb segment's row against a body volume stands at the segment's point nearest the capsule's axis, as it did, not where the segment is deepest |
+| `IK_JS_SEGMENT_ROW_NO_ALLOWANCE=1` | A/B: a segment's row found inside its volume when a drag begins asks to be out at once (now: it forgives what the press found and takes that back at half a millimetre a tick, so the segment comes out over a few ticks) |
+| `IK_JS_SEGMENT_ALLOW_TRACE=1` | prints, at a drag's first tick, each limb segment found inside a body volume and how much its row forgives |
+| `IK_NO_DRAG_REST=1` | A/B: a held drag is solved at every tick for as long as the button is down |
+| `IK_JS_VOLUME_CLAMP_NEAREST=1` | A/B: a drag target inside a body volume is pushed out by the nearest way, as it was (now: walked to from the last tick's answer, so it stays on the side it came from) |
+| `IK_JS_VOLUME_WALK_SLIDE=<gain>` | lever: along a volume the walked target slides this many times what the cursor moved (2; `0` = it stands still there) |
+| `IK_JS_VOLUME_WALK_SHALLOW=<m>` | lever: a cursor less than this far inside a body volume (8 cm, figure-scaled), with the body going on well beyond it, is walked to along the surface whether or not it moves (`0` = never: the target slides only as the cursor moves) |
+| `IK_JS_VOLUME_WALK_SHALLOW_PACE=<m>` | lever: what that walk makes up a tick once the cursor stands (2.5 cm; while the cursor moves the target slides with it) |
+| `IK_JS_VOLUME_WALK_LEAD_UNSERVED=1` | A/B: the walked target's lead over a hand or a foot is measured to the walk's own place, not to where the joint is asked to stand once its fingers or toes are kept out |
+| `IK_JS_HAND_LAY_TARGET_SPEED=1` | A/B: the hand lay's speed gate reads the followed target's speed alone, not the lesser of it and the cursor's own |
+| `IK_JS_AKIMBO_PULLS_IN=1` | A/B: the hand lay's elbow reference may pull an elbow IN as well as take it out |
+| `IK_REST_TRACE=1` | prints, tick by tick, what keeps a held drag from resting: whether the cursor stood still, what was still under way (a bit each: 1 a pin or a share easing, 2 the follower, 4 a post-step, 8 the soft body, 16 a step, 32 a lift), how far the fastest joint went, the quiet ticks so far |
+| `IK_VOLUME_WALK_TRACE=1` | prints every step of the drag target's walk out of the body volumes |
+| `IK_JS_RETRY_TRACE=1` | (as before) and, for each kicked descent, its cost iteration by iteration with the bar it had to get under — what the give-up rule was measured on |
+| `IK_JS_ROW_TRACE_AT=<n>` | with `IK_JS_ROW_TRACE=1` or `IK_JS_TRIAL_PLANE_TRACE=1`: the trace at the n-th damping of a refused ladder (a step of that size), not its first or last |
+
+The work rows of the `tied-both` phases count the solver's passes and trials a tick
+(`Armature::ikTickWork`): a measure of cost that is the same on every machine and at every load,
+where milliseconds are not. With the three damping, crawl and retry A/Bs set those phases fail
+on their work gates; with `IK_NO_DRAG_REST=1` every phase with an idle row fails; with
+`IK_JS_VOLUME_CLAMP_NEAREST=1` the hand held inside the belly fails.
 
 Two more are levers, not traces: `IK_HARNESS_PRONE_SHARE=<share>` scales the prone phase's travel
 (in thigh lengths; 1.25), and `IK_HARNESS_NO_PROBE_RIG=1` builds the phases' rest probe without a
@@ -251,6 +370,7 @@ What a `Scenario` can say:
 | `before` | drags made and released before the measured one (`{grab, offset, moveTicks, holdTicks}`) |
 | `toRest` | the measured drag takes the joint back to where it sat before the `before` drags |
 | `userPins` | joints pinned before the drag; `pinsAfterBefore` sets them after the `before` drags |
+| `joined` | pairs of joints pinned TO EACH OTHER (joined pins), set where the user pins are; `RunResult::joinedDevMax` is the worst change of a pair's distance over the drag and its settle. `joinedPoints[k]` moves the PIN POINTS of `joined[k]` (a bone and a share of the way along its limb segment for each end, `""` = at its joint: `Armature::setJoinedPinPointOnSegment`), and the distance measured is then the two points' |
 | `resetAfterBefore` | Reset Pose after the `before` drags (the determinism phase) |
 | `prePose` | an FK pre-pose, `{bone, euler degrees}` |
 | `fkAfterBefore` | FK rotations set after the `before` drags: a dial turned between two drags |

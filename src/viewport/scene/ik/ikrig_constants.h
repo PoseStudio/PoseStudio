@@ -36,6 +36,9 @@ namespace {
 // sideways off the user's target).
 constexpr float kEffectorLiftReach = 0.65f;
 
+// (THE NEAR RULE, RETIRED 2026-12-03 — read only under its A/B probe, IK_PIN_NEAR_SITS_OUT: every
+// user pin holds under a drag of another joint now, see IkRig::addUserPins. What follows is the rule
+// as it stood.)
 // A USER pin BELOW the dragged joint holds when it is at least this far down the limb from it (tree
 // path, world units): a pinned hand under a dragged ELBOW, a pinned foot under a dragged knee —
 // the pin is what the joint then swivels about. Nearer than this it sits the drag out, as every

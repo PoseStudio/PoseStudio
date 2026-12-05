@@ -117,8 +117,15 @@ void RealPhases::contactPhases() {
                           // rolls onto its palm; it stood 15cm up, on its fingertips, and this
                           // gate said 5cm. Never through the floor:)
                           gateMin("lower hand height min (m)", r.handsMinY, 0.02),
-                          r.pinsAtRelease >= 4.0 ? gateMax("lower hand height at the end (m; on its fingertips it read 0.15)", r.handsEndY, 0.09)
-                                                 : info("lower hand height at the end, hands never came down (m)", r.handsEndY),
+                          // (Where the hands CAME DOWN, that is — the rows above already say so. Since THE
+                          // SKIN SHELL, 2026-12-03, a heavy body's thighs come to rest against the
+                          // forearms this pre-pose holds out in front of them, rigid with the chest:
+                          // the hips stop there and the hands 12cm up, with four pins — the feet and
+                          // two knees — where "four pins" used to mean the hands. One character of
+                          // the sweep; before, her thighs went through her forearms.)
+                          (handsCameDown && r.pinsAtRelease >= 4.0)
+                              ? gateMax("lower hand height at the end (m; on its fingertips it read 0.15)", r.handsEndY, 0.09)
+                              : info("lower hand height at the end, hands never came down (m)", r.handsEndY),
                           // 15: seven generations hold within 1.5mm; the oldest (shoulder
                           // flexion ends at -75°, the pre-pose's -90° clamps) rises 12.6mm.
                           gateMax("hand rise off its plant at the end (mm)", (r.handsEndY - r.handsMinY) * 1000.0, 15.0),
@@ -949,7 +956,34 @@ void RealPhases::sitPhases() {
                        // (The target is out of reach by design, so the hold's first ticks are the move's
                        // last: 38mm on the short-armed generation, whose forearms are down too.)
                        gateMax("hold: worst single-tick jump (mm)", jumpMm(r, 1), 45.0),
+                       // (THE HOLD COMES TO REST, 2026-12-03: on five of the eight rigs the seat's fading hold
+                       // and the pose it decides chased each other through the whole hold — a knee trembling
+                       // 3-27mm a tick — and on through the settle to its 120-tick cap, two seconds after the
+                       // mouse-up. The fade's step is halved at each reversal under a still target now
+                       // (ikPinRowLiveContact; IK_JS_FADE_STEP_FIXED is the A/B): no settle tick at all.)
+                       gateMax("after the mouse-up: worst single-tick step (mm; it read 2.6-27 for 120 ticks)", r.settleMaxStep * 1000.0, 1.0),
                        gateMax("floor penetration, any joint (mm)", r.penetrationMax * 1000.0, 30.0),
+                       gateMax("steps", static_cast<double>(r.stepsTaken), 0.0)}, r);
+        }
+        {
+            // THE SAME SIT WITH BOTH HANDS PINNED where they hang beside her, reclined by the chest past
+            // what the arms give (2026-12-03, with the pins that hold under a trunk drag): the pins hold,
+            // the chest goes as far as the arms let it, and SHE COMES TO REST. Held up between her
+            // pinned hands and her feet the seat hangs a centimetre or three off the floor, in the
+            // middle of its hold's fade, and at a fixed fade step she swung on her taut arms for as
+            // long as the cursor was held: a five-tick cycle, 14mm at a knee every tick.
+            Scenario sc;
+            sc.before.push_back({"hip", glm::vec3(0.0f, -(sitDrop + 0.05f), -0.50f), 100, 40});
+            sc.userPins = {"lHand", "rHand"};
+            sc.pinsAfterBefore = true;
+            sc.grab = "chest_2";
+            sc.path = pullPath(glm::vec3(0.0f, -0.10f, -0.25f), 60, 90);
+            const RunResult r = run(sc);
+            phaseLegs("[real] sitting on the floor, both hands pinned, reclined past what the arms give: the pins hold, she comes to rest",
+                      {gateMax("a pinned hand moved (mm)", r.userPinDistMax * 1000.0, 0.05),
+                       gateMin("the chest still went (mm)", grabTravelMm(r), 50.0),
+                       gateMax("worst single-tick jump (mm)", jumpMm(r), 60.0),
+                       gateMax("after the mouse-up: worst single-tick step (mm)", r.settleMaxStep * 1000.0, 1.0),
                        gateMax("steps", static_cast<double>(r.stepsTaken), 0.0)}, r);
         }
         // LAID DOWN ON HER BACK, and sat back up (2026-09-21, the user: "her hip stays pointed

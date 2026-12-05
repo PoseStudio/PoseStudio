@@ -336,6 +336,7 @@ void Scene::removeModel(std::size_t index) {
     if (index < m_models.size()) {
         ++m_modelsRevision;
         m_models.erase(m_models.begin() + static_cast<std::ptrdiff_t>(index));
+        m_pinPointMark = PinPointRef{}; // (a lit joined-pin marker names its model by index: the next hover lights it again)
         // Keep the active figure pointing at the same model (indices above shift down); the
         // deleted figure itself falls back to the first remaining one. The selection likewise
         // follows its model, and a deleted selection leaves nothing selected.
@@ -356,6 +357,7 @@ void Scene::removeModel(std::size_t index) {
 void Scene::clearModels() {
     ++m_modelsRevision;
     m_models.clear();     // destructors free buffers/descriptors, as the last removeModel would
+    m_pinPointMark = PinPointRef{};
     m_selectedZone = -1;
     m_selectedModel = -1; // the selection with them — DIRECTLY: setSelectedModel(-1) reads the
                           // selection through the bounds check, which an empty list already fails,
@@ -424,7 +426,7 @@ void Scene::recordLineOverlay(VkCommandBuffer cmd, const Camera& camera, uint32_
     const int overlayFigure = activeFigureIndex();
     m_lineOverlay->record(cmd, camera, m_pipelines->cameraSet(frameIndex), m_models,
                           overlayFigure >= 0 ? m_models[static_cast<std::size_t>(overlayFigure)].get() : nullptr, m_lights,
-                          selectedLight(), frameIndex);
+                          selectedLight(), m_pinPointMark, frameIndex);
 }
 
 void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex) {

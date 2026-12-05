@@ -76,8 +76,17 @@ namespace pose {
 // "@trans:<boneName>" row and the user's joint PINS are "@pin:<boneName>" rows (value unused,
 // written 1 0 0). Shared with the .pss project codec, which splits a snapshot into pose / pins
 // + root translation — and with the IK harness, which reads the same rows.
+// A JOINED PIN — two joints pinned to each other (armaturejoinedpins.cpp) — is a
+// "@join:<boneName>|<boneName>" row (value unused, written 1 0 0). An end whose PIN POINT was
+// moved off its joint adds a "@join1:<a>|<b>|<bone>" row (the first joint's end) or a
+// "@join2:<a>|<b>|<bone>" row (the second's): the bone that carries the point, with the point's
+// offset from that bone's joint, in the bone's frame, as the row's three numbers (metres).
 inline constexpr char kPoseTranslationPrefix[] = "@trans:";
 inline constexpr char kPosePinPrefix[]         = "@pin:";
+inline constexpr char kPoseJoinPrefix[]        = "@join:";
+inline constexpr char kPoseJoinPoint1Prefix[]  = "@join1:";
+inline constexpr char kPoseJoinPoint2Prefix[]  = "@join2:";
+inline constexpr char kPoseJoinSeparator       = '|';
 
 class IkRig;
 class JointSolver;
@@ -459,8 +468,93 @@ public:
     bool selectedBonePinned() const {
         return m_selectedBone >= 0 && isBonePinned(static_cast<std::size_t>(m_selectedBone));
     }
-    bool hasPinnedBones() const; ///< Any user pin set (the context menu's "Unpin All").
-    void unpinAllBones();        ///< Clears every user pin (an undoable pose edit at the window).
+    bool hasPinnedBones() const; ///< Any user pin or joined pin set (the context menu's "Unpin All").
+    void unpinAllBones();        ///< Clears every user pin and every joined pin (an undoable pose edit at the window).
+
+    // --- JOINED PINS (2026-12-03; armaturejoinedpins.cpp): joints pinned TO EACH OTHER and to
+    // nothing in the world — wrists tied together, a hand kept on a knee. Every later IK drag keeps
+    // each pair the distance apart it finds them at; pull one joint's limb and the other joint,
+    // with its limb, comes along. Part of the pose snapshot like the user pins ("@join:<a>|<b>"
+    // rows): undoable, saved with a pose and a project. A pair is two BODY joints of this figure
+    // (never a finger's or a toe's joint, which is posed alone).
+    using JoinedPin = armaturestate::JoinedPin;           ///< (armaturetypes.h)
+    using JoinedPinPoint = armaturestate::JoinedPinPoint;
+    /// Pins @p a and @p b together; false when they are the same joint, one cannot be joined, or
+    /// they are joined already.
+    bool pinBonesTogether(int a, int b);
+    bool unpinBonesFromEachOther(int a, int b); ///< False when they were not pinned together.
+    bool bonesPinnedTogether(int a, int b) const;
+    bool boneJoined(std::size_t index) const;   ///< @p index is one end of a joined pin.
+    bool hasJoinedPins() const { return !m_joinedPins.empty(); }
+    void clearJoinedPins();
+    /// The pins, each with its joints' lower bone index first, sorted by their joints (the
+    /// overlay draws them; the project file writes them).
+    const std::vector<JoinedPin>& joinedPins() const { return m_joinedPins; }
+    /// The index of the pin made on joints @p a and @p b (either order), or -1.
+    int findJoinedPin(int a, int b) const;
+    /// Releases pin @p pin (the marker's own "Unpin from Each Other"); false for no such pin.
+    bool removeJoinedPin(std::size_t pin);
+
+    // --- THE PIN POINTS (2026-12-03): where on the body each end of a joined pin is attached.
+    // A pin is made with both points at its joints. A point can be MOVED anywhere on the figure —
+    // up the forearm to where a cuff sits, onto a palm, a hip — and is then rigid with the bone
+    // that carries that flesh. Moving one poses nothing and is held back by nothing: the tie is
+    // simply as long as the two points are apart, and the next drag keeps THAT distance (it reads
+    // the distance at its start, as ever). Part of the pose snapshot ("@join1:" / "@join2:" rows).
+    /// The pin point of end @p end (0 or 1) of pin @p pin as the pose has it now (world space).
+    glm::vec3 joinedPinPointWorld(std::size_t pin, int end) const;
+    /// Moves it: the point @p worldPoint becomes rigid with the bone that carries @p bone's flesh
+    /// (pinPointCarrier). False for no such pin or bone, or when nothing changed.
+    bool setJoinedPinPoint(std::size_t pin, int end, int bone, const glm::vec3& worldPoint);
+    /// The same for a point found by a ray THROUGH the body (the marker's drag): @p entryBone
+    /// weighs most on the skin the ray went in by and @p exitBone on the skin it left by. They
+    /// are one bone for a limb seen from the side; where they differ — a ray along a forearm goes
+    /// in at the hand and out by the elbow — the point is rigid with the one whose limb segment
+    /// it lies nearer, and within a segment cut into several bones with the one that carries that
+    /// stretch of it.
+    bool setJoinedPinPointIn(std::size_t pin, int end, int entryBone, int exitBone, const glm::vec3& worldPoint);
+    /// Moves it onto @p bone's rigid limb segment, @p share of the way from the segment's near
+    /// joint to its far one, on the line between them (the harness's and the scripts' way to say
+    /// "four fifths of the way down the forearm"); the bone of the segment that carries that
+    /// stretch holds the point. False as setJoinedPinPoint, and for a bone that is no segment.
+    bool setJoinedPinPointOnSegment(std::size_t pin, int end, int bone, float share);
+    /// Puts it back at its joint. False when it was there.
+    bool resetJoinedPinPoint(std::size_t pin, int end);
+    /// The bone a point on @p bone's flesh is rigid with: the head for a bone of the face rig, the
+    /// hand or the foot for a carpal's or a digit's, the first bone above a DRIVEN helper that the
+    /// pose itself turns, else @p bone. (Builds the bone classes on first use.)
+    int pinPointCarrier(int bone);
+    /// What togglePinSelectionTogether() would do to the selection (the selected joint and THE
+    /// GROUP's others): +1 pin them together, -1 release them, 0 nothing to do. Several joints
+    /// are pinned together pair by pair, all of them; they are released when every pair is there
+    /// already. ONE selected joint has nothing to be pinned to: its pairs can be released (-1).
+    int selectionJoinState() const;
+    /// Does it: returns how many pairs were made (> 0) or released (< 0).
+    int togglePinSelectionTogether();
+    /// The most any pair is off the distance the last drag began with (model space, metres) — the
+    /// harness's and the scripts' measure; 0 when that drag held none.
+    float joinedPinMaxError() const;
+    /// THE SKIN SHELL's measure of the pose as it stands (metres; 0 with no rig or no body mesh):
+    /// how far the skin of one body part stands inside another's, the deepest over every pair of
+    /// parts — also the pairs no row is made for — beyond what the bind pose and the last drag's
+    /// start had. Fingers are left out unless @p fingers (they are held softly: fingers give).
+    /// What the tests read (the scripts' `skindepth`, the harness's skin penetration rows).
+    /// @p probeBone / @p fieldBone, when given: the bone whose skin stands deepest, and the bone
+    /// whose skin it is in (-1 with nothing inside).
+    /// @p everyPair false: only the pairs of parts the shell keeps apart (the last drag's: its
+    /// rules, and every part of two limbs pinned to each other).
+    float skinPenetration(bool fingers = false, int* probeBone = nullptr, int* fieldBone = nullptr, bool everyPair = true) const;
+    /// How far the skin of @p bone's own part (a forearm, a hand's palm, a shin) stands from the
+    /// TRUNK's skin in the pose as it is (m; negative: inside it; 1e9 where nothing is within
+    /// reach or the figure has no skin shell) — IkRig::skinGapToTrunk. @p fieldBone (optional):
+    /// the trunk bone whose skin is nearest.
+    float skinGapToTrunk(int bone, int* fieldBone = nullptr) const;
+    /// THE TRUNK'S SKIN AT A POINT, in the pose as it is: how far the model-space @p point stands
+    /// from it (@p distance, m; negative inside) and which way is out there (@p outward, a unit
+    /// vector) — IkRig::skinDistanceToTrunk. False without a skin shell, or where no trunk bone's
+    /// skin answers for the point. What a test gesture sizes itself by: "a hand's breadth inside
+    /// the skin of THIS body's back", where a distance from the spine fits one body alone.
+    bool trunkSkinAt(const glm::vec3& point, float& distance, glm::vec3& outward) const;
 
     // --- The IK GRAB POINT: where on the selected bone the user took hold ---
     /// A click picks a bone by its BODY as readily as by its joint, and what the user has hold of
@@ -477,6 +571,13 @@ public:
     void setIkGrabOnSegment(int bone, float share);
     /// The grab point as the pose has it now (world): the selected joint without one.
     glm::vec3 ikGrabPointWorld() const;
+    /// What the last dragIkTo cost the solver: the passes and trials of every descent it ran (a
+    /// tick at rest: none). The same number on every machine, where a time is not — what the
+    /// harness gates a drag's cost on (JointSolver::Result::work).
+    int ikTickWork() const { return m_jsTickWork; }
+    /// Whether the drag is AT REST: the cursor still, the pose quiet, and no tick solved until
+    /// the cursor moves again (dragIkTo, kRestTicks).
+    bool ikDragAtRest() const { return m_resting; }
 
     // --- Full-body IK (scene/ik/): drag a joint, the whole body follows anatomically ---
     /// Begins an FBIK drag of the SELECTED joint: detects which joints are planted on the ground,
@@ -615,6 +716,44 @@ public:
     float breastSideMm(int side) const;
     /// How far that breast has moved along the chest (mm, + up toward the head): a bow's lift, a jolt's or a landing's bounce; below 0 only by the floor's give.
     float breastUpMm(int side) const;
+    /// A LIMB IN A BREAST'S WAY (armaturebreastcontact.cpp): how far the contact has moved that
+    /// breast (mm; 0 with nothing pressing on it), how deep a limb still stands in it as shown
+    /// (mm: what the breast's limits did not let it give), and how many points of the limbs' skin
+    /// press on it — the scripts' `breastpushl` / `breastpushr`, `breastinl` / `breastinr`,
+    /// `breasttouchl` / `breasttouchr`.
+    float breastContactPushMm(int side) const;
+    float breastContactResidualMm(int side) const;
+    int   breastContactTouches(int side) const;
+    /// That breast's fullness (0 flat .. 1 the base female .. 3; 0 too where the side has none)
+    /// and where its apex stands as posed (model space; false without a breast there): what a
+    /// test gesture aims a hand at.
+    float breastFullnessOf(int side) const;
+    bool  breastApexPosed(int side, glm::vec3& apex) const;
+    /// How far a limb can push that breast UP the chest (m; 0 without one there or with the
+    /// breasts off): breastGiveRadii's upward radius — what a test's lifting gesture is sized by.
+    float breastGiveUpOf(int side) const;
+    /// THE SQUASH (armaturebreastsquash.cpp): how far that breast is compressed where a limb
+    /// presses on it (percent of its own extent along the push; 0 with nothing on it) and how far
+    /// its skin bulges out across the push at its widest (mm) — the scripts' `breastsquashl` /
+    /// `breastsquashr`, `breastbulgel` / `breastbulger`.
+    float breastSquashPct(int side) const;
+    /// How much of the left (0) / right (1) breast's motion the skin at a point of the bind takes
+    /// by the contact's reckoning (0..1; a bone-carried breast's edge grid) — for a check against
+    /// the skin weights themselves.
+    float breastSkinShareOf(int side, const glm::vec3& bindPoint) const;
+    float breastBulgeMm(int side) const;
+    /// The squash fields at a render vertex (softBodyFieldsOf): the share of the left (0) / right
+    /// (1) breast's change of shape the vertex's skin takes (its skin weight on the breast's bone,
+    /// or a boneless breast's field weight; 0 off the breast), with @p lever — where the vertex
+    /// stands from the breast's anchor on the chest wall, brought in to the breast's own body —
+    /// and @p normalShare, how much of the strain turns its normal.
+    /// (@p carryShare: what a limb's push moves the skin by beyond its weight on the breast's bone;
+    /// @p across: how much of the returned share and of the carry a move along each axis of the
+    /// chest's frame has there — the breast shears from its base: breastAcross.)
+    float breastSquashFieldAt(int side, const glm::vec3& bindPos, const glm::uvec4& joints, const glm::vec4& weights, int dominantBone,
+                              glm::vec3& lever, float& normalShare, float* carryShare = nullptr, float* skinWeight = nullptr, glm::vec3* across = nullptr) const;
+    /// What a strain (xx yy zz xy xz yz) makes of a lever: the skin's move there.
+    static glm::vec3 breastSquashMove(const float strain[6], const glm::vec3& lever);
     // --- THE SOFT-BODY DELTA FIELDS (set up and weighed in armaturesoftbody.cpp; each field's own
     //     reading in armaturebuttocks.cpp, armaturebreastfield.cpp, armaturethighs.cpp and
     //     armaturefoldcontact.cpp) ---
@@ -673,6 +812,11 @@ public:
     /// + the axis (bind x, y, z: the thigh bone's own frame).
     static constexpr int kSoftBodyThighBase = kSoftBodyFoldBase + kMaxFolds * kFoldFields;
     static constexpr int kSoftBodyThighFields = 6;
+    /// The breasts' SQUASH fields (armaturebreastsquash.cpp) follow the thighs':
+    /// kSoftBodySquashBase + side × 6 + the strain's component (xx yy zz xy xz yz); a field's
+    /// weight is that component of the strain the breast is in (a number, not metres).
+    static constexpr int kSoftBodySquashBase = kSoftBodyThighBase + kSoftBodyThighFields;
+    static constexpr int kSoftBodySquashFields = 12;
     /// The limb folds the rig has (set up with the soft-body fields): 0 for a rig without the roles.
     int foldCount() const { return static_cast<int>(m_folds.size()); }
     const armaturestate::FoldJoint& fold(int i) const { return m_folds[static_cast<std::size_t>(i)]; }
@@ -706,6 +850,7 @@ private:
     // armaturestate), named here as the class's own.
     using Bone = armaturestate::Bone;
     using HangArm = armaturestate::HangArm;
+    using IkJoinedPin = armaturestate::IkJoinedPin;
     using HangTurn = armaturestate::HangTurn;
     using LandingBounce = armaturestate::LandingBounce;
     using HangFoot = armaturestate::HangFoot;
@@ -779,7 +924,7 @@ private:
     /// any body volume (IkRig::bodyVolumes) among the pairs that MOVE relative to each other
     /// when @p rotatedBone turns — a joint in its subtree against a volume outside it, or the
     /// reverse. nudgeBone bisects a rotation back to where this stops growing.
-    float fkVolumeDepth(int rotatedBone) const;
+    float fkVolumeDepth(int rotatedBone, bool withSkin = true) const;
     /// A TWIST bone: two locked swing channels and the free one ALONG the bone (a thigh's or a
     /// forearm's twist helper) — part of its limb's rigid segment, never a joint of its own.
     bool isTwistBone(int bone) const;
@@ -830,6 +975,34 @@ private:
     /// The HAND MAPS, found on first need (m_jsWristOf, m_jsHandTip): which bones are a hand's, and
     /// each hand's fingertip. handPalmNormal (public) is their reading.
     void ensureHandMaps() const;
+
+    // --- armaturejoinedpins.cpp: JOINED PINS (the file's comment is the feature's map) ---
+    bool             joinableBone(int bone) const;  ///< a body joint the posing UI selects (not a digit's, the face's or a carpal)
+    std::vector<int> joinSelection() const;         ///< the selected joint, then THE GROUP's others
+    void captureJoinedPinRows(std::vector<std::pair<std::string, glm::vec3>>& pose) const; ///< capturePose's "@join:" rows, and a moved point's "@join1:" / "@join2:" row
+    bool applyJoinedPinRow(const std::string& name, const glm::vec3& value); ///< applyPose: true when @p name was such a row (read or not)
+    void sortJoinedPins();                          ///< one order whatever order they were made in: snapshots compare equal
+    bool usablePinPoint(const JoinedPinPoint& point) const; ///< a bone of the skeleton, a finite offset
+    /// The bone of the rigid segment @p nearJoint .. @p farJoint that carries the stretch @p share
+    /// of the way along it: the last of the twist bones ON the chain whose joint lies at or before
+    /// that share, else the bend bone (@p nearJoint).
+    int segmentCarrierAt(int nearJoint, int farJoint, float share) const;
+    /// A pin point as the pose has it (model space): its bone's joint, or the offset carried by
+    /// the bone's posed frame. (A point AT its joint reads the joint's own place, bit for bit.)
+    glm::vec3 pinPointModel(const JoinedPinPoint& point) const;
+    /// The wrist of the arm a pin point on @p bone ties: @p bone's own hand, or — for a point on
+    /// the FOREARM's segment in its far half (@p modelPoint) — the wrist that segment ends at;
+    /// -1 for a point anywhere else. (The hand lay's reading: a cuff sits by the wrist.)
+    int pinPointWrist(int bone, const glm::vec3& modelPoint) const;
+    /// beginIkDrag: the pins this drag holds, each at the distance its two points stand apart in
+    /// the pose (@p positions: the joints, model space) — and the rig told which bones carry them
+    /// (IkRig::setJoinedNodes), before its drag begins.
+    void captureJoinedPins(const std::vector<glm::vec3>& positions);
+    bool joinedBelow(int bone) const;               ///< a bone that carries a held pin point is @p bone or below it
+    void ikJoinedOwnChannels(IkSolveScratch& s) const; ///< ikChooseUnknowns: the channels of a bone that carries a pin point OFF its joint
+    void ikJoinedUnknowns(const IkSolveScratch& s, std::vector<char>& allowed) const; ///< ikChooseUnknowns: a scoped chain's partners
+    void ikJoinedClasses(IkSolveScratch& s) const;  ///< ikStiffnessClasses: a joined limb's price
+    void ikJoinedRows(IkSolveScratch& s) const;     ///< solveIk, after the pins' rows: one JointLinkTask a pair
 
     // --- armatureik.cpp: the rig's build and the drag's lifecycle ---
     /// endIkDrag() less the soft body's settle: the hanging feet recorded, the rig's drag ended,
@@ -1134,14 +1307,55 @@ private:
     glm::vec3 breastRestDisplacement(const Breast& b, bool effective = true) const; ///< Where the mass rests under that gravity (m, chest frame): the effective one, or the pose's own.
     glm::mat4 breastSwingMatrix(const Breast& b) const;
     const Breast* breastOfSide(int side) const;            ///< The left (0) / right (1) breast while the breasts are on and set up, else null: the scripts' metrics.
-    glm::vec3 breastDisplacement(const Breast& b) const;   ///< A breast's displacement as it is SHOWN: the spring's while a tick sequence runs, else its rest in the pose.
+    glm::vec3 breastFreeDisplacement(const Breast& b) const; ///< Where a breast's mass stands with NO limb on it: the spring's own state while a tick sequence runs, else its rest in the pose.
+    glm::vec3 breastDisplacement(const Breast& b) const;   ///< A breast's displacement as it is SHOWN: the free mass's, and what a limb in its way has pushed it by (Breast::contact).
     void      tickBreasts(float dt, float readDt, bool& movingOut); ///< (dt: the springs' step, clamped; readDt: the tick's real length, for the acceleration reader)
     void      kickBreasts(float impactSpeed);
     void      settleBreasts();
+    void      forgetBreastContacts(); ///< A pose from elsewhere: the breasts' contacts are read from the pose's rest again (armaturebreastcontact.cpp).
+    static float breastBodyShare(float skinWeight); ///< How much of a limb's push the skin takes, by its weight on the breast's bone: the breast's body goes as one (armaturebreastsquash.cpp).
+    glm::vec3 breastAcross(const Breast& b, const glm::vec3& bindPoint) const; ///< ... and how much of that again per axis of the chest's frame: sideways by how far the skin stands out of the chest wall (the breast shears from its base).
+    static float breastOutOfWall(const Breast& b, const glm::vec3& bindPoint); ///< How far a point of the bind stands out of the chest wall about the breast, as a share of how far its apex does.
+    glm::vec3 breastFirmness(const Breast& b, const glm::vec3& bindPoint) const; ///< ... and, per axis, how much a limb there is let in and has to say: the breast's base is firm every way, but for its underside.
     bool      breastsMoving() const;
+    float     breastCapOf(const Breast& b) const;       ///< The jiggle's ceiling for that breast (m): how far its mass may stand from the pose's rest across the tether.
+    float     breastPressMostOf(const Breast& b) const; ///< How far it may be pressed into the chest (m).
+    // --- armaturebreastcontact.cpp: A LIMB PRESSES A BREAST — the breast gives, and the posing lets the limb that far in ---
+    void      updateBreastGive();                        ///< Tells the rig how far each breast's skin gives (IkRig::setSkinGive), or that none does.
+    void      setupBreastSkinShare(Breast& b, float scale) const; ///< A bone-carried breast's grid of the skin's share of its motion, across the edge of its patch (setupBreasts).
+    float     breastSkinShareAt(const Breast& b, const glm::vec3& bindPoint) const; ///< That share at a point of the bind (0 off the grid, or for a boneless breast).
+    float     breastMoveShareAt(const Breast& b, const glm::vec3& bindPoint, float squashed) const; ///< How much of a LIMB'S PUSH on the breast the skin at a point of the bind takes: its weight as one piece (`squashed` 0), the breast's body whole when squashed (1).
+    float     breastSkinWeightAt(const Breast& b, int fieldBone, const glm::vec3& bindPoint, glm::vec3* across = nullptr) const; ///< How much of the breast's give and motion the skin of `fieldBone` takes at a point of the bind: the share within the breast's reach, or a boneless breast's field weight.
+    void      breastGiveRadii(const Breast& b, float& side, float& up, float& down, float& in) const; ///< How far the mass may be pushed each way (m).
+    float     breastGiveAt(const Breast& b, const glm::vec3& bindPoint, float weight) const; ///< How far the breast's skin gives at a point of the bind (model space), given the share of it that is the breast's there.
+    glm::vec3 breastContactProject(const Breast& b, const glm::vec3& free, const glm::vec3& disp, float* residual = nullptr, int* touches = nullptr, glm::vec3* way = nullptr) const; ///< The displacement `disp`, moved out of the way of whatever limb stands in the breast (m, chest frame); `free`: where the mass stands with no limb on it — what a push is measured from.
+    glm::vec3 breastPushTarget(const Breast& b, const glm::vec3& free, const glm::vec3& pushed, int backSteps, glm::vec3& way, float& residual, int& touches) const; ///< Where a limb's push should be for the pose as it stands, given where it is (`pushed`, on top of `free`): out of what presses on the breast, and back toward its free place wherever nothing holds it (up to `backSteps` steps).
+    static void holdBreastPush(Breast& b, const glm::vec3& target, bool home); ///< Leads the breast's held target (Breast::contactTarget) toward `target` with slack, a hunt's included; `home`: nothing is on it — all the way back.
+    void      refreshBreastContacts();                   ///< Between ticks: each breast's `contact` for the pose as it stands. True work only where a limb is near.
+    // --- armaturebreastsquash.cpp: THE SQUASH — a breast a limb presses on changes shape, by its size ---
+    /// The shape a breast is in: the strain, the part of its displacement shown as that change of
+    /// shape and not as a move, and — for the metrics — how far it is compressed and bulges.
+    struct BreastSquash {
+        glm::vec3 shift{0.0f};
+        glm::vec3 pushed{0.0f}; ///< The push that compresses: the displacement beyond where the breast goes freely.
+        float     strain[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        float     compress = 0.0f; ///< Along the push (0..1 of the breast's extent there).
+        float     bulge = 0.0f;    ///< Across it (the stretch: 0.2 = a fifth wider).
+        bool      any = false;
+    };
+    void         setupBreastSquash(Breast& b, float scale, float bottom) const; ///< Where the breast's body stands and how soft it is (setupBreasts); `bottom`: how far below the apex its underside is (m).
+    BreastSquash breastSquashOf(const Breast& b, const glm::vec3& shown, const glm::vec3& restShown, float held) const; ///< The shape for a displacement `shown` where the mass with no limb on it stands at `restShown` (m, chest frame, as the skin shows them): the push's alone; `held` scales the share of it that is shape (callers pass 1).
+    glm::vec3    breastSquashLever(const Breast& b, const glm::vec3& bindPoint, float* beyond = nullptr) const; ///< A bind point's place from the breast's anchor on the chest wall, brought in to the breast's body; `beyond`: how far outside that body it stands (1 = on it).
+    void         updateBreastSquash(Breast& b); ///< Sets the breast's `squashShift` / `squash` for its displacement as it stands.
+    glm::vec3    breastShownOf(const Breast& b, glm::vec3 d) const; ///< What the skin shows of a displacement of the mass (a boneless breast's field caps it across the chest).
+    float        breastSquashField(int side, int component) const; ///< The weight of one of the twelve squash fields (softBodyWeight).
+    float        breastCarryField(int side, int axis) const;       ///< A bone-carried breast's carry along a chest axis (m): what a limb's push moves its body by as one, beyond its skin weights (softBodyWeight).
     // --- armaturebreastfield.cpp: THE BONELESS BREAST — on a rig with no breast bone the breast is
     //     the chest's own skin, and its mass moves it as a soft-body delta field the GPU blends ---
     void  setupBreastFields();
+    float breastFieldMost(const Breast& b, int axis, float towards) const;  ///< A boneless breast's field: the most it SHOWS of a displacement along that chest axis (0 sideways, 1 along the chest) toward that sign (m).
+    float breastFieldShown(const Breast& b, int axis, float d) const;       ///< What the skin shows of the mass's displacement `d` along that axis: through the field's soft cap for a boneless breast, `d` itself for a bone's (and along the tether).
+    float breastFieldUnshown(const Breast& b, int axis, float shown) const; ///< Its inverse: the mass's displacement that shows as `shown`.
     float breastFieldDisplacement(int side, int axis) const; ///< That side's field breast's displacement along a chest axis (m): the mass's, or its rest between ticks; 0 off or with no field.
     // --- armaturebuttocks.cpp: SOFT BUTTOCKS — the glutes' skin as a soft-body delta field the GPU blends ---
     void setupButtocks();
@@ -1199,6 +1413,10 @@ private:
     std::vector<glm::vec3>               m_boneTranslation;
     // User joint pins (per bone, see togglePinSelectedBone): persistent until unpinned.
     std::vector<char>             m_bonePinned;
+    // JOINED PINS (see pinBonesTogether): each the two joints it was made on (lower bone index
+    // first; the list sorted by them) and its two pin points. Persistent until released; part of
+    // the pose snapshot.
+    std::vector<JoinedPin>               m_joinedPins;
     std::vector<glm::mat4>               m_poseGlobal;  // every bone's posed model-space transform: the posed skeleton every reader uses (a member, so computeSkinMatrices allocates nothing per call)
     std::vector<glm::vec3>               m_boneWorldPos; // current world position per bone (overlay/pick)
     // Skinning data (see skinDualQuats()), recomputed whenever the pose changes; the GPU layer
@@ -1298,6 +1516,7 @@ private:
     // --- F. THE DRAG IN FLIGHT, its lifecycle and grab (armatureik.cpp): set by beginIkDrag — or by
     //        the tick named — and valid until endIkDrag -----------------------------------------------
     IkScope                       m_ikScope = IkScope::Body; ///< The drag in flight's scope (beginIkDrag); Body between drags.
+    std::vector<IkJoinedPin>      m_ikJoined;  ///< The JOINED PINS the drag in flight holds, each at its drag-start distance (captureJoinedPins); empty for a digit's drag and the figure move.
     // The drag-start Euler pose: the solve's POSTURE REFERENCE (every channel is pulled back
     // toward it — what makes the solved pose a function of the targets).
     std::vector<glm::vec3>        m_ikStartEuler;
@@ -1349,6 +1568,23 @@ private:
     /// clamp holds the wrist off (the riders' clearance keeps a fingers-first hand a hand's length out).
     glm::vec3                     m_jsRawTarget{0.0f};
     bool                          m_jsRawTargetValid = false;
+    /// A DRAG AT REST (dragIkTo, kRestTicks): the cursor as it was last handed in, how many ticks
+    /// running it has stood still with the pose quiet, and whether the drag rests for it — nothing
+    /// is solved again until the cursor moves. m_jsTickBusy is dragIkTick's word that something it
+    /// paces was still under way this tick (an ease, the follower, a step, a lift, a post-step, the
+    /// soft body). Reset with each drag.
+    glm::vec3                     m_restCursor{0.0f};
+    bool                          m_restCursorValid = false;
+    int                           m_restQuietTicks = 0;
+    bool                          m_resting = false;
+    int                           m_jsTickWork = 0; ///< ikTickWork(): this tick's solver passes and trials, every descent's.
+    bool                          m_jsTickBusy = false;
+    int                           m_jsTickBusyWhy = 0; ///< ... and what (bits: dragIkTick; IK_REST_TRACE prints it).
+    std::vector<glm::vec3>        m_jsRestPositionsBuf; ///< dragIkTo: the joints as the tick found them (what moved is read against it).
+    /// The cursor's own speed (kCursorSpeedDecay), and the cursor it was last measured from.
+    float                         m_jsCursorSpeed = 0.0f;
+    glm::vec3                     m_jsCursorPrev{0.0f};
+    bool                          m_jsCursorPrevValid = false;
     /// The damped follower's state (see ikDamping): the target the solve is given and
     /// its velocity per second; seeded at the first tick of a drag from the raw target.
     glm::vec3                     m_jsFollowPos{0.0f};
@@ -1546,6 +1782,8 @@ private:
     char                          m_jsLyingHangYValid = 0;
     std::vector<float>            m_jsFootAllow;          ///< a letting-go foot's joints' depth through the floor at the release's first tick (m): forgiven by its floor rows
     char                          m_jsFootAllowValid = 0;
+    std::vector<float>            m_jsSegmentAllow;       ///< per drag volume x bone: what a limb segment's row against that volume read (depth x ramp, m) where the drag's first linearization found it inside: forgiven for the drag (ikPlaneRows)
+    char                          m_jsSegmentAllowValid = 0;
     /// A KNEELING FOOT LIES FLAT, its DRAG-LOCAL part (reset by resetContactState; the share and the
     /// geometry that persist are under E): whether the eased reference has been captured, the toes'
     /// flags and share, and the flags of the drag — seen this drag, was flat this drag, flat at the press.
@@ -1597,6 +1835,21 @@ private:
     bool                          m_jsHandsPlanted = false;     ///< This tick: a live, non-shadow wrist contact stands (ikTrunkPolicy) — the trunk waits for it to go before it comes up.
     /// Per bone: how far GONE a live contact's hold was last tick (0..1; ikPinRowLiveContact's fade, eased).
     std::vector<float>            m_jsContactGone;
+    /// Per bone: the share of the way that fade goes in a tick (kContactFadeStep; HALVED each time the
+    /// fade reverses under a still target, back to the whole when the target moves), and the way it
+    /// last went (+1 going, -1 returning, 0 not yet). See ikPinRowLiveContact.
+    std::vector<float>            m_jsContactFadeStep;
+    std::vector<signed char>      m_jsContactFadeWent;
+    /// This tick: the target the solve is given has not moved since the last tick's (dragIkTick) — a
+    /// still cursor, the follower arrived, no lift being eased. m_jsLastGoal is that last target.
+    bool                          m_jsGoalStill = false;
+    int                           m_jsGoalStillTicks = 0; ///< ... and for how many ticks running (the crawl share's decay: ikSolve).
+    /// Per bone, for a wrist or an ankle: its hand's or foot's skin has come within the plane margin
+    /// of another part's in this drag (set by the plane source; never cleared within a drag) — its
+    /// own channels are unknowns from then on (ikChooseUnknowns).
+    std::vector<char>             m_jsSkinEndTouched;
+    bool                          m_jsLastGoalValid = false;
+    glm::vec3                     m_jsLastGoal{0.0f};
     /// Per bone: the body's rise term (m_jsRootRise / m_jsContactRise) when the live contact FORMED,
     /// -1 while the bone is no live contact. The rise unloads a contact by the rise SINCE it formed:
     /// a hand that touches down under a body that has already risen (2026-10-27: a prone-up's right
@@ -1682,6 +1935,8 @@ private:
     bool                          m_jsHangHeldCached = false; ///< ... while this is set (the inputs do not change meanwhile)
     std::vector<glm::vec3>        m_jsHeadNudgeBuf;   ///< rightIdleHead: the head chain's Euler with one channel nudged (its Jacobian by differences)
     mutable std::vector<char>     m_fkInSubBuf;       ///< fkVolumeDepth: the rotated bone's subtree mask
+    mutable std::vector<glm::vec3> m_fkPosBuf;        ///< ... and, for the skin shell's reading, every joint's position
+    mutable std::vector<glm::mat3> m_fkRotBuf;        ///< ... and every bone's world rotation
 
     // --- I. THE SPECIAL DRAGS AND THE LANDINGS: each set by its own begin, and ended by endIkDrag
     //        (the digit drag, the figure move) or by its own end (the landing bounce, the hang feet) ---

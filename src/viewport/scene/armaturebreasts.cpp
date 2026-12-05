@@ -434,6 +434,13 @@ void Armature::setupBreasts() {
             b.pivotTopBind = glm::vec3(field.apexBind.x, field.apexBind.y + kBreastLever * scale, field.wallZ);
             b.lever = std::sqrt(kBreastLever * scale * kBreastLever * scale + b.protrusion * b.protrusion);
             b.side = sideIndex == 0 ? 1.0f : -1.0f;
+            b.apexBind = field.apexBind; // (what presses on it: armaturebreastcontact.cpp)
+            b.baseBind = glm::vec3(field.apexBind.x, field.apexBind.y, field.wallZ);
+            b.reachIn = field.radiusIn;
+            b.reachOut = field.radiusOut;
+            b.reachUp = field.radiusUp;
+            b.reachDown = field.radiusDown;
+            setupBreastSquash(b, scale, field.radiusDown - 0.03f * scale); // (the field reaches 3 cm under the fold; armaturebreastsquash.cpp)
             if (kSoftBodyTrace) {
                 std::fprintf(stderr, "[breast] %s boneless: the chest's own skin on %s, moved as a field -> fullness %.2f (weight %.2f); the wall %.1f mm behind the apex\n",
                              sideIndex == 0 ? "L" : "R", b.parent >= 0 ? m_boneNames[static_cast<std::size_t>(b.parent)].c_str() : "-", b.size,
@@ -468,6 +475,17 @@ void Armature::setupBreasts() {
         best.pivotTopBind = glm::vec3(r.xTip, r.yTip + kBreastLever * scale, wallDepth);
         best.lever = std::sqrt(kBreastLever * scale * kBreastLever * scale + best.protrusion * best.protrusion);
         best.side = &r == &chosen[0] ? 1.0f : -1.0f; // (+x is the figure's left: outward for the left breast)
+        // WHERE IT STANDS, for what presses on it (armaturebreastcontact.cpp): the nipple, the chest
+        // wall behind it, and how far the breast reaches from the nipple across the chest — to the
+        // sternum at most, and down to the fold its patch ends at.
+        best.apexBind = glm::vec3(r.xTip, r.yTip, r.zMax);
+        best.baseBind = glm::vec3(r.xTip, r.yTip, wallDepth);
+        best.reachIn = std::max(0.02f * scale, std::min(0.07f * scale, std::abs(r.xTip)));
+        best.reachOut = 0.08f * scale;
+        best.reachUp = 0.09f * scale;
+        best.reachDown = glm::clamp(r.yTip - r.yMin + 0.01f * scale, 0.03f * scale, 0.09f * scale);
+        setupBreastSquash(best, scale, r.yTip - r.yMin); // (the body it squashes as: armaturebreastsquash.cpp)
+        setupBreastSkinShare(best, scale);               // (how much of its motion the skin across its patch's edge takes: armaturebreastcontact.cpp)
         if (kSoftBodyTrace) {
             std::fprintf(stderr, "[breast] %s chosen %-24s %s -> fullness %.2f (weight %.2f); base %.1f mm behind the nipple (%s), the swing's pivot %.1f mm over it\n", &r == &chosen[0] ? "L" : "R",
                          m_boneNames[static_cast<std::size_t>(r.bone)].c_str(), holdsFold ? "reaches the ribs: the profile" : "the dome alone: its depth", best.size, breastWeight(best.size),
@@ -481,6 +499,15 @@ void Armature::setupBreasts() {
     m_breastDynamic = false;
     m_breastReader.reset();
     m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
+    updateBreastGive(); // (the posing lets a limb as far into a breast as the breast gives: armaturebreastcontact.cpp)
+}
+
+float Armature::breastCapOf(const Breast& b) const {
+    return std::min(kBreastBounceCap * std::sqrt(std::max(0.05f, breastWeight(b.size))), kBreastJiggleCapMax);
+}
+
+float Armature::breastPressMostOf(const Breast& b) const {
+    return kBreastPressMax * b.protrusion;
 }
 
 glm::vec3 Armature::breastGravityInChest(const Breast& b, bool effective) const {
@@ -518,7 +545,7 @@ glm::vec3 Armature::breastRestDisplacement(const Breast& b, bool effective) cons
 
 glm::mat4 Armature::breastSwingMatrix(const Breast& b) const {
     const glm::vec3 rest = breastRestDisplacement(b, false); // (the POSE's: the tilt is the static hang's, never a jolt's — tilted up by a jolt about the attachment the nipple swung FORWARD, the ninth look)
-    const glm::vec3 d = breastDisplacement(b);
+    const glm::vec3 d = breastDisplacement(b) - b.squashShift; // (less what a limb's push shows as a change of SHAPE: armaturebreastsquash.cpp)
     const glm::vec3 across(d.x, d.y, 0.0f); // (the mass's displacement across the tether)
     const float     acrossLen = glm::length(across);
     if ((acrossLen < 1e-5f && std::abs(d.z) < 1e-5f) || b.parent < 0) {
@@ -549,8 +576,10 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
     if (!m_breastDynamic) {
         m_breastReader.reset(); // (the first tick of a sequence: no velocity to read yet, no acceleration carried over)
         for (Breast& b : m_breasts) {
-            b.disp = breastRestDisplacement(b);
+            b.disp = breastRestDisplacement(b); // (the FREE mass: at its rest; what a limb has pushed it by stays where it is, in `contact`)
             b.vel = glm::vec3(0.0f);
+            b.contactVel = glm::vec3(0.0f);
+            b.contactTarget = b.contact;
         }
     }
     // EFFECTIVE GRAVITY: g less the chest's acceleration, off the chest joint's motion — the
@@ -654,11 +683,65 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
                 m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
             }
         }
-        if (!softBodyAtRest(rest - b.disp, b.vel)) {
+        // A LIMB IN THE BREAST'S WAY — THE PUSH FOLLOWS (2026-12-05; armaturebreastcontact.cpp). The
+        // spring above is the FREE mass's: it never sees a limb, and jiggles as it always did.
+        // What a limb does is a push ON TOP of it. Where the breast should stand to be out of the
+        // limb's way is read off the pose (breastPushTarget: out of what presses on it where it
+        // stands, and back toward its free place wherever nothing holds it), held with a little
+        // slack (holdBreastPush), and FOLLOWED — critically damped, quicker out than back — never
+        // jumped to. Until that day the push lived in the spring's own state: the mass was put
+        // outside the limb after each tick's integration, the spring pulled it back in, and every
+        // change of the reading — which touch was deepest, which way was shortest — was a jump
+        // the same tick (the user: "movement causes the breast to twitch and jump around ...
+        // breasts should deform smoothly, no jitteriness").
+        const glm::vec3 free = b.disp;
+        const glm::vec3 pushBefore = b.contact;
+        glm::vec3       way = b.contactWay;
+        const glm::vec3 target = breastPushTarget(b, free, b.contact, kBreastTickBackSteps, way, b.contactResidual, b.contactTouches);
+        b.contactWay = way;
+        const glm::vec3 leadBefore = b.contactTarget;
+        holdBreastPush(b, target, b.contactTouches == 0 && target == glm::vec3(0.0f));
+        if (!kBreastPushUnfiltered && kBreastPushLead > 0.0f && dt > 0.0f) {
+            // (No faster than a breast moves: kBreastPushLead.)
+            const glm::vec3 stepped = b.contactTarget - leadBefore;
+            const float     length = glm::length(stepped), most = kBreastPushLead * dt;
+            if (length > most) {
+                b.contactTarget = leadBefore + stepped * (most / length);
+            }
+        }
+        const glm::vec3 lead = b.contactTarget;
+        if (kBreastPushUnfiltered || dt <= 0.0f) {
+            b.contact = lead;
+            b.contactVel = glm::vec3(0.0f);
+        } else {
+            // (The follower, integrated exactly over the tick: a critically damped spring toward
+            // the lead — out at kBreastPushOut, back at kBreastPushBack.)
+            const float     omegaPush = glm::dot(lead, lead) >= glm::dot(b.contact, b.contact) ? kBreastPushOut : kBreastPushBack;
+            const glm::vec3 off = b.contact - lead;
+            const glm::vec3 rate = b.contactVel + omegaPush * off;
+            const float     decay = std::exp(-omegaPush * dt);
+            b.contact = lead + (off + rate * dt) * decay;
+            b.contactVel = (rate - omegaPush * (off + rate * dt)) * decay;
+        }
+        if (!std::isfinite(b.contact.x + b.contact.y + b.contact.z + b.contactVel.x + b.contactVel.y + b.contactVel.z) ||
+            (glm::length(b.contact - lead) < kBreastPushArrived && glm::length(b.contactVel) < kBreastPushStill)) {
+            b.contact = lead;
+            b.contactVel = glm::vec3(0.0f);
+        }
+        b.contactSettled = b.contact == lead && b.contactVel == glm::vec3(0.0f);
+        b.contactMoved = glm::length(b.contact - pushBefore);
+        b.contactPush = glm::length(breastShownOf(b, free + b.contact) - breastShownOf(b, free)); // (how far the limb holds the skin from where the free mass would show it)
+        // THE SHAPE IS THE PUSH'S (armaturebreastsquash.cpp): there with the first of it, gone with
+        // the last — a breast that only jiggles keeps its shape, on a limb or off it.
+        b.squashHeld = b.contact != glm::vec3(0.0f) ? 1.0f : 0.0f;
+        if (!softBodyAtRest(rest - b.disp, b.vel) || !b.contactSettled) {
             moving = true;
         }
     }
     m_breastDynamic = true;
+    for (Breast& b : m_breasts) {
+        updateBreastSquash(b); // (the shape for the displacement as the tick leaves it; it reads m_breastDynamic)
+    }
     movingOut = movingOut || moving;
     if (kSoftBodyTickTrace && !m_breasts.empty()) {
         // POSESTUDIO_BREAST_TRACE=2: the first breast per tick — the chest's acceleration (g), the
@@ -669,6 +752,16 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
         std::fprintf(stderr, "[breast-tick] accel %.2f g | disp %+.1f %+.1f %+.1f mm (rest %+.1f %+.1f %+.1f) floor %.1f over the cap %.1f\n", mag * joltGain,
                      b.disp.x * 1000.0f, b.disp.y * 1000.0f, b.disp.z * 1000.0f, rest.x * 1000.0f, rest.y * 1000.0f, rest.z * 1000.0f,
                      traceFloor * 1000.0f, traceOverCap * 1000.0f);
+        // ... and, per breast, what "still moving" read: the limbs touching it, how far the tick
+        // moved it against them, its speed, and how far it stands from where it would rest.
+        for (const Breast& each : m_breasts) {
+            const glm::vec3 shown = breastDisplacement(each);
+            std::fprintf(stderr, "[breast-tick]   %s: touches %d, moved %.3f mm, speed %.1f mm/s, from rest %.2f mm | shown %+.2f %+.2f %+.2f mm, squashed %.1f %% | push %+.2f %+.2f %+.2f led to %+.2f %+.2f %+.2f mm%s\n",
+                         each.side > 0.0f ? "left" : "right", each.contactTouches, each.contactMoved * 1000.0f, glm::length(each.vel) * 1000.0f,
+                         glm::length(breastRestDisplacement(each) - each.disp) * 1000.0f, shown.x * 1000.0f, shown.y * 1000.0f, shown.z * 1000.0f,
+                         breastSquashPct(each.side > 0.0f ? 0 : 1), each.contact.x * 1000.0f, each.contact.y * 1000.0f, each.contact.z * 1000.0f,
+                         each.contactTarget.x * 1000.0f, each.contactTarget.y * 1000.0f, each.contactTarget.z * 1000.0f, each.contactSettled ? "" : " (following)");
+        }
     }
 }
 
@@ -713,7 +806,16 @@ void Armature::settleBreasts() {
     m_breastReader.reset();
     m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
     for (Breast& b : m_breasts) {
+        // (What a limb has pushed a breast by stays as the tick sequence leaves it: the reading
+        // between ticks goes on from there — refreshBreastContacts, the same reading with the same
+        // slack — and nothing jumps at the end of a drag. The free mass, let go of in the middle
+        // of a bounce, is at its rest again at once.)
         b.vel = glm::vec3(0.0f);
+        b.contactVel = glm::vec3(0.0f);
+        b.contactTarget = b.contact;
+        b.contactSettled = true;
+        b.contactBall = 0.0f;
+        b.contactWent = glm::vec3(0.0f);
     }
 }
 
@@ -722,8 +824,8 @@ bool Armature::breastsMoving() const {
         return false;
     }
     for (const Breast& b : m_breasts) {
-        if (!softBodyAtRest(breastRestDisplacement(b) - b.disp, b.vel)) {
-            return true;
+        if (!softBodyAtRest(breastRestDisplacement(b) - b.disp, b.vel) || !b.contactSettled) {
+            return true; // (the free mass still bouncing, or a limb's push still following its lead)
         }
     }
     return false;
@@ -741,8 +843,16 @@ const Armature::Breast* Armature::breastOfSide(int side) const {
     return nullptr;
 }
 
-glm::vec3 Armature::breastDisplacement(const Breast& b) const {
+glm::vec3 Armature::breastFreeDisplacement(const Breast& b) const {
+    // (Where the mass stands with no limb on it: the spring's own state while a tick sequence
+    // runs, the rest in the pose between ticks.)
     return m_breastDynamic ? b.disp : breastRestDisplacement(b);
+}
+
+glm::vec3 Armature::breastDisplacement(const Breast& b) const {
+    // (... and what a limb in the breast's way adds to it: Breast::contact — led by tickBreasts in
+    // a tick sequence, set by refreshBreastContacts between ticks.)
+    return breastFreeDisplacement(b) + b.contact;
 }
 
 float Armature::breastSwingDeg(int side) const {

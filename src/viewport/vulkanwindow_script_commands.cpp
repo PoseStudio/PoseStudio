@@ -429,6 +429,131 @@ ScriptFlow VulkanWindow::scriptGestureCommand(const QString& cmd, const QStringL
             say("[ikscript]   shift-click at px(%.0f %.0f): the group is %s\n", px.x(), px.y(), members.c_str());
             requestUpdate();
         }
+    } else if (command.is("pintogether")) {
+        // pintogether [<bone>]: Shift+P — the selected joints (the Shift+click selection: `sclick`)
+        // pinned to each other, or released when they all are; one joint's joined pins released.
+        // The key itself, as a key event handed to the viewport's own handler. With a bone named,
+        // that joint is selected first, by name and alone (a click at a hand's pixel finds a
+        // finger as often as the hand).
+        if (w.size() > 1) {
+            std::string name;
+            if (namedPosingBone(scene().figureArmature(), w[1], name) < 0 || scene().selectBoneByName(name) < 0) {
+                say("[ikscript]   pintogether: unknown bone '%s'\n", name.c_str());
+                return ScriptFlow::Malformed;
+            }
+        }
+        const int before = scene().selectionJoinState();
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_P, Qt::ShiftModifier);
+        keyPressEvent(&press);
+        const Armature* arm = scene().figureArmature();
+        say("[ikscript]   pin together: %s; %zu joined pin(s)\n",
+            before > 0 ? "joined" : before < 0 ? "released" : "nothing to do", arm != nullptr ? arm->joinedPins().size() : std::size_t{0});
+    } else if (command.is("join", 3) || command.is("unjoin", 3)) {
+        // join <bone> <bone> / unjoin <bone> <bone>: the two joints selected by NAME (the first the
+        // primary) and Shift+P pressed — where that does what the command says (two joints already
+        // pinned together are left so by `join`). The window's own path: one undo entry.
+        const Armature* arm = scene().figureArmature();
+        std::string     nameA;
+        std::string     nameB;
+        const int       a = namedPosingBone(arm, w[1], nameA);
+        const int       b = namedPosingBone(arm, w[2], nameB);
+        if (a < 0 || b < 0 || a == b) {
+            say("[ikscript]   %s: unknown bone, or the same one twice ('%s' '%s')\n", qPrintable(cmd), nameA.c_str(), nameB.c_str());
+            return ScriptFlow::Malformed;
+        }
+        closeOpenPoseEdits();
+        scene().restoreSelection(a, std::vector<int>{b});
+        const bool wantsJoined = command.is("join", 3);
+        const int  state = scene().selectionJoinState();
+        if ((wantsJoined && state > 0) || (!wantsJoined && state < 0)) {
+            togglePinSelectionTogether();
+        }
+        say("[ikscript]   %s and %s: %s\n", nameA.c_str(), nameB.c_str(),
+            scene().figureArmature()->bonesPinnedTogether(a, b) ? "pinned together" : "not pinned together");
+        requestUpdate();
+    } else if (command.is("movepin", 4) || command.is("resetpin", 3) || command.is("hoverpin", 3)) {
+        // THE PIN POINTS of a joined pin (the pin made on <joint> and <partner>; the end is <joint>'s):
+        //   movepin <joint> <partner> <bone>[@share] [depth%]: the marker DRAGGED — a left press at
+        //     its pixel, eight moves to the pixel of the named bone's joint (or of the point that
+        //     share of the way along its limb segment), wheel notches to the depth asked (percent
+        //     of the way through the body part there: 50, the gesture's own, when not given), and
+        //     the release: all of it Qt events handed to the window's own handlers.
+        //   resetpin <joint> <partner>: the point back at its joint (the marker's menu entry).
+        //   hoverpin <joint> <partner>: the pointer moved onto the marker, no button held (`pinlit`).
+        const Armature* arm = scene().figureArmature();
+        std::string     jointName;
+        std::string     partnerName;
+        const int       joint = namedPosingBone(arm, w[1], jointName);
+        const int       partner = namedPosingBone(arm, w[2], partnerName);
+        const int       pin = arm != nullptr ? arm->findJoinedPin(joint, partner) : -1;
+        if (joint < 0 || partner < 0 || pin < 0) {
+            say("[ikscript]   %s: '%s' and '%s' are not pinned together\n", qPrintable(cmd), jointName.c_str(), partnerName.c_str());
+            return ScriptFlow::Malformed;
+        }
+        const PinPointRef ref{scene().activeFigureIndex(), pin, arm->joinedPins()[static_cast<std::size_t>(pin)].a == joint ? 0 : 1};
+        glm::vec3         markerWorld(0.0f);
+        QPointF           from;
+        if (!scene().pinPointWorld(ref, markerWorld) || !projectToScreen(markerWorld, from)) {
+            say("[ikscript]   %s: the pin point of %s is not in view\n", qPrintable(cmd), jointName.c_str());
+            return ScriptFlow::NoDrag;
+        }
+        if (cmd == QLatin1String("resetpin")) {
+            resetPinPoint(ref);
+            say("[ikscript]   pin point of %s (pinned to %s): back at its joint\n", jointName.c_str(), partnerName.c_str());
+        } else if (cmd == QLatin1String("hoverpin")) {
+            QMouseEvent move(QEvent::MouseMove, from, mapToGlobal(from), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            mouseMoveEvent(&move);
+            say("[ikscript]   pointer on the pin point of %s: %s\n", jointName.c_str(),
+                scene().pinPointMark() == ref ? "its marker is lit" : "NOT lit");
+        } else {
+            // Where to: the named bone's joint, or the point along its limb segment.
+            const std::string boneName = figureBoneName(arm, w[3].section(QLatin1Char('@'), 0, 0).toStdString());
+            const QString     share = w[3].section(QLatin1Char('@'), 1, 1);
+            const int         bone = arm->boneIndex(boneName);
+            int               nearJoint = -1;
+            int               farJoint = -1;
+            if (bone < 0 || (!share.isEmpty() && !arm->segmentJoints(bone, nearJoint, farJoint))) {
+                say("[ikscript]   movepin: unknown bone, or no limb segment: '%s'\n", boneName.c_str());
+                return ScriptFlow::Malformed;
+            }
+            const glm::vec3 targetWorld = share.isEmpty()
+                                              ? arm->boneWorldPosition(static_cast<std::size_t>(bone))
+                                              : glm::mix(arm->boneWorldPosition(static_cast<std::size_t>(nearJoint)),
+                                                         arm->boneWorldPosition(static_cast<std::size_t>(farJoint)), share.toFloat());
+            QPointF to;
+            if (!projectToScreen(targetWorld, to)) {
+                say("[ikscript]   movepin: '%s' is not in view\n", boneName.c_str());
+                return ScriptFlow::NoDrag;
+            }
+            QMouseEvent down(QEvent::MouseButtonPress, from, mapToGlobal(from), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            mousePressEvent(&down);
+            if (!m_pinDrag.active) {
+                QMouseEvent up(QEvent::MouseButtonRelease, from, mapToGlobal(from), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                mouseReleaseEvent(&up);
+                say("[ikscript]   movepin: the press at px(%.0f %.0f) did NOT take the marker\n", from.x(), from.y());
+                return ScriptFlow::NoDrag;
+            }
+            for (int step = 1; step <= 8; ++step) {
+                const QPointF at = from + (to - from) * (step / 8.0);
+                QMouseEvent   move(QEvent::MouseMove, at, mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                mouseMoveEvent(&move);
+            }
+            if (w.size() > 4) {
+                // (The wheel: a tenth of the way through a notch, from the gesture's own half.)
+                const int   notches = static_cast<int>(std::lround((num(4) * 0.01 - 0.5) / 0.1));
+                QWheelEvent wheel(to, mapToGlobal(to), QPoint(), QPoint(0, notches * 120), Qt::LeftButton, Qt::NoModifier,
+                                  Qt::NoScrollPhase, false);
+                wheelEvent(&wheel);
+            }
+            QMouseEvent up(QEvent::MouseButtonRelease, to, mapToGlobal(to), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            mouseReleaseEvent(&up);
+            const Armature::JoinedPin& now = scene().figureArmature()->joinedPins()[static_cast<std::size_t>(pin)];
+            say("[ikscript]   pin point of %s dragged px(%.0f %.0f) -> px(%.0f %.0f): on %s, %.1f mm from that bone's joint\n",
+                jointName.c_str(), from.x(), from.y(), to.x(), to.y(),
+                now.point(ref.end).bone >= 0 ? arm->boneName(static_cast<std::size_t>(now.point(ref.end).bone)).c_str() : "?",
+                glm::length(now.point(ref.end).offset) * 1000.0f);
+        }
+        requestUpdate();
     } else if (command.is("unpinall")) {
         unpinAllJoints();
     } else if (command.is("pick2d", 2)) {

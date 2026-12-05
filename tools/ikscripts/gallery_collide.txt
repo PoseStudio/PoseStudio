@@ -1,0 +1,156 @@
+# BODY COLLISION — THE SKIN SHELL: a body part dragged, pinned or tied against another stops at its
+# SKIN (hands and forearms against the legs, a leg against the other leg, tied limbs
+# against each other) instead of passing through it. `skindepth`: how far one part's skin stands
+# inside another's as the pose stands (mm; the deepest over every pair of parts, fingers left out —
+# fingers give); `skindepthfingers` counts them.
+#   A. a hand pushed into a thigh, then on through to the other thigh;
+#   B. the wrists tied (joined pins) and pulled down into the lap, then a crouch with them tied;
+#   C. a foot dragged straight through the other foot (it stops against it, and slides round);
+#   D. the ankles tied, one foot taken across the other and back;
+#   E. a hand tied to its thigh, the hips taken down (the forearm against the thigh).
+# Run with IK_JS_NO_SKIN_ROWS=1 IK_JS_NO_SKIN_CLAMP=1 for the poses as they were — the same gestures,
+# parts through parts, and the measure still reads them (IK_NO_SKIN_SHELL=1 builds no shell at all:
+# `skindepth` then reads 0).
+
+# --- A. A hand into a thigh ------------------------------------------------------------------
+view front
+press lHand
+dragw -0.40 -0.28 0.06 40 30
+expect skindepth < 3
+expect jump < 60
+shot 01_hand_on_thigh
+release
+expect skindepth < 3
+# ... and pushed on, across to the other thigh: it goes round the first, never through it.
+press lHand
+dragw -0.22 -0.04 0.02 40 30
+expect skindepth < 3
+orbit 30 -15
+shot 02_hand_across_the_lap
+view front
+release
+expect skindepth < 3
+reset
+
+# --- B. The wrists tied ----------------------------------------------------------------------
+view front
+press lHand
+dragw -0.46 0.10 0.22 40 20
+release
+press rHand
+dragw 0.46 0.10 0.22 40 20
+release
+join lHand rHand
+expect joined == 1
+# Pulled down and back, into the lap: the tied hands stop on the thighs.
+press lHand
+dragw 0.0 -0.32 -0.20 40 30
+expect joinerror < 0.5
+expect skindepth < 3
+orbit 30 -15
+shot 03_tied_wrists_in_the_lap
+view front
+release
+expect skindepth < 3
+# A crouch with the wrists tied: the thighs come up under the forearms.
+press hip
+dragw 0.0 -0.40 0.0 50 30
+expect joinerror < 0.5
+expect skindepth < 3
+orbit 60 -10
+shot 04_tied_wrists_crouch
+view front
+release
+expect skindepth < 3
+unjoin lHand rHand
+reset
+
+# --- C. A foot through the other foot --------------------------------------------------------
+view front
+press lFoot
+dragw -0.50 0.0 0.0 60 40
+expect skindepth < 3
+expect jump < 80
+closeup rFoot 0.45
+shot 05_foot_against_foot
+view home
+view front
+release
+expect skindepth < 3
+reset
+
+# --- D. The ankles tied -----------------------------------------------------------------------
+view front
+press lFoot
+dragw -0.26 0.0 0.0 40 20
+release
+join lFoot rFoot
+expect joined == 1
+press lFoot
+dragw -0.16 0.0 0.14 40 30
+expect joinerror < 0.5
+expect skindepth < 3
+closeup rFoot 0.45
+shot 06_tied_ankles_foot_across
+view home
+view front
+release
+expect skindepth < 3
+# ... and the knees bent with the ankles tied.
+press hip
+dragw 0.0 -0.30 0.0 40 30
+expect joinerror < 0.5
+expect skindepth < 3
+orbit 40 -10
+shot 07_tied_ankles_crouch
+view front
+release
+expect skindepth < 3
+unjoin lFoot rFoot
+reset
+
+# --- E. A hand tied to its thigh ---------------------------------------------------------------
+view front
+press lHand
+dragw -0.30 -0.25 0.10 40 20
+release
+join lHand lThighBend
+expect joined == 1
+press hip
+dragw 0.0 -0.35 0.0 50 30
+expect joinerror < 0.5
+expect skindepth < 3
+orbit 50 -10
+shot 08_hand_tied_to_thigh_crouch
+view front
+release
+expect skindepth < 3
+unjoin lHand lThighBend
+reset
+
+# --- F. Leg against leg ---------------------------------------------------------------------------
+# A knee dragged into the other knee rests against it: a leg the drag has hold of is asked about
+# part by part against the other leg. (`skindepthall` counts every pair of parts, whichever pairs
+# the rules in force hold, so these lines fail without that rule: IK_SKIN_LEGS_FEET_ONLY=1, 16mm.)
+# Two legs that both stand — the knees of a deep sit coming together — keep the older, looser
+# measure and are not asserted here: a known limit (the manual's Body against body).
+view front
+press lShin
+dragw -0.30 0.0 0.0 40 30
+expect skindepthall < 3
+shot 09_knee_against_knee
+release
+expect skindepthall < 3
+reset
+
+# --- G. A leg turned by a dial stops at the other leg -----------------------------------------------
+# The Transform tab's dials (and B / S / T) are forward kinematics, stopped where the limb would go
+# into another part: a bent leg's thigh turned inward by its Side-Side dial comes to rest against the
+# other leg's skin (it went 26mm into it while the stop read the legs' capsules alone).
+view front
+click lShin
+dial forward 60
+click lThigh
+dial sideways -100
+expect skindepthall < 3
+shot 10_thigh_dialled_into_the_other_leg
