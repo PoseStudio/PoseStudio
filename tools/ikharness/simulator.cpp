@@ -82,7 +82,7 @@ double volumePenetration(const Armature& arm, int* worstNode, int* worstVolume, 
             if (!applies || (applies == kVolumeAppliesRider) != riders) {
                 continue;
             }
-            if (volumeYieldsToSkin(v, i)) {
+            if (volumeYieldsToSkin(v, i, rig->skinLegsInForce(), rig->skinArmsInForce())) {
                 continue; // (a hand, its fingers or a forearm's middle against the torso: the skin shell's promise now — RunResult::skinHeldMax)
             }
             const glm::vec3 P = pos(i);

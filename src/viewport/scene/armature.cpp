@@ -284,6 +284,7 @@ void Armature::setBodyMesh(std::vector<BodyMeshPoint> mesh) {
     m_boneClass.clear(); // (... and the bone classes with it)
     m_breasts.clear();
     m_breastsReady = false;
+    m_breastGiveKey = BreastGiveKey(); // (the rig the give was handed to is gone)
     m_breastFields[0] = BreastField{};
     m_breastFields[1] = BreastField{};
     m_breastFieldSkin.clear();
@@ -477,7 +478,8 @@ void Armature::computeSkinMatrices() {
     // A LIMB IN A BREAST'S WAY (armaturebreastcontact.cpp), between ticks: what it adds to the
     // breast's resting displacement is read off the pose as a whole — the arms' and the legs'
     // places, which the walk above has only now — and the pectorals' skin transforms are written
-    // again with it. (While a tick sequence runs the push is in the spring's own state.)
+    // again with it. (While a tick sequence runs, tickBreasts leads the push: a layer of its own,
+    // followed from tick to tick — THE PUSH FOLLOWS.)
     if (!m_breasts.empty() && softbody::breastMotion() && !m_breastDynamic) {
         refreshBreastContacts();
         for (const Breast& b : m_breasts) {

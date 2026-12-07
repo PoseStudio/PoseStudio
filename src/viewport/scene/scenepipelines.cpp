@@ -72,9 +72,10 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
                                   VK_SHADER_STAGE_FRAGMENT_BIT));
     // Set 2: the per-model pose data (joints, corrective weights, corrective deltas) and, since
     // 2026-11-09, the MATERIAL BUFFER (binding 3 — read by the fragment stage, and by the vertex
-    // stage for the UV transform).
+    // stage for the UV transform) and, since 2026-12-05, the DENT's values (binding 4: a limb
+    // pressing a breast, breastdent.h — read by the vertex stage's corrective blend).
     m_poseSetLayout = createDescriptorSetLayout(
-        m_device, uniformBindings(4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        m_device, uniformBindings(5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT));
     m_iblSetLayout = createDescriptorSetLayout(
         m_device, uniformBindings(4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,

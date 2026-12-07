@@ -37,6 +37,7 @@
 #define MODEL_H
 
 #include "armature.h"      // the skeleton + pose + IK a Model poses through
+#include "breastdent.h"    // THE DENT: a limb's impression in a breast's drawn skin
 #include "correctiveset.h" // the GPU-blended pose correctives
 #include "foldcontact.h"   // foldcontact::Report: how far a fold's two segments stand inside each other
 #include "foldcontactfields.h" // FoldRegion: a fold's skin, kept from the bake for that measure
@@ -437,6 +438,10 @@ public:
     /// Fills @p out with mesh @p i as the pose stands (the corrective weights are re-evaluated
     /// first). False for a bad index or a model without meshes.
     bool bakePosedMesh(std::size_t i, PosedMesh& out);
+    /// THE DENT (breastdent.h): re-reads the breasts' drawn skin against the limbs' when the pose
+    /// has moved since it was last read (each recorded frame does: uploadJointsIfDirty), so that
+    /// a render's bake and the scripts' metrics see the dent of the pose as it stands.
+    void updateBreastDent();
     /// FOLD CONTACT's measure (foldcontactfields.cpp): how far the two segments of the armature's
     /// fold @p fold (a knee, an elbow) stand inside each other in the pose AS IT IS DRAWN — the
     /// skin posed by bakePosedMesh, the contact fields in — its depth, the volume shared and the
@@ -549,6 +554,7 @@ private:
 
     // Pose correctives, blended on the GPU (set 2 bindings 1 + 2 — see correctiveset.h).
     CorrectiveSet            m_correctives;
+    BreastDent               m_breastDent; // THE DENT's vertices and reading (its values ride m_correctives' dent buffers)
     // FOLD CONTACT: each baked fold's skin (foldcontactfields.h), for foldOverlap.
     std::vector<FoldRegion>  m_foldRegions;
     // The surface on the CPU: the ground button's samples and the picks' triangles (a static

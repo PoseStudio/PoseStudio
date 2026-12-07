@@ -303,6 +303,26 @@ float Armature::skinGapToTrunk(int bone, int* fieldBone) const {
     return m_ikRig->skinGapToTrunk(at, turned, bone, fieldBone);
 }
 
+float Armature::skinGapBetween(int boneA, int boneB, int* probeBone, int* fieldBone, bool partsOnly) const {
+    if (probeBone != nullptr) {
+        *probeBone = -1;
+    }
+    if (fieldBone != nullptr) {
+        *fieldBone = -1;
+    }
+    if (!m_ikRig || m_ikRig->skin() == nullptr) {
+        return 1.0e9f;
+    }
+    const std::size_t      n = m_bones.size();
+    std::vector<glm::vec3> at(n);
+    std::vector<glm::mat3> turned(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        at[i] = glm::vec3(m_poseGlobal[i][3]);
+        turned[i] = glm::mat3(m_poseGlobal[i]);
+    }
+    return m_ikRig->skinGapBetween(at, turned, boneA, boneB, probeBone, fieldBone, partsOnly);
+}
+
 bool Armature::trunkSkinAt(const glm::vec3& point, float& distance, glm::vec3& outward) const {
     if (!m_ikRig || m_ikRig->skin() == nullptr) {
         return false;
@@ -347,8 +367,8 @@ float Armature::fkVolumeDepth(int rotatedBone, bool withSkin) const {
             if (!applies || (inSub[static_cast<std::size_t>(i)] != 0) == volumeMoves) {
                 continue; // no relative motion: this rotation cannot change the pair
             }
-            if (skinAnswers && volumeYieldsToSkin(v, i)) {
-                continue; // (a hand or a forearm's middle against the torso: the skin's own reading, below)
+            if (skinAnswers && volumeYieldsToSkin(v, i, true, true)) {
+                continue; // (a hand or a forearm's middle against the torso, one arm against the other, one leg against the other — a turn is a leg moved: the skin's own reading, below)
             }
             const glm::vec3 P = pos(i);
             const float t = volumeAxisParam(ax, P);

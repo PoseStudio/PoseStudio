@@ -194,6 +194,7 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/armaturebreasts.cpp     # THE SOFT BREASTS: the pectorals hung by gravity, by their size; their bounce
     src/viewport/scene/armaturebreastfield.cpp # THE BONELESS BREAST: on a rig with no breast bone, the chest's own skin moved as a delta field
     src/viewport/scene/armaturebreastcontact.cpp # A LIMB PRESSES A BREAST: the breast gives (its mass moved out of the limb's way), the posing lets the limb that far in
+    src/viewport/scene/armaturebreastdent.cpp # THE DENT, the armature's half: the limbs' skin as posed, how much of a press a breast dents by, how deep
     src/viewport/scene/armaturebreastsquash.cpp # THE SQUASH: a pressed breast changes shape (compressed along the push, bulging across it, by its size): the strain, its twelve delta fields' levers
     src/viewport/scene/armaturebuttocks.cpp    # THE SOFT BUTTOCKS: the glutes' skin as a delta field the GPU blends, jiggling with the hips' movement
     src/viewport/scene/armaturefoldcontact.cpp # FOLD CONTACT, the armature's side: which joints fold a limb onto itself, and each baked field's weight from the pose
@@ -664,6 +665,7 @@ add_executable(
     src/viewport/scene/mesh.cpp          # one material group: buffers, material set, draw
     src/viewport/scene/mesh.h
     src/viewport/scene/correctiveset.cpp # a model's GPU-blended pose correctives (delta table + weights)
+    src/viewport/scene/breastdent.cpp    # THE DENT: a limb's impression in a breast's drawn skin (read against the limbs' skin, drawn as a corrective)
     src/viewport/scene/correctiveset.h
     src/viewport/scene/groundsampler.cpp # the ground button's posed lowest-point scan
     src/viewport/scene/groundsampler.h

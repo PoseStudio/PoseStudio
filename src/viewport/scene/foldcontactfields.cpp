@@ -471,6 +471,19 @@ void bakeFoldContactFields(const ModelData& data, Armature& armature, uint32_t m
     model.linearSkinning = linearSkinning;
     const std::size_t boneCount = armature.boneCount();
     bool              posed = false;
+    // THE BREASTS HELD STILL FOR THE BAKE: each rung is posed through computeSkinMatrices, which
+    // with the soft breasts on swings the pectorals and reads a limb's contact with them — and a
+    // fold's region takes skin with any weight of the arm (the armpit's side of the elbow), so what
+    // was baked, and the trace's promise of one checksum for two imports, hung on the Soft Body
+    // tab's state at the import. (resetPose at the end forgets what the rungs' contacts read.)
+    struct BreastsStill {
+        bool was = softbody::g_breastMotion;
+        BreastsStill() { softbody::g_breastMotion = false; }
+        ~BreastsStill() { softbody::g_breastMotion = was; }
+        BreastsStill(const BreastsStill&) = delete;
+        BreastsStill& operator=(const BreastsStill&) = delete;
+    };
+    const BreastsStill still;
 
     for (int fi = 0; fi < armature.foldCount(); ++fi) {
         const auto                     foldStarted = std::chrono::steady_clock::now();

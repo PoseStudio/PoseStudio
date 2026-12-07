@@ -154,3 +154,63 @@ click lThigh
 dial sideways -100
 expect skindepthall < 3
 shot 10_thigh_dialled_into_the_other_leg
+reset
+
+# --- H. The thighs come together (2026-12-06; the user: "I am moving one leg towards the other,
+# and they refuse to touch at the thighs") -----------------------------------------------------------
+# Rigid, two legs met where they are widest — high on the inner thighs, a V — and stood there with
+# the knees 4-13cm apart. Thigh flesh gives to the other leg now: the knee taken into the other knee
+# brings the thighs PRESSED together (`skinapart` negative: as far as the flesh gave), the knees much
+# nearer, and nothing deeper than the give (`skindepthall`). Standing, then kneeling — the user's
+# picture — where a kneeling knee comes in only as far as it can swing about its own foot, planted
+# flat behind it (the shin rolls out sideways), and on the base figure that is the thighs MEETING, not
+# pressed (2mm: with every collision off the knee still stops 18cm short of the pointer), so kneeling
+# asks that they meet. (IK_SKIN_LEGS_RIGID=1 IK_SKIN_LEG_CAPSULES=1 is the old behaviour: the
+# standing thigh line fails.)
+view front
+press lShin
+dragto rShin -0.03 0 0 60 60
+expect skinapart.lShin.rShin < -5
+expect skinapartparts.lShin.rShin < 60
+expect skindepthall < 3
+view front
+closeup lThigh 0.45
+shot 11_thighs_together_standing
+release
+reset
+view right
+press hip
+dragv -0.30 -0.62 90 40
+release
+view front
+press lShin
+dragto rShin -0.03 0 0 60 60
+expect skinapart.lShin.rShin < 3
+expect skindepthall < 3
+view front
+closeup lThigh 0.45
+shot 12_thighs_together_kneeling
+release
+reset
+
+# --- I. The wrists come together (2026-12-06; the user: "a similar problem with hands and wrists
+# coming together, they collide before touching") -------------------------------------------------
+# The right hand placed in front of the belly and pinned; the left hand taken to it and 4cm past.
+# Between the arms the forearms were kept apart by their capsules, which stand just outside the
+# skin there: the wrists stopped 5-7mm apart and the hand 9cm from the pointer. Where an arm is
+# dragged the two forearms meet at their skin now (`skinapart` within a millimetre or two, never
+# deeper than a few: `skindepthall`). IK_SKIN_ARMS_HAND_ONLY=1 IK_VOLUME_SEGMENT_CLAMP_STAYS=1 is
+# the old behaviour: the touch line fails.
+view front
+press rHand
+dragw 0.18 0.25 0.25 60 30
+release
+pin rHand
+press lHand
+dragto rHand -0.04 0 0 70 60
+expect skinapart.lHand.rHand < 2
+expect skindepthall < 3
+view front
+closeup rHand 0.30
+shot 13_wrists_together
+release

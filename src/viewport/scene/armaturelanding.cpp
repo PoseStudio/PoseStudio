@@ -251,7 +251,6 @@ bool Armature::landingBounceTick(float seconds) {
         return armsSwinging || soft;
     }
     dragIkTo(m_landing.hipStart - glm::vec3(0.0f, m_landing.dip * landingShape(seconds, m_landing.seconds), 0.0f));
-    tickSoftBody(dt); // (THE SOFT BODY feels the landing's deceleration and bounces — its ONE tick of this frame: dragIkTick stands its own down through a bounce; at once when off)
     // The tail: blended home to the pose she landed in.
     const float home = glm::smoothstep(kLandingBlendFrom * m_landing.seconds, m_landing.seconds, seconds);
     if (home > 0.0f && m_landing.euler.size() == m_bones.size() && m_landing.translation.size() == m_bones.size()) {
@@ -275,6 +274,12 @@ bool Armature::landingBounceTick(float seconds) {
     if (applyArms()) {
         computeSkinMatrices();
     }
+    // THE SOFT BODY feels the landing's deceleration and bounces — its ONE tick of this frame
+    // (dragIkTick stands its own down through a bounce; at once when off), on the pose as the frame
+    // draws it: the blend home and the arms' swing in. (Ticked straight after the dip's solve, as
+    // it was, it read the chest before the blend took it home, and a breast's contact read the
+    // arms where the last tick's swing had left them — the arms swing forward toward the breasts.)
+    tickSoftBody(dt);
     return true;
 }
 

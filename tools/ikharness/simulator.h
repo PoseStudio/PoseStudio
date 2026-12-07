@@ -292,6 +292,12 @@ struct RunResult {
     /// knee, shin in shin — at its worst through the drag and the settle, and at the end.
     double                   skinLegsMax = 0.0;
     double                   skinLegsEnd = 0.0;
+    /// DO THEY TOUCH, at the end (Armature::skinGapBetween, the skin as built, m; negative:
+    /// inside; 1e9 out of reach): the knee's part — the shin — from the other shin, the two legs
+    /// as wholes, and the two arms as wholes, fingers left out.
+    double                   kneesApartEnd = 1.0e9;
+    double                   legsApartEnd = 1.0e9;
+    double                   armsApartEnd = 1.0e9;
     /// THE ARM AGAINST THE TRUNK'S SKIN at the very end (Armature::skinGapToTrunk): how far the skin
     /// of each hand's palm ([side][0]) and of each forearm ([side][1]) stands from the trunk's skin
     /// (m; negative inside it; kNoTrunkGap where it is out of the measure's reach or the rig has no

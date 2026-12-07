@@ -372,6 +372,7 @@ Armature::BreastReading Armature::readBreastPatch(int bone, bool left, float sca
 void Armature::setupBreasts() {
     m_breasts.clear();
     m_breastsReady = false;
+    m_breastGiveKey = BreastGiveKey(); // (the give is the breasts' as set up here: updateBreastGive at the end)
     if (!m_ikRig || !m_ikRig->roles().built() || m_bones.empty()) {
         return;
     }
@@ -575,12 +576,7 @@ glm::mat4 Armature::breastSwingMatrix(const Breast& b) const {
 void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
     if (!m_breastDynamic) {
         m_breastReader.reset(); // (the first tick of a sequence: no velocity to read yet, no acceleration carried over)
-        for (Breast& b : m_breasts) {
-            b.disp = breastRestDisplacement(b); // (the FREE mass: at its rest; what a limb has pushed it by stays where it is, in `contact`)
-            b.vel = glm::vec3(0.0f);
-            b.contactVel = glm::vec3(0.0f);
-            b.contactTarget = b.contact;
-        }
+        startBreastSequence();
     }
     // EFFECTIVE GRAVITY: g less the chest's acceleration, off the chest joint's motion — the
     // velocity SMOOTHED before it is differenced, and the acceleration smoothed after (a millimetre
@@ -606,7 +602,7 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
         // THE JIGGLE'S CEILING: the wall's radius about the POSE's rest — kBreastBounceCap by the square
         // root of the weight, and never more than kBreastJiggleCapMax (the upper limit for a very large
         // bust, the tenth look).
-        const float     cap = std::min(kBreastBounceCap * std::sqrt(w), kBreastJiggleCapMax);
+        const float     cap = breastCapOf(b);
         const glm::vec3 restEffective = breastRestDisplacement(b);
         const glm::vec3 restPose = breastRestDisplacement(b, false);
         const float     restPoseY = restPose.y;
@@ -614,7 +610,7 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
         // which it follows and never bounces about (the eighth look: no in/out jiggle).
         const glm::vec3 damping(kBreastDamping, kBreastDamping, kBreastTetherDamping);
         const glm::vec3 omegaAxis(omega, omega, 1.5f * omega);
-        const float     pressMost = kBreastPressMax * b.protrusion; // (the press-in never past a share of the breast's depth)
+        const float     pressMost = breastPressMostOf(b); // (the press-in never past a share of the breast's depth)
         // INTEGRATED IN SUBSTEPS: semi-implicit Euler holds only while omega × step is well under 2,
         // and a small bust's spring (omega 42 at the weight floor, 3.2 Hz) under the floor's and the
         // wall's factors is 550/s — one 60 Hz step blew the first stiffening up, the displacement
@@ -697,8 +693,10 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
         const glm::vec3 free = b.disp;
         const glm::vec3 pushBefore = b.contact;
         glm::vec3       way = b.contactWay;
-        const glm::vec3 target = breastPushTarget(b, free, b.contact, kBreastTickBackSteps, way, b.contactResidual, b.contactTouches);
+        thread_local std::vector<HeldUpPart> parts;
+        const glm::vec3                      target = breastPushTarget(b, free, b.contact, kBreastTickBackSteps, way, b.contactResidual, b.contactTouches, &parts);
         b.contactWay = way;
+        rememberHeldUp(b, parts);
         const glm::vec3 leadBefore = b.contactTarget;
         holdBreastPush(b, target, b.contactTouches == 0 && target == glm::vec3(0.0f));
         if (!kBreastPushUnfiltered && kBreastPushLead > 0.0f && dt > 0.0f) {
@@ -723,8 +721,14 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
             b.contact = lead + (off + rate * dt) * decay;
             b.contactVel = (rate - omegaPush * (off + rate * dt)) * decay;
         }
-        if (!std::isfinite(b.contact.x + b.contact.y + b.contact.z + b.contactVel.x + b.contactVel.y + b.contactVel.z) ||
-            (glm::length(b.contact - lead) < kBreastPushArrived && glm::length(b.contactVel) < kBreastPushStill)) {
+        if (!std::isfinite(lead.x + lead.y + lead.z)) {
+            // (A lead that went wrong is no place to be: the push let go of, whole, and read
+            // afresh from the free place at the next tick. holdBreastPush never takes a
+            // non-finite target, so this is the guard's own last word.)
+            b.contact = b.contactTarget = b.contactVel = b.contactWent = glm::vec3(0.0f);
+            b.contactBall = 0.0f;
+        } else if (!std::isfinite(b.contact.x + b.contact.y + b.contact.z + b.contactVel.x + b.contactVel.y + b.contactVel.z) ||
+                   (glm::length(b.contact - lead) < kBreastPushArrived && glm::length(b.contactVel) < kBreastPushStill)) {
             b.contact = lead;
             b.contactVel = glm::vec3(0.0f);
         }
@@ -771,10 +775,7 @@ void Armature::kickBreasts(float impactSpeed) {
     }
     // The chest stops; the mass keeps falling, at a share of the impact speed, straight down.
     if (!m_breastDynamic) {
-        for (Breast& b : m_breasts) {
-            b.disp = breastRestDisplacement(b);
-            b.vel = glm::vec3(0.0f);
-        }
+        startBreastSequence();
         m_breastDynamic = true;
     }
     // THE KICK IS THE LANDING'S DECELERATION: the acceleration reader forgets the fall (its
@@ -810,12 +811,25 @@ void Armature::settleBreasts() {
         // between ticks goes on from there — refreshBreastContacts, the same reading with the same
         // slack — and nothing jumps at the end of a drag. The free mass, let go of in the middle
         // of a bounce, is at its rest again at once.)
+        // (The slack the target is held with, and the step it last took, stay too: a slack the
+        // drag widened to hold a hunt is the one the reading between ticks goes on with — reset,
+        // the target stepped up to kBreastHuntBall less kBreastHeldBall at the mouse-up.)
         b.vel = glm::vec3(0.0f);
         b.contactVel = glm::vec3(0.0f);
         b.contactTarget = b.contact;
         b.contactSettled = true;
-        b.contactBall = 0.0f;
-        b.contactWent = glm::vec3(0.0f);
+    }
+}
+
+void Armature::startBreastSequence() {
+    // THE FIRST TICK OF A SEQUENCE (a drag's, the fall's, a landing's kick): the FREE mass at its
+    // rest, still; what a limb has pushed it by stays where it is (`contact`), its follower still,
+    // led from there.
+    for (Breast& b : m_breasts) {
+        b.disp = breastRestDisplacement(b);
+        b.vel = glm::vec3(0.0f);
+        b.contactVel = glm::vec3(0.0f);
+        b.contactTarget = b.contact;
     }
 }
 

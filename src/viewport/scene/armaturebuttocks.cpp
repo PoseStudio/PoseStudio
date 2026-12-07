@@ -12,10 +12,11 @@
  * every rig seen — so the breasts' rigid skin transform is no use here. The buttocks are a
  * SOFT-BODY DELTA FIELD blended by the GPU exactly as the pose correctives are (correctiveset.h):
  * at import every render vertex near a cheek's fullest point gets a bind-space delta of the
- * field's weight along the figure's lateral axis and another along her trunk (buttockFieldWeight:
+ * field's weight along the figure's lateral axis and another along her trunk (buttockFieldWeights:
  * a quartic bump of kButtockRadius about the APEX — the rearmost skin the pelvis bone or the hips
- * dominate on that side, behind the hip joint — on the skin the hips, the pelvis bone or that
- * side's thigh dominates, never in front of the hip joint), and the two CORRECTIVE WEIGHTS per
+ * dominate on that side, behind the hip joint — by the share of the vertex's skin the hips, the
+ * pelvis bone and that side's thigh hold, fading out in front of the hip joint; the two cheeks
+ * share the cleft, and the thighs' field gives way to this one), and the two CORRECTIVE WEIGHTS per
  * cheek are the mass's displacement in metres (softBodyWeight). The skinning then carries the
  * delta with the pelvis as it carries the skin, so a seated cheek jiggles in the seated pelvis's
  * frame; the field exists on every figure from the import (the vertex ranges ride in the vertex
@@ -41,6 +42,7 @@
 
 #include "ikrig.h"
 #include "rigroles.h"
+#include "smoothstep.h" // smooth01
 #include "softbodysettings.h"
 
 #include <glm/gtc/constants.hpp>
@@ -60,6 +62,9 @@ namespace {
 // a comment below names a breast value it is that day's, as history — do not "re-sync" one.
 constexpr float kButtockRadius = 0.13f;        ///< The field's reach about a cheek's apex (m, figure-scaled): the glute and the hip's side, fading to nothing at the edge.
 constexpr float kButtockBehind = 0.02f;        ///< The field reaches at most this far in front of the hip joint's depth (m, figure-scaled): the belly is not a buttock.
+constexpr float kButtockFrontFade = 0.02f;     ///< ... fading out over this much behind that plane (m, figure-scaled), not cut at it.
+constexpr float kButtockShare0 = 0.10f;        ///< A vertex takes none of a cheek's field while that cheek's bones hold under this share of its skin weights ...
+constexpr float kButtockShare1 = 0.70f;        ///< ... and all of it from this share (the thighs' numbers, kThighShare0 / kThighShare1).
 constexpr float kButtockApexBand = 0.25f;      ///< The apex is looked for from this far below the hip joint ... (m, figure-scaled)
 constexpr float kButtockApexAbove = 0.10f;     ///< ... to this far above it.
 constexpr float kButtockDownDefault = 0.018f;  ///< Compliance along the trunk (m per g): 18, the breasts' at fullness 1 when the buttocks were calibrated (theirs is 30 since) — 9, half of it, at the first look: "side by side looks good, up and down is too subtle".
@@ -120,6 +125,7 @@ void Armature::setupButtocks() {
     mark(RigRole::ThighTwist, RigSide::Right, 3);
     m_buttockRadius = kButtockRadius * scale;
     m_buttockFront = hips.z + kButtockBehind * scale;
+    m_buttockFrontFade = kButtockFrontFade * scale;
     // THE APEX per side: the rearmost skin point of the allowed bones on that side (her left is
     // +x), behind the hip joint and within the glute's band of heights — the cheek's fullest
     // point, which the hamstring never outreaches.
@@ -164,20 +170,38 @@ void Armature::setupButtocks() {
     }
 }
 
-float Armature::buttockFieldWeight(const glm::vec3& bindPos, int dominantBone, int& side) const {
-    side = -1;
-    if (!m_buttocksReady || dominantBone < 0 || static_cast<std::size_t>(dominantBone) >= m_buttockAllowed.size()) {
-        return 0.0f;
+void Armature::buttockFieldWeights(const glm::vec3& bindPos, const glm::uvec4& joints, const glm::vec4& weights, float out[2]) const {
+    out[0] = out[1] = 0.0f;
+    if (!m_buttocksReady || m_buttocks.size() > 2) {
+        return;
     }
-    const unsigned char allowed = m_buttockAllowed[static_cast<std::size_t>(dominantBone)];
-    if (allowed == 0 || bindPos.z > m_buttockFront) {
-        return 0.0f;
+    // THE FRONT: whole kButtockFrontFade behind the plane m_buttockFront, nothing past it (a hard
+    // cut there, as it was, stood a step in the field on a slim body whose apex is close behind
+    // the hip joint).
+    const float front = 1.0f - smooth01(m_buttockFront - m_buttockFrontFade, m_buttockFront, bindPos.z);
+    if (front <= 0.0f) {
+        return;
     }
-    float best = 0.0f;
+    float bump[2] = {0.0f, 0.0f};
     for (std::size_t i = 0; i < m_buttocks.size(); ++i) {
-        const Buttock& cheek = m_buttocks[i];
+        const Buttock&      cheek = m_buttocks[i];
         const unsigned char want = cheek.side > 0.0f ? 2 : 3;
-        if (allowed != 1 && allowed != want) {
+        // BY SHARE, as the thighs: the skin weights this cheek's bones hold (the hips' and the
+        // pelvis bone's, and that side's thigh and its twists). By the vertex's DOMINANT bone, as
+        // it was, the field stepped where dominance passed to a bone that is no buttock's (the
+        // lower back of a rig whose spine starts at the pelvis).
+        float share = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            if (weights[k] <= 0.0f || joints[k] >= m_buttockAllowed.size()) {
+                continue;
+            }
+            const unsigned char allowed = m_buttockAllowed[joints[k]];
+            if (allowed == 1 || allowed == want) {
+                share += weights[k];
+            }
+        }
+        const float eligible = smooth01(kButtockShare0, kButtockShare1, share);
+        if (eligible <= 0.0f) {
             continue;
         }
         const float d = glm::length(bindPos - cheek.apexBind) / m_buttockRadius;
@@ -185,13 +209,21 @@ float Armature::buttockFieldWeight(const glm::vec3& bindPos, int dominantBone, i
             continue;
         }
         const float t = 1.0f - d * d;
-        const float w = t * t; // (a quartic bump: smooth to the edge)
-        if (w > best) {
-            best = w;
-            side = static_cast<int>(i);
-        }
+        bump[i] = t * t * eligible; // (a quartic bump: smooth to the edge)
     }
-    return best;
+    // THE TWO CHEEKS SHARE THE CLEFT: as much field in all as the nearer cheek's bump says, split
+    // between the two in proportion to their bumps. Given to the nearer cheek alone, as it was,
+    // the skin either side of the midline followed masses whose splay goes opposite ways, and a
+    // landing stretched the cleft by twice the splay and folded its triangles on the rebound.
+    // Away from the cleft one bump is zero and the other is what it was.
+    const float most = std::max(bump[0], bump[1]);
+    const float sum = bump[0] + bump[1];
+    if (most <= 0.0f) {
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        out[i] = bump[i] == sum ? most * front : most * front * (bump[i] / sum);
+    }
 }
 
 void Armature::tickButtocks(float dt, float readDt, bool& movingOut) {
@@ -229,8 +261,12 @@ void Armature::tickButtocks(float dt, float readDt, bool& movingOut) {
             b.vel.z = 0.0f;
         }
         if (!std::isfinite(b.disp.x + b.disp.y + b.vel.x + b.vel.y)) {
+            // (... and the reader starts afresh: a joint place that went wrong once leaves NaN in
+            // its smoothed velocity, which glm::mix keeps for good — the mass zeroed every tick and
+            // the part dead until the drag ended. The breasts' guard does the same.)
             b.disp = glm::vec3(0.0f);
             b.vel = glm::vec3(0.0f);
+            m_buttockReader.reset();
         }
         if (!softBodyAtRest(rest - b.disp, b.vel)) {
             moving = true;

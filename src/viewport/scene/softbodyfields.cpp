@@ -22,10 +22,8 @@
 
 namespace pose {
 
-namespace {
-
-/// The joint that weighs most on vertex @p v — whose skin it is, for the body mesh sample and
-/// the soft-body fields — or -1 for an unweighted vertex or a joint index past @p boneCount.
+/// The joint that weighs most on vertex @p v — whose skin it is, for the body mesh sample, the
+/// soft-body fields and the dent — or -1 for an unweighted vertex or a joint index past @p boneCount.
 int dominantJointOf(const Vertex& v, std::size_t boneCount) {
     int best = 0;
     for (int j = 1; j < 4; ++j) {
@@ -36,10 +34,8 @@ int dominantJointOf(const Vertex& v, std::size_t boneCount) {
     return (v.weights[best] > 0.0f && v.joints[best] < boneCount) ? static_cast<int>(v.joints[best]) : -1;
 }
 
-} // namespace
-
 /// The BODY MESH SAMPLE for the self-collision volumes (bodymesh.h): every skinned vertex's
-/// bind position with the bone that weighs most on it.
+/// bind position with the bone that weighs most on it, and its normal.
 std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data) {
     std::vector<BodyMeshPoint> bodyMesh;
     for (const MeshData& meshData : data.meshes) {
@@ -49,7 +45,8 @@ std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data) {
         for (const Vertex& v : meshData.vertices) {
             const int bone = dominantJointOf(v, data.bones.size());
             if (bone >= 0) {
-                bodyMesh.push_back({v.pos, bone});
+                const float len = glm::length(v.normal);
+                bodyMesh.push_back({v.pos, bone, len > 1.0e-6f ? v.normal / len : glm::vec3(0.0f)});
             }
         }
     }
@@ -57,11 +54,16 @@ std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data) {
 }
 
 /// THE SOFT-BODY DELTA FIELDS: per cheek two correctives (armaturebuttocks.cpp) — a delta of
-/// the field's weight along the lateral axis and one along the trunk — per BONELESS BREAST
-/// three (armaturebreastfield.cpp: sideways, along the chest, out along the tether; none on a
-/// figure whose breasts ride pectoral bones) and per THIGH three (armaturethighs.cpp: along the
-/// bind's x, y and z, the thigh bone's own frame), on every render vertex the field reaches,
-/// blended by the GPU at the mass's displacement. The indices are the armature's (softBodyWeight).
+/// the field's weight along the lateral axis and one along the trunk; the two cheeks share the
+/// cleft — per BREAST three (sideways, along the chest, out along the tether: a BONELESS breast's
+/// field, armaturebreastfield.cpp, or on a figure whose breasts ride pectoral bones the CARRY,
+/// what the pectoral's skin transform leaves of a limb's push for the breast's body,
+/// armaturebreastsquash.cpp), per THIGH three (armaturethighs.cpp: along the bind's x, y and z, the
+/// thigh bone's own frame; by share, both thighs where both weigh on the skin, and giving way to
+/// the buttocks' field where the two meet), and per breast six of its SQUASH, one per component of
+/// the strain, with the normals they turn — on every render vertex each reaches, blended by the
+/// GPU at the mass's displacement (the squash at its strain). The indices are the armature's
+/// (softBodyWeight).
 /// Per non-empty mesh of @p data (@p meshCount of them, in the Model's order); empty when no
 /// field reaches a vertex. @p armature has its rig and its body mesh sample by now.
 std::vector<SoftBodyField> softBodyFieldsOf(const ModelData& data, const Armature& armature, uint32_t meshCount) {
@@ -123,20 +125,32 @@ std::vector<SoftBodyField> softBodyFieldsOf(const ModelData& data, const Armatur
                     }
                 }
             }
-            int           side = -1;
-            const float   w = armature.buttockFieldWeight(v.pos, bone, side);
-            if (w > 1e-3f && side >= 0) {
-                softFields[static_cast<std::size_t>(side) * 2].perMesh[k].push_back({lv, glm::vec3(w, 0.0f, 0.0f)});
-                softFields[static_cast<std::size_t>(side) * 2 + 1].perMesh[k].push_back({lv, glm::vec3(0.0f, w, 0.0f)});
-                any = true;
+            float cheeks[2] = {0.0f, 0.0f};
+            armature.buttockFieldWeights(v.pos, v.joints, v.weights, cheeks);
+            for (std::size_t side = 0; side < 2; ++side) {
+                const float w = cheeks[side];
+                if (w > 1e-3f) {
+                    softFields[side * 2].perMesh[k].push_back({lv, glm::vec3(w, 0.0f, 0.0f)});
+                    softFields[side * 2 + 1].perMesh[k].push_back({lv, glm::vec3(0.0f, w, 0.0f)});
+                    any = true;
+                }
             }
-            int         thigh = -1;
-            const float thighWeight = armature.thighFieldWeight(v.pos, v.joints, v.weights, thigh);
-            if (thighWeight > 1e-3f && thigh >= 0) {
+            // THE THIGHS' FIELD GIVES WAY TO THE BUTTOCKS': skin both reach (the gluteal fold, 4-15 cm
+            // below the hip at the back) is the buttock's by as much as the buttocks' field holds it,
+            // the thigh's by the rest — both whole, as it was, the fold took both masses' deltas
+            // and a landing moved it by their sum.
+            const float buttock = std::max(cheeks[0], cheeks[1]);
+            float       thighs[2] = {0.0f, 0.0f};
+            armature.thighFieldWeights(v.pos, v.joints, v.weights, thighs);
+            for (std::size_t thigh = 0; thigh < 2; ++thigh) {
+                const float thighWeight = thighs[thigh] * (1.0f - std::min(buttock, 1.0f));
+                if (thighWeight <= 1e-3f) {
+                    continue;
+                }
                 for (int axis = 0; axis < 3; ++axis) {
                     glm::vec3 delta(0.0f);
                     delta[axis] = thighWeight;
-                    softFields[kThighFirst + static_cast<std::size_t>(thigh) * 3 + static_cast<std::size_t>(axis)].perMesh[k].push_back({lv, delta});
+                    softFields[kThighFirst + thigh * 3 + static_cast<std::size_t>(axis)].perMesh[k].push_back({lv, delta});
                 }
                 any = true;
             }
@@ -174,7 +188,11 @@ std::vector<SoftBodyField> softBodyFieldsOf(const ModelData& data, const Armatur
                         field.perMesh[k].push_back({lv, delta});
                         any = true;
                     }
-                    const glm::vec3 turn = -(share * normalShare) * Armature::breastSquashMove(unit, v.normal);
+                    // (A point moves by share x A x E x lever — A the shear across the chest wall, the
+                    // breastAcross above — so to first order a normal turns by -share x E x (A n):
+                    // with E alone, as it was, the skin by a breast's outer base pushed sideways was
+                    // lit as if sheared where it stays put.)
+                    const glm::vec3 turn = -(share * normalShare) * Armature::breastSquashMove(unit, across * v.normal);
                     if (glm::dot(turn, turn) > 1e-10f) {
                         field.perMeshNormal[k].push_back({lv, turn});
                         any = true;

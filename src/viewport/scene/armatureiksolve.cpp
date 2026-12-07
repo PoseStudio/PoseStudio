@@ -192,6 +192,10 @@ bool Armature::solveIk(const glm::vec3* dragTarget, const glm::vec3* holdTarget)
     ikBalanceRow(s);
     ikPlaneRows(s);
     ikSolve(s);
+    m_restCostBefore = m_restCost; // (the rest rule's: what the solve's cost did this tick — dragIkTo, kRestCostShare)
+    m_restCost = s.result.cost;
+    m_restCostTicks = std::min(m_restCostTicks + 1, 2);
+    m_restCostFresh = true;
     ikApply(s);
     ikSolveTraces(s);
     return s.moved;

@@ -451,6 +451,7 @@ void Armature::resetFootAndHandState() {
     m_restCursorValid = false;
     m_restQuietTicks = 0;
     m_resting = false;
+    m_restCostTicks = 0;
     m_jsTickBusy = false;
     m_jsCursorSpeed = 0.0f;
     m_jsCursorPrevValid = false;
@@ -887,6 +888,7 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
     if (!cursorStill) {
         m_restQuietTicks = 0;
         m_resting = false;
+        m_restCostTicks = 0; // (a cost is compared only with one solved for the same target)
     }
     if (m_resting && !kNoRest) {
         return false;
@@ -1008,18 +1010,27 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
     }
     std::vector<glm::vec3>& before = m_jsRestPositionsBuf; // (kept across ticks: no allocation)
     jointPositions(before);
+    m_restCostFresh = false;
     const bool changed = dragIkTick(target); // the solve: converged and applied in full (armatureiksolve.cpp)
     float went = 0.0f;
     for (std::size_t i = 0; i < before.size(); ++i) {
         went = std::max(went, glm::length(glm::vec3(m_poseGlobal[i][3]) - before[i]));
     }
-    const bool quiet = cursorStill && !m_jsTickBusy && went < kRestJointMove * m_ikRig->sizeScale();
+    // (A slide for nothing is quiet too — kRestCostShare: the cursor still, nothing under way, this
+    // tick solved for the same target as the last, its cost changed by less than that share of
+    // itself, up or down, and no joint gone kRestCreepMove.)
+    static const bool kRestByJointsOnly = std::getenv("IK_REST_BY_JOINTS_ONLY") != nullptr; // A/B probe
+    const float       scale = m_ikRig->sizeScale();
+    const bool        sliding = !kRestByJointsOnly && cursorStill && !m_jsTickBusy && m_restCostFresh && m_restCostTicks >= 2 &&
+                         std::abs(m_restCostBefore - m_restCost) < kRestCostShare * m_restCostBefore && went < kRestCreepMove * scale;
+    const bool quiet = cursorStill && !m_jsTickBusy && (went < kRestJointMove * scale || sliding);
     m_restQuietTicks = quiet ? m_restQuietTicks + 1 : 0;
     m_resting = m_restQuietTicks >= kRestTicks;
     static const bool kRestTrace = std::getenv("IK_REST_TRACE") != nullptr; // (why a held drag is, or is not, at rest)
     if (kRestTrace) {
-        std::fprintf(stderr, "[rest] cursor still %d, busy %d, a joint went %.3f mm, quiet ticks %d, at rest %d", cursorStill ? 1 : 0, m_jsTickBusyWhy,
-                     went * 1000.0f, m_restQuietTicks, m_resting ? 1 : 0);
+        std::fprintf(stderr, "[rest] cursor still %d, busy %d, a joint went %.3f mm, cost %.6g (gain %.3g), sliding %d, quiet ticks %d, at rest %d", cursorStill ? 1 : 0,
+                     m_jsTickBusyWhy, went * 1000.0f, m_restCost, m_restCostBefore > 0.0 ? (m_restCostBefore - m_restCost) / m_restCostBefore : 0.0,
+                     sliding ? 1 : 0, m_restQuietTicks, m_resting ? 1 : 0);
         std::fputc(10, stderr);
     }
     return changed;

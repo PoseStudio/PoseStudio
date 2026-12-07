@@ -33,9 +33,18 @@ struct CorrectiveDelta {
 const uint kCorrectiveKindShift = 30u;
 const uint kCorrectiveIndexMask = 0x3FFFFFFFu;
 const uint kCorrectiveNormal = 1u;
+const uint kCorrectiveOcclusion = 2u;
+const uint kCorrectiveDent = 3u;
 layout(std430, set = SKIN_SET, binding = 2) readonly buffer CorrectiveDeltas {
     CorrectiveDelta d[];
 } jcmDeltas;
+// THE DENT (2026-12-05; scene/breastdent.h): where a limb presses a breast, the skin under it is
+// pushed in to lie on the limb and the skin about it follows in a smooth rim. A DENT entry's index
+// is the vertex's slot here — two vec4 a slot, the bind-space displacement and the bind-space
+// normal delta — rewritten whenever the pose moves; zero with nothing pressing.
+layout(std430, set = SKIN_SET, binding = 4) readonly buffer DentValues {
+    vec4 v[];
+} dentValues;
 
 // The bind position plus this vertex's weighted corrective deltas. @p range is the vertex's
 // packed (first delta entry << 8) | count — empty for untouched vertices and every static-mesh
@@ -49,8 +58,15 @@ vec3 applyCorrectives(vec3 inPos, uint range, out vec3 normalDelta, out float oc
     uint jcmFirst = range >> 8;
     for (uint k = 0u; k < jcmCount; ++k) {
         CorrectiveDelta cd = jcmDeltas.d[jcmFirst + k];
-        uint  kind = cd.corrective >> kCorrectiveKindShift;
-        float weight = jcmWeights.w[cd.corrective & kCorrectiveIndexMask];
+        uint kind = cd.corrective >> kCorrectiveKindShift;
+        uint index = cd.corrective & kCorrectiveIndexMask;
+        if (kind == kCorrectiveDent) {
+            // (No weight: the index is a slot of the dent buffer.)
+            bindPos += dentValues.v[2u * index].xyz;
+            normalDelta += dentValues.v[2u * index + 1u].xyz;
+            continue;
+        }
+        float weight = jcmWeights.w[index];
         if (kind == 0u) {
             bindPos += weight * vec3(cd.dx, cd.dy, cd.dz);
         } else if (kind == kCorrectiveNormal) {

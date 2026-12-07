@@ -142,6 +142,14 @@ inline void softBodyStiffenedStep(glm::vec3& disp, glm::vec3& vel, const glm::ve
     disp += vel * h;
 }
 
+/// A LARGE BREAST (Breast::size, the fullness): the rules of a breast HELD UP FROM BELOW — the
+/// dent's share of a press from below (armaturebreastcontact.cpp), the flow over what holds it up
+/// (breastdent.cpp), the squash's share from below (armaturebreastsquash.cpp) — come in from
+/// kLargeBreastFrom and are whole from kLargeBreastFull (the base female, 1.05, takes a tenth of
+/// them). One pair, where three files had each typed it.
+constexpr float kLargeBreastFrom = 0.9f;
+constexpr float kLargeBreastFull = 1.6f;
+
 } // namespace pose
 
 #endif // ARMATURE_SOFT_BODY_SHARED_H

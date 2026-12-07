@@ -123,7 +123,7 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     m_descriptorPool = createDescriptorPool(
         device,
         {poolSize(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, meshCount * kMaterialBindingCount),
-         poolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight * 4)},
+         poolSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxFramesInFlight * 5)},
         meshCount + kMaxFramesInFlight);
 
     // One upload batch for the whole model: every mesh's vertex/index buffers and texture record
@@ -175,9 +175,17 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     // correctiveRanges parameter).
     std::vector<std::vector<uint32_t>> perMeshRanges; // parallel to m_meshes; empty = untouched mesh
     std::vector<CorrectiveEntry>       correctiveEntries;
-    if (!data.correctives.empty() || !softFields.empty()) {
-        m_correctives.build(data, perMeshRanges, correctiveEntries, softFields);
+    // ... and THE DENT's vertices (breastdent.h): one entry each, its slot of the dent buffer.
+    if (skinned) {
+        m_breastDent.build(data, m_armature, meshCount);
     }
+    if (!data.correctives.empty() || !softFields.empty() || !m_breastDent.empty()) {
+        m_correctives.build(data, perMeshRanges, correctiveEntries, softFields, m_breastDent.empty() ? nullptr : &m_breastDent.vertexSlots());
+    }
+    if (!m_breastDent.empty() && m_correctives.dentEntriesWritten() == 0) {
+        m_breastDent = BreastDent(); // (no vertex carries a slot — the table was given up: a dent drawn nowhere is no dent)
+    }
+    m_armature.setBreastDentDrawn(!m_breastDent.empty()); // (the contact leaves a share of a press to the dent only where it is drawn)
     // Ground samples: the skinning inputs groundGap() needs to find the posed lowest point (the
     // GPU buffers are device-local and unreadable), and the SURFACE a click is on (pickSurface).
     // Reserved once, summed across meshes (see GroundSampler::reserve). A STATIC model keeps its
@@ -214,7 +222,7 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
                          static_cast<int>(mi));
         }
     }
-    m_correctives.createBuffers(context, std::move(correctiveEntries), batch);
+    m_correctives.createBuffers(context, std::move(correctiveEntries), batch, m_breastDent.slotCount());
     batch.submitAndWait();
 
     // WHAT EACH ZONE IS TO THE CARTOON RENDERER — an eyeball's surface and its part, a feature
@@ -293,15 +301,16 @@ void Model::createPoseBuffers(VulkanContext& context, VkDescriptorSetLayout pose
                          VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                              VMA_ALLOCATION_CREATE_MAPPED_BIT);
         // Set 2 for this slot: 0 = joints, 1 = corrective weights, 2 = the shared delta table,
-        // 3 = the materials.
-        const VkDescriptorBufferInfo infos[4] = {
+        // 3 = the materials, 4 = the dent's values (breastdent.h).
+        const VkDescriptorBufferInfo infos[5] = {
             bufferInfo(m_jointBuffers[slot].handle(), jointBytes),
             bufferInfo(m_correctives.weightBuffer(static_cast<uint32_t>(f))),
             bufferInfo(m_correctives.deltaBuffer()),
             bufferInfo(m_materialBuffers[slot].handle(), materialBytes),
+            bufferInfo(m_correctives.dentBuffer(static_cast<uint32_t>(f))),
         };
         writeBufferDescriptors(device, m_jointSets[slot], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                               infos, 4);
+                               infos, 5);
     }
 }
 
@@ -340,7 +349,18 @@ Model::Model(VulkanContext& context, const SplatData& data, VkDescriptorSetLayou
 // Model dies (Scene waits before tearing models down), so nothing in flight references them.
 Model::~Model() = default;
 
+void Model::updateBreastDent() {
+    if (m_breastDent.empty()) {
+        return;
+    }
+    m_correctives.evaluateIfMoved(m_armature); // (the drawn skin it reads has the corrective weights of the pose in it)
+    if (m_breastDent.update(m_meshes, m_correctives, m_armature, m_linearSkinning, m_correctives.dentValues())) {
+        m_correctives.dentChanged();
+    }
+}
+
 void Model::uploadJointsIfDirty(uint32_t frameIndex) {
+    updateBreastDent();                                  // (THE DENT: read when the pose has moved)
     m_correctives.uploadIfDirty(frameIndex, m_armature); // the pose's other per-frame data
     const std::vector<glm::vec4>& quats = m_armature.skinDualQuats();
     if (quats.empty() || frameIndex >= static_cast<uint32_t>(kMaxFramesInFlight)) {

@@ -10,6 +10,9 @@
 #
 #   POSESTUDIO_TEST_FIGURE=<figure preset> tools/ikscripts/run_extra.sh <outdir> [group ...]
 #
+# softbody/settle.txt is about a FULL bust and runs on POSESTUDIO_FULL_BUST_FIGURE (a character
+# preset of fullness 1.6 or more); with that unset it is SKIPPED, and said so — it does not fail.
+#
 # <outdir>/<group>_<script> is each script's folder (run.sh's rules apply to it); the generated
 # assets go to <outdir>/assets, <outdir>/assets_smoothing and <outdir>/assets_library. With no
 # group named, all five run; `render` needs a build with the render engine (the scripts fail
@@ -100,6 +103,8 @@ scene_of() {
         softbody/boneless)           scene="$figure"; extra=("POSESTUDIO_BREAST_AS_FIELD=1") ;;
         softbody/folds|softbody/thighs)
                                      scene="$figure" ;;
+        softbody/settle)             scene="${POSESTUDIO_FULL_BUST_FIGURE:-}"
+                                     [ -n "$scene" ] || return 2 ;;
         splats/edge|splats/pick)     scene="$figure"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
         render/button|render/figure|render/rendered_mode)
@@ -128,7 +133,13 @@ for group in "${groups[@]}"; do
     for script in "$here/$group"/*.txt; do
         name="$(basename "$script" .txt)"
         dir="$out/${group}_$name"
-        if ! scene_of "$group/$name" "$dir"; then
+        row=0
+        scene_of "$group/$name" "$dir" || row=$?
+        if [ "$row" -eq 2 ]; then
+            echo "  $name: SKIPPED (POSESTUDIO_FULL_BUST_FIGURE is not set)" | tee -a "$out/summary.txt"
+            continue
+        fi
+        if [ "$row" -ne 0 ]; then
             echo "  $name: no row in run_extra.sh" | tee -a "$out/summary.txt"
             failed=$((failed + 1))
             continue

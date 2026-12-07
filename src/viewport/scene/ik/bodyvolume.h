@@ -82,12 +82,31 @@ struct BodyVolume {
     /// the hull could not be laid on the body there. A reader that also reads the skin (the
     /// solve's rows, the drag target's clamp, the dials' stop) passes such a node over; one that
     /// does not (the idle arms' hang) keeps the capsule.
+    /// kSkinCoversAlways: the skin answers whenever it is read (an arm against the torso).
+    /// kSkinCoversMovedLegs: only where the two LEGS are the skin's (a leg the drag has hold of, or
+    /// a dial turns: one leg against the other, 2026-12-06) — the leg capsules' joint and segment
+    /// rows carry a flesh margin, and with the thighs' flesh giving to each other
+    /// (IkRig::buildSkinLegGive) they would stop the knees before the skin did.
+    /// kSkinCoversMovedArms: only where the two FOREARMS are the skin's (an arm the drag has hold
+    /// of, or a dial turns: a wrist or a forearm against the other forearm, 2026-12-06) — between
+    /// the arms the capsules' rows held two wrists 5-7mm apart, and a hand dragged to the other
+    /// wrist stopped short of it.
     std::vector<char> skinCovers;
 };
 
-/// Whether the skin shell answers for @p node against @p v (BodyVolume::skinCovers).
-inline bool volumeYieldsToSkin(const BodyVolume& v, int node) {
-    return !v.skinCovers.empty() && v.skinCovers[static_cast<std::size_t>(node)] != 0;
+constexpr char kSkinCoversAlways = 1;
+constexpr char kSkinCoversMovedLegs = 2;
+constexpr char kSkinCoversMovedArms = 3;
+
+/// Whether the skin shell answers for @p node against @p v (BodyVolume::skinCovers). @p legsBySkin:
+/// the reader's case is one where the two legs are the skin's (a leg dragged or turned);
+/// @p armsBySkin: one where the two forearms are (an arm dragged or turned).
+inline bool volumeYieldsToSkin(const BodyVolume& v, int node, bool legsBySkin = false, bool armsBySkin = false) {
+    if (v.skinCovers.empty()) {
+        return false;
+    }
+    const char c = v.skinCovers[static_cast<std::size_t>(node)];
+    return c == kSkinCoversAlways || (c == kSkinCoversMovedLegs && legsBySkin) || (c == kSkinCoversMovedArms && armsBySkin);
 }
 
 /// Whether @p v tests the SEGMENT into a joint that applies to it as @p applies.

@@ -22,6 +22,49 @@
 
 namespace pose::armaturestate {
 
+/// WHICH SIDE OF A BREAST A LIMB PART IS ON (armaturebreastcontact.cpp: THE PARTS THAT HOLD IT
+/// UP): how much the part (a bone of a limb) holds the breast up, 0 .. 1 — kept from reading to
+/// reading for a part that has sunk into it, where its touches' normals no longer say which side
+/// it came from.
+struct HeldUpPart {
+    int   bone = -1;
+    float under = 0.0f;
+};
+
+/// One touch of the limbs' skin on the trunk's skin at the EDGE of a bone-carried breast's patch
+/// (armaturebreastcontact.cpp: breastContactProject), as a pose has it: IkRig::SkinTouch's fields,
+/// how far the touch is to be trusted, and what the re-read where that skin has gone takes from
+/// the touch's own place as built.
+struct BreastEdgeTouch {
+    int       probeBone = -1;   ///< IkRig::SkinTouch: whose skin ...
+    glm::vec3 world{0.0f};      ///< ... where the probe stands in the pose ...
+    glm::vec3 local{0.0f};      ///< ... and in the field bone's frame ...
+    glm::vec3 outward{0.0f};    ///< ... the way out of the skin there ...
+    float     distance = 0.0f;  ///< ... and how far it is from it (m; negative: inside).
+    float     trust = 1.0f;     ///< How far it is real skin (kTrunkBulge*, kTrunkDeep*).
+    float     shareAt = 0.0f;   ///< breastSkinShareAt at the touch as built ...
+    float     moveAt = 0.0f;    ///< ... breastMoveShareAt there (at the cache's `squash`) ...
+    glm::vec3 acrossAt{1.0f};   ///< ... and breastAcross there: the first pass of the re-read.
+};
+
+/// THE BREAST'S EDGE AS ONE POSE HAS IT (armaturebreastcontact.cpp: breastContactProject). The
+/// trunk's skin round a bone-carried breast's patch is read AS BUILT, the same for every reading
+/// the contact makes of one pose — ten or eleven a tick while a limb is on the breast — so what
+/// of the limbs touches it, how far each touch is to be trusted and what the re-read takes from
+/// each touch's place are found once a pose and kept here, keyed by everything the finding reads.
+struct BreastEdgeCache {
+    bool                         valid = false;
+    const void*                  rig = nullptr;   ///< The IkRig the touches were found with ...
+    const void*                  shell = nullptr; ///< ... and its skin shell.
+    float                        reach = 0.0f;    ///< How far from the skin a touch was looked for (m).
+    float                        squash = 0.0f;   ///< The squash's share `moveAt` was taken at.
+    std::vector<int>             bones;           ///< The fields read: the breast's share bones, in order.
+    std::vector<glm::vec3>       positions;       ///< The pose: every joint ...
+    std::vector<glm::mat3>       rotations;       ///< ... and every bone's world rotation.
+    std::vector<int>             starts;          ///< Where each field's touches begin in `touches` (one more than `bones`).
+    std::vector<BreastEdgeTouch> touches;         ///< In the order the readings take them; a touch not trusted at all is left out.
+};
+
 /// A BREAST's mass (armaturebreasts.cpp): what carries it, how full it is, where it hangs from,
 /// and the spring's state.
 struct Breast {
@@ -55,6 +98,7 @@ struct Breast {
     bool      contactSettled = true;  ///< The push has reached its target and stands (a tick sequence's "at rest" for the contact).
     float     contactPush = 0.0f;     ///< How far the push has the skin from where the free mass would show it (m): 0 with nothing in its way.
     glm::vec3 contactWay{0.0f};       ///< THE ONE WAY the last reading of what touches it sent it (the chest's frame; zero: none): the next reading's first choice, so that the way does not flip between two that cost the same.
+    std::vector<HeldUpPart> heldUp;   ///< THE LIMB PARTS THAT HOLD IT UP, as the last reading left them: a part that came at it from below is still under it once it has sunk in (rememberHeldUp).
     float     contactResidual = 0.0f; ///< ... and how deep a limb still stands in the breast after it (m): what its limits did not let it give.
     int       contactTouches = 0;     ///< ... and how many points of the limbs' skin were in its way.
     float     contactMoved = 0.0f;    ///< How far the last tick moved the push (m): the trace's.
@@ -70,7 +114,9 @@ struct Breast {
     float              shareCell = 0.0f;  ///< Its spacing (m).
     glm::ivec3         shareSize{0};      ///< Its nodes per axis.
     std::vector<float> share;             ///< Per node (x fastest): 0 .. 1.
+    std::vector<float> skinNear;          ///< Per node: how far the nearest real skin sample (the patch's or the trunk's) is (m). Where a skin FIELD reads a probe as inside, real skin must be near it (armaturebreastcontact.cpp: kTrunkBulge*).
     std::vector<int>   shareBones;        ///< The trunk bones, other than `bone`, whose skin stands in the edge: their skin gives too, by its share.
+    mutable BreastEdgeCache edge;         ///< What of the limbs touches that edge, as the last pose read had it (breastContactProject).
     // THE CHEST WALL ROUND THE BREAST (a breast a bone carries): a plane through the trunk's own
     // skin about its patch, z = wallPlane.x + wallPlane.y * x + wallPlane.z * y at bind — the rib
     // cage falls away toward the armpit, and a breast's outer half stands out of THAT, not out of

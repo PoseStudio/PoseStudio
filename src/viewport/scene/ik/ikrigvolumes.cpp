@@ -953,6 +953,9 @@ namespace {
 /// tick afresh (the A/B of walkOutOfVolumes). IK_VOLUME_WALK_TRACE: every step of the walk.
 const bool kClampNearest = std::getenv("IK_JS_VOLUME_CLAMP_NEAREST") != nullptr;
 const bool kVolumeWalkTrace = std::getenv("IK_VOLUME_WALK_TRACE") != nullptr;
+/// IK_VOLUME_SEGMENT_CLAMP_STAYS: the A/B — the drag target's clamp keeps the SEGMENT into the
+/// dragged joint out of a capsule even where the skin shell answers for it (as until 2026-12-06).
+const bool kSegmentClampIgnoresSkin = std::getenv("IK_VOLUME_SEGMENT_CLAMP_STAYS") != nullptr;
 
 /// THE WALK of the drag target along a body volume (IkRig::walkOutOfVolumes; the skin shell's own
 /// numbers, ikrigskin.cpp): its step (m, figure-scaled), the most steps a tick, how much nearer the
@@ -1033,8 +1036,12 @@ glm::vec3 IkRig::clampJointOutOfVolumes(int node, glm::vec3 target, const std::v
         bool moved = false;
         for (const BodyVolume& v : dragVolumes()) {
             const VolumeAxis ax = volumeAxis(v, n, pos);
-            if (!ax.ok || !volumeAppliesSegment(v, v.applies[static_cast<std::size_t>(node)])) {
-                continue;
+            if (!ax.ok || !volumeAppliesSegment(v, v.applies[static_cast<std::size_t>(node)]) ||
+                (!kSegmentClampIgnoresSkin && volumeYieldsToSkin(v, node, m_dragSkinLegs, m_dragSkinArms))) {
+                continue; // (... or the skin answers for this segment here, as for the joint below: the
+                          // solve's rows skip it too. Kept, a hand dragged to the other wrist had its
+                          // target held 9cm short by its OWN forearm against the other forearm's capsule
+                          // while the skin let the wrists meet — 2026-12-06; IK_VOLUME_SEGMENT_CLAMP_STAYS)
             }
             const glm::vec3& PP = positions[static_cast<std::size_t>(par)];
             float sPar = 0.0f;
@@ -1063,7 +1070,7 @@ glm::vec3 IkRig::clampJointOutOfVolumes(int node, glm::vec3 target, const std::v
     }
     for (const BodyVolume& v : dragVolumes()) {
         const VolumeAxis ax = volumeAxis(v, n, pos);
-        if (!ax.ok || !volumeAppliesJoint(v.applies[static_cast<std::size_t>(node)]) || volumeYieldsToSkin(v, node)) {
+        if (!ax.ok || !volumeAppliesJoint(v.applies[static_cast<std::size_t>(node)]) || volumeYieldsToSkin(v, node, m_dragSkinLegs, m_dragSkinArms)) {
             continue; // (... or the skin shell answers for this joint here: IkRig::clampOutOfSkin walks it on the skin itself)
         }
         glm::vec3 push;
@@ -1098,7 +1105,7 @@ glm::vec3 IkRig::clampRidersOutOfVolumes(int node, glm::vec3 target, const std::
                 continue;
             }
             for (const int r : riders) {
-                if (v.applies[static_cast<std::size_t>(r)] != kVolumeAppliesRider || volumeYieldsToSkin(v, r)) {
+                if (v.applies[static_cast<std::size_t>(r)] != kVolumeAppliesRider || volumeYieldsToSkin(v, r, m_dragSkinLegs, m_dragSkinArms)) {
                     continue; // (a finger against the torso is the skin shell's: fingers give there)
                 }
                 const glm::vec3 Pr = target + (positions[static_cast<std::size_t>(r)] - positions[static_cast<std::size_t>(node)]);

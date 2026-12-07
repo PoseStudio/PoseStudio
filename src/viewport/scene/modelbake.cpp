@@ -36,11 +36,13 @@ bool Model::bakePosedMesh(std::size_t i, PosedMesh& out) {
     // moved has evaluated them already; a bake straight after an edit has not). Evaluated once
     // a pose, not once a mesh: a capture bakes every zone of the model in turn.
     m_correctives.evaluateIfMoved(m_armature);
+    updateBreastDent(); // (THE DENT of the pose as it stands: breastdent.h)
 
     const Mesh&                         mesh = m_meshes[i];
     const std::vector<Vertex>&          vertices = mesh.cpuVertices();
     const std::vector<CorrectiveEntry>& entries = m_correctives.entries();
     const std::vector<float>&           weights = m_correctives.weights();
+    const std::vector<glm::vec4>&       dent = m_correctives.dentValues();
     const std::vector<glm::vec4>&       dq = m_armature.skinDualQuats(); // (real, dual) per joint
     const std::size_t                   jointCount = dq.size() / 2;
     const glm::mat4&                    model = m_armature.transform();
@@ -69,7 +71,7 @@ bool Model::bakePosedMesh(std::size_t i, PosedMesh& out) {
             // bind normal's, where a field says how its moved skin is lit (a fold's contact). The
             // occlusion entries are the viewport's alone: a path tracer finds a crease's shadow itself.
             glm::vec3       normalDelta(0.0f);
-            const glm::vec3 bind = correctedBind(in.pos, in.correctiveRange, entries, weights, &normalDelta);
+            const glm::vec3 bind = correctedBind(in.pos, in.correctiveRange, entries, weights, &normalDelta, &dent);
             glm::vec3       bindNormal = in.normal;
             if (normalDelta != glm::vec3(0.0f)) {
                 bindNormal = glm::normalize(in.normal + normalDelta);

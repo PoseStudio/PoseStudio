@@ -627,6 +627,20 @@ constexpr int    kContactCrawlSettleTicks = 20;
 constexpr int   kRestTicks = 45;
 constexpr float kRestCursorMove = 1.0e-6f;
 constexpr float kRestJointMove = 1.5e-4f;
+/// ... AND A POSE THAT SLIDES FOR NOTHING IS QUIET TOO (2026-12-06; the 23-character sweep with the
+/// skin shell read off the mesh's normals: two characters' tied hands, the wrists and the ankles tied
+/// and a foot held forward short of its cursor, rolled over each other half a millimetre to two a
+/// tick for the whole two-second hold and never rested — 6 cm of slide for 0.06 % of the cost). A
+/// tick in which the cursor stands still, nothing is under way (as kRestJointMove's test reads it: a
+/// post-step does not count), the tick was solved for the same target as the last, the solve's cost
+/// changed by less than kRestCostShare of itself, up or down, and no joint moved kRestCreepMove
+/// (figure-scaled), counts as quiet: the pose is sliding along a valley the cost cannot tell from
+/// flat (there, two crawling steps a tick — Problem::crawlBudget's least — each a few millionths of
+/// the cost), and what the slide reaches is worth nothing. A hand still closing on its cursor is
+/// never caught: the cursor's bounded pull alone changes the cost by a thousandth and more for a
+/// millimetre. IK_REST_BY_JOINTS_ONLY=1 is the A/B (quiet by the joints alone).
+constexpr double kRestCostShare = 3.0e-5;
+constexpr float  kRestCreepMove = 3.0e-3f;
 
 /// THE CURSOR'S OWN SPEED (m a tick, model space; Armature::m_jsCursorSpeed): the largest of this
 /// tick's move and kCursorSpeedDecay of the last tick's reading — it outlasts a stop by the few

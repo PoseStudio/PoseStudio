@@ -746,8 +746,8 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
                     if (!applies || volumeExempt[static_cast<std::size_t>(i)]) {
                         continue; // (a hanging arm's joint — see above)
                     }
-                    if (skinAnswers && volumeYieldsToSkin(v, i)) {
-                        continue; // (a hand, its fingers, a forearm's middle against the torso: the SKIN's rows below — BodyVolume::skinCovers)
+                    if (skinAnswers && !volumeExempt[ref] && volumeYieldsToSkin(v, i, rig.skinLegsInForce(), rig.skinArmsInForce())) {
+                        continue; // (a hand, its fingers, a forearm's middle against the torso; a wrist against the other forearm where an arm is moved; one leg against the other where a leg is moved: the SKIN's rows below — BodyVolume::skinCovers. NOT against a capsule a HANGING arm carries: the skin's rows pass a hanging arm's field over, so its capsule is all that keeps a dragged limb out of it — 2026-12-06)
                     }
                     const glm::vec3 P = pos(i);
                     const float t = volumeAxisParam(ax, P);

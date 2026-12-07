@@ -19,11 +19,12 @@ bool saveBodyMesh(const std::string& path, const std::vector<BodyMeshPoint>& mes
     if (!out) {
         return false;
     }
-    out << "# posestudio body mesh v1 " << mesh.size() << '\n';
-    char line[96];
+    out << "# posestudio body mesh v2 " << mesh.size() << '\n';
+    char line[128];
     for (const BodyMeshPoint& p : mesh) {
-        std::snprintf(line, sizeof(line), "%.4f %.4f %.4f %d\n", static_cast<double>(p.pos.x),
-                      static_cast<double>(p.pos.y), static_cast<double>(p.pos.z), p.bone);
+        std::snprintf(line, sizeof(line), "%.4f %.4f %.4f %d %.3f %.3f %.3f\n", static_cast<double>(p.pos.x),
+                      static_cast<double>(p.pos.y), static_cast<double>(p.pos.z), p.bone, static_cast<double>(p.normal.x),
+                      static_cast<double>(p.normal.y), static_cast<double>(p.normal.z));
         out << line;
     }
     return static_cast<bool>(out);
@@ -45,6 +46,10 @@ bool loadBodyMesh(const std::string& path, std::vector<BodyMeshPoint>& out) {
         if (!(ss >> p.pos.x >> p.pos.y >> p.pos.z >> p.bone)) {
             out.clear();
             return false;
+        }
+        glm::vec3 n(0.0f); // (a first-version line ends at the bone: no normal)
+        if (ss >> n.x >> n.y >> n.z) {
+            p.normal = n;
         }
         out.push_back(p);
     }

@@ -653,9 +653,29 @@ bool VulkanWindow::scriptSoftBodyMetric(const QString& key, const Armature& arm,
         // A LIMB PRESSES A BREAST (armaturebreastcontact.cpp): how far the contact has moved the left /
         // right breast, mm (0 with nothing pressing on it) ...
         value = static_cast<double>(arm.breastContactPushMm(key == QLatin1String("breastpushl") ? 0 : 1));
+    } else if (key == QLatin1String("breastliftl") || key == QLatin1String("breastliftr")) {
+        // ... how far that has RAISED its skin at the apex up the chest, mm (the move and the change of
+        // shape together: what the eye sees of a lift) ...
+        value = static_cast<double>(arm.breastLiftMm(key == QLatin1String("breastliftl") ? 0 : 1));
     } else if (key == QLatin1String("breastinl") || key == QLatin1String("breastinr")) {
         // ... how deep a limb still stands in it as shown, mm (what the breast could not give) ...
         value = static_cast<double>(arm.breastContactResidualMm(key == QLatin1String("breastinl") ? 0 : 1));
+    } else if (key == QLatin1String("breastgapl") || key == QLatin1String("breastgapr") || key == QLatin1String("breastdentl") ||
+               key == QLatin1String("breastdentr") || key == QLatin1String("breastthroughl") || key == QLatin1String("breastthroughr")) {
+        // THE DENT (breastdent.h), read off the breast's DRAWN skin against the limbs' own: how near
+        // the limbs' skin comes to the left / right breast before it is dented, mm (negative: how
+        // deep a limb stands in it — the true contact; 9999 with no limb near), how deep it is
+        // dented, mm, and how deep a limb still stands through it after the dent, mm.
+        scene().refreshBreastDent();
+        const int side = key.endsWith(QLatin1Char('l')) ? 0 : 1;
+        if (key.startsWith(QLatin1String("breastgap"))) {
+            const float gap = arm.breastDentGap(side);
+            value = gap > 9.0f ? 9999.0 : 1000.0 * static_cast<double>(gap);
+        } else if (key.startsWith(QLatin1String("breastdent"))) {
+            value = 1000.0 * static_cast<double>(arm.breastDentDepth(side));
+        } else {
+            value = 1000.0 * static_cast<double>(arm.breastDentThrough(side));
+        }
     } else if (key == QLatin1String("breasttouchl") || key == QLatin1String("breasttouchr")) {
         // ... and how many points of the limbs' skin press on it.
         value = static_cast<double>(arm.breastContactTouches(key == QLatin1String("breasttouchl") ? 0 : 1));
@@ -879,6 +899,22 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
         value = gap > 1.0e8f ? 9999.0 : static_cast<double>(gap) * 1000.0;
         if (fieldBone >= 0) {
             say("[ikscript]   gap: %s's part stands %.1f mm from %s's skin\n", arm->boneName(static_cast<std::size_t>(bone)).c_str(), value,
+                arm->boneName(static_cast<std::size_t>(fieldBone)).c_str());
+        }
+    } else if ((key == QLatin1String("skinapart") || key == QLatin1String("skinapartparts")) && part.size() > 2) {
+        // skinapart.<a>.<b>: how far the skin of <a>'s LIMB stands from <b>'s limb's skin (mm;
+        // negative: inside; 9999 where nothing of one is within reach of the other) — every part of
+        // each, fingers and toes left out: do the thighs, the knees, the wrists TOUCH.
+        // skinapartparts.<a>.<b>: the same between the two bones' own PARTS (a shin and a shin).
+        const int other = scriptBone(arm, part[2].toStdString());
+        if (bone < 0 || other < 0) {
+            return false;
+        }
+        int         probeBone = -1, fieldBone = -1;
+        const float gap = arm->skinGapBetween(bone, other, &probeBone, &fieldBone, key == QLatin1String("skinapartparts"));
+        value = gap > 1.0e8f ? 9999.0 : static_cast<double>(gap) * 1000.0;
+        if (probeBone >= 0 && fieldBone >= 0) {
+            say("[ikscript]   apart: %s's skin stands %.1f mm from %s's\n", arm->boneName(static_cast<std::size_t>(probeBone)).c_str(), value,
                 arm->boneName(static_cast<std::size_t>(fieldBone)).c_str());
         }
     } else if (key == QLatin1String("dragrest")) {

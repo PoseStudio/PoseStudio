@@ -125,6 +125,18 @@ ScriptFlow VulkanWindow::scriptCameraCommand(const QString& cmd, const QStringLi
         } else {
             say("[ikscript]   unknown bone\n");
         }
+    } else if (command.is("closeupbreast", 3)) {
+        // closeupbreast <l|r> <radius m>: the camera framed on that breast's apex as posed (its
+        // chest carried, the soft body's move left out) — a breast's joint lies deep in the chest,
+        // and a close-up on it puts the camera inside the body; orbit about the apex after.
+        const Armature* arm = scene().figureArmature();
+        glm::vec3       apex(0.0f);
+        if (arm != nullptr && arm->breastApexPosed(w[1].startsWith(QLatin1Char('l'), Qt::CaseInsensitive) ? 0 : 1, apex)) {
+            m_renderer->camera().frame(glm::vec3(arm->transform() * glm::vec4(apex, 1.0f)), std::max(0.02f, num(2)));
+            requestUpdate();
+        } else {
+            say("[ikscript]   no breast there (or the soft body is off)\n");
+        }
     } else if (command.is("shade", 2)) {
         setShadeMode(w[1].toInt());
     } else {
@@ -597,6 +609,51 @@ ScriptFlow VulkanWindow::scriptGestureCommand(const QString& cmd, const QStringL
         }
     } else if (command.is("press", 2) || command.is("cpress", 2) || command.is("spress", 2)) {
         return scriptPress(cmd, w);
+    } else if (command.is("dragbreast", 7)) {
+        if (!s.dragging) {
+            return ScriptFlow::NoDrag;
+        }
+        // dragbreast <l|r> <dx> <dy> <dz> <moveTicks> <holdTicks>: the cursor's WORLD target moves
+        // to that breast's apex as posed plus an offset (metres) — a hand laid on a breast, or a
+        // fingertip pressed into it, whatever the figure's proportions (scene/breastdent.h's looks).
+        const Armature* arm = scene().figureArmature();
+        glm::vec3       apex(0.0f);
+        if (arm == nullptr || !arm->breastApexPosed(w[1].startsWith(QLatin1Char('l'), Qt::CaseInsensitive) ? 0 : 1, apex)) {
+            say("[ikscript]   no breast there (or the soft body is off)\n");
+            return ScriptFlow::Next;
+        }
+        s.worldMove = true;
+        s.fromWorld = s.cursorWorld;
+        s.toWorld = glm::vec3(arm->transform() * glm::vec4(apex, 1.0f)) + glm::vec3(num(2), num(3), num(4));
+        s.moveTicks = std::max(1, static_cast<int>(num(5)));
+        s.holdTicks = std::max(0, static_cast<int>(num(6)));
+        s.tick = 0;
+        s.moving = true;
+        return ScriptFlow::Wait;
+    } else if (command.is("dragto", 7)) {
+        if (!s.dragging) {
+            return ScriptFlow::NoDrag;
+        }
+        // dragto <bone> <dx> <dy> <dz> <moveTicks> <holdTicks>: the cursor's WORLD target moves so
+        // that the dragged joint is asked to <bone>'s joint as it stands plus an offset (metres,
+        // +x her left, +y up, +z in front of her) — a knee taken to the other knee, a hand to the
+        // other wrist, whatever the figure's proportions (where dragw's offsets are one body's).
+        const Armature* arm = scene().figureArmature();
+        const int       other = arm != nullptr ? scriptBone(arm, w[1].toStdString()) : -1;
+        const int       held = arm != nullptr ? arm->selectedBone() : -1;
+        if (other < 0 || held < 0) {
+            say("[ikscript]   dragto: no bone %s (or nothing held)\n", qPrintable(w[1]));
+            return ScriptFlow::Malformed;
+        }
+        s.worldMove = true;
+        s.fromWorld = s.cursorWorld;
+        s.toWorld = s.cursorWorld + (arm->boneWorldPosition(static_cast<std::size_t>(other)) - arm->boneWorldPosition(static_cast<std::size_t>(held))) +
+                    glm::vec3(num(2), num(3), num(4));
+        s.moveTicks = std::max(1, static_cast<int>(num(5)));
+        s.holdTicks = std::max(0, static_cast<int>(num(6)));
+        s.tick = 0;
+        s.moving = true;
+        return ScriptFlow::Wait;
     } else if (command.is("drag") || command.is("dragw") || command.is("dragv")) {
         if (!s.dragging) {
             return ScriptFlow::NoDrag; // (a press that began no drag has said so)

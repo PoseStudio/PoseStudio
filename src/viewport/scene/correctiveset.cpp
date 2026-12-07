@@ -42,7 +42,9 @@ float evalSpline(const std::vector<CorrectiveKnot>& knots, float x, bool linear)
 } // namespace
 
 void CorrectiveSet::build(const ModelData& data, std::vector<std::vector<uint32_t>>& perMeshRanges,
-                          std::vector<CorrectiveEntry>& entries, const std::vector<SoftBodyField>& softFields) {
+                          std::vector<CorrectiveEntry>& entries, const std::vector<SoftBodyField>& softFields,
+                          const std::vector<std::vector<std::pair<uint32_t, uint32_t>>>* dentSlots) {
+    m_dentEntriesWritten = 0;
     // Bone names -> indices, resolved once (the armature is built from data.bones in this same
     // order, so these ARE the runtime bone indices the pose is read by).
     std::unordered_map<std::string, int> boneOf;
@@ -172,8 +174,23 @@ void CorrectiveSet::build(const ModelData& data, std::vector<std::vector<uint32_
             m_correctives.push_back(std::move(rc));
         }
     }
+    // THE DENT's entries (breastdent.h): one a vertex it may move, after every field's — no
+    // corrective of their own (their index is the vertex's slot of the dent buffer).
+    bool anyDent = false;
+    if (dentSlots != nullptr) {
+        for (uint32_t k = 0; k < meshCount && k < dentSlots->size(); ++k) {
+            for (const auto& [lv, slot] : (*dentSlots)[k]) {
+                (void)slot;
+                if (lv < count[k].size()) {
+                    ++count[k][lv];
+                    ++total;
+                    anyDent = true;
+                }
+            }
+        }
+    }
     m_weight.assign(m_correctives.size(), 0.0f);
-    if (m_correctives.empty()) {
+    if (m_correctives.empty() && !anyDent) {
         return;
     }
 
@@ -267,6 +284,18 @@ void CorrectiveSet::build(const ModelData& data, std::vector<std::vector<uint32_
             }
         }
     }
+    if (dentSlots != nullptr) {
+        for (uint32_t k = 0; k < meshCount && k < dentSlots->size(); ++k) {
+            for (const auto& [lv, slot] : (*dentSlots)[k]) {
+                if (lv >= count[k].size() || filled[k][lv] >= kMaxPerVertex) {
+                    continue;
+                }
+                const uint32_t packed = (slot & kCorrectiveIndexMask) | (static_cast<uint32_t>(CorrectiveKind::Dent) << kCorrectiveKindShift);
+                entries[start[k][lv] + filled[k][lv]++] = {packed, glm::vec3(0.0f)};
+                ++m_dentEntriesWritten;
+            }
+        }
+    }
     if (std::getenv("POSESTUDIO_DUMP_CORRECTIVES") != nullptr) {
         std::fprintf(stderr, "[correctives] %zu correctives -> %zu GPU delta entries (%.1f MB)\n",
                      m_correctives.size(), entries.size(),
@@ -274,7 +303,15 @@ void CorrectiveSet::build(const ModelData& data, std::vector<std::vector<uint32_
     }
 }
 
-void CorrectiveSet::createBuffers(VulkanContext& context, std::vector<CorrectiveEntry> entries, ImmediateBatch& batch) {
+void CorrectiveSet::createBuffers(VulkanContext& context, std::vector<CorrectiveEntry> entries, ImmediateBatch& batch, uint32_t dentSlots) {
+    // THE DENT's buffers (breastdent.h): two vec4 a slot, per frame slot, zero until the first
+    // contact — host-mapped and rewritten in place by uploadIfDirty.
+    m_dent.assign(std::size_t{2} * dentSlots, glm::vec4(0.0f));
+    const VkDeviceSize dentBytes = std::max<VkDeviceSize>(32, sizeof(glm::vec4) * m_dent.size());
+    for (int f = 0; f < kMaxFramesInFlight; ++f) {
+        m_dentBuffers[static_cast<std::size_t>(f)] = makeZeroedHostStorageBuffer(context, dentBytes);
+        m_dentUploaded[static_cast<std::size_t>(f)] = m_dentVersion; // (zero, as made)
+    }
     // The corrective delta table: one static device-local buffer for the whole model (the vertex
     // shaders index it through each vertex's range), riding the same upload batch as the meshes;
     // a 16-byte zero placeholder keeps set 2 complete for a model without correctives.
@@ -395,7 +432,17 @@ void CorrectiveSet::evaluateIfMoved(const Armature& armature) {
 }
 
 void CorrectiveSet::uploadIfDirty(uint32_t frameIndex, const Armature& armature) {
-    if (m_correctives.empty() || frameIndex >= static_cast<uint32_t>(kMaxFramesInFlight)) {
+    if (frameIndex >= static_cast<uint32_t>(kMaxFramesInFlight)) {
+        return;
+    }
+    // (The dent's values: written by their owner before this — Model::uploadJointsIfDirty.)
+    if (!m_dent.empty() && m_dentUploaded[frameIndex] != m_dentVersion) {
+        if (auto* dst = static_cast<glm::vec4*>(m_dentBuffers[frameIndex].mappedData())) {
+            std::memcpy(dst, m_dent.data(), sizeof(glm::vec4) * m_dent.size());
+            m_dentUploaded[frameIndex] = m_dentVersion;
+        }
+    }
+    if (m_correctives.empty()) {
         return;
     }
     evaluateIfMoved(armature);

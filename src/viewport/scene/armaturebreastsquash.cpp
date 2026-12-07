@@ -106,6 +106,21 @@ namespace {
 /// more per unit of fullness (the base female, 1.05: 0.81; from 1.8 on: all of it).
 const float kSquashShareBase = envNonEmptyOr("POSESTUDIO_BREAST_SQUASH_SHARE", 0.55f);
 constexpr float kSquashSharePerSize = 0.25f;
+/// A PUSH FROM BELOW CARRIES THE BREAST: of a push whose way is up the chest (from kSquashUnderFrom
+/// to kSquashUnderFull of it) only this share of the size's own is shape; the rest lifts the
+/// breast as one. A hanging breast is stretched by its weight, and a limb under it takes the
+/// weight off: it rises, its underside resting on the limb (the dent and the flow, breastdent.cpp,
+/// lay it over the support) — where all of a full bust's push from below was compression, its
+/// lower pole went up and its upper pole stayed, and the nipple turned up (the user, 2026-12-06:
+/// "a large breast held up from below will lift"). A LARGE breast's rule, as every rule of a
+/// breast held from below (fullness kSquashUnderSizeFrom → kSquashUnderSizeFull; the base female
+/// a tenth of it): for every bust it took a forearm raised under the base figure's breasts from a
+/// squash of 17 % to 6.
+const float     kSquashUnder = envNonEmptyOr("POSESTUDIO_BREAST_SQUASH_UNDER", 0.35f);
+constexpr float kSquashUnderFrom = 0.3f;
+constexpr float kSquashUnderFull = 0.8f;
+constexpr float kSquashUnderSizeFrom = kLargeBreastFrom;
+constexpr float kSquashUnderSizeFull = kLargeBreastFull;
 /// The most a breast is compressed along a push (of its extent there): approached softly.
 const float kSquashMost = envNonEmptyOr("POSESTUDIO_BREAST_SQUASH_MOST", 0.34f);
 /// The bulge across the push, as a share of what keeps the volume.
@@ -173,11 +188,11 @@ void Armature::setupBreastSquash(Breast& b, float scale, float bottom) const {
     }
 }
 
-Armature::BreastSquash Armature::breastSquashOf(const Breast& b, const glm::vec3& shown, const glm::vec3& restShown, float held) const {
+Armature::BreastSquash Armature::breastSquashOf(const Breast& b, const glm::vec3& shown, const glm::vec3& restShown) const {
     BreastSquash    out;
     const glm::vec3 radii = b.squashRadii;
     const float     squish = softbody::breastSquish();
-    const float     share = b.squashShare * glm::clamp(held, 0.0f, 1.0f) * std::min(squish, 1.0f);
+    float           share = b.squashShare * std::min(squish, 1.0f);
     // THE PUSH THAT COMPRESSES is what takes the breast BEYOND where it goes freely. Between the
     // sculpt and where the pose's gravity rests it — hanging out of a chest that leans forward,
     // fallen to the side of one that lies on its side — the mass is only carried back along the
@@ -192,6 +207,8 @@ Armature::BreastSquash Armature::breastSquashOf(const Breast& b, const glm::vec3
     }
     out.pushed = pushed;
     const glm::vec3 way = pushed / length;
+    share *= glm::mix(1.0f, kSquashUnder, glm::smoothstep(kSquashUnderFrom, kSquashUnderFull, way.y) *
+                                              glm::smoothstep(kSquashUnderSizeFrom, kSquashUnderSizeFull, b.size)); // (from below: carried)
     // The body's extent along the push (the ellipsoid's, through its middle) ...
     const float span = 2.0f / std::sqrt((way.x * way.x) / (radii.x * radii.x) + (way.y * way.y) / (radii.y * radii.y) + (way.z * way.z) / (radii.z * radii.z));
     // ... and how far it is compressed there: the share of the push that is shape, over that
@@ -270,7 +287,7 @@ void Armature::updateBreastSquash(Breast& b) {
         // (Of the PUSH alone: the displacement a limb has added to where the mass stands freely —
         // its rest in the pose between ticks, the jiggle's own place in a tick sequence.)
         const glm::vec3 free = breastFreeDisplacement(b);
-        shape = breastSquashOf(b, breastShownOf(b, free + b.contact), breastShownOf(b, free), 1.0f);
+        shape = breastSquashOf(b, breastShownOf(b, free + b.contact), breastShownOf(b, free));
     }
     b.squashShift = shape.shift;
     for (int k = 0; k < 6; ++k) {
@@ -417,7 +434,7 @@ float Armature::breastSquashPct(int side) const {
         return 0.0f;
     }
     const glm::vec3 free = breastFreeDisplacement(*b);
-    return 100.0f * breastSquashOf(*b, breastShownOf(*b, free + b->contact), breastShownOf(*b, free), 1.0f).compress;
+    return 100.0f * breastSquashOf(*b, breastShownOf(*b, free + b->contact), breastShownOf(*b, free)).compress;
 }
 
 float Armature::breastBulgeMm(int side) const {
@@ -427,7 +444,7 @@ float Armature::breastBulgeMm(int side) const {
     }
     // (At its widest: the apex's lever out of the wall, or the body's half width or half height.)
     const glm::vec3 free = breastFreeDisplacement(*b);
-    return 1000.0f * breastSquashOf(*b, breastShownOf(*b, free + b->contact), breastShownOf(*b, free), 1.0f).bulge *
+    return 1000.0f * breastSquashOf(*b, breastShownOf(*b, free + b->contact), breastShownOf(*b, free)).bulge *
            std::max({b->squashRadii.x, b->squashRadii.y, 2.0f * b->squashRadii.z});
 }
 

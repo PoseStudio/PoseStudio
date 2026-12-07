@@ -16,12 +16,19 @@
 #      swollen across it — by the Soft Body tab's Squish dial. `breastsquashl` / `breastsquashr`:
 #      how far it is compressed (percent of its extent along the push); `breastbulgel` /
 #      `breastbulger`: how far it swells across the push at its widest (mm).
+# THE DENT (2026-12-05, the same day): a share of every shallow press is the breast's impression
+# of the limb where it touches, read on the DRAWN skin (scene/breastdent.h): `breastdentl` /
+# `breastdentr`, how deep that breast is dented (mm); `breastthroughl` / `breastthroughr`, how
+# deep a limb still stands through its drawn skin after the dent (mm) — what "nothing left
+# inside" means now (`breastinl` / `breastinr`, the contact's own measure of the shape it
+# moved, leaves the dent's share in the breast by design).
 # The gestures are sized for the base figure. Every drag is three legs, as a user makes it with
 # the wheel: out in front of (or behind) the body, across to the place, then in. The camera is
 # moved only after a release (the cursor is a pixel while a drag is held).
 # A/B: IK_SKIN_NO_ARM_TRUNK=1 is the arm against the capsules alone (sections A and B fail on
 # their gap); POSESTUDIO_BREAST_NO_CONTACT=1 is the breasts as they were (D and E fail);
-# POSESTUDIO_BREAST_NO_SQUASH=1 is a breast that moves as one piece (G fails).
+# POSESTUDIO_BREAST_NO_SQUASH=1 is a breast that moves as one piece (G fails);
+# POSESTUDIO_BREAST_NO_DENT=1 is a breast that is never dented (the dent's lines of D and E fail).
 
 # --- A. The hand laid on the small of the back -------------------------------------------------
 view front
@@ -79,8 +86,8 @@ expect skingap.lHand < 12
 # breast, which gives: -4 mm since the breasts squash, +7 while they moved as one piece. What must
 # not happen is a hand sunk past what a breast gives — and nothing left standing in one, below.)
 expect skingap.lHand > -15
-expect breastinl < 3
-expect breastinr < 3
+expect breastthroughl < 3
+expect breastthroughr < 3
 expect head < 40
 expect jump < 60
 release
@@ -104,14 +111,15 @@ dragw 0.0 0.0 -0.20 40 80
 report hand_pressed_onto_a_breast
 expect breasttouchr > 0
 expect breastpushr > 6
-expect breastinr < 3
-expect breastinl < 3
+expect breastdentr > 4
+expect breastthroughr < 3
+expect breastthroughl < 3
 expect head < 40
 expect jump < 60
 release
 # ... and it stays pressed once the drag is over (the breast at rest against the hand).
 expect breastpushr > 6
-expect breastinr < 3
+expect breastthroughr < 3
 view front
 closeup chest 0.45
 orbit 35 -8
@@ -141,12 +149,13 @@ dragw 0.0 0.10 0.0 40 60
 report forearm_raised_into_the_breasts
 expect breastupr > 5
 expect breastpushr > 10
-expect breastinr < 3
-expect breastinl < 3
+expect breastdentr > 2
+expect breastthroughr < 3
+expect breastthroughl < 3
 expect jump < 60
 release
 expect breastupr > 5
-expect breastinr < 3
+expect breastthroughr < 3
 view front
 closeup chest 0.40
 shot 10_forearm_raised_front
@@ -166,7 +175,7 @@ orbit -40 -5
 shot 14_soft_body_off_quarter
 ui check softbody.enabled 0 1
 expect breastpushr > 10
-expect breastinr < 3
+expect breastthroughr < 3
 
 # --- G. The squash: the lifted breast has changed shape, by the tab's Squish --------------------
 expect breastsquashr > 10
@@ -175,6 +184,7 @@ expect breastbulger > 3
 ui set softbody.breastsquish 0 0
 expect breastsquashr < 0.5
 expect breastbulger < 0.5
+expect breastdentr < 0.5
 expect breastpushr > 10
 shot 15_squish_0_quarter
 # (Squish 200: the same press, twice the swell beside it.)
@@ -185,4 +195,9 @@ shot 16_squish_200_quarter
 ui set softbody.breastsquish 0 100
 expect breastsquashr > 10
 expect breastbulger < 10
+# (Softness 0: a breast neither gives nor dents.)
+ui set softbody.breastsoftness 0 0
+expect breastdentr < 0.5
+ui set softbody.breastsoftness 0 100
+expect breastdentr > 2
 reset

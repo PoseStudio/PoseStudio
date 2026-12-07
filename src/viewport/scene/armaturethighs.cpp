@@ -154,9 +154,16 @@ void Armature::setupThighs() {
 }
 
 float Armature::thighFieldWeight(const glm::vec3& bindPos, const glm::uvec4& joints, const glm::vec4& weights, int& side) const {
-    side = -1;
+    float out[2] = {0.0f, 0.0f};
+    thighFieldWeights(bindPos, joints, weights, out);
+    side = out[0] <= 0.0f && out[1] <= 0.0f ? -1 : out[0] >= out[1] ? 0 : 1;
+    return side < 0 ? 0.0f : out[side];
+}
+
+void Armature::thighFieldWeights(const glm::vec3& bindPos, const glm::uvec4& joints, const glm::vec4& weights, float out[2]) const {
+    out[0] = out[1] = 0.0f;
     if (m_thighs.size() != 2 || m_thighSkin.empty()) {
-        return 0.0f;
+        return;
     }
     // The share of this vertex's skin weights each thigh holds.
     float share[2] = {0.0f, 0.0f};
@@ -171,27 +178,38 @@ float Armature::thighFieldWeight(const glm::vec3& bindPos, const glm::uvec4& joi
             share[1] += weights[k];
         }
     }
-    const int s = share[0] >= share[1] ? 0 : 1;
-    if (share[s] <= kThighShare0) {
-        return 0.0f;
+    // BY SHARE, BOTH THIGHS: skin weighted to both (the crotch) takes each thigh's field in
+    // proportion to its share, the two together as much as one thigh's skin of the same total
+    // takes. Given to the thigh with the larger share alone, as it was, the field jumped from one
+    // thigh's mass to the other's where the two shares crossed. Skin of one thigh — nearly all of
+    // it — is as it was, to the bit.
+    const float total = share[0] + share[1];
+    if (total <= kThighShare0) {
+        return;
     }
-    const Thigh&    thigh = m_thighs[static_cast<std::size_t>(s)];
-    const glm::vec3 rel = bindPos - thigh.hipBind;
-    const float     along = glm::dot(rel, thigh.axisBind);
-    const float     t = along / thigh.length;
-    const float     axial = smooth01(kThighFrom0, kThighFrom1, t) * (1.0f - smooth01(kThighTo0, kThighTo1, t));
-    if (axial <= 0.0f) {
-        return 0.0f;
+    const float eligible = smooth01(kThighShare0, kThighShare1, total);
+    for (int s = 0; s < 2; ++s) {
+        if (share[s] <= 0.0f) {
+            continue;
+        }
+        const Thigh&    thigh = m_thighs[static_cast<std::size_t>(s)];
+        const glm::vec3 rel = bindPos - thigh.hipBind;
+        const float     along = glm::dot(rel, thigh.axisBind);
+        const float     t = along / thigh.length;
+        const float     axial = smooth01(kThighFrom0, kThighFrom1, t) * (1.0f - smooth01(kThighTo0, kThighTo1, t));
+        if (axial <= 0.0f) {
+            continue;
+        }
+        // Round the limb: the soft side whole, the firm side kThighFirm of it.
+        const glm::vec3 radial = rel - thigh.axisBind * along;
+        const float     r = glm::length(radial);
+        float           round = 1.0f;
+        if (r > 1e-4f) {
+            round = glm::mix(kThighFirm, 1.0f, 0.5f + 0.5f * glm::dot(radial / r, thigh.softBind));
+        }
+        const float proportion = share[s] == total ? 1.0f : share[s] / total;
+        out[s] = axial * eligible * round * proportion;
     }
-    // Round the limb: the soft side whole, the firm side kThighFirm of it.
-    const glm::vec3 radial = rel - thigh.axisBind * along;
-    const float     r = glm::length(radial);
-    float           round = 1.0f;
-    if (r > 1e-4f) {
-        round = glm::mix(kThighFirm, 1.0f, 0.5f + 0.5f * glm::dot(radial / r, thigh.softBind));
-    }
-    side = s;
-    return axial * smooth01(kThighShare0, kThighShare1, share[s]) * round;
 }
 
 void Armature::tickThighs(float dt, float readDt, bool& movingOut) {
@@ -234,6 +252,7 @@ void Armature::tickThighs(float dt, float readDt, bool& movingOut) {
         if (!std::isfinite(t.disp.x + t.disp.y + t.disp.z + t.vel.x + t.vel.y + t.vel.z)) {
             t.disp = glm::vec3(0.0f);
             t.vel = glm::vec3(0.0f);
+            t.reader.reset(); // (as the buttocks' and the breasts' guards: a NaN in the reader stays there)
         }
         if (!softBodyAtRest(rest - t.disp, t.vel)) {
             moving = true;

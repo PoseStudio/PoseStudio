@@ -475,6 +475,9 @@ public:
     float breastHangMm(int side) const;
     float breastSideMm(int side) const;
     float breastUpMm(int side) const;
+    /// THE DENT (breastdent.h): the active figure's breasts' drawn skin read against the limbs'
+    /// for the pose as it stands (each recorded frame does it; a script's metric may come first).
+    void  refreshBreastDent();
     float buttockMoveMm(int side) const; ///< THE SOFT BUTTOCKS: how far the left (0) / right (1) cheek has moved (mm).
     float thighMoveMm(int side) const;   ///< THE SOFT THIGHS: how far the left (0) / right (1) thigh's flesh has moved (mm).
     /// FOLD CONTACT: how far the two segments of the active figure's fold @p fold (a knee, an elbow:

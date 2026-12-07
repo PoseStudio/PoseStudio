@@ -1117,6 +1117,17 @@ void ScenarioRun::assembleResult() {
     r.skinHeldEnd = skinHeldPenetration(arm);
     r.skinLegsEnd = skinLegsPenetration(arm);
     {
+        const int lShin = resolveBone(arm, "lShin"), rShin = resolveBone(arm, "rShin");
+        const int lHand = resolveBone(arm, "lHand"), rHand = resolveBone(arm, "rHand");
+        if (lShin >= 0 && rShin >= 0) {
+            r.kneesApartEnd = static_cast<double>(arm.skinGapBetween(lShin, rShin, nullptr, nullptr, true));
+            r.legsApartEnd = static_cast<double>(arm.skinGapBetween(lShin, rShin));
+        }
+        if (lHand >= 0 && rHand >= 0) {
+            r.armsApartEnd = static_cast<double>(arm.skinGapBetween(lHand, rHand));
+        }
+    }
+    {
         // The arms against the trunk's skin, and the breasts under a limb (RunResult has what each is).
         const char* const handNames[2] = {"lHand", "rHand"};
         const char* const forearmNames[2] = {"lForeArm", "rForeArm"};

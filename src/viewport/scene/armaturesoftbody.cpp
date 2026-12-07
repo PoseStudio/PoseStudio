@@ -29,6 +29,7 @@
 #include "softbodysettings.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace pose {
 
@@ -69,6 +70,12 @@ void Armature::applySoftBodySettings() {
         if (!m_breastsReady && !m_bodyMesh.empty() && ensureIkRig()) {
             setupBreasts();
         }
+    }
+    if (!softbody::breastMotion()) {
+        // (Off, nothing reads the contact, and nothing keeps it: a push, its shape and the memory of
+        // which limb held the breast up would wait through any posing done meanwhile, and be read
+        // from when the breasts are switched on again.)
+        forgetBreastContacts();
     }
     updateBreastGive(); // (how far a limb may sink into a breast follows the switch and the Softness: armaturebreastcontact.cpp)
     settleBreasts(); // (the spring, its reader and the effective gravity at rest: a dial turned mid-bounce otherwise drew the rest pose with a stale jolt)
@@ -112,6 +119,16 @@ bool Armature::tickSoftBody(float dt) {
 
 glm::vec3 armaturestate::SoftBodyAccelReader::sample(const glm::vec3& p, float dt, float velSmooth, float accelSmooth, float deadG,
                                                 float maxG, float& magOut) {
+    // THE SMOOTHING IS PER SECOND: each share is a 60 Hz tick's, and a sample over another length
+    // takes as much as that many ticks would (1 - (1 - a)^(dt x 60)). The fall and the landing
+    // tick on the wall clock, and taken per sample the filters' time in seconds — the dead band,
+    // what a landing's stop reads as — went with the frame rate. A 60 Hz tick (every drag's, and
+    // every scripted run's) is the share as it stands, to the bit.
+    const float ticks = dt * 60.0f;
+    if (std::abs(ticks - 1.0f) > 1.0e-4f && ticks > 0.0f) {
+        velSmooth = 1.0f - std::pow(1.0f - glm::clamp(velSmooth, 0.0f, 1.0f), ticks);
+        accelSmooth = 1.0f - std::pow(1.0f - glm::clamp(accelSmooth, 0.0f, 1.0f), ticks);
+    }
     glm::vec3 raw(0.0f);
     if (samples >= 1) {
         const glm::vec3 velRaw = (p - pos) / dt;

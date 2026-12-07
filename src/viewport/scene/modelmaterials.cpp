@@ -214,6 +214,7 @@ bool Model::applySmoothing() {
     }
     if (changed) {
         ++m_materialRevision;
+        m_breastDent.remap(m_meshes, m_correctives); // (THE DENT names its points by vertex index: found again in the rebuilt lists)
     }
     return changed;
 }

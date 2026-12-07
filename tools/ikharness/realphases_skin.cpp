@@ -238,6 +238,19 @@ void RealPhases::skinPhases() {
         const RunResult rk = run(knee);
         std::vector<Gate> rows = {gateMax("a knee into the other: one leg's skin in the other's, drag+settle (mm)", rk.skinLegsMax * 1000.0, 3.0),
                                  gateMax("... at the end (mm)", rk.skinLegsEnd * 1000.0, 2.0),
+                                 // (DO THEY TOUCH — 2026-12-06; the user, of a knee drawn in toward the other:
+                                 // "they refuse to touch at the thighs ... it is critical that they are able to
+                                 // touch". The knee is asked INTO the other: rigid, two legs meet where they are
+                                 // widest — high on the inner thighs, a V — and stood there with the knees 4-13cm
+                                 // apart (0.1-0.4mm pressed). The thighs' flesh gives to the other leg now
+                                 // (IkRig::buildSkinLegGive): they end PRESSED together, and the knees closer.
+                                 // Gated where the body holds the knee back from its cursor: one character's
+                                 // other leg steps away with the weight shift and the knee reaches its cursor
+                                 // touching nothing, before the round and after it.)
+                                 rk.targetHeldBack > 0.005
+                                     ? gateMin("... the thighs pressed into each other at the end (mm; their flesh gives)", -rk.legsApartEnd * 1000.0, 5.0)
+                                     : info("... the thighs pressed into each other at the end [the knee reached its cursor: not gated] (mm)", -rk.legsApartEnd * 1000.0),
+                                 info("... the knees' skins apart at the end (mm)", rk.kneesApartEnd * 1000.0),
                                  info("... the body holds the knee's target from the cursor (mm)", rk.targetHeldBack * 1000.0),
                                  gateMin("... the knee went (mm)", grabTravelMm(rk), 150.0 * static_cast<double>(glm::length(at(rShin) - at(lShin)))),
                                  // (80: 14-38 on the eight rigs. On a full-thighed character of the sweep the
@@ -254,6 +267,42 @@ void RealPhases::skinPhases() {
             rows.push_back(info("... at the end (mm)", rs.skinLegsEnd * 1000.0));
         }
         reportPhase("[real] skin: leg against leg — a knee dragged into the other knee", rows);
+    }
+
+    // --- THE HANDS BROUGHT TOGETHER (2026-12-06; the user: "hands and wrists coming together, they
+    // collide before touching"): the right hand placed in front of her at the middle and pinned
+    // there, the left hand taken to it and 4cm past. The skin keeps the two apart — and must let
+    // them TOUCH. The two ARMS' gap read at the end, fingers left out — the left hand as often
+    // slides past the right and rests with its wrist against it as stops palm to palm. Where it
+    // does, the FOREARMS' capsules held it: 5.0mm apart on one character of the sweep, 5-7mm in the
+    // same gesture in the application, the hand 9cm short of the pointer — until the forearm
+    // capsules stood down for the skin where an arm is dragged (kSkinCoversMovedArms) and the drag
+    // target's clamp stopped holding the dragged forearm itself off the other one.
+    {
+        const glm::vec3 meet(0.5f * (at(lHand).x + at(rHand).x), at(lHand).y + 0.30f * armScale, at(hip).z + 0.25f * armScale);
+        const glm::vec3 placeRight = meet + glm::vec3(-0.03f * armScale, 0.0f, 0.0f);
+        Scenario sc;
+        sc.before = {PreludeDrag{"rHand", placeRight - at(rHand), 60, 30}};
+        sc.userPins = {"rHand"};
+        sc.pinsAfterBefore = true;
+        sc.grab = "lHand";
+        sc.path = pullPath(placeRight + glm::vec3(-0.04f * armScale, 0.0f, 0.0f) - at(lHand), 60, 50);
+        const RunResult r = run(sc);
+        worstPair(r);
+        // (The gap is gated where the body HOLDS the hand back from its cursor — then something stops
+        // it, and that must be the other arm's skin, touched; a hand that slid on round the other
+        // and reached its cursor, as the second generation's does, makes no claim — nor its jump: going
+        // round, a hand hops (84mm on that rig, 209 on one character, the same before the round).)
+        const bool held_back = r.targetHeldBack > 0.005;
+        reportPhase("[real] skin: the hands brought together",
+                    {held("skin inside skin, drag+settle (mm)", r, 3.0),
+                     heldEnd("skin inside skin at the end (mm)", r, 2.0),
+                     held_back ? gateMax("the two arms' skins apart at the end, held back (mm; they must touch)", r.armsApartEnd * 1000.0, 4.0)
+                               : info("the two arms' skins apart at the end [the hand went round and reached its cursor: not gated] (mm)",
+                                      r.armsApartEnd * 1000.0),
+                     info("the body holds the hand's target from the cursor (mm)", r.targetHeldBack * 1000.0),
+                     held_back ? gateMax("worst single-tick jump (mm)", dragJumpMm(r), 100.0)
+                               : info("worst single-tick jump [the hand went round the other: not gated] (mm)", dragJumpMm(r))});
     }
 }
 

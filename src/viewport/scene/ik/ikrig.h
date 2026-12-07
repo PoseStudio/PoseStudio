@@ -642,6 +642,18 @@ public:
     /// go to be out of an arm's way.
     void skinTouches(int fieldBone, const glm::vec3& shift, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations,
                      float margin, std::vector<SkinTouch>& out) const;
+    /// One bone of a LIMB's skin (limbSkinBones): an arm's or a leg's — or of a hand's or a foot's.
+    struct LimbSkinBone {
+        int  bone = -1;
+        int  limb = -1;       ///< 0 / 1 the arms (left, right), 2 / 3 the legs.
+        bool field = false;   ///< Its skin is a field of its own (SkinShell::field).
+        bool finger = false;  ///< A finger: probed, no field (SkinShell::probes).
+    };
+    /// THE LIMBS' SKIN, bone by bone (the arms' and the legs', the hands and feet with their
+    /// fingers): for a soft part's own reading of what presses on its DRAWN skin (a breast's dent,
+    /// breastdent.h), which asks the limbs' fields about the soft part's vertices — the other way
+    /// round from skinTouches. Empty without a shell.
+    void limbSkinBones(std::vector<LimbSkinBone>& out) const;
     /// One place where a probe of one part stands near, on or in the skin of another.
     struct SkinContact {
         int       probeBone = -1;
@@ -701,6 +713,18 @@ public:
     /// (optional): whose skin that is.
     float skinGapToTrunk(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, int node,
                          int* fieldBone = nullptr) const;
+    /// HOW FAR TWO LIMBS STAND FROM EACH OTHER (m; negative: that deep inside; a large value where
+    /// nothing of one is within reach of the other): the least distance from the skin of
+    /// @p nodeA's LIMB — every part of it, its fingers or toes left out — to @p nodeB's limb's
+    /// skin, and back, as the figure has it at bind, whatever pairs are in force and with no
+    /// allowance: a measure of the pose itself ("do the thighs touch, or do they stop short").
+    /// Read off the probes, a centimetre or two apart along a limb, so a gap reads up to a
+    /// millimetre or two more than the skins really have. @p probeBone / @p fieldBone (optional):
+    /// whose skin is nearest whose.
+    /// @p partsOnly: the two bones' own PARTS alone (the knee's shin against the other shin, the
+    /// hand against the other hand) rather than their whole limbs.
+    float skinGapBetween(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, int nodeA, int nodeB,
+                         int* probeBone = nullptr, int* fieldBone = nullptr, bool partsOnly = false) const;
     /// THE TRUNK'S SKIN AT A POINT: how far the world point @p point stands from the trunk's skin
     /// in the given pose (@p distance, m; negative inside) and which way is out there (@p outward,
     /// a unit world vector) — the nearest of the trunk bones' fields that answer for the point as
@@ -710,6 +734,13 @@ public:
                              glm::vec3& outward, int* fieldBone = nullptr) const;
     /// How deep a finger may sink into another part before an FK turn is stopped by it (m, figure-scaled).
     float skinFingerGive() const;
+    /// Whether the last drag (this one, while it runs) holds a leg, so that the two legs are the
+    /// skin's — every part of one against every part of the other — and the leg capsules stand
+    /// down between them (BodyVolume::skinCovers, kSkinCoversMovedLegs).
+    bool skinLegsInForce() const { return m_dragSkinLegs; }
+    /// ... and whether it holds an ARM, so that the two forearms are the skin's (a forearm against
+    /// the other forearm) and the forearm capsules stand down between them (kSkinCoversMovedArms).
+    bool skinArmsInForce() const { return m_dragSkinArms; }
     /// The joint a hand's or a foot's skin turns about — the wrist for a bone of the hand (the
     /// hand itself, a carpal, a finger), the ankle for one of the foot — or -1 for any other bone.
     int skinEndJoint(int bone) const { return bone >= 0 && static_cast<std::size_t>(bone) < m_skinEndJoint.size() ? m_skinEndJoint[static_cast<std::size_t>(bone)] : -1; }
@@ -1189,6 +1220,8 @@ private:
     mutable std::vector<SkinClampState>                   m_volumeClampState; ///< ... and the same for the body volumes (walkOutOfVolumes).
     std::vector<std::pair<int, int>>                      m_skinPairs;
     std::vector<std::pair<int, int>>                      m_skinLegPairs;  ///< ... and with every part of the two legs against the other's: a leg that is dragged or turned.
+    std::vector<std::pair<int, int>>                      m_skinArmExtra;  ///< The pairs an ARM that is dragged or turned adds: each forearm against the other.
+    std::vector<std::pair<int, int>>                      m_skinMovedPairs; ///< m_skinLegPairs and m_skinArmExtra: what a dial's turn is read against (skinDepth).
     std::vector<std::pair<int, int>>                      m_skinEveryPair; ///< ... and every pair two limbs pinned to each other would add.
     std::unordered_map<std::uint64_t, float>              m_skinBindAllow;
     /// Per bone: its field's FIRM CORE where the skin gives (setSkinGive), else null. Empty: none.
@@ -1199,6 +1232,27 @@ private:
     mutable bool                                          m_walkSkinAsBuilt = false;
     std::vector<std::pair<int, int>>                      m_dragSkinPairs;
     bool                                                  m_dragSkinPairsValid = false;
+    bool                                                  m_dragSkinLegs = false; ///< This drag holds a leg: the two legs are the skin's (skinLegsInForce).
+    bool                                                  m_dragSkinArms = false; ///< This drag holds an arm: the two forearms are the skin's (skinArmsInForce).
+    /// Per bone: a THIGH's field as the OTHER LEG reads it — its soft flesh given way (buildSkinLegGive) — else null.
+    std::vector<std::shared_ptr<const SkinField>>         m_skinLegSoft;
+    /// The field @p probeBone's skin is kept out of at @p fieldBone: the soft thigh for the other
+    /// leg's skin, else skinFieldOf.
+    const SkinField& skinFieldFor(int probeBone, int fieldBone) const;
+    /// Builds m_skinLegSoft (buildSkinShell, after the groups).
+    void buildSkinLegGive();
+    /// Whether the thighs read soft to each other now: in a drag that holds a leg, or a dial's turn.
+    bool legsSoftNow() const { return m_dragSkinLegs || m_skinTurning; }
+    mutable bool m_skinTurning = false; ///< Set while skinDepth reads a TURN (SkinLegsSoft).
+    /// Sets m_skinTurning for the scope of a reading (skinDepth with its `moved`).
+    struct SkinLegsSoft {
+        const IkRig& rig;
+        bool         was;
+        SkinLegsSoft(const IkRig& r, bool on) : rig(r), was(r.m_skinTurning) { rig.m_skinTurning = was || on; }
+        ~SkinLegsSoft() { rig.m_skinTurning = was; }
+        SkinLegsSoft(const SkinLegsSoft&) = delete;
+        SkinLegsSoft& operator=(const SkinLegsSoft&) = delete;
+    };
     std::unordered_map<std::uint64_t, float>              m_skinDragAllow;
     std::vector<glm::mat3>                                m_boneRot; ///< The bones' world rotations, as last handed over (setBoneRotations).
     /// True when this drag began with ground-HEALED (snapped) pins — a hovering figure being

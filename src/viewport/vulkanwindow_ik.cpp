@@ -451,7 +451,11 @@ void VulkanWindow::onFallTick() {
         }
         if (scene().beginLandingBounce(m_fall.figure, std::sqrt(2.0f * kGravity * height))) {
             m_fall.bouncing = true;
-            m_fall.landedAt = std::sqrt(2.0f * height / kGravity);
+            // (The bounce's clock starts at THIS tick, which landed her: the fall has ticked her —
+            // the soft body with her — up to now. From sqrt(2h/g), the instant the fall's curve
+            // met the floor, the bounce's first tick also integrated the time between that and
+            // this tick, up to two ticks' worth.)
+            m_fall.landedAt = t;
         } else if (scene().softBodyMoving(m_fall.figure)) {
             m_fall.softTail = true; // (the timer runs on for the breasts' settle)
             m_fall.landedAt = t;

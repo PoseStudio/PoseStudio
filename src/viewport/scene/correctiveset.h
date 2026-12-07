@@ -61,8 +61,11 @@ struct CorrectiveEntry {
 };
 static_assert(sizeof(CorrectiveEntry) == 16, "must match the shaders' CorrectiveDelta");
 
-/// What a delta entry changes (the top two bits of CorrectiveEntry::corrective).
-enum class CorrectiveKind : uint32_t { Position = 0, Normal = 1, Occlusion = 2 };
+/// What a delta entry changes (the top two bits of CorrectiveEntry::corrective). A DENT entry
+/// (2026-12-05: a limb pressing a breast, breastdent.h) is no delta of its own: its index is a
+/// SLOT of the model's dent buffer (set 2 binding 4: two vec4 a slot, a bind-space displacement
+/// and a bind-space normal delta, rewritten whenever the pose moves), and it has no weight.
+enum class CorrectiveKind : uint32_t { Position = 0, Normal = 1, Occlusion = 2, Dent = 3 };
 constexpr uint32_t kCorrectiveKindShift = 30;
 constexpr uint32_t kCorrectiveIndexMask = (uint32_t{1} << kCorrectiveKindShift) - 1;
 inline uint32_t       correctiveIndex(uint32_t packed) { return packed & kCorrectiveIndexMask; }
@@ -75,10 +78,14 @@ inline CorrectiveKind correctiveKind(uint32_t packed) { return static_cast<Corre
 /// them. With @p normalDelta the run's NORMAL deltas are summed into it likewise (the caller
 /// normalizes bind normal + delta where it is not zero, as mesh.vert does); without it they are
 /// passed over. The occlusion entries are the viewport's alone. An entry or a weight past its
-/// table is passed over. Used by Model::bakePosedMesh (a render's geometry) and the fold
-/// contact's bake (foldcontactfields.cpp): change it with the shader.
+/// table is passed over. A DENT entry reads its slot of @p dent (two vec4 a slot: the position's
+/// delta, then the normal's) where one is given, and is passed over where none is — the dent is
+/// computed from the skin WITHOUT it (breastdent.cpp). Used by Model::bakePosedMesh (a render's
+/// geometry), the dent's own reading of the drawn skin and the fold contact's bake
+/// (foldcontactfields.cpp): change it with the shader.
 inline glm::vec3 correctedBind(const glm::vec3& bindPos, uint32_t range, const std::vector<CorrectiveEntry>& entries,
-                               const std::vector<float>& weights, glm::vec3* normalDelta = nullptr) {
+                               const std::vector<float>& weights, glm::vec3* normalDelta = nullptr,
+                               const std::vector<glm::vec4>* dent = nullptr) {
     glm::vec3      bind = bindPos;
     const uint32_t count = range & 0xFFu;
     const uint32_t first = range >> 8;
@@ -88,10 +95,22 @@ inline glm::vec3 correctedBind(const glm::vec3& bindPos, uint32_t range, const s
             break;
         }
         const uint32_t index = correctiveIndex(entries[e].corrective);
+        if (correctiveKind(entries[e].corrective) == CorrectiveKind::Dent) {
+            const std::size_t slot = std::size_t{2} * index;
+            if (dent != nullptr && slot + 1 < dent->size()) {
+                bind += glm::vec3((*dent)[slot]);
+                if (normalDelta != nullptr) {
+                    *normalDelta += glm::vec3((*dent)[slot + 1]);
+                }
+            }
+            continue;
+        }
         if (index >= weights.size()) {
             continue;
         }
         switch (correctiveKind(entries[e].corrective)) {
+            case CorrectiveKind::Dent:
+                break;
             case CorrectiveKind::Position:
                 bind += weights[index] * entries[e].delta;
                 break;
@@ -116,8 +135,11 @@ public:
     /// vertices carries (@p perMeshRanges — parallel to the meshes the Model builds next; an
     /// untouched mesh's vector stays empty). Runs once at construction, BEFORE the meshes
     /// upload, because the ranges ride in the vertex data.
+    /// @p dentSlots (optional, per non-empty mesh): the render vertices a DENT may move, each with
+    /// its slot of the dent buffer (breastdent.h) — one entry of kind Dent each, after the fields'.
     void build(const ModelData& data, std::vector<std::vector<uint32_t>>& perMeshRanges,
-               std::vector<CorrectiveEntry>& entries, const std::vector<SoftBodyField>& softFields = {});
+               std::vector<CorrectiveEntry>& entries, const std::vector<SoftBodyField>& softFields = {},
+               const std::vector<std::vector<std::pair<uint32_t, uint32_t>>>* dentSlots = nullptr);
 
     /// Creates the GPU side: the static delta table from @p entries (device-local, riding
     /// @p batch — or a 16-byte zero placeholder when empty) and the per-frame-slot weight
@@ -125,7 +147,21 @@ public:
     /// uncorrected until its first evaluation at record time). Always call it, correctives or
     /// not: the placeholders keep the model's set 2 complete. The table is TAKEN (move it in):
     /// the set keeps it as the CPU copy entries() hands a render engine's bake.
-    void createBuffers(VulkanContext& context, std::vector<CorrectiveEntry> entries, ImmediateBatch& batch);
+    /// @p dentSlots: how many slots the DENT buffers hold (breastdent.h; 0 = a 32-byte zero
+    /// placeholder per frame slot, so set 2 binding 4 is always bound).
+    void createBuffers(VulkanContext& context, std::vector<CorrectiveEntry> entries, ImmediateBatch& batch, uint32_t dentSlots = 0);
+
+    /// THE DENT (breastdent.h): two vec4 a slot — a bind-space displacement, a bind-space normal
+    /// delta — as last computed. The writer calls dentChanged() after writing them; the frame
+    /// slots that have not seen the new values are written at their next record (uploadIfDirty).
+    std::vector<glm::vec4>&       dentValues() { return m_dent; }
+    const std::vector<glm::vec4>& dentValues() const { return m_dent; }
+    void                          dentChanged() { ++m_dentVersion; }
+    /// How many Dent entries build() wrote: none when the table was given up (kMaxEntries) — the
+    /// dent is then drawn nowhere and the Model drops it.
+    std::size_t                   dentEntriesWritten() const { return m_dentEntriesWritten; }
+    /// Frame slot @p frameIndex's dent buffer (set 2 binding 4).
+    VkBuffer dentBuffer(uint32_t frameIndex) const { return m_dentBuffers[frameIndex].handle(); }
 
     /// THE BLEND ON THE CPU (Model::bakePosedMesh — a render engine's geometry): the delta table
     /// as the vertex stage reads it (Vertex::correctiveRange addresses a vertex's run) and the
@@ -180,11 +216,17 @@ private:
     std::vector<RuntimeCorrective>                m_correctives;
     std::vector<float>                            m_weight; // current weight per corrective
     std::vector<CorrectiveEntry>                  m_entries; // the delta table's CPU copy (see entries())
+    std::size_t                                   m_dentEntriesWritten = 0; // (dentEntriesWritten)
     VulkanBuffer                                  m_deltaBuffer;
     std::array<VulkanBuffer, kMaxFramesInFlight>  m_weightBuffers;
     std::array<std::uint64_t, kMaxFramesInFlight> m_uploaded{}; // weight version per slot
     std::uint64_t                                 m_version = 1;
     std::uint64_t                                 m_evalSkinVersion = ~std::uint64_t{0};
+    // THE DENT's values (2 vec4 a slot), its per-frame-slot buffers and their versions.
+    std::vector<glm::vec4>                        m_dent;
+    std::array<VulkanBuffer, kMaxFramesInFlight>  m_dentBuffers;
+    std::array<std::uint64_t, kMaxFramesInFlight> m_dentUploaded{};
+    std::uint64_t                                 m_dentVersion = 1;
 };
 
 } // namespace pose

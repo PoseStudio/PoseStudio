@@ -39,6 +39,10 @@ const bool kTrace = std::getenv("IK_SKIN_TRACE") != nullptr;
 /// IK_SKIN_NO_REDISTANCE: the A/B of redistance() — the fields as their node values were first
 /// written (steep where a closed-off end meets flesh the tangent carried on).
 const bool kNoRedistance = std::getenv("IK_SKIN_NO_REDISTANCE") != nullptr;
+/// IK_SKIN_NO_MESH_NORMALS: the A/B of the samples' orientation by the render mesh's own normals
+/// (buildField, step 2) — every normal oriented by the way out of the bone and the vote alone,
+/// as before 2026-12-06 (and as a skeleton dump without normals in its sidecar still is).
+const bool kNoMeshNormals = std::getenv("IK_SKIN_NO_MESH_NORMALS") != nullptr;
 
 // THE NUMBERS (metres at the reference figure's size; the builder scales them by the figure's).
 constexpr std::size_t kFieldMinPoints = 40;   // less skin than this makes no field
@@ -65,6 +69,8 @@ constexpr float kValidFrom = 1.5f;            // a node whose foot lies further 
 constexpr float kValidTo = 2.5f;              //   spacings from its nearest sample is fading / not this bone's
 constexpr int   kNormalNeighbours = 12;       // the neighbours a normal is fitted to
 constexpr float kNeighbourCell = 0.015f;      // the whole mesh sample's bins
+constexpr float kMeshTurnsBelow = -0.3f;      // a sample is turned by the mesh's normal where they meet below this cosine ...
+constexpr float kOutTrustedFrom = 0.35f;      // ... unless its way out of the bone agrees with it from this cosine on
 
 /// One node's distance by the Eikonal equation's upwind update: @p a, @p b, @p c the nearer
 /// neighbour's distance along each axis (1e30 where there is none), @p h the grid's spacing.
@@ -398,6 +404,7 @@ struct SkinShellBuilder {
         int                    heldOut = 0;
         int                    heldOff = 0;
         float                  worst = 0.0f;
+        int                    turned = 0; // samples the mesh's normals turned the other way (step 2)
     };
 
     explicit SkinShellBuilder(const SkinShellInput& input)
@@ -489,6 +496,7 @@ struct SkinShellBuilder {
             }
         }
         std::vector<glm::vec3> normals(m, glm::vec3(0.0f));
+        std::vector<glm::vec3> outs(m, glm::vec3(0.0f)); // each sample's way out of the bone
         for (std::size_t i = 0; i < m; ++i) {
             glm::vec3 nearest = inner[0].first;
             float     best = 1.0e30f;
@@ -510,6 +518,7 @@ struct SkinShellBuilder {
                 nrm = -nrm;
             }
             normals[i] = nrm;
+            outs[i] = out;
         }
         PointGrid grid;
         grid.build(samples, 0.018f * scale);
@@ -558,6 +567,33 @@ struct SkinShellBuilder {
             }
             if (!any) {
                 break;
+            }
+        }
+        // ... and where the render mesh says which side is out, it is believed. The way out of
+        // the bone cannot tell a skin that runs ALONG it: the chest bone owns a strip of a full
+        // breast's underside at the fold, whose way out of the chest is forward, square to the
+        // skin's own normal (down) — fitted, it pointed up into the breast, the whole strip
+        // agreed with itself so the vote kept it, and the field called a block of open air
+        // 5 cm deep under the breast "inside the chest" (a hand could not be brought under it,
+        // and the breast's contact was lifted by a hand that touched nothing: 2026-12-06). A
+        // vertex's own normal is the modeller's statement of out; only its SIGN is taken, the
+        // fitted direction (smoothed over the neighbours) is kept. And it decides only where it
+        // CLEARLY disagrees (kMeshTurnsBelow) and the way out of the bone does not clearly say
+        // what the sample says now (kOutTrustedFrom): a mouth's inside, an ear's bowl face into
+        // the head, rightly as surfaces, but taken as the head's skin they would carve pockets of
+        // "outside" inside it — where the way out is sure of itself it is kept. (The fullest test
+        // bust's head, self-check: 5 of 2,850 points off its own surface as fitted, at the ears;
+        // 12 with every mesh normal taken; 10 with this rule, at the mouth's corners, 3-4 mm. The
+        // chest's strip is all of the other kind: 52 of its 56 turned samples were square to the
+        // way out.)
+        if (!kNoMeshNormals) {
+            for (std::size_t i = 0; i < m; ++i) {
+                const glm::vec3& meshNormal = mesh[static_cast<std::size_t>(memberPoints[static_cast<std::size_t>(kept[i])])].normal;
+                if (glm::dot(meshNormal, meshNormal) > 0.25f && glm::dot(normals[i], meshNormal) < kMeshTurnsBelow &&
+                    glm::dot(normals[i], outs[i]) < kOutTrustedFrom) {
+                    normals[i] = -normals[i];
+                    ++made.turned;
+                }
             }
         }
         // 3. The grid: the samples' box, padded; the spacing by the samples'.
@@ -773,6 +809,7 @@ std::uint64_t inputHash(const SkinShellInput& in) {
     for (const BodyMeshPoint& p : *in.mesh) {
         mix(&p.pos, sizeof(float) * 3);
         mix(&p.bone, sizeof(int));
+        mix(&p.normal, sizeof(float) * 3);
     }
     if (!in.fieldOf.empty()) {
         mix(in.fieldOf.data(), in.fieldOf.size() * sizeof(int));
@@ -991,9 +1028,9 @@ std::shared_ptr<const SkinShell> SkinShell::build(const SkinShellInput& in) {
         heldOff += made[k].heldOff;
         shell->checkWorst = std::max(shell->checkWorst, made[k].worst);
         if (kTrace) {
-            std::fprintf(stderr, "[skin] field of bone %d: %d samples (of %zu points), spacing %.1f mm, grid %dx%dx%d at %.1f mm, steepest %.2f; held out %d, off the surface %d, worst %.1f mm\n",
+            std::fprintf(stderr, "[skin] field of bone %d: %d samples (of %zu points), spacing %.1f mm, grid %dx%dx%d at %.1f mm, steepest %.2f; held out %d, off the surface %d, worst %.1f mm; %d normals turned by the mesh's\n",
                          owners[k], field.samples, fieldPoints[static_cast<std::size_t>(owners[k])].size(), field.spacing * 1000.0f, field.nx, field.ny,
-                         field.nz, field.cell * 1000.0f, field.steepest, made[k].heldOut, made[k].heldOff, made[k].worst * 1000.0f);
+                         field.nz, field.cell * 1000.0f, field.steepest, made[k].heldOut, made[k].heldOff, made[k].worst * 1000.0f, made[k].turned);
         }
     }
     shell->checkOffShare = heldOut > 0 ? static_cast<float>(heldOff) / static_cast<float>(heldOut) : 0.0f;

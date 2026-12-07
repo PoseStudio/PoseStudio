@@ -31,7 +31,9 @@
  * pushed up from below lifts; pushed from the side it goes toward the other; pressed from the
  * front it sinks toward the chest wall — and since 2026-12-05 it CHANGES SHAPE as it does
  * (armaturebreastsquash.cpp: compressed along the push, bulging across it, sheared from its base),
- * where it moved as one piece. It is still one mass: it is not dented where a fingertip presses.
+ * where it moved as one piece — and since the same evening a limb also DENTS it where it lies
+ * (breastdent.cpp: the drawn skin read against the limbs' and pressed in to lie on them), which
+ * takes a share of each press off the mass's move (kDentRoomShare).
  *
  * FIVE THINGS THE SQUASH'S ROUND CHANGED HERE (2026-12-05), each from a full bust it failed on.
  * (1) THE FIRM CORE IS WHERE THE BREAST STILL IS ONCE IT HAS GONE OUT OF A LIMB'S WAY
@@ -105,9 +107,11 @@
  * by a few millimetres and beyond that sinks in; it is the palm, a forearm or a leg that moves it.
  *
  * WHICH WAY IT GOES is the way it is freest: each touch asks for its depth along its own way, and
- * is given it along that way weighted by the SQUARE of the mass's room per chest axis (easiestWay)
- * — a forearm coming up from in front and below would, by its own normal, press the breast mostly
- * into the ribs, where it has a centimetre; it has three upward, and goes up.
+ * is given it along that way leaned toward where the mass has room — by the room itself, not its
+ * square, since THE PUSH FOLLOWS (answerWay, kAnswerPower; weighted by the square, a full breast
+ * answered a palm on its front by going sideways onto the other breast) — a forearm coming up from
+ * in front and below would, by its own normal, press the breast mostly into the ribs, where it has
+ * a centimetre; it has three upward, and goes up.
  * THREE RULES OF THE ANSWER, each from a body it failed on. (1) A BONELESS breast shows the mass's
  * travel across the chest through its field's soft cap (breastFieldShown), so its touches are
  * answered in what the skin SHOWS and taken back to the mass at the end, and the give the posing
@@ -123,9 +127,9 @@
  * behind it is passed over (kBehindTheSkin), since no way the mass may go takes the breast off it.
  *
  * POSESTUDIO_BREAST_NO_CONTACT=1 is the A/B (the breasts as before: nothing gives, nothing is
- * pushed); POSESTUDIO_BREAST_CONTACT_TRACE=1 prints each breast's contact as it changes. The
- * (=2: every reading's one way, each round's move with what the presses and the guards added to
- * it, and what still stands in the breast at the end.) The squash round's A/Bs:
+ * pushed); POSESTUDIO_BREAST_CONTACT_TRACE=1 prints each breast's contact as it changes (=2:
+ * every reading's one way, each round's move with what the presses and the guards added to it,
+ * and what still stands in the breast at the end). The squash round's A/Bs:
  * POSESTUDIO_BREAST_NO_SQUASH=1 (all of it: the breast as one piece, read from the rest every
  * time), POSESTUDIO_BREAST_CORE_BY_GIVE=1, POSESTUDIO_BREAST_CORE_ANY_MOVE=1,
  * POSESTUDIO_BREAST_CORE_SLIGHT_AS_FULL=1, POSESTUDIO_BREAST_DEEP_BY_NORMAL=1, POSESTUDIO_BREAST_CONTACT_EACH_FOR_ITSELF=1 (no one way),
@@ -157,6 +161,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace pose {
@@ -166,6 +171,7 @@ namespace {
 const bool kNoBreastContact = envSet("POSESTUDIO_BREAST_NO_CONTACT");
 const bool kContactTrace = envSet("POSESTUDIO_BREAST_CONTACT_TRACE");
 const bool kContactTraceAsks = envNonEmptyOr("POSESTUDIO_BREAST_CONTACT_TRACE", 0.0f) >= 2.0f; // (=2: every round's move, and what each limb's skin still asks at the end)
+const bool kContactTraceAll = envNonEmptyOr("POSESTUDIO_BREAST_CONTACT_TRACE", 0.0f) >= 3.0f; // (=3: every press, however little it added)
 /// A touch whose way into the breast points OUT of the chest by more than this share is of skin
 /// that faces into the body: not the breast's to answer (breastContactProject).
 constexpr float kBehindTheSkin = 0.5f;
@@ -292,6 +298,72 @@ constexpr float   kOpposedWay = -0.2f;
 /// a breast most was a thumb's skin. POSESTUDIO_BREAST_FINGERS_AS_LIMBS=1 is the A/B.
 constexpr float   kFingerAsks = 0.006f;
 const bool        kFingersAsLimbs = envSet("POSESTUDIO_BREAST_FINGERS_AS_LIMBS");
+/// ... and a finger's ask DOWN the chest (its way's share downward from kFingerDownFrom to
+/// kFingerDownFull) asks less and less, to nothing: a finger does not hold a breast down.
+constexpr float   kFingerDownFrom = 0.2f;
+constexpr float   kFingerDownFull = 0.6f;
+const bool        kFingersHoldDown = envSet("POSESTUDIO_BREAST_FINGERS_HOLD_DOWN");
+/// A deep touch whose own way is up (a limb under the breast) is answered by a way DOWN the chest
+/// the less, the further down it goes (from kDeepDownFrom of its length down to kDeepDownFull):
+/// its cost grows by that share and the touch is asked for that much less.
+constexpr float   kDeepDownFrom = 0.0f;
+constexpr float   kDeepDownFull = 0.3f;
+const bool        kDeepDownAllowed = envSet("POSESTUDIO_BREAST_DEEP_DOWN_ALLOWED");
+/// A trunk edge touch re-read where its skin has gone takes the field's way out only where the field
+/// has one: a slope over this (a distance's is 1; SkinField::sample's placeholder in a flat middle is
+/// 1e-4).
+constexpr float   kRereadSlopeLeast = 0.25f;
+const bool        kHuntBallSnaps = envSet("POSESTUDIO_BREAST_HUNT_BALL_SNAPS"); // (holdBreastPush's A/B)
+/// ... and A DEEP TOUCH'S OWN NORMAL says "from below" only as far as its part has no shallow
+/// touches to say it (ONLY THE SHALLOW TOUCHES SAY IT, below: partUnder): deep in the breast the
+/// skin nearest a probe is as often the underside's as not, and a hand pressed deep into a full
+/// breast from ABOVE — its touches near the underside facing down — was taken for one below it, its
+/// way down refused and the touch dropped, neither answered nor counted. (2026-12-06, the review;
+/// POSESTUDIO_BREAST_DEEP_NORMAL_DECIDES=1 is the A/B: the normal's say in full.)
+const bool        kDeepNormalDecides = envSet("POSESTUDIO_BREAST_DEEP_NORMAL_DECIDES");
+/// WHICH LIMB PART HOLDS THE BREAST UP (the reading's partUnder): the share of its touches' ways,
+/// by depth, that is UP the chest — from kPartUnderFrom (not at all) to kPartUnderFull (fully).
+/// Only touches shallower than kPartWayDeepFrom count in full, none from kPartWayDeepGone (a deep
+/// touch's normal says which side of the breast is nearest, not which side the limb came from);
+/// with under kPartWaySureFrom of such evidence (m, the touches' depths summed) the part is read
+/// by the way the breast has been pushed so far — over kPartWayPushLeast of it — and from
+/// kPartWaySureFull by its own touches alone.
+constexpr float   kPartUnderFrom = 0.1f;
+constexpr float   kPartUnderFull = 0.35f;
+constexpr float   kPartWayDeepFrom = 0.009f;
+constexpr float   kPartWayDeepGone = 0.018f;
+constexpr float   kPartWaySureFrom = 0.002f;
+constexpr float   kPartWaySureFull = 0.010f;
+constexpr float   kPartWayPushLeast = 0.002f;
+const bool        kPartWayAllTouches = envSet("POSESTUDIO_BREAST_PART_WAY_ALL_TOUCHES");
+/// ... AND A PART THAT HAS SUNK INTO THE BREAST (a touch deeper than kHeldUpSunkFull) is at least as
+/// much under it as it was the reading before (Breast::heldUp): a hand that came up under a full
+/// breast is still under it once it is a few centimetres in, though every touch it then has —
+/// shallow ones included, at the far side of the hand — faces the breast's front or top. Read by
+/// its touches alone, the hand that had lifted the breast turned into one "above" it, its asks
+/// DOWN came back, and the breast was shoved 35 mm across the chest and back during one slow
+/// lift. POSESTUDIO_BREAST_HELD_UP_FORGETS=1 is the A/B (no memory).
+const bool        kHeldUpForgets = envSet("POSESTUDIO_BREAST_HELD_UP_FORGETS");
+constexpr float   kHeldUpLeast = 0.01f; ///< (a part under it by less than this is not kept)
+/// (How far a part has sunk in, by degrees: its deepest touch from kHeldUpSunkFrom to kHeldUpSunkFull.)
+constexpr float   kHeldUpSunkFrom = 0.003f;
+constexpr float   kHeldUpSunkFull = 0.008f;
+/// A LIMB THAT HOLDS THE BREAST UP LIFTS IT (2026-12-06; the user: "a large breast held up from
+/// below will lift ... Lift, but flow over as well"): the way a deep touch of such a part is
+/// answered — and the one way, by how far its voters hold the breast up — is weighed by how well it
+/// LIFTS (suitsHeldUp): a way down not at all, a way that does not lift (across the chest, into the
+/// ribs) by kUnderMustLift dearer as it lifts less (from kUnderLiftsFrom to kUnderLiftsFull of up).
+/// Left to the cheapest way, a forearm come up under a full breast had its deep touches answered
+/// INTO THE CHEST — 20 mm of press-in and no lift at all at the top of a slow raise, the hand sunk
+/// through the breast's underside. POSESTUDIO_BREAST_UNDER_LIFTS is the lever (0: as before).
+const float       kUnderMustLift = envNonEmptyOr("POSESTUDIO_BREAST_UNDER_LIFTS", 0.9f);
+constexpr float   kUnderLiftsFrom = 0.2f;
+constexpr float   kUnderLiftsFull = 0.7f;
+float suitsHeldUp(const glm::vec3& way, float under) {
+    const float downward = glm::smoothstep(kDeepDownFrom, kDeepDownFull, -way.y);
+    const float lifts = glm::smoothstep(kUnderLiftsFrom, kUnderLiftsFull, way.y);
+    return (1.0f - under * downward) * (1.0f - under * glm::clamp(kUnderMustLift, 0.0f, 1.0f) * (1.0f - lifts));
+}
 /// ... the search takes the skin's own way where that costs under this share of the room it has,
 /// and another way only where it costs under kDeepBetter of the skin's own.
 constexpr float kDeepOwnWayEnough = 0.35f;
@@ -302,10 +374,26 @@ constexpr float kDeepBetter = 0.85f;
 /// way with the mass — asked for in full, that is two hundred millimetres of mass, and the breast
 /// was thrown to its limit toward the sternum for a touch no move of it could answer.
 constexpr float kFullSayShare = 0.55f;
-const bool      kNoGuards = envSet("POSESTUDIO_BREAST_NO_GUARDS"); // (diagnosis: nothing a breast is moved out of the way of objects to where it goes)
+const bool      kNoGuards = envSet("POSESTUDIO_BREAST_NO_GUARDS");
+/// (A trunk field's touch re-read where its skin has gone — read(): the A/B, and how much of the
+/// field's own skin the place must be to give its way out; ikrigskin.cpp's kMeasuredValidity.)
+const bool      kTrunkAsBuilt = envSet("POSESTUDIO_BREAST_TRUNK_AS_BUILT");
+/// (A trunk field's touch is trusted as far as real skin is near it — read(): in full while the
+/// nearest skin sample is no further than its depth and this many share-grid cells, not at all
+/// from this many; and the A/B.)
+constexpr float kTrunkBulgeFrom = 0.9f;
+constexpr float kTrunkBulgeGone = 1.8f;
+const bool      kTrunkBulgeTrusted = envSet("POSESTUDIO_BREAST_TRUNK_BULGE_TRUSTED");
+/// (... and trusted the less the deeper it stands in the trunk bone's field: none from this many
+/// times kDeepTouch — read(); and the A/B.)
+constexpr float kTrunkDeepGone = 2.0f;
+const bool      kTrunkDeepTrusted = envSet("POSESTUDIO_BREAST_TRUNK_DEEP_TRUSTED");
+const bool      kTrunkPushesDown = envSet("POSESTUDIO_BREAST_TRUNK_PUSHES_DOWN"); // (A/B: the trunk's own skin may drag a breast down — read())
+const bool      kEdgeEachReading = envSet("POSESTUDIO_BREAST_EDGE_EACH_READING"); // (A/B of the cost: the edge's touches found afresh at every reading, not once a pose — findEdge)
+constexpr float kTrunkReadValidity = 0.5f; // (a trunk edge touch re-read where its skin has gone takes the field's reading only where the field is this valid there; else as far as it is outside the field's skin)
 const bool      kGuardsByUnderside = envSet("POSESTUDIO_BREAST_GUARDS_BY_UNDERSIDE"); // (A/B: a guard's say by the breast's firmness as a press's is, the underside's exception included)
-const bool      kGuardsInFull = envSet("POSESTUDIO_BREAST_GUARDS_IN_FULL");
-const bool      kOutwardAnswers = envSet("POSESTUDIO_BREAST_OUTWARD_ANSWERS"); // (A/B: a touch may be answered by a move OUT of the chest, which the limits then take back) // (A/B: a guard objects in full whatever share of the mass's move its skin takes)
+const bool      kGuardsInFull = envSet("POSESTUDIO_BREAST_GUARDS_IN_FULL"); // (A/B: a guard objects in full whatever share of the mass's move its skin takes)
+const bool      kOutwardAnswers = envSet("POSESTUDIO_BREAST_OUTWARD_ANSWERS"); // (A/B: a touch may be answered by a move OUT of the chest, which the limits then take back)
 /// BETWEEN TICKS THE BREAST IS LEFT WHERE IT WAS (refreshBreastContacts): from where the last
 /// reading had it, it is let back toward its rest this far at a time (m) — less than a finger is
 /// thick, so that it comes to lie on the limb from the side it was on and is never carried through
@@ -340,6 +428,35 @@ constexpr float kSlipShare = 0.5f;
 /// the lever.
 const float kPushGain = envNonEmptyOr("POSESTUDIO_BREAST_PUSH_GAIN", 1.15f);
 const bool  kPushUncapped = envSet("POSESTUDIO_BREAST_PUSH_UNCAPPED");
+/// ... less what the breast takes up by DENTING where it is touched (breastDentShare of the
+/// `need`) — but never more than this share of the deepest dent it has (breastDentMost): a press
+/// deeper than the dent can take moves the mass by the rest. Left at the share of the need, a
+/// forearm under the fullest bust here stood 20 mm in it and 17 through the dent where the
+/// contact alone had left 3 (2026-12-05). (And a DEEP touch leaves nothing for the dent: below.)
+const float kDentRoomShare = envNonEmptyOr("POSESTUDIO_BREAST_DENT_ROOM", 0.5f);
+/// FROM BELOW, A FULL BREAST SETTLES ONTO WHAT HOLDS IT UP (2026-12-06; the user, with a full
+/// breast on a hand come up under it: "right now the entire breast moves upward and away from the
+/// approaching hand ... the hand is causing the nipples to point upward ... more indent and flow
+/// over the front of hand when coming up from underneath with large breasts"): a touch whose way
+/// is UP the chest (from kDentUnderFrom to kDentUnderFull of it) on a breast from
+/// kDentUnderFullFrom to kDentUnderFullFull of fullness takes up to kDentUnderShare of its press as
+/// a dent, with up to kDentUnderRoom of its deepest dent for it — and a DEEP touch from below too
+/// (it is under the breast's skin, which dents up onto it). The mass is lifted by the rest.
+/// The share from below SETS the share there, up or down (it only raised it, until 2026-12-06):
+/// 0.5, the fullest bust's own, while the chest's skin shell still had a phantom bulge under a full
+/// breast that lifted it by itself — with the shell mended (skinshell.cpp, the mesh's normals) a
+/// forearm raised under the fullest test bust lifted it 10 mm and pressed 12 into it, the press
+/// more than the lift; at 0.3 it lifts it 13 and still lies in it, the breast resting on it.
+const float     kDentUnderShare = envNonEmptyOr("POSESTUDIO_BREAST_DENT_UNDER_SHARE", 0.3f);
+const float     kDentUnderRoom = envNonEmptyOr("POSESTUDIO_BREAST_DENT_UNDER_ROOM", 0.7f);
+/// (A lever only, 0 since the lift round of 2026-12-06 — "a large breast held up from below will
+/// lift": the push on the mass that much less again from below on the fullest, the drawn skin
+/// taking up the rest by its dent. It was 0.5 for a day.)
+const float     kDentUnderSettle = envNonEmptyOr("POSESTUDIO_BREAST_DENT_UNDER_SETTLE", 0.0f);
+constexpr float kDentUnderFrom = 0.3f;
+constexpr float kDentUnderFull = 0.8f;
+constexpr float kDentUnderFullFrom = kLargeBreastFrom;
+constexpr float kDentUnderFullFull = kLargeBreastFull;
 /// BETWEEN TWO LIMBS THAT ASK OPPOSITE THINGS THE BREAST SETTLES — it does not side with whoever
 /// was asked last. The move is found in sweeps over the touches, each given what is still missing
 /// of its ask, the limbs the breast must not be moved into (the guards) last in every sweep; where
@@ -365,10 +482,9 @@ const bool kWayByRoom = envSet("POSESTUDIO_BREAST_WAY_BY_ROOM");
 /// THE MASS GOES WHERE IT IS FREE TO GO. Its limits are an ellipsoid in the chest's frame (x
 /// sideways, y up the chest, z out of it; the half-axes by the side asked: up or down, in or out),
 /// and a push along the unit direction @p push is answered by the move that costs the least of
-/// that room — @p push with each axis weighted by its limit squared (easiestWay): a forearm that
-/// comes at the breast from in front and below, where a move straight along the push would press
-/// the breast into the ribs, LIFTS it (the limit up the chest is twice the one into it), as flesh
-/// goes up over an arm rather than through a rib cage.
+/// that room — @p push with each axis weighted by its limit squared: the limits' own geometry,
+/// which giveAlong reads (how far the mass may go along a push). How a TOUCH is answered leans by
+/// the room itself since THE PUSH FOLLOWS: answerWay, below.
 glm::vec3 easiestWay(const glm::vec3& push, float side, float up, float down, float in) {
     const float ly = glm::mix(down, up, glm::smoothstep(-0.3f, 0.3f, push.y));
     const float lz = glm::mix(in, side, glm::smoothstep(-0.3f, 0.3f, push.z));
@@ -467,29 +583,14 @@ void Armature::breastGiveRadii(const Breast& b, float& side, float& up, float& d
     }
 }
 
-float Armature::breastGiveAt(const Breast& b, const glm::vec3& bindPoint, float weight) const {
-    if (weight <= 0.0f) {
-        return 0.0f;
-    }
-    // WHICH WAY a limb at this point pushes the breast: away from where it is, as seen from the
-    // chest wall behind the nipple — up from under the breast, toward the sternum from its outer
-    // side, into the chest from its front.
-    const glm::vec3 from = bindPoint - b.baseBind;
-    const float     length = glm::length(from);
-    if (length < 1.0e-4f) {
-        return 0.0f;
-    }
-    float side = 0.0f, up = 0.0f, down = 0.0f, in = 0.0f;
-    breastGiveRadii(b, side, up, down, in);
-    return weight * giveAlong(-from / length, side, up, down, in);
-}
-
 void Armature::setupBreastSkinShare(Breast& b, float scale) const {
+    b.edge = BreastEdgeCache(); // (what the contact found at the edge was found with the grids built here)
     b.shareOrigin = glm::vec3(0.0f);
     b.shareCell = 0.0f;
     b.shareSize = glm::ivec3(0);
     b.share.clear();
     b.shareBones.clear();
+    b.skinNear.clear();
     b.wallPlane = glm::vec3(0.0f);
     b.wallDepth = 0.0f;
     if (b.bone < 0 || m_bodyMesh.empty() || !m_ikRig) {
@@ -554,8 +655,11 @@ void Armature::setupBreastSkinShare(Breast& b, float scale) const {
     }
     // A grid of the weight over that box: kShareAtEdge at the patch's edge — where a point is as
     // far from the patch's skin as from the trunk's — and linear in that difference either way.
-    const float cell = 0.01f * scale;
-    b.shareSize = glm::min(glm::ivec3(glm::ceil((hi - lo) / cell)) + 1, glm::ivec3(48));
+    // (A centimetre a cell, figure-scaled — coarser where the box is wider than 47 of them: cut off
+    // at 48 nodes a side, as it was, the skin beyond the grid read no share and no nearby skin.)
+    const glm::vec3 extent = hi - lo;
+    const float     cell = std::max(0.01f * scale, std::max({extent.x, extent.y, extent.z}) / 47.0f);
+    b.shareSize = glm::min(glm::ivec3(glm::ceil(extent / cell)) + 1, glm::ivec3(48));
     b.shareCell = cell;
     b.shareOrigin = lo;
     const auto nearest = [](const std::vector<glm::vec3>& points, const glm::vec3& at) {
@@ -567,6 +671,7 @@ void Armature::setupBreastSkinShare(Breast& b, float scale) const {
         return std::sqrt(best);
     };
     b.share.resize(static_cast<std::size_t>(b.shareSize.x) * static_cast<std::size_t>(b.shareSize.y) * static_cast<std::size_t>(b.shareSize.z));
+    b.skinNear.resize(b.share.size());
     std::size_t node = 0;
     for (int z = 0; z < b.shareSize.z; ++z) {
         for (int y = 0; y < b.shareSize.y; ++y) {
@@ -575,6 +680,7 @@ void Armature::setupBreastSkinShare(Breast& b, float scale) const {
                 const float     toPatch = nearest(inside, at);
                 const float     toTrunk = outside.empty() ? toPatch + blend : nearest(outside, at);
                 b.share[node] = glm::clamp(kShareAtEdge + (toTrunk - toPatch) / blend, 0.0f, 1.0f);
+                b.skinNear[node] = outside.empty() ? toPatch : std::min(toPatch, toTrunk);
             }
         }
     }
@@ -589,8 +695,9 @@ void Armature::setupBreastSkinShare(Breast& b, float scale) const {
         for (const int bone : b.shareBones) {
             names += (names.empty() ? "" : ", ") + m_boneNames[static_cast<std::size_t>(bone)];
         }
-        std::fprintf(stderr, "[breast-share] %s: %zu points of skin on the breast's bone, %zu of the trunk's round it; a grid of %d x %d x %d; the edge's skin is %s's\n",
-                     b.side > 0.0f ? "L" : "R", inside.size(), outside.size(), b.shareSize.x, b.shareSize.y, b.shareSize.z, names.empty() ? "nobody" : names.c_str());
+        std::fprintf(stderr, "[breast-share] %s: %zu points of skin on the breast's bone, %zu of the trunk's round it; a grid of %d x %d x %d from %.3f %.3f %.3f (m, at bind); the edge's skin is %s's\n",
+                     b.side > 0.0f ? "L" : "R", inside.size(), outside.size(), b.shareSize.x, b.shareSize.y, b.shareSize.z, b.shareOrigin.x, b.shareOrigin.y, b.shareOrigin.z,
+                     names.empty() ? "nobody" : names.c_str());
         std::fprintf(stderr, "[breast-share] %s: the chest wall round it falls %.2f back per metre outward and %.2f per metre up; the apex stands %.0f mm out of it%s",
                      b.side > 0.0f ? "L" : "R", static_cast<double>(-b.wallPlane.y * b.side), static_cast<double>(-b.wallPlane.z), static_cast<double>(b.wallDepth * 1000.0f), kTraceLineEnd);
     }
@@ -610,6 +717,27 @@ float Armature::breastSkinShareAt(const Breast& b, const glm::vec3& bindPoint) c
     const auto       at = [&](int x, int y, int z) {
         return b.share[(static_cast<std::size_t>(z) * static_cast<std::size_t>(b.shareSize.y) + static_cast<std::size_t>(y)) * static_cast<std::size_t>(b.shareSize.x) +
                        static_cast<std::size_t>(x)];
+    };
+    const float x00 = glm::mix(at(i0.x, i0.y, i0.z), at(i0.x + 1, i0.y, i0.z), f.x), x10 = glm::mix(at(i0.x, i0.y + 1, i0.z), at(i0.x + 1, i0.y + 1, i0.z), f.x);
+    const float x01 = glm::mix(at(i0.x, i0.y, i0.z + 1), at(i0.x + 1, i0.y, i0.z + 1), f.x),
+                x11 = glm::mix(at(i0.x, i0.y + 1, i0.z + 1), at(i0.x + 1, i0.y + 1, i0.z + 1), f.x);
+    return glm::mix(glm::mix(x00, x10, f.y), glm::mix(x01, x11, f.y), f.z);
+}
+
+float Armature::breastSkinNearAt(const Breast& b, const glm::vec3& bindPoint) const {
+    if (b.skinNear.empty() || b.shareCell <= 0.0f) {
+        return 1.0e9f;
+    }
+    const glm::vec3 g = (bindPoint - b.shareOrigin) / b.shareCell;
+    const glm::vec3 most = glm::vec3(b.shareSize - 1);
+    if (glm::any(glm::lessThan(g, glm::vec3(0.0f))) || glm::any(glm::greaterThan(g, most))) {
+        return 1.0e9f; // (off the grid: no skin known there)
+    }
+    const glm::ivec3 i0 = glm::min(glm::ivec3(g), b.shareSize - 2);
+    const glm::vec3  f = g - glm::vec3(i0);
+    const auto       at = [&](int x, int y, int z) {
+        return b.skinNear[(static_cast<std::size_t>(z) * static_cast<std::size_t>(b.shareSize.y) + static_cast<std::size_t>(y)) * static_cast<std::size_t>(b.shareSize.x) +
+                          static_cast<std::size_t>(x)];
     };
     const float x00 = glm::mix(at(i0.x, i0.y, i0.z), at(i0.x + 1, i0.y, i0.z), f.x), x10 = glm::mix(at(i0.x, i0.y + 1, i0.z), at(i0.x + 1, i0.y + 1, i0.z), f.x);
     const float x01 = glm::mix(at(i0.x, i0.y, i0.z + 1), at(i0.x + 1, i0.y, i0.z + 1), f.x),
@@ -680,8 +808,24 @@ void Armature::updateBreastGive() {
     if (!m_ikRig) {
         return;
     }
+    // (Only when something it is made of has changed: BreastGiveKey. The give reads the switch,
+    // the Softness as far as the radii take it — clamped to 1.5 — and the Squish; the rest is the
+    // breasts' set-up, which clears the key.)
+    const bool    on = !kNoBreastContact && softbody::breastMotion() && m_breastsReady && !m_breasts.empty() && m_ikRig->skin() != nullptr;
+    BreastGiveKey key;
+    key.set = true;
+    key.on = on;
+    key.strength = on ? glm::clamp(softbody::breastStrength(), 0.0f, 1.5f) : 0.0f;
+    key.squish = on ? softbody::breastSquish() : 0.0f;
+    key.rig = m_ikRig.get();
+    key.skin = m_ikRig->skin();
+    key.breasts = m_breasts.size();
+    if (key == m_breastGiveKey) {
+        return;
+    }
+    m_breastGiveKey = key;
     m_ikRig->clearSkinGive();
-    if (kNoBreastContact || !softbody::breastMotion() || !m_breastsReady || m_breasts.empty() || m_ikRig->skin() == nullptr) {
+    if (!on) {
         return;
     }
     // One give per FIELD BONE: a pectoral carries one breast, a chest link may carry both boneless
@@ -730,7 +874,15 @@ void Armature::updateBreastGive() {
                     continue;
                 }
                 if (!byMoves || b.squashRadii.x <= 0.0f) {
-                    give += breastGiveAt(b, bindPoint, weight);
+                    // (The give as one piece: WHICH WAY a limb here pushes the breast — away from
+                    // where it is, as seen from the chest wall behind the nipple: up from under the
+                    // breast, toward the sternum from its outer side, into the chest from its front
+                    // — at the limits that way, the radii read once for this breast: rooms.)
+                    const glm::vec3 from = bindPoint - b.baseBind;
+                    const float     length = glm::length(from);
+                    if (length >= 1.0e-4f) {
+                        give += weight * giveAlong(-from / length, rooms[i].x, rooms[i].y, rooms[i].z, rooms[i].w);
+                    }
                     continue;
                 }
                 if (!inGrid) {
@@ -781,7 +933,8 @@ void Armature::updateBreastGive() {
     }
 }
 
-glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free, const glm::vec3& disp, float* residual, int* touches, glm::vec3* way) const {
+glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free, const glm::vec3& disp, float* residual, int* touches, glm::vec3* way,
+                                         std::vector<HeldUpPart>* parts) const {
     if (residual != nullptr) {
         *residual = 0.0f;
     }
@@ -822,6 +975,8 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
         bool      opposed = false; ///< In the breast's body on its FAR side from the way it is going (THE ONE WAY): counted, never answered.
         float     need = 0.0f;     ///< How far the limb's skin stands in the breast's skin WHERE NO LIMB HAS MOVED IT (the free place), along `way` (m): what it may ask of the mass in all is measured against it (kPushGain).
         bool      finger = false;  ///< A finger's or a toe's: it nudges (kFingerAsks in all).
+        int       field = -1;      ///< (the trace's: whose skin field it was read in — the breast's own, or the trunk's at its edge)
+        glm::vec3 world{0.0f};     ///< (the trace's: where the probe stands, in the pose)
     };
     /// One skin field the reading takes in: the breast's own, or the trunk's at the edge of its patch.
     struct FieldRead {
@@ -834,6 +989,9 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
     struct Met {
         IkRig::SkinTouch touch;
         std::size_t      field = 0;
+        float            sculpted = 0.0f; ///< The probe's distance from the field's skin AS BUILT (a trunk field's touch is re-read where its skin has gone: kTrunkAsBuilt).
+        bool             moved = false;   ///< A trunk field's touch re-read where its skin has gone.
+        float            trust = 1.0f;    ///< How far a trunk field's reading is real skin (kTrunkBulge*): 1 where real skin is as near as the field says.
     };
     thread_local std::vector<Ask>         asks;
     thread_local std::vector<FieldRead>   fields;
@@ -845,6 +1003,7 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                static_cast<BoneClass>(m_boneClass[static_cast<std::size_t>(bone)]) == BoneClass::Digit;
     };
     const glm::vec3 lastWay = way != nullptr ? *way : glm::vec3(0.0f);
+    bool            partsRecorded = false; // (what the first reading says of the limb parts: @p parts)
     glm::vec3       one(0.0f); // THE ONE WAY of this reading, once settled (the chest's frame)
     bool            wayKnown = false;
     if (way != nullptr) {
@@ -867,9 +1026,120 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
     const bool      squashes = !kBreastNoSquash && b.squashRadii.x > 0.0f && softbody::breastSquish() > 0.0f;
     const float     squashShare = squashes ? std::min(softbody::breastSquish(), 1.0f) : 0.0f; // (how far the breast's body goes as one under a limb: breastMoveShareAt)
     const glm::vec3 freeShown = breastShownOf(b, free); // (what the skin shows of the mass with no limb on it)
+    // THE DENT (2026-12-05: armaturebreastdent.cpp, breastdent.h): a share of every press is the
+    // breast's impression of the limb where it touches, not a move of the mass — the fuller the
+    // breast, the more. The mass is moved by the rest.
+    const float     dentShare = breastDentShare(b.side > 0.0f ? 0 : 1);
+    const float     dentRoom = dentShare > 0.0f ? kDentRoomShare * breastDentMost(b.side > 0.0f ? 0 : 1) : 0.0f;
+    const float     dentRoomUnder = dentShare > 0.0f ? kDentUnderRoom * breastDentMost(b.side > 0.0f ? 0 : 1) : 0.0f;
     const float     reach = kLimitSlack * std::max({side, up, in}) + (squashes ? kSwellReach : 0.0f);
+    // How far a touch of the trunk's skin at the breast's EDGE is to be trusted — a breast a bone
+    // carries, read in the field of one of its share bones (`bone`), as built.
+    const auto      edgeTrust = [&](const IkRig::SkinTouch& touch, int bone) {
+        if (b.share.empty() || kTrunkBulgeTrusted) {
+            return 1.0f;
+        }
+        // ONLY WHERE THERE IS SKIN (2026-12-06): a trunk bone's skin FIELD may read a probe as
+        // inside where no skin is — under a full, hanging breast the chest's field bulges out
+        // across the pocket between the breast's underside and the belly, and a thumb 33-37 mm
+        // from the nearest skin of the body read 4-5 mm "in" the chest's skin there, at a share of
+        // 0.8 of the breast's motion: the breast was lifted 15 mm by a hand that touched nothing. A
+        // probe in skin is about as near the skin's samples as it is deep; one much further from
+        // any is in the field's bulge, and is trusted the less the further (kTrunkBulgeFrom ..
+        // kTrunkBulgeGone of the share grid's cell, its distances being read between nodes).
+        // POSESTUDIO_BREAST_TRUNK_BULGE_TRUSTED=1 is the A/B.
+        // (... and on WHICH SIDE of the skin: a probe deep in the field and as far from the
+        // nearest skin sample may be that deep in the body, or as far out in the air in the bulge.
+        // In the body the nearest skin lies ahead along the field's way out; in the air it lies
+        // behind, toward the body — the nearest-skin distance's slope against the way out says
+        // which, and the real depth is that distance with that sign. A touch is trusted as far as
+        // the field's depth is the real one.)
+        const glm::vec3 builtAt = m_ikBindPos[static_cast<std::size_t>(bone)] + touch.local;
+        const float     nearSkin = breastSkinNearAt(b, builtAt);
+        const float     h = 0.5f * b.shareCell;
+        const glm::vec3 slope(breastSkinNearAt(b, builtAt + glm::vec3(h, 0.0f, 0.0f)) - breastSkinNearAt(b, builtAt - glm::vec3(h, 0.0f, 0.0f)),
+                              breastSkinNearAt(b, builtAt + glm::vec3(0.0f, h, 0.0f)) - breastSkinNearAt(b, builtAt - glm::vec3(0.0f, h, 0.0f)),
+                              breastSkinNearAt(b, builtAt + glm::vec3(0.0f, 0.0f, h)) - breastSkinNearAt(b, builtAt - glm::vec3(0.0f, 0.0f, h)));
+        const glm::vec3 outBind = glm::transpose(turned[static_cast<std::size_t>(bone)]) * touch.outward; // (bind frames are the model's: translations only)
+        const float     slopeLength = glm::length(slope);
+        const float     sideOf = slopeLength > 1.0e-9f && slopeLength < 1.0e6f ? glm::clamp(-4.0f * glm::dot(slope / slopeLength, outBind), -1.0f, 1.0f) : 1.0f;
+        const float     inField = std::max(0.0f, -touch.distance);
+        const float     excess = nearSkin > 1.0e8f ? 1.0e9f : std::max(nearSkin - inField, inField - sideOf * nearSkin); // (skin nearer than the depth would put it; or on the wrong side)
+        float           trust = 1.0f - glm::smoothstep(kTrunkBulgeFrom * b.shareCell, kTrunkBulgeGone * b.shareCell, excess);
+        // (... and DEEP in a trunk bone's field — a hand pushed up into the lower pole of a breast
+        // whose underside that bone carries — its readings are no skin's: the field closes itself
+        // off where its bone's skin ends, and a probe two centimetres in read "ways out" every way
+        // at once (asks of +99 and -70 mm in one reading), pressing a lifted breast back into the
+        // chest. The shallow touches at the skin say what the skin does.
+        // POSESTUDIO_BREAST_TRUNK_DEEP_TRUSTED=1 is the A/B.)
+        if (!kTrunkDeepTrusted) {
+            trust *= 1.0f - glm::smoothstep(kDeepTouch, kTrunkDeepGone * kDeepTouch, inField);
+        }
+        return trust;
+    };
+    // THE EDGE'S TOUCHES, ONCE A POSE (2026-12-06; the user: "Lets finish this up! Try to make it
+    // perfect, super efficient!"). The trunk's skin round a bone-carried breast's patch is read AS
+    // BUILT — never shifted with the mass — so what of the limbs touches it, how far each touch is
+    // to be trusted (seven readings of the skin-near grid a touch) and what the re-read where that
+    // skin has gone takes from the touch's own place are the same for every reading of one pose,
+    // and a tick with a limb on the breast reads ten or eleven times (the rounds of each
+    // projection, and breastPushTarget's projections). They are found once a pose and kept on the
+    // breast (Breast::edge), keyed by everything the finding reads that can change between two
+    // set-ups of the breast (its own grids are new with a set-up, which empties the cache:
+    // setupBreastSkinShare), and each reading takes them in
+    // the order it found them with the numbers it found: what a reading does is what it did, to
+    // the bit. With a limb on a full breast the edge had been half of the contact's time.
+    // POSESTUDIO_BREAST_EDGE_EACH_READING=1 finds them afresh at every reading (the A/B of the cost).
+    const std::size_t fieldCount = 1 + (rigid ? b.shareBones.size() : 0);
+    const auto        findEdge = [&]() {
+        BreastEdgeCache& e = b.edge;
+        e.valid = true;
+        e.rig = m_ikRig.get();
+        e.shell = m_ikRig->skin();
+        e.reach = reach;
+        e.squash = squashShare;
+        e.bones = b.shareBones;
+        e.positions = at;
+        e.rotations = turned;
+        e.starts.assign(1, 0);
+        e.touches.clear();
+        for (const int bone : b.shareBones) {
+            m_ikRig->skinTouches(bone, glm::vec3(0.0f), at, turned, reach, found);
+            const glm::vec3 bind = m_ikBindPos[static_cast<std::size_t>(bone)];
+            for (const IkRig::SkinTouch& touch : found) {
+                BreastEdgeTouch t;
+                t.trust = edgeTrust(touch, bone);
+                if (t.trust <= 0.0f) {
+                    continue; // (no skin there: nothing a reading takes in)
+                }
+                t.probeBone = touch.probeBone;
+                t.world = touch.world;
+                t.local = touch.local;
+                t.outward = touch.outward;
+                t.distance = touch.distance;
+                if (!b.share.empty() && !kTrunkAsBuilt) {
+                    const glm::vec3 bindAt = bind + touch.local;
+                    t.shareAt = breastSkinShareAt(b, bindAt);
+                    t.moveAt = glm::mix(t.shareAt, breastBodyShare(t.shareAt), glm::clamp(squashShare, 0.0f, 1.0f)); // (breastMoveShareAt)
+                    t.acrossAt = breastAcross(b, bindAt);
+                }
+                e.touches.push_back(t);
+            }
+            e.starts.push_back(static_cast<int>(e.touches.size()));
+        }
+    };
+    if (fieldCount > 1 && !kEdgeEachReading) {
+        const BreastEdgeCache& e = b.edge;
+        const bool             kept = e.valid && e.rig == m_ikRig.get() && e.shell == m_ikRig->skin() && e.reach == reach && e.squash == squashShare &&
+                          e.bones == b.shareBones && e.positions.size() == n && e.rotations.size() == n &&
+                          std::memcmp(e.positions.data(), at.data(), n * sizeof(glm::vec3)) == 0 &&
+                          std::memcmp(e.rotations.data(), turned.data(), n * sizeof(glm::mat3)) == 0;
+        if (!kept) {
+            findEdge();
+        }
+    }
     const auto      read = [&](const glm::vec3& x, float& deepest, int& pressing) {
-        const BreastSquash shape = squashes ? breastSquashOf(b, x, freeShown, 1.0f) : BreastSquash();
+        const BreastSquash shape = squashes ? breastSquashOf(b, x, freeShown) : BreastSquash();
         const glm::vec3    shift = chest * (x - shape.shift); // (what the skin shows as a MOVE, in the pose's space; the resting tilt is the rendering's)
         // (Of that move, what the pose's gravity and the jiggle do — the free mass's — reaches a
         // bone-carried breast's skin by its weight on the bone; what the limb does reaches the
@@ -889,11 +1159,13 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
         // (... and for a breast a BONE carries, the trunk's own skin in the edge of its patch too —
         // the fold under it, the chest wall beside it: read as built, like a boneless breast's,
         // each touch by the share of the breast's motion the skin there takes.)
-        const std::size_t fieldCount = 1 + (rigid ? b.shareBones.size() : 0);
         // (Every field's touches first: the breast has ONE move for all of them, and which way it
         // goes is settled over them together — THE ONE WAY, below.)
         fields.clear();
         met.clear();
+        if (fieldCount > 1 && kEdgeEachReading) {
+            findEdge(); // (the A/B of the cost: afresh at every reading)
+        }
         for (std::size_t fi = 0; fi < fieldCount; ++fi) {
             FieldRead f;
             f.bone = fi == 0 ? fieldBone : b.shareBones[fi - 1];
@@ -902,9 +1174,65 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
             f.field = &m_ikRig->skin()->field(f.bone);
             f.chestToField = glm::transpose(turned[static_cast<std::size_t>(f.bone)]) * chest;
             fields.push_back(f);
-            m_ikRig->skinTouches(f.bone, f.own ? shift : glm::vec3(0.0f), at, turned, reach, found);
-            for (const IkRig::SkinTouch& touch : found) {
-                met.push_back(Met{touch, fi});
+            if (fi == 0) {
+                // The breast's own skin (or, boneless, the chest's): read where the mass has it.
+                m_ikRig->skinTouches(f.bone, f.own ? shift : glm::vec3(0.0f), at, turned, reach, found);
+                for (const IkRig::SkinTouch& touch : found) {
+                    met.push_back(Met{touch, fi, touch.distance, false});
+                }
+                continue;
+            }
+            // The trunk's skin at the edge: as this pose has it (findEdge, above).
+            const BreastEdgeCache& edge = b.edge;
+            for (int k = edge.starts[fi - 1]; k < edge.starts[fi]; ++k) {
+                const BreastEdgeTouch& t = edge.touches[static_cast<std::size_t>(k)];
+                IkRig::SkinTouch       touch;
+                touch.probeBone = t.probeBone;
+                touch.world = t.world;
+                touch.local = t.local;
+                touch.outward = t.outward;
+                touch.distance = t.distance;
+                Met m{touch, fi, touch.distance, false};
+                m.trust = t.trust;
+                if (!b.share.empty() && !kTrunkAsBuilt) {
+                    // THE TRUNK'S SKIN AT THE BREAST'S EDGE IS READ WHERE IT HAS GONE (2026-12-06;
+                    // the user, of a breast that moved for an arm it was not touching: "the breast
+                    // gets attracted to the object like a magnet. That should not happen at all").
+                    // Read as built and then taken back along the touch's own way by how far the skin
+                    // went along it, the reading took the skin's move ALONG that way alone: a breast
+                    // lifted and pressed back into the chest left the place its lower pole had been
+                    // "inside" for a probe in front of it, as the breast's own field — read shifted by
+                    // the whole move — does not. The skin there goes its weight of the hang and its
+                    // share of the push (the `gone` of the asks below, as a whole move): the probe is
+                    // read where that skin now is — the field taken back by it, twice over, since the
+                    // share is the skin's at its bind place. POSESTUDIO_BREAST_TRUNK_AS_BUILT=1 is the A/B.
+                    // (The first pass is taken at the touch's own place as built, whose shares
+                    // findEdge has kept.)
+                    glm::vec3 local = touch.local;
+                    for (int pass = 0; pass < 2; ++pass) {
+                        const glm::vec3 bindAt = f.bind + local;
+                        const float     shareAt = pass == 0 ? t.shareAt : breastSkinShareAt(b, bindAt);
+                        const float     moveAt = pass == 0 ? t.moveAt : glm::mix(shareAt, breastBodyShare(shareAt), glm::clamp(squashShare, 0.0f, 1.0f)); // (breastMoveShareAt)
+                        const glm::vec3 acrossAt = glm::max(glm::mix(glm::vec3(1.0f), pass == 0 ? t.acrossAt : breastAcross(b, bindAt), squashShare), glm::vec3(0.02f));
+                        const glm::vec3 went = shareAt * hung + moveAt * (acrossAt * carried);
+                        local = touch.local - f.chestToField * went;
+                    }
+                    float     d = 0.0f, validity = 0.0f, slope = 1.0f;
+                    glm::vec3 gradient(0.0f);
+                    const bool sampled = f.field->sample(local, d, gradient, validity, slope) && validity >= kTrunkReadValidity;
+                    if (sampled && slope > kRereadSlopeLeast) {
+                        m.touch.outward = glm::normalize(turned[static_cast<std::size_t>(f.bone)] * gradient);
+                    } else if (!sampled) {
+                        d = distanceBeyond(*f.field, local); // (past the field's skin: as far as it is outside; the way as built)
+                    }
+                    // (Read where the field is FLAT — the middle of a thick part, where SkinField
+                    // hands back a placeholder way, +z, at a slope of next to nothing — the
+                    // distance stands and the way is the touch's as built.)
+                    m.touch.local = local;
+                    m.touch.distance = d;
+                    m.moved = true;
+                }
+                met.push_back(m);
             }
         }
         // How far the skin must travel along @p way (the chest's frame) before it is off a probe
@@ -925,6 +1253,108 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
             }
             return most - inside;
         };
+        // WHICH SIDE OF THE BREAST EACH LIMB PART IS ON: its touches' own ways, by depth. A part
+        // whose touches mostly say UP lies under the breast and holds it up — one forearm cannot
+        // push a breast both up and down, and the deep touches of a hand under a full breast whose
+        // own normals said otherwise were answered DOWN by 50-95 mm against the rest of the hand.
+        // ONLY THE SHALLOW TOUCHES SAY IT (their weight fades out from kPartWayDeepFrom to
+        // kPartWayDeepGone of depth): a deep touch's normal points to the NEAREST side of the
+        // breast, and a hand that has sunk into a full breast from below is nearer its front and
+        // top than its underside — read with them, the hand that held the breast up turned into one
+        // "above" it half way through a lift, its asks DOWN came back on, and the breast was shoved
+        // 35 mm across the chest and back in half a second (2026-12-06, the user: "the breast is
+        // also doing some weird twitching still when lifted from below"). A part with no shallow
+        // touch is read by the way the breast has been pushed so far. And the verdict is a WEIGHT,
+        // never a switch (partUnder): a switch is a jump of every ask it governs.
+        // POSESTUDIO_BREAST_PART_WAY_ALL_TOUCHES=1 reads the deep touches too, as before.
+        struct PartWay {
+            int       bone = -1;
+            glm::vec3 sum{0.0f}; // (its shallow touches' ways, by depth)
+            float     deepest = 0.0f;
+        };
+        thread_local std::vector<PartWay> partWays;
+        partWays.clear();
+        for (const Met& m : met) {
+            const float depth = -m.touch.distance;
+            if (depth <= kContactSkin) {
+                continue;
+            }
+            const float     weight = m.trust * (kPartWayAllTouches ? depth : depth * (1.0f - glm::smoothstep(kPartWayDeepFrom, kPartWayDeepGone, depth)));
+            const glm::vec3 way = glm::transpose(chest) * -m.touch.outward;
+            PartWay*        part = nullptr;
+            for (PartWay& each : partWays) {
+                if (each.bone == m.touch.probeBone) {
+                    part = &each;
+                    break;
+                }
+            }
+            if (part == nullptr) {
+                partWays.push_back(PartWay{m.touch.probeBone});
+                part = &partWays.back();
+            }
+            part->sum += way * std::max(weight, 0.0f);
+            part->deepest = std::max(part->deepest, depth);
+        }
+        const glm::vec3 pushedSoFar = x - freeShown;
+        const float     pushedUp = glm::length(pushedSoFar) > kPartWayPushLeast ? glm::normalize(pushedSoFar).y : 0.0f;
+        // (What its touches say now ...)
+        const auto measuredUnder = [&](const PartWay& part) {
+            const float weightOf = glm::length(part.sum);
+            const float upOf = weightOf > 1.0e-9f ? part.sum.y / weightOf : 0.0f;
+            const float sure = glm::smoothstep(kPartWaySureFrom, kPartWaySureFull, weightOf);
+            return glm::smoothstep(kPartUnderFrom, kPartUnderFull, glm::mix(pushedUp, upOf, sure));
+        };
+        // (... and, for a part SUNK into the breast, at least what it was as it came: the last
+        // reading's verdict, Breast::heldUp — rememberHeldUp — by how far it has sunk in.)
+        const auto sunkOf = [&](const PartWay& part) {
+            return kHeldUpForgets ? 0.0f : glm::smoothstep(kHeldUpSunkFrom, kHeldUpSunkFull, part.deepest);
+        };
+        const auto rememberedOf = [&](int bone) {
+            float remembered = 0.0f;
+            for (const HeldUpPart& held : b.heldUp) {
+                if (held.bone == bone) {
+                    remembered = std::max(remembered, held.under);
+                }
+            }
+            return remembered;
+        };
+        const auto partSure = [&](int bone) {
+            for (const PartWay& part : partWays) {
+                if (part.bone == bone) {
+                    return glm::smoothstep(kPartWaySureFrom, kPartWaySureFull, glm::length(part.sum));
+                }
+            }
+            return 0.0f;
+        };
+        const auto partUnder = [&](int bone) {
+            for (const PartWay& part : partWays) {
+                if (part.bone == bone) {
+                    const float sunk = sunkOf(part);
+                    return sunk > 0.0f ? std::max(measuredUnder(part), rememberedOf(bone) * sunk) : measuredUnder(part);
+                }
+            }
+            return 0.0f;
+        };
+        if (parts != nullptr && !partsRecorded) {
+            // (What is KEPT is the verdict itself — the depth's share is taken when it is read:
+            // kept as read, at a steady depth between kHeldUpSunkFrom and kHeldUpSunkFull the
+            // memory was multiplied by that share again at every reading, and a hand held 5 mm
+            // into a breast it had come up into from below was read as one above it within a
+            // dozen readings — a drag's few ticks, or a few steps of a dial.)
+            parts->clear();
+            for (const PartWay& part : partWays) {
+                const float measured = measuredUnder(part);
+                parts->push_back(HeldUpPart{part.bone, sunkOf(part) > 0.0f ? std::max(measured, rememberedOf(part.bone)) : measured});
+            }
+            partsRecorded = true;
+        }
+        if (kContactTraceAsks) {
+            for (const PartWay& part : partWays) {
+                const float l = std::max(glm::length(part.sum), 1.0e-9f);
+                std::fprintf(stderr, "[breast-contact]     part %d: way %+.2f %+.2f %+.2f (%.1f), deepest %.1f mm, under %.2f (its touches %.2f)%s", part.bone,
+                             part.sum.x / l, part.sum.y / l, part.sum.z / l, l * 1000.0f, part.deepest * 1000.0f, partUnder(part.bone), measuredUnder(part), kTraceLineEnd);
+            }
+        }
         // THE ONE WAY. A breast has one move to make, and a limb that lies THROUGH it — a wrist and
         // a hand pressed flat into a full breast, a forearm under one that hangs low — touches it on
         // every side at once: asked each for itself, the points of one hand sent the breast up, down,
@@ -963,6 +1393,14 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 voters.resize(kVoters);
             }
             if (!voters.empty()) {
+                // (How far the deepest touches' parts hold the breast up, by depth: a way that does
+                // not lift them off is dear — suitsHeldUp.)
+                float heldUp = 0.0f, heldUpWeight = 0.0f;
+                for (const std::size_t i : voters) {
+                    heldUp += partUnder(met[i].touch.probeBone) * -met[i].touch.distance;
+                    heldUpWeight += -met[i].touch.distance;
+                }
+                heldUp = kDeepDownAllowed || heldUpWeight <= 0.0f ? 0.0f : heldUp / heldUpWeight;
                 glm::vec3 candidates[16];
                 int       count = 0;
                 if (glm::dot(lastWay, lastWay) > 0.25f) {
@@ -993,7 +1431,11 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                     if (room < 1.0e-5f) {
                         continue;
                     }
-                    const float bar = any ? bestScore * kDeepBetter : 1.0e9f;
+                    const float suits = suitsHeldUp(way, heldUp);
+                    if (suits <= 0.0f) {
+                        continue;
+                    }
+                    const float bar = any ? bestScore * kDeepBetter * suits : 1.0e9f; // (on the raw score's scale)
                     float       score = 0.0f;
                     for (const std::size_t i : voters) {
                         score = std::max(score, wayCost(offAfter(fields[met[i].field], met[i].touch, way, room), room));
@@ -1002,7 +1444,7 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                         }
                     }
                     if (score < bar) {
-                        bestScore = score;
+                        bestScore = score / suits;
                         one = way;
                         any = true;
                     }
@@ -1021,15 +1463,28 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
             const bool              ownField = f.own;
             Ask                     ask;
             ask.bone = touch.probeBone;
+            ask.field = readBone;
+            ask.world = touch.world;
             ask.way = glm::transpose(chest) * -touch.outward; // (in the chest's frame, where the mass's limits are)
             const glm::vec3 bindPoint = f.bind + touch.local;
+            glm::vec3       acrossAt(-1.0f); // (breastAcross there, read once: below again for a guard's say)
             if (rigid && !b.share.empty()) {
-                ask.across = glm::max(glm::mix(glm::vec3(1.0f), breastAcross(b, bindPoint), squashShare), glm::vec3(0.02f));
+                acrossAt = breastAcross(b, bindPoint);
+                ask.across = glm::max(glm::mix(glm::vec3(1.0f), acrossAt, squashShare), glm::vec3(0.02f));
             }
             const glm::vec3 across = ask.across; // (what the skin there takes of a move of the mass, axis by axis, over its `weight`)
             // (... and so the room the SKIN there has each way.)
             const float sideHere = side * across.x, upHere = up * across.y, downHere = down * across.y, inHere = in * across.z;
             const bool deep = !kDeepByNormal && -touch.distance > kDeepTouch;
+            // THE TRUNK'S OWN SKIN NEVER DRAGS THE BREAST DOWN (2026-12-06; the user: "the breast gets
+            // attracted to the object like a magnet"). Under a full, hanging breast the chest's skin
+            // below the fold faces UP, at the breast's underside, and takes a share of the breast's
+            // motion: a hand brought into the fold from in front pressed that skin down and the
+            // breast was pushed 20 mm down onto a hand its own skin was 5 mm from. The fold lifts a
+            // breast from below; pressed from above, the skin there gives on its own, the chest's.
+            // Such a touch is answered as a part that holds the breast up is: never by a way down.
+            // POSESTUDIO_BREAST_TRUNK_PUSHES_DOWN=1 is the A/B.
+            const bool trunkEdge = rigid && !ownField && !kTrunkPushesDown;
             if (!deep && ask.way.z > kBehindTheSkin) {
                 // (Skin that faces INTO the chest — the fold under a heavy breast, the inner side of
                 // a layer of clothing skinned with it: a limb's skin "behind" it is in the body, and
@@ -1037,6 +1492,7 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 continue;
             }
             ask.depth = -touch.distance;
+            float holds = 1.0f; // (how much of this ask stands: a part that holds the breast up does not push it down)
             if (deep) {
                 // A DEEP TOUCH. The skin's normal says which of the breast's sides is NEAREST, and
                 // deep in a body that is no guide: a forearm come up into a full breast from below
@@ -1049,17 +1505,37 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 // the ways the mass may go only where that one is dear.)
                 float     bestCost = 1.0e9f, bestTravel = ask.depth;
                 glm::vec3 bestWay = ask.way;
+                // (A limb BELOW the breast holds it up, and the breast is never answered by going
+                // DOWN onto it: under a full breast a hand's and a forearm's deep touches found
+                // their cheapest way out straight down — through the edge of the breast's own skin
+                // field, where its patch ends — and one such ask pushed the breast 65 mm down
+                // against the palm's lift. POSESTUDIO_BREAST_DEEP_DOWN_ALLOWED=1 is the A/B.) By a
+                // weight, as everything here: a way DOWN costs more the more the part holds the
+                // breast up and the further down it goes, and a part fully under the breast is not
+                // answered down at all — the touch is then asked for that much less (`holds`).
+                const float byNormal = glm::smoothstep(kPartUnderFrom, kPartUnderFull, ask.way.y) * (kDeepNormalDecides ? 1.0f : 1.0f - partSure(touch.probeBone));
+                const float fromBelow = kDeepDownAllowed ? 0.0f : std::max({byNormal, partUnder(touch.probeBone), trunkEdge ? 1.0f : 0.0f});
+                const auto  holdsAlong = [&](const glm::vec3& way) {
+                    return 1.0f - fromBelow * glm::smoothstep(kDeepDownFrom, kDeepDownFull, -way.y);
+                };
+                float      bestHolds = 1.0f;
                 const auto consider = [&](const glm::vec3& way, float worth) {
+                    const float holds = holdsAlong(way);
+                    const float suits = suitsHeldUp(way, fromBelow);
+                    if (holds <= 0.0f || suits <= 0.0f) {
+                        return;
+                    }
                     const float room = giveAlong(way, sideHere, upHere, downHere, inHere) * kLimitSlack;
                     if (room < 1.0e-5f) {
                         return;
                     }
                     const float travel = offAfter(f, touch, way, room);
-                    const float cost = wayCost(travel, room);
+                    const float cost = wayCost(travel, room) / suits;
                     if (cost < bestCost * worth) {
                         bestCost = cost;
                         bestTravel = travel;
                         bestWay = way;
+                        bestHolds = holds;
                     }
                 };
                 if (wayKnown) {
@@ -1089,9 +1565,10 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 }
                 ask.way = bestWay;
                 ask.depth = bestTravel;
+                holds = bestHolds;
                 ask.direct = true;
             }
-            float sculpted = touch.distance; // how far the limb's skin stands from the breast AS SCULPTED
+            float sculpted = m.sculpted; // how far the limb's skin stands from the breast AS SCULPTED
             // ... and `need`: how far it stands IN the breast's skin where no limb has moved it —
             // the reading's depth, taken back by what the skin there has gone since along the way.
             const float raw = ask.depth;
@@ -1100,7 +1577,7 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 // limb's push for the rest (breastMoveShareAt; sideways by `across` of that) —
                 // which is also what it takes of whatever the mass does next.
                 const float weight = breastSkinShareAt(b, bindPoint);
-                ask.weight = breastMoveShareAt(b, bindPoint, squashShare);
+                ask.weight = glm::mix(weight, breastBodyShare(weight), glm::clamp(squashShare, 0.0f, 1.0f)); // (breastMoveShareAt, its share read once)
                 if (ask.weight < kLeastEdgeShare) {
                     continue;
                 }
@@ -1110,8 +1587,12 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                     ask.depth += glm::dot(ask.way, hung + carried) - gone; // (the field was read as if all of it had gone all the way)
                     ask.need = raw + glm::dot(ask.way, hung + carried) - weight * glm::dot(ask.way, freeShown);
                 } else {
-                    ask.depth -= gone; // (the trunk's skin in the edge: read as built)
-                    ask.need = raw - weight * glm::dot(ask.way, freeShown);
+                    if (m.moved) {
+                        ask.need = raw + gone - weight * glm::dot(ask.way, freeShown); // (read where the skin has gone: its depth there; less the free part of that)
+                    } else {
+                        ask.depth -= gone; // (the trunk's skin in the edge: read as built)
+                        ask.need = raw - weight * glm::dot(ask.way, freeShown);
+                    }
                 }
             } else if (ownField && rigid) {
                 sculpted += glm::dot(touch.outward, shift);
@@ -1151,7 +1632,7 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
             // a lifted breast, and a wrist lying in that fold then "stood in its way" and took the
             // whole lift back (the fullest bust of the sweep: a wrist left 20 mm in a breast that
             // had 49 mm of room upward).
-            const glm::vec3 firm = ask.guard && !kGuardsByUnderside ? glm::vec3(breastAcross(b, bindPoint).x) : breastFirmness(b, bindPoint);
+            const glm::vec3 firm = ask.guard && !kGuardsByUnderside ? glm::vec3(acrossAt.x >= 0.0f ? acrossAt.x : breastAcross(b, bindPoint).x) : breastFirmness(b, bindPoint);
             const float share = ask.weight * (rigid && !b.share.empty() ? glm::dot(ask.way * ask.way, glm::mix(glm::vec3(1.0f), firm, squashShare)) : 1.0f);
             if (squashes) {
                 // ... and the skin there has gone where the breast's change of shape takes it: in
@@ -1168,7 +1649,7 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 if (easiestLength > 1.0e-12f) {
                     const glm::vec3    step = easiest * (kShareProbeStep / easiestLength);
                     const float        asOnePiece = glm::dot(ask.way, across * step);
-                    const BreastSquash stepped = breastSquashOf(b, x + step, freeShown, 1.0f);
+                    const BreastSquash stepped = breastSquashOf(b, x + step, freeShown);
                     const glm::vec3    went = step - (stepped.shift - shape.shift) + breastSquashMove(stepped.strain, lever) - swell;
                     if (asOnePiece > 1.0e-6f) {
                         ask.weight *= glm::clamp(glm::dot(ask.way, across * went) / asOnePiece, kShareLeast, kShareMost);
@@ -1180,7 +1661,7 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 // skin that goes a twelfth of the way with the mass is entered by a millimetre and
                 // a half when the breast is lifted twenty, and asked for in full that guard took
                 // ten millimetres of the lift back.)
-                ask.say = glm::smoothstep(rigid ? kLeastEdgeShare : kLeastFieldWeight, kFullSayShare, share);
+                ask.say = glm::smoothstep(rigid ? kLeastEdgeShare : kLeastFieldWeight, kFullSayShare, share) * m.trust;
                 if (ask.depth > 0.0f && (!ask.guard || kGuardsInFull)) {
                     ask.depth *= ask.say; // (a guard's is taken in the sweep, off what the move has entered it by)
                 }
@@ -1195,19 +1676,47 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 continue;
             }
             if (finger) {
-                // (A finger: it nudges, and is not counted as left standing — kFingerAsks.)
-                ask.depth = std::min(ask.depth, kFingerAsks);
+                // (A finger: it nudges, and is not counted as left standing — kFingerAsks. And it
+                // does not hold a breast DOWN: the breast's weight is on it, and the flesh comes down
+                // over a finger rather than being pressed down by it — a thumb curled over a full
+                // breast's underside asked it down and into the ribs at a dozen points while the
+                // palm under it asked it up, and the lift was cancelled (2026-12-06, the user: "a
+                // large breast held up from below will lift"). POSESTUDIO_BREAST_FINGERS_HOLD_DOWN=1.)
+                const float holdsDown = kFingersHoldDown ? 1.0f : 1.0f - glm::smoothstep(kFingerDownFrom, kFingerDownFull, -ask.way.y);
+                ask.depth = std::min(ask.depth, kFingerAsks) * holdsDown;
+                if (ask.depth <= 0.0f) {
+                    continue;
+                }
                 ++pressing;
                 asks.push_back(ask);
                 continue;
             }
-            if (kContactTrace && counted > deepest) {
+            if (!kDeepDownAllowed && !ask.direct) {
+                // (... nor does a part that holds the breast up push it DOWN where a bit of it lies
+                // over the breast — the web of a thumb under a full breast asked it down and, leaned
+                // to where the breast has room, shoved it 44 mm toward the armpit: the flesh comes
+                // down over that bit. By how much the part holds it up, and how far down the ask is.)
+                holds = 1.0f - std::max(partUnder(touch.probeBone), trunkEdge ? 1.0f : 0.0f) * glm::smoothstep(kFingerDownFrom, kFingerDownFull, -ask.way.y);
+            }
+            if (holds < 1.0f) {
+                if (holds <= 0.0f) {
+                    continue;
+                }
+                ask.depth *= holds;
+                ask.need *= holds;
+            }
+            // (Counted as left standing by the same share it is asked for: a touch the breast is not
+            // answered toward does not count, and one on its way to that goes there by degrees —
+            // counted in full to the last, the residual dropped by the touch's whole depth in one
+            // reading, and the slip's tests read that.)
+            const float countedHeld = holds < 1.0f ? counted * holds : counted;
+            if (kContactTrace && countedHeld > deepest) {
                 tlDeepestBone = touch.probeBone;
                 tlDeepestWeight = ask.weight;
                 tlDeepestWay = ask.way;
                 tlDeepestAsBuilt = -sculpted;
             }
-            deepest = std::max(deepest, counted);
+            deepest = std::max(deepest, countedHeld);
             ++pressing;
             asks.push_back(ask);
         }
@@ -1240,8 +1749,25 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
     glm::vec3 x = shownStart;
     float     deepest = 0.0f;
     int       touching = 0, pressing = 0;
+    // (A reading is a function of the place it is taken at: at the place the last one was taken
+    // — to the bit — what it left stands. A round that ends with nothing pressing, or whose move
+    // the limits take back to where it began, leaves the next reading at the same place: one read
+    // in three or four, and nearly every one once a press is answered all the way.)
+    glm::vec3  readAt(0.0f);
+    bool       haveRead = false;
+    const auto readOnce = [&](const glm::vec3& place) {
+        if (haveRead && std::memcmp(&place, &readAt, sizeof(glm::vec3)) == 0) {
+            for (Ask& ask : asks) {
+                ask.added = glm::vec3(0.0f); // (the trace's tally: a reading's own)
+            }
+            return;
+        }
+        read(place, deepest, pressing);
+        readAt = place;
+        haveRead = true;
+    };
     for (int round = 0; round < kRounds; ++round) {
-        read(x, deepest, pressing);
+        readOnce(x);
         touching = std::max(touching, pressing);
         if (pressing == 0) {
             break;
@@ -1303,7 +1829,19 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                             // (kPushGain): of the mass's push along this touch's way — in all,
                             // from its free place — no more than the touch's `need` there, by its
                             // say; a finger's no more than its nudge.
-                            const float most = std::min(kPushGain * ask.say * ask.need, ask.finger ? kFingerAsks : 1.0e9f);
+                            // (... less what the breast takes up by DENTING where it is touched,
+                            // no more than the dent can take — kDentRoomShare — which the dent
+                            // takes up where it lies: breastdent.h. A DEEP touch — a limb gone
+                            // into the breast's body — is none of the dent's: the dent presses
+                            // the skin in to lie on a limb, and a limb inside the body crosses
+                            // the skin from within. The mass clears it whole.)
+                            const float under = dentShare > 0.0f ? glm::smoothstep(kDentUnderFrom, kDentUnderFull, ask.way.y) *
+                                                                       glm::smoothstep(kDentUnderFullFrom, kDentUnderFullFull, b.size)
+                                                                 : 0.0f;
+                            const float shareHere = glm::mix(dentShare, kDentUnderShare, under);
+                            const float roomHere = glm::mix(dentRoom, std::max(dentRoom, dentRoomUnder), under);
+                            const float dentTakes = (ask.direct ? under : 1.0f) * std::min(shareHere * ask.need, roomHere);
+                            const float most = std::min(kPushGain * ask.say * (ask.need - dentTakes) * (1.0f - kDentUnderSettle * under), ask.finger ? kFingerAsks : 1.0e9f);
                             const float gain = glm::dot(itsWay, easiest); // (of the push along the way, per unit of the move)
                             if (gain > 1.0e-12f) {
                                 much = std::min(much, (most - glm::dot(itsWay, x + move - freeShown)) / gain);
@@ -1326,10 +1864,10 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                          deepest * 1000.0f, asked.x * 1000.0f, asked.y * 1000.0f, asked.z * 1000.0f, given.x * 1000.0f, given.y * 1000.0f, given.z * 1000.0f,
                          byPresses.x * 1000.0f, byPresses.y * 1000.0f, byPresses.z * 1000.0f, byGuards.x * 1000.0f, byGuards.y * 1000.0f, byGuards.z * 1000.0f, kTraceLineEnd);
             for (const Ask& ask : asks) {
-                if (glm::length(ask.added) > 0.004f) {
-                    std::fprintf(stderr, "[breast-contact]       %s %s added %+.1f %+.1f %+.1f: %.1f mm along %+.2f %+.2f %+.2f, weight %.2f, say %.2f%s%s", ask.guard ? (ask.depth <= 0.0f ? "guard" : "outside-as-sculpted") : "press",
+                if (glm::length(ask.added) > (kContactTraceAll ? 1.0e-5f : 0.004f)) {
+                    std::fprintf(stderr, "[breast-contact]       %s %s added %+.1f %+.1f %+.1f: %.1f mm along %+.2f %+.2f %+.2f, weight %.2f, say %.2f, at %.4f %.4f %.4f, in %s%s%s", ask.guard ? (ask.depth <= 0.0f ? "guard" : "outside-as-sculpted") : "press",
                                  ask.bone >= 0 ? m_boneNames[static_cast<std::size_t>(ask.bone)].c_str() : "?", ask.added.x * 1000.0f, ask.added.y * 1000.0f, ask.added.z * 1000.0f,
-                                 ask.depth * 1000.0f, ask.way.x, ask.way.y, ask.way.z, ask.weight, ask.say, ask.direct ? ", searched" : "", kTraceLineEnd);
+                                 ask.depth * 1000.0f, ask.way.x, ask.way.y, ask.way.z, ask.weight, ask.say, ask.world.x, ask.world.y, ask.world.z, ask.field >= 0 ? m_boneNames[static_cast<std::size_t>(ask.field)].c_str() : "?", ask.direct ? ", searched" : "", kTraceLineEnd);
                 }
             }
         }
@@ -1338,7 +1876,7 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
     if (touching == 0) {
         return disp; // (nothing on it: the mass as it was, to the bit)
     }
-    read(x, deepest, pressing); // (what is left: the limits', or two limbs asking opposite ways)
+    readOnce(x); // (what is left: the limits', or two limbs asking opposite ways)
     if (kContactTraceAsks && deepest > 0.003f) {
         for (const Ask& ask : asks) {
             if (ask.depth > 0.003f || (ask.guard && ask.depth > -0.002f)) {
@@ -1369,7 +1907,8 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
     return x;
 }
 
-glm::vec3 Armature::breastPushTarget(const Breast& b, const glm::vec3& free, const glm::vec3& pushed, int backSteps, glm::vec3& way, float& residual, int& touches) const {
+glm::vec3 Armature::breastPushTarget(const Breast& b, const glm::vec3& free, const glm::vec3& pushed, int backSteps, glm::vec3& way, float& residual, int& touches,
+                                     std::vector<HeldUpPart>* parts) const {
     // WHERE THE PUSH SHOULD BE for the pose as it stands, given where it is (@p pushed, on top of
     // the mass's FREE place): out of the way of whatever presses on the breast where it stands —
     // from there, so that it stays on the side of the limb it is on — and BACK toward its free
@@ -1377,7 +1916,7 @@ glm::vec3 Armature::breastPushTarget(const Breast& b, const glm::vec3& free, con
     glm::vec3 kept = way;
     float     left = 0.0f;
     int       met = 0;
-    glm::vec3 x = breastContactProject(b, free, free + pushed, &left, &met, &kept);
+    glm::vec3 x = breastContactProject(b, free, free + pushed, &left, &met, &kept, parts);
     int       most = met;
     float     away = glm::length(x - free);
     // MAY IT COME BACK? It is let back toward its free place a little at a time (kSettleBack: less
@@ -1445,6 +1984,17 @@ glm::vec3 Armature::breastPushTarget(const Breast& b, const glm::vec3& free, con
     return x - free;
 }
 
+void Armature::rememberHeldUp(Breast& b, const std::vector<HeldUpPart>& parts) {
+    // What the reading said (its sunk parts already at least what they were: partUnder). A part
+    // no longer touching the breast is forgotten, so a limb that comes back is read afresh.
+    b.heldUp.clear();
+    for (const HeldUpPart& part : parts) {
+        if (part.under >= kHeldUpLeast) {
+            b.heldUp.push_back(part);
+        }
+    }
+}
+
 void Armature::holdBreastPush(Breast& b, const glm::vec3& target, bool home) {
     // THE TARGET IS HELD WITH SLACK (kBreastHeldBall): it steps only as far as the reading has
     // left the slack behind, so a reading that hunts by a hair leads the push nowhere; a step that
@@ -1455,6 +2005,9 @@ void Armature::holdBreastPush(Breast& b, const glm::vec3& target, bool home) {
         b.contactBall = 0.0f;
         b.contactWent = glm::vec3(0.0f);
         return;
+    }
+    if (!std::isfinite(target.x + target.y + target.z)) {
+        return; // (a reading that went wrong is no place to lead the push to: held where it is)
     }
     const glm::vec3 off = target - b.contactTarget;
     const float     apart = glm::length(off);
@@ -1470,8 +2023,15 @@ void Armature::holdBreastPush(Breast& b, const glm::vec3& target, bool home) {
             return;
         }
         step = off * (1.0f - slack / apart);
+    } else if (b.contactBall > 0.0f && !kHuntBallSnaps) {
+        // (Going somewhere: the plain slack again — by halves, the step taken with the slack as it
+        // stands. Dropped at once, as it was, the target caught up by the widened slack less the
+        // plain one in that one step, up to 1.75 mm, which between ticks, with no follower, is
+        // what the skin did. POSESTUDIO_BREAST_HUNT_BALL_SNAPS=1 is the A/B.)
+        const float narrower = 0.5f * slack;
+        b.contactBall = narrower > kBreastHeldBall ? narrower : 0.0f;
     } else if (b.contactBall > 0.0f) {
-        b.contactBall = 0.0f; // (going somewhere: the plain slack again)
+        b.contactBall = 0.0f;
         step = off * (1.0f - kBreastHeldBall / apart);
     }
     b.contactTarget += step;
@@ -1490,6 +2050,7 @@ void Armature::refreshBreastContacts() {
             b.contactPush = b.contactResidual = b.contactBall = 0.0f;
             b.contactTouches = 0;
             b.contactSettled = true;
+            b.heldUp.clear();
             b.squashHeld = 0.0f;
             updateBreastSquash(b);
             continue;
@@ -1508,18 +2069,20 @@ void Armature::refreshBreastContacts() {
         const bool      shown = b.contact != glm::vec3(0.0f); // (what the skin was last written with)
         const glm::vec3 from = kStaticFromScratch ? glm::vec3(0.0f) : b.contact;
         glm::vec3       way = kStaticFromScratch ? glm::vec3(0.0f) : b.contactWay;
-        glm::vec3       target = breastPushTarget(b, rest, from, kSettleSteps, way, b.contactResidual, b.contactTouches);
+        thread_local std::vector<HeldUpPart> parts;
+        glm::vec3                            target = breastPushTarget(b, rest, from, kSettleSteps, way, b.contactResidual, b.contactTouches, &parts);
         if (b.contactTouches > 0 && !kBreastNoSquash && b.squashRadii.x > 0.0f && softbody::breastSquish() > 0.0f) {
             int again = 0;
             target = breastPushTarget(b, rest, target, kSettleSteps, way, b.contactResidual, again);
             b.contactTouches = std::max(b.contactTouches, again);
         }
-        b.contactTarget = from;
+        b.contactTarget = std::isfinite(from.x + from.y + from.z) ? from : glm::vec3(0.0f);
         holdBreastPush(b, target, b.contactTouches == 0 && target == glm::vec3(0.0f));
         b.contact = b.contactTarget;
         b.contactVel = glm::vec3(0.0f);
         b.contactSettled = true;
         b.contactWay = b.contactTouches > 0 ? way : glm::vec3(0.0f);
+        rememberHeldUp(b, parts);
         b.contactPush = glm::length(breastShownOf(b, rest + b.contact) - breastShownOf(b, rest));
         b.squashHeld = b.contact != glm::vec3(0.0f) ? 1.0f : 0.0f;
         updateBreastSquash(b);
@@ -1536,19 +2099,40 @@ void Armature::refreshBreastContacts() {
 }
 
 void Armature::forgetBreastContacts() {
-    // A pose from elsewhere (a pose file, undo, a reset, a mirror): where the breasts were left
-    // says nothing about it — the next reading is from the pose's rest.
+    // A pose from elsewhere (a pose file, undo, a reset, a mirror) — or the breasts switched off:
+    // where they were left says nothing about it — the next reading is from the pose's rest.
+    // THE SHAPE GOES WITH THE PUSH: the pectoral is drawn with the push's shape taken off its
+    // move (breastSwingMatrix), and a squash left standing here drew the breast shifted by it,
+    // with no push to redraw it, until the next pose change (a squashed breast after Ctrl+Z).
     for (Breast& b : m_breasts) {
         b.contact = b.contactVel = b.contactTarget = b.contactWent = glm::vec3(0.0f);
         b.contactWay = glm::vec3(0.0f);
+        b.heldUp.clear();
         b.contactBall = 0.0f;
         b.contactSettled = true;
+        b.contactPush = b.contactResidual = 0.0f;
+        b.contactTouches = 0;
+        b.squashHeld = 0.0f;
+        updateBreastSquash(b);
     }
 }
 
 float Armature::breastContactPushMm(int side) const {
     const Breast* b = breastOfSide(side);
     return b != nullptr ? 1000.0f * b->contactPush : 0.0f;
+}
+
+float Armature::breastLiftMm(int side) const {
+    const Breast* b = breastOfSide(side);
+    if (b == nullptr || b->squashRadii.x <= 0.0f) {
+        return 0.0f;
+    }
+    // What the skin at the apex shows of the push: the move (the shown push less the part that
+    // is shape) and the strain's move of the apex about the breast's anchor.
+    const glm::vec3 free = breastFreeDisplacement(*b);
+    const glm::vec3 moved = breastShownOf(*b, free + b->contact) - breastShownOf(*b, free) - b->squashShift;
+    const glm::vec3 shaped = breastSquashMove(b->squash, breastSquashLever(*b, b->apexBind));
+    return 1000.0f * (moved.y + shaped.y);
 }
 
 float Armature::breastContactResidualMm(int side) const {
@@ -1575,6 +2159,11 @@ bool Armature::breastApexPosed(int side, glm::vec3& apex) const {
     const std::size_t chest = static_cast<std::size_t>(b->parent);
     apex = glm::vec3(m_poseGlobal[chest] * glm::vec4(b->apexBind - m_ikBindPos[chest], 1.0f));
     return true;
+}
+
+int Armature::breastChestBone(int side) const {
+    const Breast* b = breastOfSide(side);
+    return b != nullptr && b->parent >= 0 && static_cast<std::size_t>(b->parent) < m_poseGlobal.size() ? b->parent : -1;
 }
 
 float Armature::breastGiveUpOf(int side) const {

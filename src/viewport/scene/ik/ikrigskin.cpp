@@ -19,9 +19,20 @@
  *     and for a leg that is MOVED (the drag has hold of it; a dial turns it) every part against
  *     every part of the other leg: between the legs the capsules stand for the INNER surface less
  *     a flesh margin, and a knee dragged into the other knee went 15-50mm in. Two legs that both
- *     stand keep the foot's rule (beginSkinDrag has why: skin against skin they sway as a pair);
- *   - a HAND against the other arm, and the other arm against it (the capsules have no hand; the
- *     arms' own capsules stand at or outside the skin, and crossed forearms measure no overlap);
+ *     stand keep the foot's rule (beginSkinDrag has why: skin against skin they sway as a pair).
+ *     Where a leg is moved the leg capsules stand down between the two (skinCovers,
+ *     kSkinCoversMovedLegs: kept beside the skin their joint rows' flesh margin held a knee off the
+ *     other leg), and THE THIGHS GIVE to each other (buildSkinLegGive: rigid, two legs met where they
+ *     are widest, high on the inner thighs, and the knees stood 4-13cm apart — 2026-12-06);
+ *   - a HAND against the other arm, and the other arm against it (the capsules have no hand) —
+ *     and for an ARM that is MOVED (the drag has hold of it; a dial turns it) each FOREARM against
+ *     the other too: between the arms the capsules stand OUTSIDE the skin, and two wrists brought
+ *     together stopped 5-7mm apart, a hand dragged to the other wrist held 9cm short of the
+ *     pointer ("the hands and wrists collide before touching", 2026-12-06). Where an arm is moved
+ *     the forearm capsules stand down for the other arm's wrist, hand and forearm middle
+ *     (kSkinCoversMovedArms); the elbows and the upper arms stay the capsules'. (Every part of
+ *     the two arms, the capsules standing down for all of it, was tried first and taken back: it
+ *     moved the tied-wrist gestures, whose second arm came to rest with its elbow elsewhere);
  *   - a SHIN or a FOOT against the trunk and the head (a heel into a buttock, a knee into the chest);
  *   - a FOREARM or a HAND against the TRUNK (2026-12-04) — and here the shell takes the capsules'
  *     place instead of filling a gap they left: the torso's volumes are a HULL of capsules, five
@@ -63,6 +74,7 @@
 
 #include "ikrig_constants.h"
 #include "skinshell.h"
+#include "envlever.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -101,6 +113,15 @@ const bool kLegsFeetOnly = std::getenv("IK_SKIN_LEGS_FEET_ONLY") != nullptr;
 /// IK_SKIN_NO_ARM_TRUNK: the A/B probe — a forearm and a hand are kept out of the TRUNK by the
 /// body volumes' capsules, as until 2026-12-04, and not by the trunk's own skin.
 const bool kNoArmTrunk = std::getenv("IK_SKIN_NO_ARM_TRUNK") != nullptr;
+/// IK_SKIN_LEG_CAPSULES: the A/B probe — the leg capsules keep applying between the legs when a
+/// leg is moved, as until 2026-12-06 (beside the skin, which answers for every part then).
+const bool kLegCapsulesStay = std::getenv("IK_SKIN_LEG_CAPSULES") != nullptr;
+/// IK_SKIN_LEGS_RIGID: the A/B probe — a thigh's flesh does not give to the other leg (m_skinLegSoft).
+const bool kLegsRigid = std::getenv("IK_SKIN_LEGS_RIGID") != nullptr;
+/// IK_SKIN_ARMS_HAND_ONLY: the A/B probe — an arm that is dragged or turned is asked about by its
+/// HAND alone against the other arm, as until 2026-12-06, and the forearm capsules keep applying
+/// between the two forearms (two wrists brought together stopped 5-7mm apart).
+const bool kArmsHandOnly = std::getenv("IK_SKIN_ARMS_HAND_ONLY") != nullptr;
 /// IK_SKIN_CLAMP_PALM_ONLY: the A/B probe — against the trunk a dragged hand's target is placed
 /// for its palm alone, its fingers and its forearm left to the solve's rows (skinClampNeed).
 const bool kClampPalmOnly = std::getenv("IK_SKIN_CLAMP_PALM_ONLY") != nullptr;
@@ -120,6 +141,13 @@ const bool kFingerRowsAgainstTrunk = std::getenv("IK_SKIN_NO_FINGER_ROWS_ON_TRUN
 // The limbs of the pair rules.
 constexpr int kArmLeft = 0, kArmRight = 1, kLegLeft = 2, kLegRight = 3, kTrunk = 4, kHead = 5;
 
+/// THE THIGHS GIVE TO EACH OTHER (buildSkinLegGive): the other leg may sink into a thigh this share
+/// of the flesh between the thigh's line and its skin (IK_SKIN_LEG_GIVE), at most kLegGiveMost (m,
+/// figure-scaled), none toward the knee from kLegGiveKneeFrom to kLegGiveKneeGone of the way down.
+constexpr float kLegGiveShare = 0.25f;
+constexpr float kLegGiveMost = 0.03f;
+constexpr float kLegGiveKneeFrom = 0.72f;
+constexpr float kLegGiveKneeGone = 0.95f;
 constexpr float kProbeCellLimb = 0.016f;  ///< A limb segment's probes: one per this (m, figure-scaled).
 constexpr float kProbeCellEnd = 0.009f;   ///< A hand's and a foot's (their fingers and toes too).
 constexpr float kBindTouch = 0.002f;      ///< A pair nearer than this at bind is allowed its bind depth ...
@@ -301,6 +329,8 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
     m_skinClampState.clear();
     m_skinPairs.clear();
     m_skinLegPairs.clear();
+    m_skinArmExtra.clear();
+    m_skinMovedPairs.clear();
     m_skinEveryPair.clear();
     m_dragSkinPairs.clear();
     m_skinBindAllow.clear();
@@ -472,36 +502,76 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
             }
         }
     }
+    //    ... and the pairs of an ARM that is moved: each FOREARM against the other (the hand is
+    //    asked about the other arm always). The upper arms stay the capsules'.
+    for (std::size_t a = 0; a < m_skinGroups.size() && !kArmsHandOnly; ++a) {
+        for (std::size_t b = 0; b < m_skinGroups.size(); ++b) {
+            const SkinGroup&          probes = m_skinGroups[a];
+            const SkinGroup&          fields = m_skinGroups[b];
+            const bool                arms = (probes.limb == kArmLeft || probes.limb == kArmRight) && (fields.limb == kArmLeft || fields.limb == kArmRight);
+            const std::pair<int, int> pair(static_cast<int>(a), static_cast<int>(b));
+            if (arms && probes.part == SkinPart::Forearm && fields.part == SkinPart::Forearm && skinPairRule(probes, fields, true) &&
+                std::find(m_skinPairs.begin(), m_skinPairs.end(), pair) == m_skinPairs.end()) {
+                m_skinArmExtra.push_back(pair);
+            }
+        }
+    }
+    m_skinMovedPairs = m_skinLegPairs;
+    m_skinMovedPairs.insert(m_skinMovedPairs.end(), m_skinArmExtra.begin(), m_skinArmExtra.end());
     //    ... and where the shell now answers for an arm against the TORSO, the torso's capsules stand
     //    down for the readers that read the skin too (BodyVolume::skinCovers): the hand's joint, its
     //    riders and the forearm's middle. The ELBOW stays the capsules' — it is the upper arm's end,
     //    and the upper arm against the ribs is theirs.
+    //    ... and between the two LEGS where a leg is moved (2026-12-06), where the skin answers for
+    //    every part of one against every part of the other, the leg capsules of the one stand down
+    //    for the other's joints, segments and riders in the same readers: their rows' flesh margin
+    //    stands off the skin, and with the thighs' flesh giving (buildSkinLegGive) the capsules
+    //    would stop the knees before the skin did.
+    const auto hasProbes = [&](std::size_t i) {
+        // (... where that part of that limb HAS skin to ask with: a carpal with no skin of its own
+        // is still the hand's, and the hand's probes answer for it.)
+        for (const SkinGroup& group : m_skinGroups) {
+            if (group.limb == limb[i] && group.part == part[i] && !group.probed.empty()) {
+                return true;
+            }
+        }
+        return false;
+    };
     for (BodyVolume& v : m_bodyVolumes) {
         v.skinCovers.clear();
-        if (kNoArmTrunk || v.a < 0 || static_cast<std::size_t>(v.a) >= n || part[static_cast<std::size_t>(v.a)] != SkinPart::Trunk ||
-            v.applies.size() != n) {
+        if (v.a < 0 || static_cast<std::size_t>(v.a) >= n || v.applies.size() != n) {
             continue;
         }
+        const SkinPart volumePart = part[static_cast<std::size_t>(v.a)];
+        const int      volumeLimb = limb[static_cast<std::size_t>(v.a)];
+        const bool     trunkVolume = volumePart == SkinPart::Trunk;
+        const bool     legVolume = volumeLimb == kLegLeft || volumeLimb == kLegRight;
+        const bool     forearmVolume = (volumeLimb == kArmLeft || volumeLimb == kArmRight) && volumePart == SkinPart::Forearm;
         for (std::size_t i = 0; i < n; ++i) {
-            const bool arm = limb[i] == kArmLeft || limb[i] == kArmRight;
-            bool       covered = arm && v.applies[i] != 0 &&
-                                 (part[i] == SkinPart::Hand || (part[i] == SkinPart::Forearm && m_roles.role(placed[i]) != RigRole::Forearm));
-            if (covered) {
-                // (... where that part of that arm HAS skin to ask with: a carpal with no skin of its
-                // own is still the hand's, and the hand's probes answer for it.)
-                covered = false;
-                for (const SkinGroup& group : m_skinGroups) {
-                    covered = covered || (group.limb == limb[i] && group.part == part[i] && !group.probed.empty());
-                }
+            if (v.applies[i] == 0) {
+                continue;
             }
-            if (covered) {
+            const bool arm = limb[i] == kArmLeft || limb[i] == kArmRight;
+            const bool leg = limb[i] == kLegLeft || limb[i] == kLegRight;
+            char       covers = 0;
+            if (trunkVolume && !kNoArmTrunk && arm &&
+                (part[i] == SkinPart::Hand || (part[i] == SkinPart::Forearm && m_roles.role(placed[i]) != RigRole::Forearm))) {
+                covers = kSkinCoversAlways; // (an arm against the torso — the ELBOW stays the capsules': the upper arm against the ribs is theirs)
+            } else if (legVolume && leg && limb[i] != volumeLimb && !kLegsFeetOnly && !kLegCapsulesStay) {
+                covers = kSkinCoversMovedLegs; // (one leg against the other, where a leg is moved)
+            } else if (forearmVolume && arm && limb[i] != volumeLimb && !kArmsHandOnly &&
+                       (part[i] == SkinPart::Hand || (part[i] == SkinPart::Forearm && m_roles.role(placed[i]) != RigRole::Forearm))) {
+                covers = kSkinCoversMovedArms; // (a wrist or a forearm against the other forearm, where an arm is moved — the elbow stays the capsules')
+            }
+            if (covers != 0 && hasProbes(i)) {
                 if (v.skinCovers.empty()) {
                     v.skinCovers.assign(n, 0);
                 }
-                v.skinCovers[i] = 1;
+                v.skinCovers[i] = covers;
             }
         }
     }
+    buildSkinLegGive();
     // 5. What each pair of bones may keep of the bind pose: nearer than a touch there, it is allowed
     //    the depth it has (and a little more) for good.
     std::vector<glm::mat3>            rest(n, glm::mat3(1.0f));
@@ -679,12 +749,16 @@ void IkRig::walkSkin(const std::vector<glm::vec3>& positions, const std::vector<
         const int  limbB = m_skinGroups[static_cast<std::size_t>(gb)].limb;
         const bool armOnArm = (limbA == kArmLeft || limbA == kArmRight) && (limbB == kArmLeft || limbB == kArmRight);
         const bool armOnTrunk = (limbA == kArmLeft || limbA == kArmRight) && limbB == kTrunk;
+        const bool legOnLeg = (limbA == kLegLeft || limbA == kLegRight) && (limbB == kLegLeft || limbB == kLegRight);
         const bool noFingers = (!kFingersAgainstArms && armOnArm) || (deepestOfCluster && !kFingerRowsAgainstTrunk && armOnTrunk);
         for (const int b : m_skinGroups[static_cast<std::size_t>(gb)].fielded) {
             if (exempt != nullptr && (*exempt)[static_cast<std::size_t>(b)]) {
                 continue;
             }
-            const SkinField& field = m_walkSkinAsBuilt ? skin.field(b) : skinFieldOf(b);
+            const SkinField& field = m_walkSkinAsBuilt                                      ? skin.field(b)
+                                     : legOnLeg && legsSoftNow() && static_cast<std::size_t>(b) < m_skinLegSoft.size() && m_skinLegSoft[static_cast<std::size_t>(b)]
+                                         ? *m_skinLegSoft[static_cast<std::size_t>(b)] // (the other leg meets a thigh's soft flesh: buildSkinLegGive)
+                                         : skinFieldOf(b);
             const glm::vec3  fieldAt = boneBall(b, field.centre);
             const glm::mat3  toField = glm::transpose(rotations[static_cast<std::size_t>(b)]);
             const glm::vec3& fieldJoint = positions[static_cast<std::size_t>(b)];
@@ -1011,8 +1085,10 @@ float IkRig::skinDepth(const std::vector<glm::vec3>& positions, const std::vecto
     if (!m_skin) {
         return worst;
     }
-    // (A TURN — the forward-kinematics stop, with its `moved` — is a leg moved: the legs' own pairs.)
-    walkSkin(positions, rotations, 0.0f, everyPair ? m_skinEveryPair : moved != nullptr ? m_skinLegPairs : m_skinPairs, true, false, nullptr, nullptr, false,
+    // (A TURN — the forward-kinematics stop, with its `moved` — is a leg moved: the legs' own pairs,
+    // and the thighs' soft flesh.)
+    const SkinLegsSoft soft(*this, moved != nullptr);
+    walkSkin(positions, rotations, 0.0f, everyPair ? m_skinEveryPair : moved != nullptr ? m_skinMovedPairs : m_skinPairs, true, false, nullptr, nullptr, false,
              [&](int a, int b, int, const glm::vec3&, const glm::vec3&, const glm::vec3&, const glm::vec3&, float d, float allowed, float validity, float) {
                  if (moved != nullptr && ((*moved)[static_cast<std::size_t>(a)] != 0) == ((*moved)[static_cast<std::size_t>(b)] != 0)) {
                      return; // (no relative motion: this turn cannot change the pair)
@@ -1123,6 +1199,156 @@ float IkRig::skinGapToTrunk(const std::vector<glm::vec3>& positions, const std::
     return least;
 }
 
+float IkRig::skinGapBetween(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, int nodeA, int nodeB,
+                            int* probeBone, int* fieldBone, bool partsOnly) const {
+    if (probeBone != nullptr) {
+        *probeBone = -1;
+    }
+    if (fieldBone != nullptr) {
+        *fieldBone = -1;
+    }
+    const float none = 1.0e9f;
+    const int   limbA = m_skin ? skinLimbOf(nodeA) : -1;
+    const int   limbB = m_skin ? skinLimbOf(nodeB) : -1;
+    if (limbA < 0 || limbB < 0 || limbA == limbB) {
+        return none;
+    }
+    const int groupA = static_cast<std::size_t>(nodeA) < m_skinGroupOf.size() ? m_skinGroupOf[static_cast<std::size_t>(nodeA)] : -1;
+    const int groupB = static_cast<std::size_t>(nodeB) < m_skinGroupOf.size() ? m_skinGroupOf[static_cast<std::size_t>(nodeB)] : -1;
+    if (partsOnly && (groupA < 0 || groupB < 0)) {
+        return none;
+    }
+    std::vector<std::pair<int, int>> pairs; // (every part of the one against every part of the other, both ways — or the two parts)
+    for (const std::pair<int, int>& pair : m_skinEveryPair) {
+        if (partsOnly) {
+            if ((pair.first == groupA && pair.second == groupB) || (pair.first == groupB && pair.second == groupA)) {
+                pairs.push_back(pair);
+            }
+            continue;
+        }
+        const int probes = m_skinGroups[static_cast<std::size_t>(pair.first)].limb;
+        const int fields = m_skinGroups[static_cast<std::size_t>(pair.second)].limb;
+        if ((probes == limbA && fields == limbB) || (probes == limbB && fields == limbA)) {
+            pairs.push_back(pair);
+        }
+    }
+    float least = none;
+    m_walkSkinAsBuilt = true; // (a measure of the pose: the skin as built)
+    walkSkin(positions, rotations, 0.30f * m_sizeScale, pairs, false, false, nullptr, nullptr, false,
+             [&](int a, int b, int, const glm::vec3&, const glm::vec3&, const glm::vec3&, const glm::vec3&, float d, float, float validity, float) {
+                 if (validity < kMeasuredValidity || m_skinFinger[static_cast<std::size_t>(a)]) {
+                     return; // (a measure reads the bone's own skin; fingers and toes give, and are told of apart)
+                 }
+                 if (d < least) {
+                     least = d;
+                     if (probeBone != nullptr) {
+                         *probeBone = a;
+                     }
+                     if (fieldBone != nullptr) {
+                         *fieldBone = b;
+                     }
+                 }
+             });
+    m_walkSkinAsBuilt = false;
+    return least;
+}
+
+const SkinField& IkRig::skinFieldFor(int probeBone, int fieldBone) const {
+    const std::size_t at = static_cast<std::size_t>(fieldBone);
+    if (legsSoftNow() && at < m_skinLegSoft.size() && m_skinLegSoft[at]) {
+        const int probeLimb = skinLimbOf(probeBone);
+        const int fieldLimb = skinLimbOf(fieldBone);
+        if ((probeLimb == kLegLeft || probeLimb == kLegRight) && (fieldLimb == kLegLeft || fieldLimb == kLegRight) && probeLimb != fieldLimb) {
+            return *m_skinLegSoft[at];
+        }
+    }
+    return skinFieldOf(fieldBone);
+}
+
+void IkRig::buildSkinLegGive() {
+    // THE THIGHS GIVE TO EACH OTHER (2026-12-06; the user, of a knee drawn in toward the other: "they
+    // refuse to touch at the thighs"). Two legs brought together meet first where they are widest —
+    // high on the inner thighs, the legs a V — and rigid there they held the knees of a full-thighed
+    // figure 5-9cm apart. Thigh flesh is soft: pressed together, thighs flatten against each other.
+    // So the OTHER leg reads a thigh's field at a FIRM CORE: every node raised by kLegGiveShare of
+    // the flesh between the node's direction from the bone's line and the skin there (the thigh's
+    // own thickness — more on a full thigh, less on a slim one), at most kLegGiveMost, fading out
+    // over the last of the thigh toward the knee (bony: kneecaps do not squash). A hand, the trunk,
+    // anything that is not the other leg still meets the skin as built (skinFieldFor), and a
+    // MEASURE of the pose reads the skin as built. AND ONLY WHERE A LEG IS MOVED — a drag that holds
+    // a leg (m_dragSkinLegs), a dial's turn (skinDepth's `moved`): a pose a drag left pressed is then
+    // found overlapping by the next drag and allowed that depth, as any overlap a drag begins in is.
+    // Soft in every drag, a chest bowed with the ankles TIED went on creeping through its hold — the
+    // pressed thighs' cost falling a hundredth of a percent a tick for two seconds — and two heavy
+    // characters' holds never came to rest.
+    m_skinLegSoft.clear();
+    if (!m_skin || kLegsRigid || kLegsFeetOnly) {
+        return;
+    }
+    static const float kShare = envOr("IK_SKIN_LEG_GIVE", kLegGiveShare);
+    if (kShare <= 0.0f) {
+        return;
+    }
+    const std::size_t n = m_bindPos.size();
+    for (const SkinGroup& group : m_skinGroups) {
+        if (group.part != SkinPart::Thigh || (group.limb != kLegLeft && group.limb != kLegRight)) {
+            continue;
+        }
+        const RigSide side = group.limb == kLegLeft ? RigSide::Left : RigSide::Right;
+        const int     hip = m_roles.find(RigRole::Thigh, side);
+        const int     knee = m_roles.find(RigRole::Shin, side);
+        if (hip < 0 || knee < 0) {
+            continue;
+        }
+        const glm::vec3 hipAt = m_bindPos[static_cast<std::size_t>(hip)];
+        const glm::vec3 line = m_bindPos[static_cast<std::size_t>(knee)] - hipAt;
+        const float     length = glm::length(line);
+        if (length < 1.0e-4f) {
+            continue;
+        }
+        const glm::vec3 along = line / length;
+        const float     most = kLegGiveMost * m_sizeScale;
+        for (const int b : group.fielded) {
+            const SkinField& built = m_skin->field(b);
+            if (built.empty()) {
+                continue;
+            }
+            auto      soft = std::make_shared<SkinField>(built);
+            bool      any = false;
+            const int nx = soft->nx, ny = soft->ny, nz = soft->nz;
+            for (int z = 0; z < nz; ++z) {
+                for (int y = 0; y < ny; ++y) {
+                    for (int x = 0; x < nx; ++x) {
+                        const std::size_t k = static_cast<std::size_t>(x) + static_cast<std::size_t>(nx) * (static_cast<std::size_t>(y) + static_cast<std::size_t>(ny) * static_cast<std::size_t>(z));
+                        const glm::vec3 local = soft->origin + soft->cell * glm::vec3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
+                        const glm::vec3 from = m_bindPos[static_cast<std::size_t>(b)] + local - hipAt; // (every bind is translation-only)
+                        const float     s = glm::dot(from, along) / length;
+                        const float     rho = glm::length(from - along * (s * length));
+                        const float     thickness = std::max(0.0f, rho - built.dist[k]); // (the skin along the node's direction from the line)
+                        const float     toKnee = 1.0f - glm::smoothstep(kLegGiveKneeFrom, kLegGiveKneeGone, s);
+                        // (A SMOOTH cap: a min() is a kink in the field, and a contact's cost with a kink
+                        // in it is a crawl for the solve — a heavy thigh, where the cap binds, kept a
+                        // tied hold creeping to the end of its two seconds.)
+                        const float     give = most * std::tanh(kShare * thickness / most) * toKnee;
+                        if (give > 0.0f) {
+                            soft->dist[k] += give;
+                            any = true;
+                        }
+                    }
+                }
+            }
+            if (!any) {
+                continue;
+            }
+            finishSkinField(*soft);
+            if (m_skinLegSoft.size() != n) {
+                m_skinLegSoft.assign(n, nullptr);
+            }
+            m_skinLegSoft[static_cast<std::size_t>(b)] = soft;
+        }
+    }
+}
+
 const SkinField& IkRig::skinFieldOf(int bone) const {
     const std::size_t at = static_cast<std::size_t>(bone);
     return at < m_skinFirm.size() && m_skinFirm[at] ? *m_skinFirm[at] : m_skin->field(bone);
@@ -1164,6 +1390,27 @@ void IkRig::setSkinGive(int fieldBone, const std::function<float(const glm::vec3
     }
     finishSkinField(*firm);
     m_skinFirm[static_cast<std::size_t>(fieldBone)] = firm;
+}
+
+void IkRig::limbSkinBones(std::vector<LimbSkinBone>& out) const {
+    out.clear();
+    if (!m_skin) {
+        return;
+    }
+    for (const SkinGroup& group : m_skinGroups) {
+        if (group.limb < kArmLeft || group.limb > kLegRight) {
+            continue;
+        }
+        for (const int bone : group.fielded) {
+            out.push_back({bone, group.limb, true, false});
+        }
+        for (const int bone : group.probed) {
+            const bool finger = static_cast<std::size_t>(bone) < m_skinFinger.size() && m_skinFinger[static_cast<std::size_t>(bone)] != 0;
+            if (finger && m_skin->field(bone).empty()) {
+                out.push_back({bone, group.limb, false, true});
+            }
+        }
+    }
 }
 
 void IkRig::skinTouches(int fieldBone, const glm::vec3& shift, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations,
@@ -1284,6 +1531,8 @@ void IkRig::beginSkinDrag(const std::vector<glm::vec3>& positions) {
     m_skinDragAllow.clear();
     m_dragSkinPairs.clear();
     m_dragSkinPairsValid = false;
+    m_dragSkinLegs = false;
+    m_dragSkinArms = false;
     if (!m_skin || m_boneRot.size() != positions.size()) {
         return;
     }
@@ -1297,18 +1546,26 @@ void IkRig::beginSkinDrag(const std::vector<glm::vec3>& positions) {
     // chest grabbed a little off its middle ended with both knees over to one side and the
     // pelvis bone bent 7 degrees (2 with the knees left to the capsules) — one leg's stronger
     // pull inward is the other's push outward, and nothing but the posture terms holds the pair.
+    // An ARM THE DRAG HAS HOLD OF is asked about by its forearm too, against the other forearm
+    // (m_skinArmExtra), and the forearm capsules stand down between the two: two wrists brought
+    // together stopped 5-7mm apart on them, a hand dragged to the other wrist short of it.
     bool legDragged = false;
+    bool armDragged = false;
     {
-        const auto onLeg = [&](int node) {
+        const auto onLimb = [&](int node, int left, int right) {
             const int limb = skinLimbOf(node);
-            return limb == kLegLeft || limb == kLegRight;
+            return limb == left || limb == right;
         };
-        legDragged = onLeg(m_effector);
+        legDragged = onLimb(m_effector, kLegLeft, kLegRight);
+        armDragged = onLimb(m_effector, kArmLeft, kArmRight);
         for (int secondary : m_secondaries) {
-            legDragged = legDragged || onLeg(secondary);
+            legDragged = legDragged || onLimb(secondary, kLegLeft, kLegRight);
+            armDragged = armDragged || onLimb(secondary, kArmLeft, kArmRight);
         }
     }
     m_dragSkinPairs = legDragged ? m_skinLegPairs : m_skinPairs;
+    m_dragSkinLegs = legDragged && !kLegsFeetOnly;
+    m_dragSkinArms = armDragged && !kArmsHandOnly;
     for (std::size_t k = 0; !kNoJoinedPairs && k + 1 < m_joinedNodes.size(); k += 2) {
         const int limbA = skinLimbOf(m_joinedNodes[k]);
         const int limbB = skinLimbOf(m_joinedNodes[k + 1]);
@@ -1325,6 +1582,13 @@ void IkRig::beginSkinDrag(const std::vector<glm::vec3>& positions) {
                     m_dragSkinPairs.push_back(pair);
                 }
             }
+        }
+    }
+    // (The forearms' pairs last, and only those not in the list already: two arms pinned to each
+    // other have them all, and their rows keep the order they had.)
+    for (std::size_t k = 0; m_dragSkinArms && k < m_skinArmExtra.size(); ++k) {
+        if (std::find(m_dragSkinPairs.begin(), m_dragSkinPairs.end(), m_skinArmExtra[k]) == m_dragSkinPairs.end()) {
+            m_dragSkinPairs.push_back(m_skinArmExtra[k]);
         }
     }
     m_dragSkinPairsValid = true;
@@ -1708,7 +1972,7 @@ void IkRig::updateSkinAllowances(const std::vector<glm::vec3>& positions) {
             allowedAtBind = bind != m_skinBindAllow.end() ? bind->second : 0.0f;
         }
         // What the pair has given back it does not get back: its allowance follows its deepest probe DOWN.
-        const SkinField&              field = skinFieldOf(b);
+        const SkinField&              field = skinFieldFor(a, b);
         const std::vector<glm::vec3>& probes = m_skin->probes(a);
         const glm::mat3               toField = glm::transpose(m_boneRot[static_cast<std::size_t>(b)]);
         float                         deepest = 0.0f;

@@ -1,0 +1,30 @@
+# A LARGE BREAST HELD UP FROM BELOW IS LIFTED AND FLOWS OVER WHAT HOLDS IT UP (2026-12-06;
+# armaturebreastcontact.cpp's THE PARTS THAT HOLD IT UP and kDentUnder*, breastdent.cpp's FLOW):
+# her near forearm brought forward under a LARGE breast's front and raised in steps — the breast
+# rides UP on it (it was pressed back into the chest and not lifted at all), still takes the arm's
+# impression in its underside, is not pressed up flat, and nothing is left through. NOT run by
+# run_all.sh (the subfolder); run_extra.sh runs it on POSESTUDIO_FULL_BUST_FIGURE and skips it
+# without one. A FULL-BUSTED figure (fullness 1.6 or more; the base figure is barely touched):
+#   POSESTUDIO_TEST_FIGURE=<full-busted character> tools/ikscripts/run.sh tools/ikscripts/softbody/settle.txt <out>
+# On the fullest test bust: lifted 5.6 mm, an impression of 6.3 mm, squashed 5 % (4.3 / 6 / 7 % before
+# the magnet round of the same day, whose flow and contact read only real contact); the build before
+# the lift round read 0.5 / 11.6 / 9 (the lift line fails). POSESTUDIO_BREAST_NO_DENT=1 fails the dent
+# line (lifted 10 mm, squashed 7.6 %).
+view front
+press lHand
+dragw 0.0 -0.05 0.20 30 5
+dragbreast l 0.0 -0.10 0.0 40 20
+dragbreast l 0.0 -0.07 0.0 40 40
+dragbreast l 0.0 -0.05 0.0 40 40
+dragbreast l 0.0 -0.035 0.0 40 60
+release
+report forearm_under_a_large_breast
+expect breasttouchl > 0
+expect breastupl > 2
+expect breastdentl > 3
+expect breastsquashl < 13
+expect breastthroughl < 3
+view front
+closeupbreast l 0.24
+orbit 75 -12
+shot 01_side

@@ -351,6 +351,12 @@ float Scene::breastUpMm(int side) const {
     return fig ? fig->breastUpMm(side) : 0.0f;
 }
 
+void Scene::refreshBreastDent() {
+    if (Model* fig = figureModel()) {
+        fig->updateBreastDent();
+    }
+}
+
 float Scene::thighMoveMm(int side) const {
     const Model* fig = figureModel();
     return fig ? fig->thighMoveMm(side) : 0.0f;
