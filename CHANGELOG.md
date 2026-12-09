@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > public repository; this changelog and `CMakeLists.txt` (whose `project(VERSION)` stamps
 > `Constants::APP_VERSION` at build time) are the authoritative version record, and releases are tagged from 0.3.0 onward.
 
-## [Unreleased]
+## [0.5.1] - 2026-12-09
 
 ### Added
 - **Pin Together: joints pinned to each other.** An ordinary pin holds a joint to a place in the scene; this one holds joints to *each other* and to nothing else — wrists tied together, a hand kept on a knee or on the other wrist, both hands on a staff. Select the joints (click one, `Shift` + click the others) and press **`Shift+P`**, or right-click one of them and choose **Pin Together**: a violet line ties them. From then on every drag keeps them the distance apart it finds them at, and both limbs give to make it so — pull one arm's elbow and its wrist takes the other wrist, and that arm, along; move the body and the pair goes with it; `Ctrl` + drag of one joined hand moves both arms with the body still. Three or more joints are joined pair by pair and keep their shape. It works together with ordinary pins: a wrist pinned to its place *and* to the other wrist stays put while the other swings around it. `Shift+P` on the same joints, or on one of them alone, releases them (**Unpin from Each Other** in the context menu), and **Unpin All Joints** clears both kinds. Joined pins are part of the pose: one undo step to make or release, saved in pose files (`@join:` rows) and in projects. Not joined: a finger's or a toe's joint, and joints of two different figures; and like every pin they hold under drags — the Transform dials and `B` / `S` / `T` turn one joint and nothing answers.

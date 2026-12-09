@@ -23,7 +23,7 @@ cmake_minimum_required(VERSION 3.21)
 # files we compile ourselves (miniz's sources, as the library posestudio_miniz; ufbx.c, into the
 # application). Without C in the language list, CMake classifies .c files as non-buildable and
 # silently skips them.
-project(PoseStudio VERSION 0.5.0 LANGUAGES C CXX)
+project(PoseStudio VERSION 0.5.1 LANGUAGES C CXX)
 
 # ==============================================================================
 # [ COMPILER CONFIGURATION ]
