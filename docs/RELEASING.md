@@ -12,7 +12,7 @@ This describes how downloadable Windows builds are produced and published. The s
    git push origin v0.3.9
    ```
 
-3. **Watch the [Actions tab](https://github.com/PoseStudio/PoseStudio/actions)** — the *Build Release* workflow takes about 35 minutes when the render engine's build is in its cache, and over an hour when it is not (0.5.0: 66 minutes for the manual run that filled the cache, 36 for the tag's run) (see *The render engine* below: run the workflow by hand on `main` before tagging, and the tag's run finds the engine built). When it finishes, the release is live on the [releases page](https://github.com/PoseStudio/PoseStudio/releases) with:
+3. **Watch the [Actions tab](https://github.com/PoseStudio/PoseStudio/actions)** — the *Build Release* workflow takes about 35 minutes when the render engine's build is in its cache, and over an hour when it is not (0.5.0: 66 minutes for the manual run that filled the cache, 36 for the tag's run; 0.5.1, whose tag's run restored that cache: 28.5) (see *The render engine* below: run the workflow by hand on `main` before tagging, and the tag's run finds the engine built). When it finishes, the release is live on the [releases page](https://github.com/PoseStudio/PoseStudio/releases) with:
    - `PoseStudio-x.y.z-Windows-Setup.exe` — the Inno Setup installer (per-user, no admin needed)
    - `PoseStudio-x.y.z-Windows-Portable.zip` — the same build as a no-install folder
    - `SHA256SUMS.txt` — checksums for both
