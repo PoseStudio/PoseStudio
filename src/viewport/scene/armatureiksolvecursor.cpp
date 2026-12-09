@@ -205,7 +205,7 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
         // (38mm of the hand's miss given and taken) on the oldest generation, whose arms stand at
         // their limits with the wrists together. Hand to HAND only: a hand joined to a knee, a hip
         // or the other elbow is a hand kept on it, and lies on it as ever. (By the wrist each PIN
-        // POINT ties — pinPointWrist: a point moved up the forearm to where a cuff sits is still
+        // POINT ties — pinPointWrist: a point moved up the forearm to the wrist is still
         // the wrist's, on this arm and on the other.)
         if (m_jsWristOf.size() == n) {
             for (const IkJoinedPin& held : m_ikJoined) {

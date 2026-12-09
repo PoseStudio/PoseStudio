@@ -102,7 +102,7 @@ struct Bone {
 /// WHERE one end of a joined pin is attached — its PIN POINT: a point rigid with @p bone, at
 /// @p offset from the bone's joint in the bone's frame (inverse(poseGlobal) * the point, the grab
 /// point's convention). A pin is made with each point AT its joint (the joint's own bone, no
-/// offset) and the user moves it from there: up a forearm to where a cuff sits, onto a palm, a hip.
+/// offset) and the user moves it from there: up a forearm to the wrist, onto a palm, a hip.
 struct JoinedPinPoint {
     int       bone = -1;
     glm::vec3 offset{0.0f};

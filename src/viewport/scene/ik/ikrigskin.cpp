@@ -56,7 +56,7 @@
  *     arm may sink kUpperArmTrunkGive, half a centimetre, into the trunk's skin — an arm pressed to
  *     the body; held at the skin itself, a reach across the belly ran out of arm and the trunk
  *     leaned after the hand. ONLY WHERE THE DRAG HAS HOLD OF THAT ARM'S ELBOW OR UPPER ARM, and NOT
- *     FOR AN ARM WITH A JOINED PIN IN IT (tied wrists, cuffs, a hand tied to a knee): elsewhere
+ *     FOR AN ARM WITH A JOINED PIN IN IT (joined wrists, points at the wrists, a hand joined to a knee): elsewhere
  *     beginSkinDrag keeps the capsules for it (kSkinCoversUpperArm) — under a hand's drag the upper
  *     arm's rows on the chest carried the cursor's pull into the body, which leaned away from its
  *     own arm (IK_SKIN_UPPER_ARM_TRUNK_ANY_DRAG=1 is the A/B), and a tie holds the arm across the
@@ -189,7 +189,7 @@ const float kArmpitShare = envOr("IK_SKIN_ARMPIT_SHARE", 0.4f);
 /// shoulder ran out with the upper arm on the chest and the trunk leaned away to make up for it.
 const float kUpperArmTrunkGive = envOr("IK_SKIN_UPPER_ARM_GIVE", 0.006f);
 /// IK_SKIN_UPPER_ARM_TRUNK_JOINED: the A/B probe of the rule's one exception — an arm with a
-/// JOINED PIN in it (tied wrists, cuffs, a hand pinned to a knee) keeps the upper arm against the
+/// JOINED PIN in it (joined wrists, points at the wrists, a hand pinned to a knee) keeps the upper arm against the
 /// trunk too, its capsules standing down, as in the first build of 2026-12-08 (see beginSkinDrag:
 /// a tied arm's upper arm held on the chest's skin moved every tied gesture of one generation).
 const bool kUpperArmTrunkJoined = std::getenv("IK_SKIN_UPPER_ARM_TRUNK_JOINED") != nullptr;

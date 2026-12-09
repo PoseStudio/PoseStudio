@@ -498,7 +498,7 @@ public:
 
     // --- THE PIN POINTS (2026-12-03): where on the body each end of a joined pin is attached.
     // A pin is made with both points at its joints. A point can be MOVED anywhere on the figure —
-    // up the forearm to where a cuff sits, onto a palm, a hip — and is then rigid with the bone
+    // up the forearm to the wrist, onto a palm, a hip — and is then rigid with the bone
     // that carries that flesh. Moving one poses nothing and is held back by nothing: the tie is
     // simply as long as the two points are apart, and the next drag keeps THAT distance (it reads
     // the distance at its start, as ever). Part of the pose snapshot ("@join1:" / "@join2:" rows).
@@ -1080,7 +1080,7 @@ private:
     glm::vec3 pinPointModel(const JoinedPinPoint& point) const;
     /// The wrist of the arm a pin point on @p bone ties: @p bone's own hand, or — for a point on
     /// the FOREARM's segment in its far half (@p modelPoint) — the wrist that segment ends at;
-    /// -1 for a point anywhere else. (The hand lay's reading: a cuff sits by the wrist.)
+    /// -1 for a point anywhere else. (The hand lay's reading: a point by the wrist.)
     int pinPointWrist(int bone, const glm::vec3& modelPoint) const;
     /// beginIkDrag: the pins this drag holds, each at the distance its two points stand apart in
     /// the pose (@p positions: the joints, model space) — and the rig told which bones carry them

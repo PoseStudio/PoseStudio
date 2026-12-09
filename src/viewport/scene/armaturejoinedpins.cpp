@@ -17,10 +17,10 @@
  *    .pose file and a project carry them. A pin is made on two JOINTS, which is what the selection
  *    and "Pin Together" go on knowing it by.
  *
- *  - THE PIN POINTS: what the tie actually holds is one POINT at each end — at its joint when the
+ *  - THE PIN POINTS: what the link actually holds is one POINT at each end — at its joint when the
  *    pin is made, and movable from there to anywhere on the figure (the app: drag the pin's
- *    marker over the body). Handcuffs sit round the wrists, a hand's breadth up the forearm from
- *    the hand's joint; a palm rests on a hip, not the hand's joint in it. A moved point is rigid
+ *    marker over the body). Two hands held together often meet at the wrists, a hand's breadth up
+ *    the forearm from the hand's joint; a palm rests on a hip, not the hand's joint in it. A moved point is rigid
  *    with the bone that carries that flesh (pinPointCarrier) and is kept as an offset in that
  *    bone's frame, so it rides every later pose. MOVING A POINT POSES NOTHING AND NOTHING HOLDS
  *    IT BACK: the tie is as long as its two points are apart, and —
@@ -401,7 +401,7 @@ int Armature::pinPointWrist(int bone, const glm::vec3& modelPoint) const {
     const glm::vec3 from(m_poseGlobal[static_cast<std::size_t>(nearJoint)][3]);
     const glm::vec3 axis = glm::vec3(m_poseGlobal[static_cast<std::size_t>(farJoint)][3]) - from;
     const float     length2 = glm::dot(axis, axis);
-    // (The far half: a cuff, a tie round the wrist. A point by the ELBOW is the elbow's — a hand
+    // (The far half: a point at the wrist. A point by the ELBOW is the elbow's — a hand
     // pinned to the other elbow is a hand kept on it.)
     return length2 > 1.0e-12f && glm::dot(modelPoint - from, axis) / length2 >= 0.5f ? farJoint : -1;
 }

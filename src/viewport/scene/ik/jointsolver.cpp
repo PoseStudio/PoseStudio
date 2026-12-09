@@ -1498,7 +1498,7 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
     // deep with their skins facing different ways — which is exactly where a descent on the
     // greater of two depths comes to rest — the model has one of them and every small step it
     // proposes sinks the other: refused at every damping from the remembered one up, while the
-    // undamped step the descent used to begin with crosses the kink and is taken. (A hand cuffed
+    // undamped step the descent used to begin with crosses the kink and is taken. (A hand joined at the wrist
     // to the other and taken up across the body stood 21cm from its cursor on one small
     // character, every tick a ladder of ten refusals from a damping of 100: IK_JS_LM_TRACE, a
     // wall of REJECTs whose cost rises in proportion to the step; IK_JS_TRIAL_PLANE_TRACE with
@@ -1516,7 +1516,7 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
     // hand lay's reading — and with those mended the gallery passes without it (the worst tick
     // of its last gesture 62 mm without, 74 with). On the eight reference rigs it helps one
     // tied gesture and hurts another; on the 23 custom characters it makes four of them worse
-    // in the tied and cuffed phases (cuffs jumping 65-69 mm on three against gates of 30 to 50
+    // in the joined and wrist-point phases (wrist points jumping 65-69 mm on three against gates of 30 to 50
     // that they pass without it, a tied hold that creeps for its whole two seconds on one, the
     // solver's work through a tied move 243 passes and trials against 175 on another: nine
     // failing rows where there are four without it) and costs a tenth to a third more work

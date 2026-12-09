@@ -9,8 +9,8 @@
 #   E. THE PIN POINTS: where on the body each end of a tie is attached. A pin is made with its two
 #      points at its joints, and each is moved by DRAGGING ITS MARKER over the figure (`movepin`:
 #      the press, the moves, the wheel and the release as Qt events through the window's own
-#      handlers) — handcuffs sit round the wrists, up the forearm from the hand's joint. Moving a
-#      point poses nothing; the tie is as long as its points are apart (`tie.<a>.<b>`, mm), and the
+#      handlers) — two hands held together meet at the wrists, up the forearm from the hand's joint. Moving a
+#      point poses nothing; the link is as long as its points are apart (`tie.<a>.<b>`, mm), and the
 #      next drag keeps that. `pinoff.<joint>.<partner>`: how far <joint>'s point stands from that
 #      joint (mm); `pinaxis`: how far from the line of the limb it is in (small = in the middle of
 #      the limb); `pinbone.<joint>.<partner>.<bone>`: 1 where <bone> carries it.
@@ -191,7 +191,7 @@ hoverpin lHand rHand
 expect pinlit == 1
 shot 11_pin_points_at_the_joints
 
-# 15. HANDCUFFS sit round the wrists: each marker dragged up its forearm, from a view that shows
+# 15. THE POINTS GO TO THE WRISTS: each marker dragged up its forearm, from a view that shows
 #     that forearm from the side. The point goes to the MIDDLE of the limb under the pointer and is
 #     the forearm's from then on; the pin is still the hands' ("Pin Together" knows it by them),
 #     and nothing is posed: the hands stand where they stood.
@@ -211,7 +211,7 @@ expect joined.lHand.rHand == 1
 expect apart.lHand.rHand < 140
 view top
 closeup lHand 0.30
-shot 12_cuffs_from_above
+shot 12_wrist_points_from_above
 
 # 16. One undo step a marker's drag.
 undo
@@ -230,8 +230,8 @@ expect pinaxis.lHand.rHand > 12
 movepin lHand rHand lForearmBend@0.85 50
 expect pinaxis.lHand.rHand < 15
 
-# 18. Cuffed: an elbow pulled and a hand raised — the two POINTS keep their distance, the other arm
-#     comes along, and the hands turn about the cuffs.
+# 18. Points at the wrists: an elbow pulled and a hand raised — the two POINTS keep their distance, the other arm
+#     comes along, and the hands turn about the wrist points.
 view front
 press lForearmBend
 dragw 0.15 0.10 0.0 40 30
@@ -239,7 +239,7 @@ expect joinerror < 0.5
 expect moved.rForearmBend > 8
 expect hips < 10
 orbit 35 -10
-shot 13_cuffed_elbow_pulled
+shot 13_wrist_points_elbow_pulled
 release
 expect joinerror < 0.5
 view front
@@ -249,7 +249,7 @@ expect joinerror < 0.5
 expect grab < 5
 expect moved.rHand > 100
 orbit 35 -10
-shot 14_cuffed_hand_raised
+shot 14_wrist_points_hand_raised
 release
 
 # 19. A point taken to ANOTHER part of the body — the hips: nothing holds it back, the tie simply
@@ -264,10 +264,10 @@ expect pinoff.rHand.lHand < 0.01
 expect pinoff.lHand.rHand > 20
 
 # 20. A moved point is saved with the project (and with a pose: the "@join1:" / "@join2:" rows).
-saveproject cuffs.pss
+saveproject wristpoints.pss
 new
 expect figures == 0
-openproject cuffs.pss
+openproject wristpoints.pss
 expect joined == 1
 expect pinoff.lHand.rHand > 20
 expect pinoff.rHand.lHand < 0.01

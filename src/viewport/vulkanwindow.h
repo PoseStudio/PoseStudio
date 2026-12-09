@@ -1047,8 +1047,8 @@ private:
     // --- THE PIN POINTS of the joined pins (2026-12-03): each end of a tie is attached at a
     // point of the body — its joint when the pin is made — and the point is MOVED BY DRAGGING ITS
     // MARKER over the figure: it goes to the middle of the body part under the pointer (in a
-    // wrist, where a cuff sits, rather than on its skin), the mouse wheel takes it toward the
-    // skin on the near or the far side, and the tie simply redraws to its new length. Nothing is
+    // wrist, its middle, rather than on its skin), the mouse wheel takes it toward the
+    // skin on the near or the far side, and the link simply redraws to its new length. Nothing is
     // posed and nothing holds the point back; the next drag keeps whatever distance it finds.
     // One undoable pose edit a drag (the points ride the pose snapshot: "@join1:" / "@join2:").
     /// The pin point whose marker is under @p localPos, or an invalid ref.

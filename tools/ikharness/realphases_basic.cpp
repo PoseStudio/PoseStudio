@@ -988,47 +988,47 @@ void RealPhases::pinPhases() {
                        gateMax("... the pair's distance changed (mm)", ro.joinedDevMax * 1000.0, 0.05),
                        jumpGate("... worst single-tick jump (mm)", std::max(jumpMm(ro), jumpMm(ro, 1)), 40.0, shoulderBound(ro))}, rb);
 
-            // THE PIN POINTS MOVED (2026-12-03; the user, with a picture of tied hands: "the idea is
-            // to simulate being handcuffed, but handcuffs are normally around the wrists ... we
-            // should be able to move the pin point to other places in the body"). What a tie holds
+            // THE PIN POINTS MOVED (2026-12-03; the user, with a picture of joined hands: "the idea is
+            // [for the pin to sit] around the wrists ... we
+            // should be able to move the pin point to other places in the body"). What a link holds
             // is a POINT at each end, and the points need not be the joints the pin was made on:
-            // CUFFS — each point four fifths of the way down its forearm, on the forearm's own bone
-            // — and a tie between the two PALMS (a point out in each hand, which the wrist's own
+            // WRIST POINTS — each point four fifths of the way down its forearm, on the forearm's own bone
+            // — and a link between the two PALMS (a point out in each hand, which the wrist's own
             // channels turn). The same drags as the wrists': the two POINTS keep their distance
             // (the harness reads the points here, Armature::joinedPinPointWorld), and the other arm
             // follows as it did.
-            Scenario cuffs = base;
-            cuffs.joinedPoints = {{"lForearmBend", 0.8f, "rForearmBend", 0.8f}};
-            Scenario cuffElbow = cuffs;
-            cuffElbow.grab = "lForearmBend";
-            cuffElbow.path = elbow.path;
-            const RunResult ce = run(cuffElbow);
-            Scenario cuffHand = cuffs;
-            cuffHand.grab = "lHand";
-            cuffHand.path = hand.path;
-            const RunResult ch = run(cuffHand);
-            Scenario cuffCtrl = cuffs;
-            cuffCtrl.grab = "rHand";
-            cuffCtrl.scoped = true;
-            cuffCtrl.path = ctrl.path;
-            const RunResult cs = run(cuffCtrl);
+            Scenario wristPoints = base;
+            wristPoints.joinedPoints = {{"lForearmBend", 0.8f, "rForearmBend", 0.8f}};
+            Scenario wristElbow = wristPoints;
+            wristElbow.grab = "lForearmBend";
+            wristElbow.path = elbow.path;
+            const RunResult ce = run(wristElbow);
+            Scenario wristHand = wristPoints;
+            wristHand.grab = "lHand";
+            wristHand.path = hand.path;
+            const RunResult ch = run(wristHand);
+            Scenario wristCtrl = wristPoints;
+            wristCtrl.grab = "rHand";
+            wristCtrl.scoped = true;
+            wristCtrl.path = ctrl.path;
+            const RunResult cs = run(wristCtrl);
             Scenario palms = base;
             palms.joinedPoints = {{"lHand", 0.6f, "rHand", 0.6f}};
             palms.grab = "lForearmBend";
             palms.path = elbow.path;
             const RunResult pe = run(palms);
-            // (How far the HAND JOINTS' own distance moved under the cuffed elbow's drag: free now —
-            // the tie is up the forearms, and the hands turn about it. Information.)
+            // (How far the HAND JOINTS' own distance moved under the elbow's drag with the points at the wrists: free now —
+            // the link is up the forearms, and the hands turn about it. Information.)
             const double wristsNow = static_cast<double>(glm::length(ce.endPos[static_cast<std::size_t>(lHand)] - ce.endPos[static_cast<std::size_t>(rHand)])) * 1000.0;
             const double wristsThen = static_cast<double>(glm::length(ce.startPos[static_cast<std::size_t>(lHand)] - ce.startPos[static_cast<std::size_t>(rHand)])) * 1000.0;
-            phaseLegs("[real] pin points moved off their joints: cuffs up the forearms, a tie between the palms — the POINTS keep their distance",
-                      {gateMax("cuffs, an elbow pulled out and up: the points' distance changed (mm)", ce.joinedDevMax * 1000.0, 0.05),
+            phaseLegs("[real] pin points moved off their joints: points up the forearms at the wrists, a link between the palms — the POINTS keep their distance",
+                      {gateMax("points at the wrists, an elbow pulled out and up: the points' distance changed (mm)", ce.joinedDevMax * 1000.0, 0.05),
                        // (2026-12-04: reported where a shoulder ends at its limit, as the jumps below are.
-                       // On the one generation that does, the cuffed forearm turns about its cuff and
+                       // On the one generation that does, the forearm turns about its wrist point and
                        // the other arm hardly follows — the other hand 21-27mm where the other rigs'
                        // goes 118-180, its elbow 9.3mm against this gate before the segment rows stood
                        // at their deepest point and 4.1 since: which way the wrists share a turn that
-                       // the shoulder cannot take, not whether the tie pulls.)
+                       // the shoulder cannot take, not whether the link pulls.)
                        shoulderBound(ce) ? info("... the OTHER elbow came along (mm) [a shoulder ends at its limit: not gated]", travelMm(ce, rElbow))
                                          : gateMin("... the OTHER elbow came along (mm)", travelMm(ce, rElbow), 8.0),
                        info("... the other hand came along (mm)", travelMm(ce, rHand)),
@@ -1039,7 +1039,7 @@ void RealPhases::pinPhases() {
                        info("... the hand joints' own distance changed (mm): theirs to change", std::abs(wristsNow - wristsThen)),
                        jumpGate("... worst single-tick jump (mm)", jumpMm(ce), 40.0, shoulderBound(ce)),
                        jumpGate("... hold: worst single-tick jump (mm)", jumpMm(ce, 1), 30.0, shoulderBound(ce)),
-                       gateMax("cuffs, a hand taken up and across: the points' distance changed (mm)", ch.joinedDevMax * 1000.0, 0.05),
+                       gateMax("points at the wrists, a hand taken up and across: the points' distance changed (mm)", ch.joinedDevMax * 1000.0, 0.05),
                        reachMax("... the hand's rest from its cursor (mm)", ch.restingMiss * 1000.0, 5.0, ch),
                        reachMin("... the other hand went with it (mm)", travelMm(ch, rHand), 100.0 * static_cast<double>(armScale), ch),
                        info("... the arms' skin from the trunk's at the end (mm; the nearest)", armsFromBody(ch)),
@@ -1050,12 +1050,12 @@ void RealPhases::pinPhases() {
                        // first tick on four characters of the sweep, where the hand had travelled 13mm
                        // a tick through the move; 2-9 on the reference rigs.)
                        jumpGate("... hold: worst single-tick jump (mm)", jumpMm(ch, 1), 25.0, shoulderBound(ch)),
-                       gateMax("cuffs, Ctrl + a hand: the points' distance changed (mm)", cs.joinedDevMax * 1000.0, 0.05),
+                       gateMax("points at the wrists, Ctrl + a hand: the points' distance changed (mm)", cs.joinedDevMax * 1000.0, 0.05),
                        gateMin("... the other hand went with it (mm)", travelMm(cs, lHand), 50.0),
                        gateMax("... the hips moved (mm)", cs.hipDisp * 1000.0, 0.01),
                        jumpGate("... worst single-tick jump (mm)", std::max(jumpMm(cs), jumpMm(cs, 1)), 40.0, shoulderBound(cs)),
-                       gateMax("palms tied, an elbow pulled: the points' distance changed (mm)", pe.joinedDevMax * 1000.0, 0.05),
-                       // (The other HAND is what a tie between the palms takes along: the wrists turn to
+                       gateMax("palms joined, an elbow pulled: the points' distance changed (mm)", pe.joinedDevMax * 1000.0, 0.05),
+                       // (The other HAND is what a link between the palms takes along: the wrists turn to
                        // keep it (it travels 110-320mm), so the elbow behind follows by as little as 6mm — and is
                        // reported. Sized by the arm, as the pull is.)
                        gateMin("... the other hand came along (mm)", travelMm(pe, rHand), 60.0 * static_cast<double>(armScale)),
