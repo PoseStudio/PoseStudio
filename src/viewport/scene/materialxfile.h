@@ -36,8 +36,9 @@
  *
  * Like materialfile.h this is a codec of TEXT: the caller reads the bytes (and hands a reader
  * for includes), so a path outside the system code page is no obstacle. A file a material
- * names comes back AS WRITTEN — its fileprefix applied — relative to the document's folder or
- * absolute: finding it is the caller's, who knows where the document is. Qt-free.
+ * names comes back with its fileprefix and the folder of any included document applied,
+ * relative to the read document's folder or absolute: finding it is the caller's,
+ * who knows where the read document is. Qt-free.
  */
 
 #ifndef MATERIALXFILE_H
@@ -54,7 +55,7 @@ namespace pose {
 /// One texture map of a material read from a MaterialX document.
 struct MaterialXTexture {
     MaterialMap slot = MaterialMap::BaseColor;
-    std::string file;  ///< As the document names it (fileprefix applied): relative to the document's folder, or absolute.
+    std::string file;  ///< With fileprefix and include folder applied: relative to the read document's folder, or absolute.
     int         channel = 0; ///< The channel of the image the value is read from: 0 red … 3 alpha.
     bool        inverted = false; ///< The document inverts the image (an `invert` node: a glossiness map as the roughness): the slot's source is to say so (textureSourceWithChannel's third argument).
 };
