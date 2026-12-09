@@ -98,6 +98,8 @@ void RealPhases::runAll() {
     tiedPhases();
     report.group("the arm on the body; a limb on a breast");
     touchPhases();
+    report.group("the touch matrix: every part brought to every other");
+    matrixPhases();
     report.group("sitting on the floor");
     sitPhases();
     report.group("the feet");

@@ -466,18 +466,7 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
     // for the prone hold's hand twitch and dropped, a finger jumping 126mm mid-drag on the base
     // rig once the torso could lie through the hand.)
     for (const HangArm& arm : m_jsHangArms) {
-        // (... AND AN ARM WITH A JOINED PIN IN IT IS THE SOLVE'S — its wrist tied to the other, a hand
-        // pinned to a knee: both limbs of a pair are unknowns (armaturejoinedpins.cpp) — so its rows
-        // stand like any posed limb's. Counted as a hanging arm because nothing in the RIG's pins
-        // holds it, tied wrists resting in the lap had neither the volumes' rows nor the skin's:
-        // a crouch brought the thighs up 6cm through both forearms. 2026-12-03.)
-        bool held = !m_ikJoined.empty() && joinedBelow(arm.socket);
-        for (const IkEffector& pin : pins) {
-            for (int cur = pin.node; cur >= 0 && !held; cur = m_bones[static_cast<std::size_t>(cur)].parent) {
-                held = cur == arm.socket;
-            }
-        }
-        if (!held) {
+        if (!hangArmPinned(arm)) {
             std::vector<int>& subtree = s.subtreeBuf; // (the scratch's buffer)
             subtree.clear();
             collectSubtree(arm.socket, subtree);
@@ -967,6 +956,43 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
                 }
             }
         };
+    }
+}
+
+bool Armature::hangArmPinned(const HangArm& arm) const {
+    // (AN ARM WITH A JOINED PIN IN IT IS THE SOLVE'S — its wrist tied to the other, a hand pinned to
+    // a knee: both limbs of a pair are unknowns (armaturejoinedpins.cpp) — so its rows stand like
+    // any posed limb's. Counted as a hanging arm because nothing in the RIG's pins holds it, tied
+    // wrists resting in the lap had neither the volumes' rows nor the skin's: a crouch brought the
+    // thighs up 6cm through both forearms. 2026-12-03.)
+    if (!m_ikJoined.empty() && joinedBelow(arm.socket)) {
+        return true;
+    }
+    if (!m_ikRig) {
+        return false;
+    }
+    for (const IkEffector& pin : m_ikRig->pins()) {
+        for (int cur = pin.node; cur >= 0; cur = m_bones[static_cast<std::size_t>(cur)].parent) {
+            if (cur == arm.socket) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void Armature::hangingArmBones(std::vector<char>& out) const {
+    out.assign(m_bones.size(), 0);
+    std::vector<int> subtree;
+    for (const HangArm& arm : m_jsHangArms) {
+        if (hangArmPinned(arm)) {
+            continue;
+        }
+        subtree.clear();
+        collectSubtree(arm.socket, subtree);
+        for (const int b : subtree) {
+            out[static_cast<std::size_t>(b)] = 1;
+        }
     }
 }
 

@@ -363,9 +363,28 @@ std::vector<Rung> solveFoldLadder(BakeModel& model, Armature& armature, int fi, 
             rung.normalDelta.assign(pointCount, glm::vec3(0.0f));
             rung.occlusion = shading.occlusion;
             if (params.mostTurnDeg > 0.0f) {
+                // UNDER LINEAR SKINNING THE DELTA IS TAKEN AT THE SKINNED NORMAL'S OWN LENGTH
+                // (2026-12-07; POSESTUDIO_FOLD_LINEAR_NORMALS_UNIT=1 is the delta as it was). A
+                // dual quaternion turns a normal and keeps its length; a weighted sum of rotations
+                // SHRINKS it — to a half and less where two bones share a vertex across a joint
+                // folded past 120 degrees — and the shading's normals come back unit only where
+                // the surface turned. The difference of that and the unit normal, taken back
+                // through the inverse of the blend, was a delta of n(1 - 1/|n|) for a point that
+                // had not turned at all: the vertex stage then drew the kneecap and the point of
+                // an elbow of every imported (FBX, glTF, USD, VRM) rig lit inside out at a deep
+                // fold. The delta is of the normal the vertex stage will HAVE: |n| times the
+                // shaded direction, less the skinned normal — nothing where nothing turned, and
+                // the shaded direction exactly once the stage has normalized the sum.
+                static const bool kLinearUnit = std::getenv("POSESTUDIO_FOLD_LINEAR_NORMALS_UNIT") != nullptr; // A/B probe
                 for (std::size_t p = 0; p < pointCount; ++p) {
                     const float     length = glm::length(normals[p]);
                     const glm::vec3 was = length > 1.0e-6f ? normals[p] / length : normals[p];
+                    if (linearSkinning && !kLinearUnit) {
+                        const float     shadedLength = glm::length(shading.normal[p]);
+                        const glm::vec3 shaded = shadedLength > 1.0e-6f ? shading.normal[p] / shadedLength : was;
+                        rung.normalDelta[p] = shading.normal[p] == normals[p] ? glm::vec3(0.0f) : toBind(p, length * shaded - normals[p]);
+                        continue;
+                    }
                     rung.normalDelta[p] = toBind(p, shading.normal[p] - was);
                 }
             }

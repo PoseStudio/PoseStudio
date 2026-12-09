@@ -234,6 +234,7 @@ bool Armature::landingBounceTick(float seconds) {
         if (seconds >= m_landing.seconds + kLandingTailSeconds || (!armsSwinging && !softbody::anyMotion())) {
             return false;
         }
+        bool restored = false;
         if (!m_landing.tail) {
             m_landing.tail = true;
             if (m_landing.euler.size() == m_bones.size() && m_landing.translation.size() == m_bones.size()) {
@@ -242,9 +243,12 @@ bool Armature::landingBounceTick(float seconds) {
                 for (std::size_t b = 0; b < m_bones.size(); ++b) {
                     recomposePoseLocal(b);
                 }
+                restored = true;
             }
         }
-        if (applyArms()) {
+        // (... posed afresh whether or not an arm swings: with no arm on the list the tail's first
+        // soft-body tick read the pose of the tick before the landing pose was put back.)
+        if (applyArms() || restored) {
             computeSkinMatrices();
         }
         const bool soft = tickSoftBody(dt); // (the breasts, the buttocks and the thighs; at once when every part is off)
@@ -287,7 +291,11 @@ void Armature::endLandingBounce() {
     if (!m_landing.active) {
         return;
     }
-    settleSoftBody(); // (the breasts at rest in the landing pose)
+    if (!m_softBodyTailOutside) {
+        settleSoftBody(); // (the breasts at rest in the landing pose)
+    }
+    // (In the application the springs go on in the window's soft tail: a press that cuts the
+    // bounce short no longer snaps them to rest.)
     endIkDrag();
     if (m_landing.euler.size() == m_bones.size() && m_landing.translation.size() == m_bones.size()) {
         m_boneEuler = m_landing.euler;

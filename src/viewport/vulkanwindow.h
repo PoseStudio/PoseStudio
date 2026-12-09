@@ -946,11 +946,47 @@ private:
         int           figure = -1;
         bool          bouncing = false;  ///< The fall has landed and the bounce is in flight.
         float         landedAt = 0.0f;   ///< When it landed, seconds on the clock.
-        bool          softTail = false;  ///< Landed with no bounce; the soft body (the breasts) still settles on this timer.
         float         lastT = 0.0f;      ///< The previous tick's time (the soft body's dt).
         bool          hangFeet = false;  ///< Feet a lift left hanging come flat through this fall (Scene::beginHangFeetLanding).
     };
     GroundFall m_fall;
+
+    /// THE SOFT BODY RUNS ON (2026-12-08): the window's SOFT TAIL. A figure whose soft body still
+    /// moves when its drag ends (finishIkSettle, abortIkDrag), when its fall or landing ends, or
+    /// as a Transform dial, B / S / T or the Figure group moves it, is ticked here at 60 Hz until
+    /// it rests — the application's armatures leave their springs to it
+    /// (Armature::setSoftBodyTailOutside). While a drag or the fall of that figure runs, THEY tick
+    /// it (the drag goes on from the springs as they are: a press no longer snaps a bounce to
+    /// rest). A pose put in place from elsewhere — undo, a pose file, a pose utility — settles it
+    /// (Armature::applyPose). Under a script the tail keeps script time (scriptWaitTick,
+    /// scriptStep: IkScript::softTailLive).
+    struct SoftTailEntry {
+        int figure = -1;   ///< The model index.
+        int ticks = 0;     ///< Ticks since it was (last) handed on.
+        int minTicks = 0;  ///< Ticked at least this many before it may end (a change just made is felt at the next tick).
+    };
+    struct SoftTail {
+        QTimer*                    timer = nullptr;
+        std::vector<SoftTailEntry> figures;
+    };
+    SoftTail m_softTail;
+    /// Hands model @p index's soft body to the soft tail if it still moves (or @p minTicks > 0:
+    /// a change was just made that the next tick reads); else settles it. Restarts its count if
+    /// it is already there.
+    void continueSoftBody(int index, int minTicks = 0);
+    /// The tail's timer: one tick (softTailStep), unless a script drives it.
+    void onSoftTailTick();
+    /// One tick of every figure in the tail that no drag or fall of its own ticks now; a figure
+    /// that rests (or has run kSoftTailMostTicks) is settled and leaves. True if any was ticked.
+    bool softTailStep();
+    /// Whether model @p index's soft body is ticked by its own drag or fall right now.
+    bool softBodyTickedElsewhere(int index) const;
+    /// A change that is no drag is about to move the figure the Transform rows address: its soft
+    /// body is primed before (Armature::primeSoftBody) and handed to the tail after.
+    void primeDialSoftBody();
+    void continueDialSoftBody();
+    /// The model indices of the scene moved (a delete): the tail follows them.
+    void softTailModelRemoved(int index);
 
     // =========================================================================================
     // Pose edits, and the gate every edit passes (vulkanwindow_pose.cpp)
@@ -1466,6 +1502,8 @@ private:
     void scriptStep();           ///< Runs lines until one must wait for the app; the wait's end re-calls it.
     bool scriptPixelOf(const QString& spec, QPointF& px); ///< "<bone>[@share]" -> the pixel a user would click.
     void scriptWaitTick();       ///< One tick of a `wait`: advances a fall / landing in flight, then the next tick or scriptStep.
+    void scriptSoftTailDrain();  ///< `softtail drain` (the default): the soft tail ticked to rest, a tick at a time, then scriptStep.
+    bool scriptSoftTailPending() const; ///< A figure in the soft tail that no drag or fall of its own ticks.
     void scriptDragTick();       ///< One tick of a scripted move (from the IK tick, before its solve).
     void scriptSettled();        ///< A release's settle finished: the `release` line's wait is over.
     void scriptFrameRendered();  ///< A frame was presented after `shot`: save the capture, resume.

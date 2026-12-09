@@ -102,15 +102,19 @@ view home
 # much already at its limit by default; think of something in a bag: it has nowhere to go downward,
 # but can swing side to side and can go upward"). A breast at rest hangs at the end of its stretch,
 # so the mass meets a FLOOR below the sculpt: the figure lifted quickly by the hips with Ctrl (the
-# chest carried at the cursor's speed, the mass left behind) sinks a fraction of a millimetre
+# chest carried at the cursor's speed, the mass left behind) sinks a couple of millimetres
 # (`breastupl` / `breastupr`, mm along the chest, + toward the head) and rises a few as the lift
 # stops; a quick crouch by the chest the same; a quick sideways carry sways them (`breastsidel`),
 # never past the jiggle's cap; and the settle after a Ctrl move rests them (the move's own tail).
 view right
 cpress hip
 dragv 0 0.10 4 0
-expect breastupl > -1
-expect breastupl < 1
+# (2026-12-09: the floor GIVES a little first — the stretch, armaturebreasts.cpp's kBreastStretch;
+# the user: "there should be some downward movement, but not much". The lift's start now dips the
+# base female's breast about 2 mm where it sank 0.2; it never goes past the stretch's 5 mm, and
+# POSESTUDIO_BREAST_STRETCH=0 — the floor as it was — fails the second line.)
+expect breastupl > -6
+expect breastupl < -0.5
 dragv 0 0 1 9
 expect breastupl > 2
 expect breastupl < 20
@@ -121,7 +125,12 @@ press chest@0.6
 dragv 0 -0.10 4 0
 dragv 0 0 1 8
 expect breastupl > -1
-expect breastupl < 3
+# (5, was 3 — 2026-12-07: a move's STARTING jolt is felt now (the reader starts a sequence from
+# rest; POSESTUDIO_SOFTBODY_READER_COLD_START=1 is the reader as it was), and in a crouch this
+# quick — ten centimetres in four ticks — the start's and the stop's impulses fall within one swing
+# of the spring: the breast floats 13 mm up where it floated 8.5, dips half a millimetre under its
+# rest and reads 3.0 here on its way back, 1.7 before. A longer move overshoots as it did.)
+expect breastupl < 5
 release
 reset
 view front

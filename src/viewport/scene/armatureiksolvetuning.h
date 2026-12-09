@@ -447,6 +447,25 @@ constexpr float kPalmLeadDeg = 20.0f;
 /// on the wrist's own volume clearance (IkRig::volumeClearance, 3cm for a hand: the drag clamp puts a
 /// hand pressed to the hip exactly there): in full within kHandLayNear of it, none from kHandLayFar
 /// (metres, figure-scaled). A function of the target, like the foot slide's band.
+/// The half-width of the palm a hand laid on the HEAD reads its surface over (m, figure-scaled):
+/// ikHandLayRows' palm normal.
+constexpr float kHandLayPalmReach = 0.035f;
+/// How far off the head's skin the palm's reading round the POINTER's place is taken (m,
+/// figure-scaled; IkRig::skinOverHeadPoint reads the place's own way out as far off).
+constexpr float kHandLayHeadHover = 0.010f;
+/// ... and on the head the palm faces the skin over the POINTER (ikHandLayRows): in full for a
+/// pointer at or under the skin, none from this far off it; and none again for a pointer deeper in
+/// the head than DeepGone, in full to DeepFrom (m, figure-scaled).
+constexpr float kHandLayHeadCursorBand = 0.02f;
+constexpr float kHandLayHeadDeepFrom = 0.05f;
+constexpr float kHandLayHeadDeepGone = 0.075f;
+// THE LIE COMES TO REST (ikHandLayRows): under a cursor slower than this (m a tick, figure-scaled;
+// the user's own speed as the follower decays it) the lay's share and the lie's normal each move
+// toward their reading by a step that halves each time they turn back on themselves by more than
+// the band (two thousandths: of the share, or of a radian), down to the least step.
+constexpr float kHandLayRestSpeed = 0.00005f;
+constexpr float kHandLayRestBand = 0.002f;
+constexpr float kHandLayRestStepLeast = 1.0f / 64.0f;
 constexpr float kHandLayNear = 0.01f;
 constexpr float kHandLayFar = 0.06f;
 /// ... at the floor palm's weights (per rad^2, x the lay): the palm's tilt off the surface about the
@@ -510,6 +529,16 @@ constexpr float  kHandLayElbowReachMarginDeg = 5.0f;
 /// The akimbo's share eases in time (a tick's step; it decays at the same pace when the lay lets go):
 /// a hand grabbed beside the hip at rest is in the lay's band for a tick or two before it moves.
 constexpr float  kHandLayElbowEaseStep = 0.05f;
+/// A hand laid on the HEAD is tipped down onto the skin (ikHandLayRows): about its own cross axis,
+/// by the angle that takes the middle of the palm — kHandLayHeadTipAt of the way out along the
+/// hand from the wrist — to kHandLayHeadTipClear of the skin under it (m, figure-scaled: the hand's
+/// own half thickness there), kHandLayHeadTipMostDeg at most.
+constexpr float kHandLayHeadTipAt = 0.5f;
+constexpr float kHandLayHeadTipClear = 0.012f;
+constexpr float kHandLayHeadTipMostDeg = 20.0f;
+/// THE TARGET RIDES THE HEAD (ikCursorRows; JointPositionTask::rideBone): the share comes and goes
+/// by this much a tick as the head's skin begins or ceases to stand in the drag target's way.
+constexpr float  kTargetRideStep = 0.25f;
 
 /// THE DANGLE (2026-11-02): a figure lifted off the floor by a hand hangs from it — the legs come
 /// together and hang plumb from the hips (the thighs kDangleThighForwardDeg ahead of plumb), the

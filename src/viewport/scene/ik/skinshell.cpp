@@ -39,6 +39,13 @@ const bool kTrace = std::getenv("IK_SKIN_TRACE") != nullptr;
 /// IK_SKIN_NO_REDISTANCE: the A/B of redistance() — the fields as their node values were first
 /// written (steep where a closed-off end meets flesh the tangent carried on).
 const bool kNoRedistance = std::getenv("IK_SKIN_NO_REDISTANCE") != nullptr;
+/// IK_SKIN_INNER_SKIN_STAYS: the A/B of SkinShellInput::outerOnly — a field flagged so is made of
+/// every surface its bones carry, the ones inside it too, as before 2026-12-07.
+const bool kInnerSkinStays = std::getenv("IK_SKIN_INNER_SKIN_STAYS") != nullptr;
+/// IK_SKIN_COVER_ANY_SKIN: the A/B of the cover test's facing rule — any of the field's own skin
+/// far enough along a sample's normal covers it, whichever way that skin faces and whatever
+/// stands before it (the back of an ear is then left out with the back of an eyeball).
+const bool kCoverAnySkin = std::getenv("IK_SKIN_COVER_ANY_SKIN") != nullptr;
 /// IK_SKIN_NO_MESH_NORMALS: the A/B of the samples' orientation by the render mesh's own normals
 /// (buildField, step 2) — every normal oriented by the way out of the bone and the vote alone,
 /// as before 2026-12-06 (and as a skeleton dump without normals in its sidecar still is).
@@ -48,6 +55,16 @@ const bool kNoMeshNormals = std::getenv("IK_SKIN_NO_MESH_NORMALS") != nullptr;
 constexpr std::size_t kFieldMinPoints = 40;   // less skin than this makes no field
 constexpr std::size_t kProbeMinPoints = 4;    // ... and less than this no probes
 constexpr float kSampleCell = 0.005f;         // a field's samples: the mesh points thinned to this
+// THE SKIN THAT SHOWS (SkinShellInput::outerOnly; buildField, step 2b): a sample is COVERED where
+// its normal's line LEAVES the part through the field's own skin — a point of it within
+// kCoverReach of the line (or 1.5 sample spacings, on a coarse mesh), between kCoverFrom and
+// kCoverFar along it (m, figure-scaled), whose own normal runs WITH the line (their cosine over
+// kCoverFacing: skin seen from within) — with no skin before it that the line ENTERS (a point
+// from the reach on whose normal runs against the line by as much: skin seen from outside).
+constexpr float kCoverReach = 0.008f;
+constexpr float kCoverFrom = 0.025f;
+constexpr float kCoverFar = 0.30f;
+constexpr float kCoverFacing = 0.3f;
 constexpr float kCellPerSpacing = 0.75f;      // a grid's spacing as a share of its samples' ...
 constexpr float kCellMin = 0.004f;            // ... never finer than this
 constexpr float kCellMax = 0.008f;            // ... nor coarser
@@ -405,6 +422,7 @@ struct SkinShellBuilder {
         int                    heldOff = 0;
         float                  worst = 0.0f;
         int                    turned = 0; // samples the mesh's normals turned the other way (step 2)
+        int                    covered = 0; // samples left out as covered by the field's own skin (step 2b)
     };
 
     explicit SkinShellBuilder(const SkinShellInput& input)
@@ -463,7 +481,7 @@ struct SkinShellBuilder {
         for (const int k : kept) {
             samples.push_back(own[static_cast<std::size_t>(k)]);
         }
-        const std::size_t m = samples.size();
+        std::size_t m = samples.size();
         if (m < kFieldMinPoints / 2) {
             return;
         }
@@ -596,6 +614,94 @@ struct SkinShellBuilder {
                 }
             }
         }
+        // 2b. ONLY THE SKIN THAT SHOWS, for a field that asks (SkinShellInput::outerOnly;
+        //     2026-12-07, IK_SKIN_INNER_SKIN_STAYS is the A/B). A node's value is its distance to
+        //     the tangent of the NEAREST sample, whatever that sample is a surface of. A head
+        //     carries surfaces inside itself — the eyeballs are whole spheres, whose back halves
+        //     face INTO the head; the teeth, the tongue, the inside of the mouth — and behind an
+        //     eyeball or in the mouth the nearest surface is one of those, seen from its outer
+        //     side: the nodes read OUTSIDE, in the middle of the head. On the base figure that
+        //     pocket reached from the mouth to five centimetres under the crown and was open to
+        //     the field's outside (a flood fill from the grid's faces found 8 of its nodes shut in,
+        //     so filling what a field encloses was no answer and was not kept): the skull's skin
+        //     was a shell four centimetres thick with "air" behind it, and whatever read the
+        //     field at a place IN the head read the pocket — a pointer held under the skin (the
+        //     way out was DOWN), a hand carried to where the pointer is to ask how deep the body
+        //     is there (clear: no body at all). So a sample whose normal's line LEAVES THE
+        //     PART THROUGH ITS OWN SKIN is not skin that shows, and the field is made without
+        //     it: the line out of the back of an eyeball, of a tooth's root, of the tongue's
+        //     underside runs through flesh and comes out through the skull or a cheek, seen from
+        //     within, centimetres on (kCoverFrom). The line out of skin that shows either meets
+        //     nothing, or first ENTERS other skin — the skull behind an ear, the cheek beside
+        //     the wing of the nose, the other lip — which the render mesh's own normals tell
+        //     (they run against the line there): such a sample faces a gap of the outside, and
+        //     stays. (Two cuts before this one, each measured: any skin from the reach on took
+        //     the lips' seam and the lids with the mouth and the eyes, and a hand held on the
+        //     chin of one rig no longer came to rest; any skin from kCoverFrom on, whichever way
+        //     it faced, took the backs of the ears — their line runs on through the head and
+        //     out of its far side — so the gap behind an ear was solid, and on a long-eared
+        //     character a hand taken up past the ear to the top of the head re-folded its arm
+        //     148 mm in one tick where it had moved 45.) A mesh sample with no normals — a
+        //     skeleton dump's first sidecar format — tells no way a skin faces: there every
+        //     skin met is taken as a way out, the second cut's rule. The samples left out are
+        //     no part of the self-check either (they are not on the surface by design).
+        std::vector<glm::vec3> checkSamples; // every sample as thinned, and which of them was left out (the self-check's)
+        std::vector<char>      checkHidden;
+        if (!kInnerSkinStays && static_cast<std::size_t>(owner) < in.outerOnly.size() && in.outerOnly[static_cast<std::size_t>(owner)] != 0) {
+            const float reach = std::max(kCoverReach * scale, 1.5f * spacing);
+            const float from = std::max(kCoverFrom * scale, reach);
+            const float far = kCoverFar * scale;
+            PointGrid   ownGrid;
+            ownGrid.build(own, 1.25f * reach);
+            std::vector<char> hidden(m, 0);
+            std::size_t       count = 0;
+            for (std::size_t i = 0; i < m; ++i) {
+                const glm::vec3& q = samples[i];
+                const glm::vec3& along = normals[i];
+                float            leaves = 1.0e30f; // how far along the line it first leaves through the field's own skin ...
+                float            enters = 1.0e30f; // ... and first enters other skin of it
+                // (Steps of half the reach along the line, each asking the cells about it: every
+                // point within the reach of the line is within one cell of a step. Nothing met
+                // further on than where the line first leaves can change the verdict.)
+                for (float s = reach; s <= far && s <= leaves + reach; s += 0.5f * reach) {
+                    ownGrid.visit(q + along * s, 1, [&](int j) {
+                        const std::size_t jj = static_cast<std::size_t>(j);
+                        const glm::vec3   d = own[jj] - q;
+                        const float       a = glm::dot(d, along);
+                        if (a < reach || a > far || glm::dot(d, d) - a * a > reach * reach) {
+                            return;
+                        }
+                        const glm::vec3& faces = mesh[static_cast<std::size_t>(memberPoints[jj])].normal;
+                        const float      with = kCoverAnySkin || glm::dot(faces, faces) < 0.25f ? 1.0f : glm::dot(faces, along);
+                        if (with > kCoverFacing && a >= from) {
+                            leaves = std::min(leaves, a);
+                        } else if (with < -kCoverFacing) {
+                            enters = std::min(enters, a);
+                        }
+                    });
+                }
+                const bool covered = leaves < 1.0e29f && enters >= leaves;
+                hidden[i] = covered ? 1 : 0;
+                count += covered ? 1 : 0;
+            }
+            if (count > 0 && m - count >= kFieldMinPoints / 2) {
+                checkSamples = samples;
+                checkHidden = hidden;
+                std::size_t to = 0;
+                for (std::size_t i = 0; i < m; ++i) {
+                    if (!hidden[i]) {
+                        samples[to] = samples[i];
+                        normals[to] = normals[i];
+                        ++to;
+                    }
+                }
+                samples.resize(to);
+                normals.resize(to);
+                m = to;
+                made.covered = static_cast<int>(count);
+                grid.build(samples, 0.018f * scale);
+            }
+        }
         // 3. The grid: the samples' box, padded; the spacing by the samples'.
         glm::vec3 lo = samples[0], hi = samples[0];
         for (const glm::vec3& p : samples) {
@@ -718,9 +824,33 @@ struct SkinShellBuilder {
         for (const int k : kept) {
             wasKept[static_cast<std::size_t>(k)] = 1;
         }
+        PointGrid checkGrid; // (the samples as thinned: a point by a sample that was left out is not on the surface either)
+        if (!checkSamples.empty()) {
+            checkGrid.build(checkSamples, 0.018f * scale);
+        }
         for (std::size_t i = 0; i < own.size(); ++i) {
             if (wasKept[i]) {
                 continue;
+            }
+            if (!checkSamples.empty()) {
+                int   nearest = -1;
+                float best = 1.0e30f;
+                for (int ring = 0; ring <= checkGrid.ringsToCover(); ++ring) {
+                    checkGrid.visitShell(own[i], ring, [&](int j) {
+                        const glm::vec3 d = checkSamples[static_cast<std::size_t>(j)] - own[i];
+                        const float     d2 = glm::dot(d, d);
+                        if (d2 < best) {
+                            best = d2;
+                            nearest = j;
+                        }
+                    });
+                    if (nearest >= 0 && std::sqrt(best) <= static_cast<float>(ring) * checkGrid.cell) {
+                        break;
+                    }
+                }
+                if (nearest >= 0 && checkHidden[static_cast<std::size_t>(nearest)]) {
+                    continue;
+                }
             }
             float     d = 0.0f, v = 0.0f, slope = 1.0f;
             glm::vec3 g(0.0f);
@@ -819,6 +949,9 @@ std::uint64_t inputHash(const SkinShellInput& in) {
     }
     if (!in.probeCell.empty()) {
         mix(in.probeCell.data(), in.probeCell.size() * sizeof(float));
+    }
+    if (!in.outerOnly.empty()) {
+        mix(in.outerOnly.data(), in.outerOnly.size() * sizeof(char));
     }
     mix(&in.sizeScale, sizeof(float));
     return h;
@@ -1028,9 +1161,9 @@ std::shared_ptr<const SkinShell> SkinShell::build(const SkinShellInput& in) {
         heldOff += made[k].heldOff;
         shell->checkWorst = std::max(shell->checkWorst, made[k].worst);
         if (kTrace) {
-            std::fprintf(stderr, "[skin] field of bone %d: %d samples (of %zu points), spacing %.1f mm, grid %dx%dx%d at %.1f mm, steepest %.2f; held out %d, off the surface %d, worst %.1f mm; %d normals turned by the mesh's\n",
+            std::fprintf(stderr, "[skin] field of bone %d: %d samples (of %zu points), spacing %.1f mm, grid %dx%dx%d at %.1f mm, steepest %.2f; held out %d, off the surface %d, worst %.1f mm; %d normals turned by the mesh's; %d covered samples left out\n",
                          owners[k], field.samples, fieldPoints[static_cast<std::size_t>(owners[k])].size(), field.spacing * 1000.0f, field.nx, field.ny,
-                         field.nz, field.cell * 1000.0f, field.steepest, made[k].heldOut, made[k].heldOff, made[k].worst * 1000.0f, made[k].turned);
+                         field.nz, field.cell * 1000.0f, field.steepest, made[k].heldOut, made[k].heldOff, made[k].worst * 1000.0f, made[k].turned, made[k].covered);
         }
     }
     shell->checkOffShare = heldOut > 0 ? static_cast<float>(heldOff) / static_cast<float>(heldOut) : 0.0f;

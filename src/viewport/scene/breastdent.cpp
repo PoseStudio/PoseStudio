@@ -260,6 +260,9 @@ void BreastDent::build(const ModelData& data, const Armature& armature, uint32_t
         for (std::size_t t = 0; t + 2 < md.indices.size(); t += 3) {
             for (int s = 0; s < 2; ++s) {
                 const std::vector<int>& of = pointOf[s][k];
+                if (md.indices[t] >= of.size() || md.indices[t + 1] >= of.size() || md.indices[t + 2] >= of.size()) {
+                    continue; // (an index past the mesh's vertices: a damaged mesh's triangle is no neighbour)
+                }
                 const int               a = of[md.indices[t]], b = of[md.indices[t + 1]], c = of[md.indices[t + 2]];
                 const int               corner[3] = {a, b, c};
                 for (int e = 0; e < 3; ++e) {
@@ -1050,7 +1053,9 @@ bool BreastDent::update(const std::vector<Mesh>& meshes, const CorrectiveSet& co
             }
             glm::vec3 bindMove(0.0f), bindNormal(0.0f);
             if (linearSkinning) {
-                const glm::mat3 back = glm::inverse(linear[i]);
+                // (A blend of joints that cancels — a vertex weighted across a fold turned right
+                // over — has no inverse: such a point takes its dent as it is.)
+                const glm::mat3 back = std::abs(glm::determinant(linear[i])) > 1.0e-6f ? glm::inverse(linear[i]) : glm::mat3(1.0f);
                 bindMove = back * move;
                 bindNormal = back * turned;
             } else {

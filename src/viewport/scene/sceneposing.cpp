@@ -317,6 +317,13 @@ bool Scene::softBodyMoving(int index) const {
     return model != nullptr && model->softBodyMoving();
 }
 
+void Scene::primeSoftBody(int index) {
+    Model* model = modelOrNull(index);
+    if (model != nullptr && model->hasSkeleton()) {
+        model->primeSoftBody();
+    }
+}
+
 void Scene::settleSoftBody(int index) {
     if (Model* model = modelOrNull(index)) {
         model->settleSoftBody();

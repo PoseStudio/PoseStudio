@@ -470,6 +470,8 @@ public:
     bool  tickSoftBody(int index, float dt);
     bool  softBodyMoving(int index) const;
     void  settleSoftBody(int index);
+    /// A change that is no drag is about to move model @p index (Armature::primeSoftBody).
+    void  primeSoftBody(int index);
     void  applySoftBodySettings();
     float breastSwingDeg(int side) const;
     float breastHangMm(int side) const;

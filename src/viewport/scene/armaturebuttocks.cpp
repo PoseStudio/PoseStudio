@@ -82,6 +82,7 @@ constexpr float kButtockVelSmooth = 0.4f;      ///< The hip joint's velocity low
 constexpr float kButtockAccelSmooth = 0.3f;    ///< ... and the acceleration by this after (a trembling hand is a g and a half raw) ...
 constexpr float kButtockAccelDeadG = 0.15f;    ///< ... and accelerations under this (g) read as none: the breasts' reader as it stood that day (theirs is 0.55 / 0.45 / 0.18 since).
 constexpr float kButtockAccelMaxG = 1.5f;      ///< ... and read up to this.
+constexpr float kButtockMassShare = 0.6f;      ///< WHERE A CHEEK'S JOLT IS READ: this share of the way from the hip joint to the cheek's apex (the middle of its flesh, not its skin).
 
 const float kButtockDown = envNonEmptyOr("POSESTUDIO_BUTTOCK_DOWN", kButtockDownDefault * 1000.0f) / 1000.0f;
 const float kButtockSide = envNonEmptyOr("POSESTUDIO_BUTTOCK_SIDE", kButtockSideDefault * 1000.0f) / 1000.0f;
@@ -155,6 +156,7 @@ void Armature::setupButtocks() {
         if (points == 0) {
             continue;
         }
+        cheek.massBind = glm::mix(hips, cheek.apexBind, kButtockMassShare);
         if (kSoftBodyTrace) {
             std::fprintf(stderr, "[buttock] %s apex %.1f mm behind and %.1f mm below the hip joint, %.1f mm out (%d points), field radius %.0f mm\n",
                          side > 0.0f ? "L" : "R", (hips.z - cheek.apexBind.z) * 1000.0f, (hips.y - cheek.apexBind.y) * 1000.0f,
@@ -232,31 +234,48 @@ void Armature::tickButtocks(float dt, float readDt, bool& movingOut) {
         return;
     }
     if (!m_buttockDynamic) {
-        m_buttockReader.reset(); // (the first tick of a sequence: no velocity to read yet)
         for (Buttock& b : m_buttocks) {
+            b.reader.startAtRest(); // (the first tick of a sequence: the body stood still until now)
             b.disp = glm::vec3(0.0f);
             b.vel = glm::vec3(0.0f);
         }
     }
-    // THE HIPS' ACCELERATION, read as the breasts read the chest's: the hip joint's velocity
-    // smoothed before it is differenced, the acceleration smoothed after, the dead band, the cap.
-    float           mag = 0.0f;
-    const glm::vec3 felt = m_buttockReader.sample(glm::vec3(m_transform * m_poseGlobal[static_cast<std::size_t>(m_buttockRoot)][3]), readDt, // (the tick's real length — tickSoftBody)
-                                                  kButtockVelSmooth, kButtockAccelSmooth, kButtockAccelDeadG, kButtockAccelMaxG, mag);
-    // Into the hips' frame (the model transform taken off first): the rest the mass is drawn to is
-    // the acceleration's alone — a pose changes nothing — sideways and along the trunk.
-    const glm::vec3 aFrame = worldInBoneFrame(m_buttockRoot, felt) * kButtockJoltShare;
-    const float     strength = softbody::buttockStrength(); // (the tab's Softness of the buttocks' own; the breasts' until 2026-11-07)
-    const glm::vec3 restBase(-kButtockSide * aFrame.x * strength, -kButtockDown * aFrame.y * strength, 0.0f);
-    const float     h = dt / static_cast<float>(kButtockSubsteps);
-    bool            moving = false;
+    const std::size_t root = static_cast<std::size_t>(m_buttockRoot);
+    // (... by the FIGURE'S SIZE, 2026-12-07: the amounts are a full-size body's millimetres, and on
+    // a half-size figure the same millimetres were twice the jiggle on a field half as wide. The
+    // rig's scale is 1 for every body within fifteen percent of the reference's, so nothing moves there.)
+    const float       sized = m_ikRig ? m_ikRig->sizeScale() : 1.0f;
+    const float       strength = softbody::buttockStrength() * sized; // (the tab's Softness of the buttocks' own; the breasts' until 2026-11-07)
+    const float       h = dt / static_cast<float>(kButtockSubsteps);
+    bool              moving = false;
+    float             traceMag = 0.0f;
+    glm::vec3         traceRest(0.0f);
     for (Buttock& b : m_buttocks) {
+        // THE CHEEK'S OWN ACCELERATION — THE JOLT IS READ AT THE FLESH (2026-12-07): the place of
+        // the cheek's flesh, carried by the hips as they stand, its velocity smoothed before it is
+        // differenced, the acceleration smoothed after, the dead band, the cap. Read at the hip
+        // JOINT, as it was (one reader for both cheeks), a roll or a twist of the pelvis about that
+        // joint — a hip sway, a stride's turn, a quick bow from the hips — jolted nothing, and the
+        // two cheeks could never move against each other; at the flesh a sway takes one cheek up
+        // and the other down, as a walk does.
+        const glm::vec3 point = kSoftBodyJoltAtJoint ? glm::vec3(m_transform * m_poseGlobal[root][3])
+                                                     : glm::vec3(m_transform * m_poseGlobal[root] * m_bones[root].inverseBind * glm::vec4(b.massBind, 1.0f));
+        float           mag = 0.0f;
+        const glm::vec3 felt = b.reader.sample(point, readDt, kButtockVelSmooth, kButtockAccelSmooth, kButtockAccelDeadG, kButtockAccelMaxG, mag); // (readDt: the tick's real length — tickSoftBody)
+        // Into the hips' frame (the model transform taken off first): the rest the mass is drawn to is
+        // the acceleration's alone — a pose changes nothing — sideways and along the trunk.
+        const glm::vec3 aFrame = worldInBoneFrame(m_buttockRoot, felt) * kButtockJoltShare;
+        const glm::vec3 restBase(-kButtockSide * aFrame.x * strength, -kButtockDown * aFrame.y * strength, 0.0f);
+        if (&b == &m_buttocks.front()) {
+            traceMag = mag;
+            traceRest = restBase;
+        }
         const float omega = glm::two_pi<float>() * kButtockHz * (b.side < 0.0f ? kButtockDetune : 1.0f);
         glm::vec3   rest = restBase;
         for (int k = 0; k < kButtockSubsteps; ++k) {
             rest = restBase;
             rest.x += b.side * kButtockSplay * (0.0f - b.disp.y); // (the figure of eight: a drop spreads the cheeks)
-            softBodyStiffenedStep(b.disp, b.vel, rest, omega, kButtockDamping, kButtockCap, kButtockStiffenMax, h);
+            softBodyStiffenedStep(b.disp, b.vel, rest, omega, kButtockDamping, kButtockCap * sized, kButtockStiffenMax, h);
             b.disp.z = 0.0f; // (nothing in and out)
             b.vel.z = 0.0f;
         }
@@ -266,7 +285,7 @@ void Armature::tickButtocks(float dt, float readDt, bool& movingOut) {
             // the part dead until the drag ended. The breasts' guard does the same.)
             b.disp = glm::vec3(0.0f);
             b.vel = glm::vec3(0.0f);
-            m_buttockReader.reset();
+            b.reader.reset();
         }
         if (!softBodyAtRest(rest - b.disp, b.vel)) {
             moving = true;
@@ -276,8 +295,9 @@ void Armature::tickButtocks(float dt, float readDt, bool& movingOut) {
     movingOut = movingOut || moving;
     if (kSoftBodyTickTrace) {
         const Buttock& b = m_buttocks.front();
-        std::fprintf(stderr, "[buttock-tick] accel %.2f g | disp %+.1f %+.1f mm (rest %+.1f %+.1f)\n", mag * kButtockJoltShare,
-                     b.disp.x * 1000.0f, b.disp.y * 1000.0f, restBase.x * 1000.0f, restBase.y * 1000.0f);
+        const Buttock& o = m_buttocks.back(); // (the other cheek: the two read their own jolts, and may move against each other)
+        std::fprintf(stderr, "[buttock-tick] accel %.2f g | disp %+.1f %+.1f mm (rest %+.1f %+.1f) | other %+.1f %+.1f mm\n", traceMag * kButtockJoltShare,
+                     b.disp.x * 1000.0f, b.disp.y * 1000.0f, traceRest.x * 1000.0f, traceRest.y * 1000.0f, o.disp.x * 1000.0f, o.disp.y * 1000.0f);
     }
 }
 
@@ -293,18 +313,19 @@ void Armature::kickButtocks(float impactSpeed) {
         }
         m_buttockDynamic = true;
     }
-    // The kick is the landing's whole deceleration: the reader forgets the fall.
-    m_buttockReader.reset();
+    // The kick is the landing's whole deceleration: the readers forget the fall.
     const glm::vec3 downFrame = worldInBoneFrame(m_buttockRoot, glm::vec3(0.0f, -1.0f, 0.0f));
     for (Buttock& b : m_buttocks) {
-        b.vel += glm::vec3(downFrame.x, downFrame.y, 0.0f) * (impactSpeed * kButtockImpactShare * softbody::buttockStrength());
+        b.reader.reset();
+        b.vel += glm::vec3(downFrame.x, downFrame.y, 0.0f) *
+                 (impactSpeed * kButtockImpactShare * softbody::buttockStrength() * (m_ikRig ? m_ikRig->sizeScale() : 1.0f));
     }
 }
 
 void Armature::settleButtocks() {
     m_buttockDynamic = false;
-    m_buttockReader.reset();
     for (Buttock& b : m_buttocks) {
+        b.reader.reset();
         b.disp = glm::vec3(0.0f);
         b.vel = glm::vec3(0.0f);
     }

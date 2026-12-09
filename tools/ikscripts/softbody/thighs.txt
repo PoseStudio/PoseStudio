@@ -33,8 +33,12 @@ reset
 
 # 3. A foot swung out. (The standing leg's thigh jiggles about as far: the hips shift their
 #    weight over it, and each thigh reads its own middle's acceleration.)
+#    2026-12-07: read as the move ENDS, two ticks into the hold — the flesh trails the leg as
+#    the swing begins (3.6 mm at that tick; the start of a move is felt since the jolt's reader
+#    stopped throwing its first instant away) and swings on past its rest after the stop (2.8).
+#    Seven ticks into the hold, where this line used to read, it is crossing its rest (0.9).
 press lFoot
-dragv 0.16 -0.08 6 7
+dragv 0.16 -0.08 6 2
 expect thighl > 1.0
 shot 03_foot_swung_out
 release

@@ -545,6 +545,10 @@ public:
     /// @p everyPair false: only the pairs of parts the shell keeps apart (the last drag's: its
     /// rules, and every part of two limbs pinned to each other).
     float skinPenetration(bool fingers = false, int* probeBone = nullptr, int* fieldBone = nullptr, bool everyPair = true) const;
+    /// Per bone (@p out, sized to the bones): of an arm that HANGS idle in the drag in hand — no pin
+    /// of the rig's and no joined pin in it — which no row of the volumes' or the skin's is on (the
+    /// hang keeps it out of the body: ikPlaneRows). The harness's held-skin measure leaves it out.
+    void hangingArmBones(std::vector<char>& out) const;
     /// How far the skin of @p bone's own part (a forearm, a hand's palm, a shin) stands from the
     /// TRUNK's skin in the pose as it is (m; negative: inside it; 1e9 where nothing is within
     /// reach or the figure has no skin shell) — IkRig::skinGapToTrunk. @p fieldBone (optional):
@@ -560,7 +564,15 @@ public:
     /// vector) — IkRig::skinDistanceToTrunk. False without a skin shell, or where no trunk bone's
     /// skin answers for the point. What a test gesture sizes itself by: "a hand's breadth inside
     /// the skin of THIS body's back", where a distance from the spine fits one body alone.
-    bool trunkSkinAt(const glm::vec3& point, float& distance, glm::vec3& outward) const;
+    bool trunkSkinAt(const glm::vec3& point, float& distance, glm::vec3& outward, bool withHead = false) const;
+    /// How far ANY two body parts' skins stand from each other in the pose as it is, whatever rule
+    /// holds the pair (m; negative: inside; 1e9: out of reach, one limb, or no shell) —
+    /// IkRig::skinGapOfParts: the trunk and the head count as limbs. The touch matrix's measure.
+    float skinGapOfParts(int boneA, int boneB, int* probeBone = nullptr, int* fieldBone = nullptr, bool partsOnly = false, float clearOfA = 0.0f,
+                         bool withFingers = false) const;
+    /// The skin of @p bone's limb (the trunk and the head count) at a point, in the pose as it is —
+    /// IkRig::skinDistanceToLimbOf. What a test gesture aims itself by.
+    bool limbSkinAt(int bone, const glm::vec3& point, float& distance, glm::vec3& outward) const;
 
     // --- The IK GRAB POINT: where on the selected bone the user took hold ---
     /// A click picks a bone by its BODY as readily as by its joint, and what the user has hold of
@@ -712,12 +724,29 @@ public:
     void  settleSoftBody();
     /// True while the spring's state is away from rest (the fall's tail keeps ticking for it).
     bool  softBodyMoving() const;
+    /// THE SOFT BODY RUNS ON (2026-12-08): set by the application's Model, never by the harness.
+    /// On, the soft body's springs are not the DRAG's to finish — a drag's settle ends with the
+    /// POSE (no ticks of the soft body alone), endIkDrag and the landing's end leave the springs as
+    /// they are, and the viewport window ticks them on by themselves until they rest (its soft
+    /// tail: vulkanwindow_ik.cpp) — so a press, a dial or the Ground button that follows goes on
+    /// from them instead of snapping the breasts to rest. Off (the harness and every tool), the
+    /// drag ticks them to rest and endIkDrag settles them, as it always did.
+    void  setSoftBodyTailOutside(bool on) { m_softBodyTailOutside = on; }
+    bool  softBodyTailOutside() const { return m_softBodyTailOutside; }
+    /// The soft body is about to be moved by something that is no drag (a Transform dial, B / S /
+    /// T, the Figure group): one tick of the body as it stands, so its springs and acceleration
+    /// readers start HERE and the change that follows is felt — a lag and a swing — where the
+    /// resting swing would have jumped with the pose. Nothing if a sequence is already running.
+    void  primeSoftBody();
     /// The settings changed (the Soft Body Physics tab): set up if needed and re-pose.
     void  applySoftBodySettings();
     /// The swing of the left (0) or right (1) breast, degrees — the scripts' `breastl` / `breastr`.
     float breastSwingDeg(int side) const;
     /// How far that breast is drawn out along its tether (mm): the hang, dynamic or resting.
     float breastHangMm(int side) const;
+    /// How far that breast's FREE mass stands from the rest the pose gives it (mm): a bounce's lag
+    /// and swing; 0 between ticks and at rest.
+    float breastFromRestMm(int side) const;
     /// How far that breast has moved sideways as rendered (mm, + outward toward the armpit): on her back the spread, on her side the fall.
     float breastSideMm(int side) const;
     /// How far that breast has moved along the chest (mm, + up toward the head): a bow's lift, a jolt's or a landing's bounce; below 0 only by the floor's give.
@@ -1287,6 +1316,9 @@ private:
     void               hangStopFraction(HangTurn& t);                           ///< one turn stopped at the volumes and the floor
     /// True when a pin or a floor contact of the drag sits in the arm: the solve has it, not the hang.
     bool hangArmHeld(const HangArm& arm) const;
+    /// Whether a pin of the rig's (any: a shadow too) or a joined pin is in that hanging arm — its
+    /// rows then stand like any posed limb's (ikPlaneRows' volume exemption, hangingArmBones).
+    bool hangArmPinned(const HangArm& arm) const;
 
     // --- armatureikhangrelax.cpp: IDLE ARMS HANG below the shoulder (called by hangIdleArms) ---
     float              handLowestOverFloor(int wrist) const;                    ///< the hand's lowest part over the floor (m): the wrist and what hangs below it, each against its clearance
@@ -1362,8 +1394,19 @@ private:
     void      setupBreasts();
     struct BreastReading; ///< What setupBreasts reads off one pectoral candidate's patch of skin (defined in armaturebreasts.cpp).
     BreastReading readBreastPatch(int bone, bool left, float scale) const; ///< ... the reading of one candidate
-    glm::vec3 breastGravityInChest(const Breast& b, bool effective) const; ///< Gravity (g) in the chest's frame: effective (less the chest's acceleration) or the pose's own.
-    glm::vec3 breastRestDisplacement(const Breast& b, bool effective = true) const; ///< Where the mass rests under that gravity (m, chest frame): the effective one, or the pose's own.
+    glm::vec3 breastGravityInChest(const Breast& b, bool effective) const; ///< Gravity (g) in the chest's frame: effective (less the acceleration of the breast's own place) or the pose's own.
+    glm::vec3 breastMassPoint(const Breast& b) const; ///< WHERE A BREAST'S JOLT IS READ (world): the middle of its body, carried by the chest as it stands (the chest joint under POSESTUDIO_SOFTBODY_JOLT_AT_JOINT).
+    glm::vec3 breastRestDisplacement(const Breast& b, bool effective = true) const; ///< Where the mass rests under that gravity (m, chest frame): the effective one, or the pose's own — and no further toward the other breast than the two can press together (THE TWO BREASTS MEET).
+    glm::vec3 breastRestAlone(const Breast& b, bool effective) const; ///< ... as gravity alone would rest it, the other breast not there.
+    const Breast* otherBreast(const Breast& b) const;      ///< The breast of the other side, or null.
+    /// THE FLOOR UNDER A BREAST: displacement @p d (chest frame) with its part along the tether
+    /// cut back so that the nipple stays on the floor — and pressed in by no more than a breast
+    /// presses in on her back. Unchanged where the chest does not face the floor or stands clear of it.
+    glm::vec3 breastOverFloor(const Breast& b, glm::vec3 d) const;
+    /// THE TWO BREASTS MEET: how far (m, >= 0) breast @p b gives back of its travel toward the
+    /// sternum, given its own displacement and the other breast's (chest frame) — softly from
+    /// where the two bodies touch (@p soft), or by the most they press together and no more.
+    float breastMeetGiveBack(const Breast& b, const glm::vec3& mine, const Breast& other, const glm::vec3& others, bool soft) const;
     glm::mat4 breastSwingMatrix(const Breast& b) const;
     const Breast* breastOfSide(int side) const;            ///< The left (0) / right (1) breast while the breasts are on and set up, else null: the scripts' metrics.
     glm::vec3 breastFreeDisplacement(const Breast& b) const; ///< Where a breast's mass stands with NO limb on it: the spring's own state while a tick sequence runs, else its rest in the pose.
@@ -1380,6 +1423,7 @@ private:
     bool      breastsMoving() const;
     float     breastCapOf(const Breast& b) const;       ///< The jiggle's ceiling for that breast (m): how far its mass may stand from the pose's rest across the tether.
     float     breastPressMostOf(const Breast& b) const; ///< How far it may be pressed into the chest (m).
+    float     breastStretchOf(const Breast& b) const;   ///< How far below the sculpt its floor gives before it is the floor (m: the stretch).
     // --- armaturebreastcontact.cpp: A LIMB PRESSES A BREAST — the breast gives, and the posing lets the limb that far in ---
     void      updateBreastGive();                        ///< Tells the rig how far each breast's skin gives (IkRig::setSkinGive), or that none does.
     void      setupBreastSkinShare(Breast& b, float scale) const; ///< A bone-carried breast's grid of the skin's share of its motion, across the edge of its patch (setupBreasts).
@@ -1391,7 +1435,7 @@ private:
     glm::vec3 breastContactProject(const Breast& b, const glm::vec3& free, const glm::vec3& disp, float* residual = nullptr, int* touches = nullptr, glm::vec3* way = nullptr, std::vector<HeldUpPart>* parts = nullptr) const; ///< The displacement `disp`, moved out of the way of whatever limb stands in the breast (m, chest frame); `free`: where the mass stands with no limb on it — what a push is measured from.
     glm::vec3 breastPushTarget(const Breast& b, const glm::vec3& free, const glm::vec3& pushed, int backSteps, glm::vec3& way, float& residual, int& touches, std::vector<HeldUpPart>* parts = nullptr) const; ///< Where a limb's push should be for the pose as it stands, given where it is (`pushed`, on top of `free`): out of what presses on the breast, and back toward its free place wherever nothing holds it (up to `backSteps` steps).
     static void rememberHeldUp(Breast& b, const std::vector<HeldUpPart>& parts); ///< Keeps what the reading said of the limb parts that hold the breast up (Breast::heldUp): a sunk part keeps being under it.
-    static void holdBreastPush(Breast& b, const glm::vec3& target, bool home); ///< Leads the breast's held target (Breast::contactTarget) toward `target` with slack, a hunt's included; `home`: nothing is on it — all the way back.
+    static void holdBreastPush(Breast& b, const glm::vec3& target, bool home, bool stillPose = false); ///< Leads the breast's held target (Breast::contactTarget) toward `target` with slack, a hunt's included; `home`: nothing is on it — all the way back; `stillPose`: no joint has moved since the last tick (kBreastStillPose: a hunt settles).
     void      refreshBreastContacts();                   ///< Between ticks: each breast's `contact` for the pose as it stands. True work only where a limb is near.
     // --- armaturebreastsquash.cpp: THE SQUASH — a breast a limb presses on changes shape, by its size ---
     /// The shape a breast is in: the strain, the part of its displacement shown as that change of
@@ -1820,6 +1864,7 @@ private:
     float                         m_jsAkimboRefDeg = 0.0f; ///< the channel value that stands the upper arm kHandLayElbowOutDeg out
     float                         m_jsAkimboShare = 0.0f;  ///< the lay x the surface's lateral share x the hips' band x the ease (0 = off)
     float                         m_jsAkimboEase = 0.0f;   ///< the time ease (kHandLayElbowEaseStep a tick, decaying when the lay lets go)
+    float                         m_jsTargetRide = 0.0f;   ///< THE TARGET RIDES THE HEAD (dragIkTo, ikCursorRows): the share by which the dragged joint's target is a place on the head's own skin (eased kTargetRideStep a tick)
 
     // G4. THE FEET (the pin rows, armatureiksolvepins.cpp; the slid sole, armatureiksolvecursor.cpp)
     /// Per bone: the pin target the solve is USING — the rig's, approached at a capped pace
@@ -1897,6 +1942,18 @@ private:
     /// behind the back rests on its back — the forearm cannot supinate that far, and palm-in it
     /// flexed the wrist to its limit to comply).
     float                         m_jsHandLaySide = 1.0f;
+    /// ... and THE LIE AS THE LAST TICK USED IT (ikHandLayRows: THE LIE COMES TO REST) — how far
+    /// the hand lies on the surface (the lay's share) and the way the surface faces (its normal),
+    /// each with the step it moves by under a cursor that stands still, halved each time it
+    /// turns back on itself, and the way it last went.
+    float                         m_jsHandLayShare = 0.0f;
+    float                         m_jsHandLayShareStep = 1.0f;
+    int                           m_jsHandLayShareWent = 0;
+    bool                          m_jsHandLayShareValid = false;
+    glm::vec3                     m_jsHandLayNormal{0.0f};
+    glm::vec3                     m_jsHandLayNormalWent{0.0f};
+    float                         m_jsHandLayNormalStep = 1.0f;
+    bool                          m_jsHandLayNormalValid = false;
     bool                          m_jsHandsPlanted = false;     ///< This tick: a live, non-shadow wrist contact stands (ikTrunkPolicy) — the trunk waits for it to go before it comes up.
     /// Per bone: how far GONE a live contact's hold was last tick (0..1; ikPinRowLiveContact's fade, eased).
     std::vector<float>            m_jsContactGone;
@@ -2065,8 +2122,8 @@ private:
     };
     BreastGiveKey       m_breastGiveKey;
     bool                m_breastDynamic = false;     ///< The spring's state is in use (between ticks); else the resting swing applies.
-    glm::vec3           m_breastGravity{0.0f, -1.0f, 0.0f}; ///< Effective gravity in g (world): g less the chest's acceleration, smoothed.
-    SoftBodyAccelReader m_breastReader;              ///< The chest joint's acceleration, read off its motion: the jolt the mass feels.
+    std::vector<glm::vec3> m_breastPoseSeen;         ///< Every joint's place at the last breast tick: whether the pose stands still (tickBreasts, kBreastStillPose).
+    bool                m_softBodyTailOutside = false; ///< setSoftBodyTailOutside: the window ticks the soft body's tail, not the drag.
     BreastField                m_breastFields[2];           ///< Left, right.
     bool                       m_breastFieldsReady = false; ///< setupBreastFields ran (with the rig and the body mesh).
     std::vector<unsigned char> m_breastFieldSkin;           ///< Per bone: 1 where its skin may carry a breast's field (the spine links and their riders, the collars, the neck).
@@ -2078,7 +2135,6 @@ private:
     float                      m_buttockRadius = 0.13f; ///< The field's reach about an apex (m, figure-scaled).
     float                      m_buttockFront = 0.0f;   ///< The field reaches no further forward than this depth (bind z) ...
     float                      m_buttockFrontFade = 0.02f; ///< ... fading out over this much behind it (m, figure-scaled).
-    SoftBodyAccelReader        m_buttockReader; ///< The hip joint's acceleration, read as the breasts read the chest's.
     std::vector<Thigh>         m_thighs;                ///< The two thighs (left, right), or none.
     std::vector<unsigned char> m_thighSkin;             ///< Per bone: 0 no thigh's skin, 1 the left thigh's (the bone and its twist helpers), 2 the right's.
     bool                       m_thighsReady = false;   ///< setupThighs ran (with the rig) — whether or not it found two thighs: m_thighs says.

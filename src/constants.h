@@ -152,11 +152,11 @@ namespace Constants {
     inline constexpr const char* PREF_WHATS_NEW_SEEN_VERSION = "WhatsNewSeenVersion";
     /// The Soft Body Physics tab (properties/softbodypanel): the switches (absent = on) and the dials in percent (absent = 100).
     inline constexpr const char* PREF_SOFTBODY_BREASTS = "SoftBodyBreasts";
-    inline constexpr const char* PREF_SOFTBODY_BREAST_STRENGTH = "SoftBodyBreastStrength";
+    inline constexpr const char* PREF_SOFTBODY_BREAST_STRENGTH = "SoftBodyBreastSoftnessV3"; // the breasts' Softness dial, 0-200 (absent = 100). The key was "SoftBodyBreastStrength" until 2026-12-08, when the dial's 100 became what 120 had been (softbodysettings.h, kBreastSoftnessUnit), and "SoftBodyBreastSoftness" until 2026-12-09, when it became what 140 was then: a value stored under an old key is in an old unit and is not read
     inline constexpr const char* PREF_SOFTBODY_BUTTOCKS = "SoftBodyButtocks";
     inline constexpr const char* PREF_SOFTBODY_ENABLED = "SoftBodyEnabled";                 // the Soft Body Physics tab's master switch (absent = on)
-    inline constexpr const char* PREF_SOFTBODY_BREAST_BOUNCE = "SoftBodyBreastBounce";      // the breasts' Bounce dial, 0-200 (absent = 100)
-    inline constexpr const char* PREF_SOFTBODY_BREAST_SQUISH = "SoftBodyBreastSquish";      // the breasts' Squish dial, 0-200 (absent = 100): how far a breast gives and changes shape under a limb
+    inline constexpr const char* PREF_SOFTBODY_BREAST_BOUNCE = "SoftBodyBreastBouncinessV3"; // the breasts' Bounce dial, 0-200 (absent = 100). "SoftBodyBreastBounce" until 2026-12-08, when the dial's 100 became what 50 had been (kBreastBounceUnit), and "SoftBodyBreastBounciness" until 2026-12-09, when it became what 90 was then
+    inline constexpr const char* PREF_SOFTBODY_BREAST_SQUISH = "SoftBodyBreastSquishiness"; // the breasts' Squish dial, 0-200 (absent = 100): how far a breast gives and changes shape under a limb. "SoftBodyBreastSquish" until 2026-12-08, when the dial's 100 became what 90 had been (kBreastSquishUnit)
     inline constexpr const char* PREF_SOFTBODY_BUTTOCK_STRENGTH = "SoftBodyButtockStrength"; // the buttocks' own Softness dial, 0-200 (absent = 100)
     inline constexpr const char* PREF_SOFTBODY_THIGHS = "SoftBodyThighs";                    // SOFT THIGHS: the thighs jiggle with the legs' movement (absent = on)
     inline constexpr const char* PREF_SOFTBODY_THIGH_STRENGTH = "SoftBodyThighSoftness";     // ... and their own Softness dial, 0-200 (absent = 100). The key was "SoftBodyThighStrength" for the one day the dial's 100 was 1.67 times this one's (2026-12-01: the 60 found right then is the 100 of now — a value stored under the old key is in the old unit and is not read)

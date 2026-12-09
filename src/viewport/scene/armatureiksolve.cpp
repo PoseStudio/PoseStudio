@@ -972,7 +972,9 @@ bool Armature::settleIkSolveTick() {
     if (!m_jsPinsEasing && !postStepsMoving) {
         // THE SOFT BODY'S TAIL: the pose is at rest; the breasts, if they still bounce, tick on by
         // themselves — no solve, so the pose does not depend on how long they take (2026-11-05).
-        if (m_jsSoftBodyMoving) {
+        // (In the application the window ticks that tail, after the drag has ended: armature.h,
+        // setSoftBodyTailOutside.)
+        if (m_jsSoftBodyMoving && !m_softBodyTailOutside) {
             m_jsSoftBodyMoving = tickSoftBody(kTickSeconds);
             return m_jsSoftBodyMoving;
         }

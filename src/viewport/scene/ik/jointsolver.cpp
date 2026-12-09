@@ -65,6 +65,19 @@ const bool kDensePasses = std::getenv("IK_JS_DENSE_PASSES") != nullptr;
 const bool kFullTrialPlanes = std::getenv("IK_JS_FULL_TRIAL_PLANES") != nullptr;
 // Beside a skin contact (2026-12-04; each is the A/B of one rule — see solve() and descend()):
 const bool kContactRetryEveryCall = std::getenv("IK_JS_CONTACT_RETRY_EVERY_CALL") != nullptr; // the fold retry never sits a call out
+/// IK_JS_CONTACT_BOOKKEEPING_OLD: the A/B probe of three faults in the contact descent's memory,
+/// mended 2026-12-07 — (1) a kicked descent that is DROPPED left its mark: the poses it stood at
+/// were told to Problem::planesStoodAt (a wrist or an ankle then joined the solve for the rest of
+/// the drag on the word of a pose the body never took: the leak the stood-at rule was made to
+/// stop for refused trials) and its fresh-ladder and kink counters stood for the next call's;
+/// (2) the fresh ladder's and the kink iteration's sit-outs, built up to 15 and 63 calls in a
+/// still hold, were not ended when the target moved on (the fold retry's own sit-out is): the
+/// first stalls of the next move got ten refused dampings each and no fresh ladder; (3) the fold
+/// retry's give-up read its cost curve by ITERATION while the curve was pushed only by iterations
+/// that reached the end of the loop — one that went on to a fresh ladder or a kink iteration
+/// pushed nothing, so the window compared the wrong iterations (a winner given up: the limb left
+/// on its saddle), and with four such iterations the read was past the curve's end.
+const bool kContactBookkeepingOld = std::getenv("IK_JS_CONTACT_BOOKKEEPING_OLD") != nullptr;
 const bool kContactRetryRunsOut = std::getenv("IK_JS_CONTACT_RETRY_RUNS_OUT") != nullptr;     // ... and its descent is never given up early
 const bool kContactDampingFresh = std::getenv("IK_JS_CONTACT_DAMPING_FRESH") != nullptr;       // every descent starts its damping from nothing, and lowers it after every step
 /// The most damping a descent beside a skin contact is STARTED at, or raised to in one go (the
@@ -535,6 +548,49 @@ bool linkValid(const JointLinkTask& task, std::size_t bones) {
 
 } // namespace
 
+namespace {
+
+/// A position row's target in the pose @p frames holds: the task's own, or — where it RIDES a bone
+/// (JointPositionTask::rideBone) — that taken toward where the bone has carried it, by the share.
+/// @p ride is the target in the bone's frame as the solve began (Workspace::posRide).
+inline bool rides(const JointPositionTask& task, const std::vector<glm::dvec3>& ride, std::size_t p, std::size_t bones) {
+    return task.rideBone >= 0 && task.rideShare > 0.0 && p < ride.size() && static_cast<std::size_t>(task.rideBone) < bones;
+}
+template <class FramesT>
+inline glm::dvec3 targetOf(const JointPositionTask& task, const FramesT& frames, const std::vector<glm::dvec3>& ride, std::size_t p) {
+    if (!rides(task, ride, p, frames.pos.size())) {
+        return task.target;
+    }
+    const std::size_t rb = static_cast<std::size_t>(task.rideBone);
+    return task.target + ((frames.pos[rb] + frames.rot[rb] * ride[p]) - task.target) * task.rideShare;
+}
+
+/// An orientation row's target and frame in the pose @p frames holds: the task's own, or — where
+/// it RIDES a bone (JointOrientationTask::rideBone) — both turned by the turn that bone has made
+/// since the solve began (@p ride: its rotation then, transposed), taken by the share.
+inline bool rides(const JointOrientationTask& task, const std::vector<glm::dmat3>& ride, std::size_t o, std::size_t bones) {
+    return task.rideBone >= 0 && task.rideShare > 0.0 && o < ride.size() && static_cast<std::size_t>(task.rideBone) < bones;
+}
+template <class FramesT>
+inline void aimOf(const JointOrientationTask& task, const FramesT& frames, const std::vector<glm::dmat3>& ride, std::size_t o,
+                  glm::dmat3& target, glm::dmat3& frame) {
+    target = task.target;
+    frame = task.frame;
+    if (!rides(task, ride, o, frames.rot.size())) {
+        return;
+    }
+    glm::dmat3 turned = frames.rot[static_cast<std::size_t>(task.rideBone)] * ride[o];
+    if (task.rideShare < 1.0) {
+        const glm::dvec3 v = rotationVector(turned) * task.rideShare;
+        const double     angle = glm::length(v);
+        turned = angle > 1e-12 ? glm::dmat3(glm::rotate(glm::dmat4(1.0), angle, v / angle)) : glm::dmat3(1.0);
+    }
+    target = turned * task.target;
+    frame = turned * task.frame;
+}
+
+} // namespace
+
 double JointSolver::residuals(const Pose& pose, const Frames& frames, const Problem& problem,
                               const std::vector<JointPlaneTask>& planes, const ComModel& com,
                               std::vector<double>& r, const Settings* stepBounds) const {
@@ -547,10 +603,11 @@ double JointSolver::residuals(const Pose& pose, const Frames& frames, const Prob
     r.assign(rows, 0.0);
     double cost = 0.0;
     std::size_t row = 0;
-    for (const JointPositionTask& task : problem.positions) {
+    for (std::size_t p = 0; p < problem.positions.size(); ++p) {
+        const JointPositionTask& task = problem.positions[p];
         const std::size_t tb = static_cast<std::size_t>(task.bone);
         const glm::dvec3 x = frames.pos[tb] + frames.rot[tb] * task.offset;
-        const glm::dvec3 e = (task.target - x) * task.axisScale;
+        const glm::dvec3 e = (targetOf(task, frames, m_ws.posRide, p) - x) * task.axisScale;
         const double len = glm::length(e);
         double w = task.weight;
         if (task.huber > 0.0 && len > task.huber) {
@@ -576,20 +633,23 @@ double JointSolver::residuals(const Pose& pose, const Frames& frames, const Prob
         r[row++] = e.y * sw;
         r[row++] = e.z * sw;
     }
-    for (const JointOrientationTask& task : problem.orientations) {
+    for (std::size_t o = 0; o < problem.orientations.size(); ++o) {
+        const JointOrientationTask& task = problem.orientations[o];
         const std::size_t tb = static_cast<std::size_t>(task.bone);
+        glm::dmat3 aim, frame; // (the task's own target and frame, or as the bone it rides has turned them)
+        aimOf(task, frames, m_ws.oriRide, o, aim, frame);
         // The weight matrix sum_k w_k a_k a_k^T, through its square root.
         glm::dvec3 weighted(0.0);
         double errorLen = 0.0;
         if (task.perAxis) {
-            const glm::dvec3 err = lateralAxisError(task.target, frames.rot[tb], task.frame, nullptr);
+            const glm::dvec3 err = lateralAxisError(aim, frames.rot[tb], frame, nullptr);
             for (int k = 0; k < 3; ++k) {
                 cost += task.axisWeights[k] * err[k] * err[k];
-                weighted += task.frame[k] * (err[k] * std::sqrt(task.axisWeights[k]));
+                weighted += frame[k] * (err[k] * std::sqrt(task.axisWeights[k]));
             }
             errorLen = glm::length(err);
         } else {
-            const glm::dvec3 e = rotationVector(task.target * glm::transpose(frames.rot[tb]));
+            const glm::dvec3 e = rotationVector(aim * glm::transpose(frames.rot[tb]));
             cost += task.weight * glm::dot(e, e);
             weighted = e * std::sqrt(task.weight);
             errorLen = glm::length(e);
@@ -690,11 +750,16 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
     Workspace& ws = m_ws;
     ws.posX.resize(problem.positions.size());
     ws.posSw.resize(problem.positions.size());
+    ws.posRideX.resize(problem.positions.size());
     for (std::size_t p = 0; p < problem.positions.size(); ++p) {
         const JointPositionTask& task = problem.positions[p];
         const std::size_t tb = static_cast<std::size_t>(task.bone);
         const glm::dvec3 x = frames.pos[tb] + frames.rot[tb] * task.offset;
-        const double len = glm::length((task.target - x) * task.axisScale);
+        const double len = glm::length((targetOf(task, frames, ws.posRide, p) - x) * task.axisScale);
+        if (rides(task, ws.posRide, p, frames.pos.size())) {
+            const std::size_t rb = static_cast<std::size_t>(task.rideBone);
+            ws.posRideX[p] = frames.pos[rb] + frames.rot[rb] * ws.posRide[p]; // (where the bone has the target now)
+        }
         double w = (task.huber > 0.0 && len > task.huber)
                        ? task.weight * task.huber / len
                        : task.weight;
@@ -708,17 +773,20 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
     for (std::size_t o = 0; o < problem.orientations.size(); ++o) {
         const JointOrientationTask& task = problem.orientations[o];
         OrientationTerms& terms = ws.ori[o];
+        glm::dmat3 aim;
+        aimOf(task, frames, ws.oriRide, o, aim, terms.frame);
+        terms.rides = rides(task, ws.oriRide, o, frames.rot.size());
         if (task.perAxis) {
             // The lateral axis as it stands, and the pitch's atan2(N, D) over the fore axis
             // projected across the target lateral axis (the rotation's part along that axis when
             // the lateral axis sits on its target).
             terms.lateralNow = glm::dvec3(0.0);
-            lateralAxisError(task.target, frames.rot[static_cast<std::size_t>(task.bone)], task.frame, &terms.lateralNow);
-            const glm::dmat3 delta = frames.rot[static_cast<std::size_t>(task.bone)] * glm::transpose(task.target);
-            terms.foreNow = delta * task.frame[2];
-            terms.f = terms.foreNow - task.frame[0] * glm::dot(terms.foreNow, task.frame[0]);
-            terms.N = glm::dot(glm::cross(terms.f, task.frame[2]), task.frame[0]);
-            terms.D = glm::dot(terms.f, task.frame[2]);
+            lateralAxisError(aim, frames.rot[static_cast<std::size_t>(task.bone)], terms.frame, &terms.lateralNow);
+            const glm::dmat3 delta = frames.rot[static_cast<std::size_t>(task.bone)] * glm::transpose(aim);
+            terms.foreNow = delta * terms.frame[2];
+            terms.f = terms.foreNow - terms.frame[0] * glm::dot(terms.foreNow, terms.frame[0]);
+            terms.N = glm::dot(glm::cross(terms.f, terms.frame[2]), terms.frame[0]);
+            terms.D = glm::dot(terms.f, terms.frame[2]);
             terms.norm2 = terms.N * terms.N + terms.D * terms.D;
             for (int k = 0; k < 3; ++k) {
                 terms.sqrtW[k] = std::sqrt(task.axisWeights[k]);
@@ -783,11 +851,25 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
                 J[(row + 1) * nDof + j] = d.y;
                 J[(row + 2) * nDof + j] = d.z;
             }
+            // (A target that RIDES a bone goes with every channel that carries the bone: the miss
+            // changes by the point's own travel LESS the target's, by the share.)
+            if (rides(task, ws.posRide, p, frames.pos.size()) && isAncestorOrSelf(dof.bone, task.rideBone)) {
+                const glm::dvec3 d = (translation ? axis : glm::cross(axis, ws.posRideX[p] - pivot)) *
+                                     task.axisScale * (ws.posSw[p] * task.rideShare);
+                J[(row + 0) * nDof + j] -= d.x;
+                J[(row + 1) * nDof + j] -= d.y;
+                J[(row + 2) * nDof + j] -= d.z;
+            }
             row += 3;
         }
         for (std::size_t o = 0; o < problem.orientations.size(); ++o) {
             const JointOrientationTask& task = problem.orientations[o];
-            if (!translation && isAncestorOrSelf(dof.bone, task.bone)) {
+            // (A hold that RIDES a bone turns with every channel that carries the bone: the bone's
+            // own turn LESS the target's, by the share — nothing at all, at a share of one, for a
+            // channel that carries both.)
+            const bool moves = isAncestorOrSelf(dof.bone, task.bone);
+            const bool carries = ws.ori[o].rides && isAncestorOrSelf(dof.bone, task.rideBone);
+            if (!translation && (moves || carries)) {
                 const OrientationTerms& terms = ws.ori[o];
                 glm::dvec3 d(0.0);
                 if (task.perAxis) {
@@ -795,21 +877,24 @@ double JointSolver::linearize(const Pose& pose, const Frames& frames, const Prob
                     // turns by axis x a, so the swing turns by (axis x a) x a_target — which is
                     // -(axis's part across a) when a sits on its target, the old row exactly —
                     // and the pitch by the rotation's part ALONG the target lateral axis.
-                    const glm::dvec3 swingRate = -glm::cross(glm::cross(axis, terms.lateralNow), task.frame[0]);
+                    const glm::dvec3 swingRate = -glm::cross(glm::cross(axis, terms.lateralNow), terms.frame[0]);
                     // The pitch's exact rate (the atan2's terms are the row's: OrientationTerms).
                     glm::dvec3 df = glm::cross(axis, terms.foreNow);
-                    df -= task.frame[0] * glm::dot(df, task.frame[0]);
-                    const double dN = glm::dot(glm::cross(df, task.frame[2]), task.frame[0]);
-                    const double dD = glm::dot(df, task.frame[2]);
+                    df -= terms.frame[0] * glm::dot(df, terms.frame[0]);
+                    const double dN = glm::dot(glm::cross(df, terms.frame[2]), terms.frame[0]);
+                    const double dD = glm::dot(df, terms.frame[2]);
                     const double pitchRate = terms.norm2 > 1e-12 ? -(terms.D * dN - terms.N * dD) / terms.norm2
-                                                                 : glm::dot(axis, task.frame[0]);
-                    const glm::dvec3 rate(pitchRate, glm::dot(swingRate, task.frame[1]),
-                                          glm::dot(swingRate, task.frame[2]));
+                                                                 : glm::dot(axis, terms.frame[0]);
+                    const glm::dvec3 rate(pitchRate, glm::dot(swingRate, terms.frame[1]),
+                                          glm::dot(swingRate, terms.frame[2]));
                     for (int k = 0; k < 3; ++k) {
-                        d += task.frame[k] * (rate[k] * terms.sqrtW[k]);
+                        d += terms.frame[k] * (rate[k] * terms.sqrtW[k]);
                     }
                 } else {
                     d = axis * terms.sqrtW.x;
+                }
+                if (carries) {
+                    d *= (moves ? 1.0 : 0.0) - task.rideShare;
                 }
                 J[(row + 0) * nDof + j] = d.x;
                 J[(row + 1) * nDof + j] = d.y;
@@ -898,27 +983,31 @@ double JointSolver::softCost(const Pose& pose, const Problem& problem) const {
     Frames frames;
     forwardKinematics(pose, frames);
     double cost = 0.0;
-    for (const JointPositionTask& task : problem.positions) {
+    for (std::size_t p = 0; p < problem.positions.size(); ++p) {
+        const JointPositionTask& task = problem.positions[p];
         if (task.weight >= kStallRowWeight) {
             continue;
         }
         const std::size_t tb = static_cast<std::size_t>(task.bone);
-        const glm::dvec3 e = (task.target - (frames.pos[tb] + frames.rot[tb] * task.offset)) * task.axisScale;
+        const glm::dvec3 e = (targetOf(task, frames, m_ws.posRide, p) - (frames.pos[tb] + frames.rot[tb] * task.offset)) * task.axisScale;
         const double len = glm::length(e);
         cost += (task.huber > 0.0 && len > task.huber) ? task.weight * task.huber * (2.0 * len - task.huber)
                                                         : task.weight * len * len;
     }
-    for (const JointOrientationTask& task : problem.orientations) {
+    for (std::size_t o = 0; o < problem.orientations.size(); ++o) {
+        const JointOrientationTask& task = problem.orientations[o];
         const std::size_t tb = static_cast<std::size_t>(task.bone);
+        glm::dmat3 aim, frame;
+        aimOf(task, frames, m_ws.oriRide, o, aim, frame);
         if (task.perAxis) {
-            const glm::dvec3 err = lateralAxisError(task.target, frames.rot[tb], task.frame, nullptr);
+            const glm::dvec3 err = lateralAxisError(aim, frames.rot[tb], frame, nullptr);
             for (int k = 0; k < 3; ++k) {
                 if (task.axisWeights[k] < kStallRowWeight) {
                     cost += task.axisWeights[k] * err[k] * err[k];
                 }
             }
         } else if (task.weight < kStallRowWeight) {
-            const glm::dvec3 e = rotationVector(task.target * glm::transpose(frames.rot[tb]));
+            const glm::dvec3 e = rotationVector(aim * glm::transpose(frames.rot[tb]));
             cost += task.weight * glm::dot(e, e);
         }
     }
@@ -985,6 +1074,40 @@ void JointSolver::forgetContactMemory() const {
 
 JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
                                        const Settings& settings) const {
+    // The targets that RIDE a bone (JointPositionTask::rideBone): each in its bone's frame as the
+    // pose stands now — where the solve begins. (No such row: nothing is read, nothing kept.)
+    m_ws.posRide.clear();
+    for (std::size_t p = 0; p < problem.positions.size(); ++p) {
+        const JointPositionTask& task = problem.positions[p];
+        if (task.rideBone < 0 || task.rideShare <= 0.0) {
+            continue;
+        }
+        if (m_ws.posRide.empty()) {
+            m_ws.posRide.assign(problem.positions.size(), glm::dvec3(0.0));
+            forwardKinematics(pose, m_ws.rideFrames);
+        }
+        const std::size_t rb = static_cast<std::size_t>(task.rideBone);
+        if (rb < m_ws.rideFrames.pos.size()) {
+            m_ws.posRide[p] = glm::transpose(m_ws.rideFrames.rot[rb]) * (task.target - m_ws.rideFrames.pos[rb]);
+        }
+    }
+    m_ws.oriRide.clear();
+    for (std::size_t o = 0; o < problem.orientations.size(); ++o) {
+        const JointOrientationTask& task = problem.orientations[o];
+        if (task.rideBone < 0 || task.rideShare <= 0.0) {
+            continue;
+        }
+        if (m_ws.oriRide.empty()) {
+            m_ws.oriRide.assign(problem.orientations.size(), glm::dmat3(1.0));
+            if (m_ws.posRide.empty()) {
+                forwardKinematics(pose, m_ws.rideFrames);
+            }
+        }
+        const std::size_t rb = static_cast<std::size_t>(task.rideBone);
+        if (rb < m_ws.rideFrames.rot.size()) {
+            m_ws.oriRide[o] = glm::transpose(m_ws.rideFrames.rot[rb]);
+        }
+    }
     Result result = descend(pose, problem, settings);
     int    work = result.work; // (Result::work: every descent's passes and trials, kept or not)
     // The FOLD retry (see JointSolverDof::foldSign): a fold channel the descent left NEARLY
@@ -1077,9 +1200,10 @@ JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
             Frames frames;
             forwardKinematics(pose, frames);
             std::fprintf(stderr, "[js-retry] cost %.4f posture %.4f soft %.4f:", result.cost, postureCost(pose, problem), softCost(pose, problem));
-            for (const JointPositionTask& task : problem.positions) {
+            for (std::size_t p = 0; p < problem.positions.size(); ++p) {
+                const JointPositionTask& task = problem.positions[p];
                 const std::size_t tb = static_cast<std::size_t>(task.bone);
-                const glm::dvec3 e = (task.target - (frames.pos[tb] + frames.rot[tb] * task.offset)) * task.axisScale;
+                const glm::dvec3 e = (targetOf(task, frames, m_ws.posRide, p) - (frames.pos[tb] + frames.rot[tb] * task.offset)) * task.axisScale;
                 if (task.weight >= kStallRowWeight && task.weight * glm::dot(e, e) > 1.0e-3) {
                     std::fprintf(stderr, " pos[bone %d w %.0e miss %.2fmm]", task.bone, task.weight, glm::length(e) * 1000.0);
                 }
@@ -1186,7 +1310,11 @@ JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
             DescentLimit limit;
             limit.giveUpAfter = compliantRows && !kContactRetryRunsOut ? kRetryGiveUpAfter : 0;
             limit.giveUpAbove = result.cost * (1.0 - mustGainHere) - 1.0e-9;
+            limit.deferStoodAt = !kContactBookkeepingOld;
+            m_ws.stoodDeferred.clear();
             const double dampingBefore = m_ws.contactDamping;
+            const int    freshLossesBefore = m_ws.freshLosses, freshSitsOutBefore = m_ws.freshSitsOut;
+            const int    kinkLossesBefore = m_ws.kinkLosses, kinkSitsOutBefore = m_ws.kinkSitsOut;
             const Result retry = descend(kicked, problem, settings, &limit);
             work += retry.work;
             // (BESIDE A CONTACT THE KICKED DESCENT MUST WIN BY A REAL SHARE, kFoldKeepInContact.
@@ -1226,7 +1354,16 @@ JointSolver::Result JointSolver::solve(Pose& pose, const Problem& problem,
                 // otherwise, and a held pose twitched a tenth of a millimetre every sixteenth tick,
                 // each time the retry's sit ended — enough to keep it from ever being at rest.)
                 m_ws.contactDamping = dampingBefore;
+                if (!kContactBookkeepingOld) {
+                    m_ws.freshLosses = freshLossesBefore; // (a dropped descent leaves nothing behind)
+                    m_ws.freshSitsOut = freshSitsOutBefore;
+                    m_ws.kinkLosses = kinkLossesBefore;
+                    m_ws.kinkSitsOut = kinkSitsOutBefore;
+                }
+            } else if (problem.planesStoodAt && !m_ws.stoodDeferred.empty()) {
+                problem.planesStoodAt(m_ws.stoodDeferred); // (kept: the poses it stood at are poses the body takes)
             }
+            m_ws.stoodDeferred.clear();
             if (won) {
                 const int spent = result.iterations;
                 pose = kicked;
@@ -1411,6 +1548,31 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
     double refusedStep = 0.0;    // ... the step that trial took (the smallest read is kept)
 
     bool planesArePoses = false; // the planes are already this pose's own: the accepted trial's
+    // (A pose the descent STANDS AT is told to whoever remembers its contacts — at once, or, for a
+    // kicked descent that may yet be dropped, through the caller: DescentLimit::deferStoodAt.)
+    const auto stoodAt = [&](const std::vector<JointPlaneTask>& rows) {
+        if (!problem.planesStoodAt) {
+            return;
+        }
+        if (limit != nullptr && limit->deferStoodAt) {
+            for (const JointPlaneTask& row : rows) {
+                if (row.compliant) {
+                    ws.stoodDeferred.push_back(row);
+                }
+            }
+            return;
+        }
+        problem.planesStoodAt(rows);
+    };
+    if (!kContactBookkeepingOld) {
+        if (!problem.targetStill) {
+            ws.freshSitsOut = 0; // (a sit-out begun in a hold ends when the target moves on, as the fold retry's does)
+            ws.kinkSitsOut = 0;
+        }
+        if (limit != nullptr && limit->giveUpAfter > 0) {
+            ws.costCurve.clear(); // (this descent's own curve, whichever iteration first reaches its give-up)
+        }
+    }
     for (int it = 0; it < settings.maxIterations; ++it) {
         if (problem.planeSource && !planesArePoses) {
             // Fresh tangent planes for this linearization, the reference cost read under them:
@@ -1419,9 +1581,7 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
             gSolverTime.start();
             planes.clear();
             problem.planeSource(frames, planes);
-            if (problem.planesStoodAt) {
-                problem.planesStoodAt(planes);
-            }
+            stoodAt(planes);
             cost0 = residuals(pose, frames, problem, planes, com, r) + postureCost(pose, problem);
             gSolverTime.stop(SolverTimeTrace::PlanesAtLinearization);
         }
@@ -1991,9 +2151,7 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
                             problem.planeSource(trialFrames, trialPlanes); // (the rows in full: the next linearization's)
                             gSolverTime.stop(SolverTimeTrace::PlanesAtTrial);
                         }
-                        if (problem.planesStoodAt) {
-                            problem.planesStoodAt(trialPlanes);
-                        }
+                        stoodAt(trialPlanes);
                     }
                     // (The accepted trial SWAPPED in, not copied: `trial` is reassigned from the pose
                     // before its next use, and `trialFrames` recomputed.)
@@ -2205,12 +2363,21 @@ JointSolver::Result JointSolver::descend(Pose& pose, const Problem& problem, con
         if (limit != nullptr && limit->giveUpAfter > 0) {
             constexpr int kGiveUpWindow = 3;
             std::vector<double>& curve = ws.costCurve;
-            if (it == 0) {
-                curve.clear();
+            if (kContactBookkeepingOld) {
+                if (it == 0) {
+                    curve.clear();
+                }
+            } else {
+                // (An iteration that went on to a fresh ladder or a kink iteration never came
+                // here: its place in the curve is the cost it left standing.)
+                while (curve.size() < static_cast<std::size_t>(it)) {
+                    curve.push_back(curve.empty() ? cost0 : curve.back());
+                }
             }
             curve.push_back(cost0);
             if (it + 1 >= limit->giveUpAfter && it >= kGiveUpWindow && cost0 >= limit->giveUpAbove) {
-                const double before = curve[static_cast<std::size_t>(it - kGiveUpWindow)];
+                const std::size_t at = static_cast<std::size_t>(it - kGiveUpWindow);
+                const double      before = at < curve.size() ? curve[at] : cost0; // (never past the curve's end, also under the A/B probe)
                 const double ratio = before > 0.0 ? std::cbrt(cost0 / before) : 1.0; // per iteration, over the window
                 if (ratio >= 1.0 || cost0 * std::pow(ratio, static_cast<double>(settings.maxIterations - (it + 1))) > limit->giveUpAbove) {
                     break; // (not converged, and not under what it had to beat)

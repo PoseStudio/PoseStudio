@@ -1,0 +1,73 @@
+# THE SOFT BODY RUNS ON (2026-12-08). The breasts' (and the buttocks' and thighs') springs used to
+# be the DRAG's: its settle ticked them to rest and its end snapped them there, so a press during
+# that settle — or during a landing's bounce — ended the bounce at once, and nothing that was not a
+# drag (a Transform dial, B / S / T, the Figure group) set them moving at all. The window ticks
+# them on by themselves now (its soft tail) until they rest; a drag of the figure goes on from them,
+# and a dial's change is felt as motion. `softtail live` keeps the tail to the `wait` ticks so the
+# bounce can be read (by default a script ticks it to rest before every line); `breastfromrestl`
+# is how far the left breast's free mass stands from where the pose would have it rest (mm),
+# `softbodymoving` whether the figure's soft body still moves, `softtail` how many figures the
+# window's tail is ticking. With POSESTUDIO_SOFTBODY_TAIL_IN_DRAG=1 (the old behaviour) the lines
+# marked (A/B) fail.
+softtail live
+view right
+
+# 1. A QUICK LIFT LET GO OF (Ctrl + the hips: the figure carried as she is posed, so the pose is
+# done the moment the button comes up): the breasts bounce on by themselves.
+cpress hip
+dragv 0 0.06 4 0
+release
+# (A/B) the drag has ended; the tail holds her
+expect softtail == 1
+expect softbodymoving == 1
+wait 2
+expect breastfromrestl > 1
+# 2. A PRESS WHILE THEY BOUNCE goes on from them (it snapped them to rest before) ...
+press hip
+# (A/B)
+expect breastfromrestl > 1
+expect softbodymoving == 1
+# ... and held without moving, the tail goes on ticking them (no drag tick yet)
+wait 4
+release
+wait 240
+expect softtail == 0
+expect softbodymoving == 0
+expect breastfromrestl < 0.3
+
+# 3. A DIAL: the lower abdomen bent forward by its Transform dial, the whole upper body with it —
+# the breasts LAG the turn and swing to the new hang (the resting swing jumped with the pose
+# before). (Clicked from the front: from the side the hanging arm covers the trunk, and the click
+# finds the arm.)
+view front
+click abdomenLower
+view right
+dial forward 80
+# (A/B)
+expect breastfromrestl > 3
+expect softtail == 1
+wait 3
+shot 01_dial_swinging
+wait 240
+expect softtail == 0
+expect breastfromrestl < 0.3
+shot 02_dial_rested
+dial forward 0 abs
+wait 240
+reset
+
+# 4. A PRESS DURING A LANDING'S BOUNCE: the bounce of her legs ends (the pose she landed in,
+# exactly, as before) and the breasts go on from where they were.
+view right
+lift 0.5
+ground
+wait 30
+press hip
+# (A/B)
+expect breastfromrestl > 1
+expect softbodymoving == 1
+release
+wait 240
+expect softtail == 0
+expect softbodymoving == 0
+shot 03_after_landing

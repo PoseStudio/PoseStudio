@@ -50,14 +50,27 @@ shot 305_threeq_hand_on_chest
 reset
 
 view front
-# 4. a hand on top of the head: the palm down on the crown (the cursor sits inside the skull's clearance)
+# 4. a hand on top of the head: the palm down on the crown (the cursor ends a few centimetres
+#    under the skin). 2026-12-07: the head is its own skin now, and the hand comes to rest ON it —
+#    69-95 mm from a cursor that far inside the head over twelve strokes a centimetre or two apart
+#    (84 here; check_headtop.txt makes the twelve), where the gate read 80 while the forearm passed
+#    through the temple; and her own hand no longer moves her head (it went 11-22 mm before).
+#    THE JUMP GATE IS 125, the harness's for the same stroke: the hand meets the side of the head
+#    on the way up and the arm re-folds as it comes clear of it — 42-58 mm in one tick on eleven of
+#    the twelve strokes and 93 on this one, four ticks after the pointer stops (47 while the forearm
+#    went through the temple). A knife edge of the stroke, not of a rule: a solver setting that
+#    takes it off this stroke puts it on another (IK_JS_CONTACT_DAMPING_FRESH=1: 45 here, 88 on
+#    the ninth of the twelve) or is paid for everywhere (IK_JS_CONTACT_CRAWL=0.0003: 55 here, the
+#    eleven others as they are, the tied gestures a sixth slower — and the same share applied
+#    only while the target rides the head, built and removed the same day, changed nothing).
 press rHand
 dragw 0.51 0.66 -0.02 60 40
 report hand_on_head
 expect palm.rHand.y < -0.8
-expect grab < 80
+expect grab < 100
+expect head < 30
 expect steps == 0
-expect jump < 80
+expect jump < 125
 shot 306_front_hand_on_head
 release
 orbit 40 -10

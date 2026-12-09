@@ -32,7 +32,11 @@
  *     the forearm capsules stand down for the other arm's wrist, hand and forearm middle
  *     (kSkinCoversMovedArms); the elbows and the upper arms stay the capsules'. (Every part of
  *     the two arms, the capsules standing down for all of it, was tried first and taken back: it
- *     moved the tied-wrist gestures, whose second arm came to rest with its elbow elsewhere);
+ *     moved the tied-wrist gestures, whose second arm came to rest with its elbow elsewhere.)
+ *     AND EACH FOREARM AGAINST THE OTHER UPPER ARM (2026-12-07), beside the capsules, which stay:
+ *     an upper arm's capsule stands at its median radius — inside the skin of a full or a
+ *     muscular arm — and crossed arms sank 7-10mm into each other on four of the reference rigs
+ *     and 13-32 on eight characters (the touch matrix);
  *   - a SHIN or a FOOT against the trunk and the head (a heel into a buttock, a knee into the chest);
  *   - a FOREARM or a HAND against the TRUNK (2026-12-04) — and here the shell takes the capsules'
  *     place instead of filling a gap they left: the torso's volumes are a HULL of capsules, five
@@ -41,7 +45,37 @@
  *     hull — "it seems to collide too early and never meets the body". For the hand, its riders and
  *     the forearm's own joints the torso volumes YIELD (BodyVolume::skinCovers, read by every
  *     reader that also reads the skin: the solve's rows, the drag target's clamp, the dials' stop,
- *     the harness's measure); the elbow and the upper arm stay the capsules';
+ *     the harness's measure) — AND THE UPPER ARM against the trunk, beyond the armpit (2026-12-08):
+ *     the hull stood five centimetres off the waist and the small of the back and INSIDE the skin at
+ *     the side of the chest, so an elbow drawn in to the waist stopped on the hull 27mm short of the
+ *     pointer while the upper arm stood 19mm inside the chest, and behind the back 23mm, the trunk
+ *     leaning 6-11cm away from its own arm (the touch matrix). The upper arm's probes nearer the
+ *     shoulder than kArmpitShare of the way to the elbow are not asked (m_skinArmpit: there its skin
+ *     runs into the chest's, the armpit's fold), and for the ELBOW and the upper arm's middle the
+ *     torso's capsules yield as for the hand (IK_SKIN_NO_UPPER_ARM_TRUNK=1 is the A/B). The upper
+ *     arm may sink kUpperArmTrunkGive, half a centimetre, into the trunk's skin — an arm pressed to
+ *     the body; held at the skin itself, a reach across the belly ran out of arm and the trunk
+ *     leaned after the hand. ONLY WHERE THE DRAG HAS HOLD OF THAT ARM'S ELBOW OR UPPER ARM, and NOT
+ *     FOR AN ARM WITH A JOINED PIN IN IT (tied wrists, cuffs, a hand tied to a knee): elsewhere
+ *     beginSkinDrag keeps the capsules for it (kSkinCoversUpperArm) — under a hand's drag the upper
+ *     arm's rows on the chest carried the cursor's pull into the body, which leaned away from its
+ *     own arm (IK_SKIN_UPPER_ARM_TRUNK_ANY_DRAG=1 is the A/B), and a tie holds the arm across the
+ *     body, its upper arm held to the chest's skin turning every tied gesture of one generation
+ *     into another (IK_SKIN_UPPER_ARM_TRUNK_JOINED=1). The dials stop at the skin. An arm that
+ *     HANGS idle is none of the solve's unknowns and its post-step keeps the capsules;
+ *   - a FOREARM or a HAND against the HEAD AND THE NECK (2026-12-07), the same way: the head's
+ *     volume is ONE capsule from the base of the neck to the crown, as wide as the skull — the
+ *     face and the forehead stand two to four centimetres outside it and the neck two to six
+ *     inside, so a hand laid on a cheek, the forehead or the top of the head sank 7-45mm into it
+ *     and a hand brought to the side of the neck stopped 17-64mm short (the touch matrix,
+ *     tools/ikharness/realphases_matrix.cpp, on the eight reference rigs). The head's capsule
+ *     yields for the hand, its riders and the forearm's own joints as the torso's do
+ *     (IK_SKIN_NO_ARM_HEAD=1 is the A/B). AND THE FACE IS THE HEAD'S SKIN: the head bone's own
+ *     skin is the scalp and little else — the cheeks, the lips, the jaw, the brows and the lids
+ *     are the FACE RIG's bones' — so every bone under the head (the Jaw, Eye and Face roles, and
+ *     the helpers below them) is part of the head and its skin part of the head's ONE field,
+ *     rigid with the head as a carpal's is with its hand (the face is not posed). Without it the
+ *     head's field had no face, and a hand passed through a cheek once the capsule stood down;
  *   - and, for a drag, EVERY part of two limbs that are PINNED TO EACH OTHER against every part of
  *     the other (the body volumes stand down between such limbs — maskOverlappingVolumes — because
  *     a capsule's keep-out and a tie's pull met in a contact that chattered; the skin itself is
@@ -75,6 +109,7 @@
 #include "ikrig_constants.h"
 #include "skinshell.h"
 #include "envlever.h"
+#include "parallelfor.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -102,6 +137,9 @@ const bool kClampWholePart = std::getenv("IK_SKIN_CLAMP_WHOLE_PART") != nullptr;
 const bool kWalkTrace = std::getenv("IK_SKIN_WALK_TRACE") != nullptr;
 /// The traces' note of what a clamp last met (skinClampNeed): whose skin, against whose.
 thread_local int tlClampProbe = -1, tlClampField = -1;
+/// Which of the body's core the last skinClampNeed call that was asked about the trunk met: the
+/// limb of the pair rules (the trunk or the head), -1 for neither (clampOutOfSkin's pace reads it).
+thread_local int tlClampCore = -1;
 /// IK_SKIN_NO_JOINED: the A/B probe — two limbs pinned to each other get no pairs of their own.
 const bool kNoJoinedPairs = std::getenv("IK_SKIN_NO_JOINED") != nullptr;
 /// IK_SKIN_NO_DRAG_ALLOWANCE: the A/B probe — a pair found overlapping at a drag's start is pushed apart.
@@ -113,6 +151,15 @@ const bool kLegsFeetOnly = std::getenv("IK_SKIN_LEGS_FEET_ONLY") != nullptr;
 /// IK_SKIN_NO_ARM_TRUNK: the A/B probe — a forearm and a hand are kept out of the TRUNK by the
 /// body volumes' capsules, as until 2026-12-04, and not by the trunk's own skin.
 const bool kNoArmTrunk = std::getenv("IK_SKIN_NO_ARM_TRUNK") != nullptr;
+/// IK_SKIN_NO_ARM_HEAD: the A/B probe — a forearm and a hand are kept out of the HEAD and the neck
+/// by the head's one capsule, as until 2026-12-07, and not by their own skin.
+const bool kNoArmHead = std::getenv("IK_SKIN_NO_ARM_HEAD") != nullptr || kNoArmTrunk;
+/// IK_SKIN_LIMB_BY_SKIN: the A/B probe — a joint's limb is that of the nearest bone at or above it
+/// that carries skin, as until 2026-12-07 (IkRig::skinLimbOf).
+const bool kSkinLimbBySkin = std::getenv("IK_SKIN_LIMB_BY_SKIN") != nullptr;
+/// IK_SKIN_CLAMP_HEAD_FINGERS: the drag target is placed for a hand's FINGERS against the head as
+/// it is against the trunk (the rejected variant: see skinClampNeed).
+const bool kClampHeadFingers = std::getenv("IK_SKIN_CLAMP_HEAD_FINGERS") != nullptr;
 /// IK_SKIN_LEG_CAPSULES: the A/B probe — the leg capsules keep applying between the legs when a
 /// leg is moved, as until 2026-12-06 (beside the skin, which answers for every part then).
 const bool kLegCapsulesStay = std::getenv("IK_SKIN_LEG_CAPSULES") != nullptr;
@@ -122,6 +169,35 @@ const bool kLegsRigid = std::getenv("IK_SKIN_LEGS_RIGID") != nullptr;
 /// HAND alone against the other arm, as until 2026-12-06, and the forearm capsules keep applying
 /// between the two forearms (two wrists brought together stopped 5-7mm apart).
 const bool kArmsHandOnly = std::getenv("IK_SKIN_ARMS_HAND_ONLY") != nullptr;
+/// IK_SKIN_ARMS_NO_UPPER: the A/B probe — an arm that is dragged or turned adds each forearm
+/// against the other FOREARM alone, not against the other upper arm, as before 2026-12-07.
+const bool kArmsNoUpper = std::getenv("IK_SKIN_ARMS_NO_UPPER") != nullptr;
+/// IK_SKIN_NO_UPPER_ARM_TRUNK: the A/B probe — the UPPER ARM is kept out of the trunk by the torso's
+/// capsules alone, its elbow with it, as until 2026-12-08 (THE UPPER ARM AGAINST THE TRUNK, the
+/// file comment: an elbow drawn in to the waist stopped on the hull 27mm short of the pointer with
+/// the upper arm 19mm inside the chest, and the trunk leaned 6-11cm away from its own arm).
+const bool kNoUpperArmTrunk = std::getenv("IK_SKIN_NO_UPPER_ARM_TRUNK") != nullptr;
+/// THE ARMPIT IS NOT ASKED: of the upper arm's probes, those nearer the shoulder joint than this
+/// share of the way to the elbow are no part of the upper arm's pair with the trunk (IK_SKIN_ARMPIT_SHARE).
+/// There the arm's skin runs INTO the chest's — the armpit's fold, which closes flesh on flesh as the
+/// arm comes down, as a folded knee's does — and its bind overlap would have made the pair's one
+/// allowance (WHAT A PAIR MAY KEEP) as deep as the armpit, holding nothing anywhere else.
+const float kArmpitShare = envOr("IK_SKIN_ARMPIT_SHARE", 0.4f);
+/// THE UPPER ARM PRESSES INTO THE SIDE (IK_SKIN_UPPER_ARM_GIVE, m, figure-scaled): how far an
+/// upper arm may sink into the trunk's skin — the two fleshes compressing, an arm laid along the
+/// side of the chest or reaching across it. Held at the skin itself, a hand reached to the other
+/// shoulder ran out with the upper arm on the chest and the trunk leaned away to make up for it.
+const float kUpperArmTrunkGive = envOr("IK_SKIN_UPPER_ARM_GIVE", 0.006f);
+/// IK_SKIN_UPPER_ARM_TRUNK_JOINED: the A/B probe of the rule's one exception — an arm with a
+/// JOINED PIN in it (tied wrists, cuffs, a hand pinned to a knee) keeps the upper arm against the
+/// trunk too, its capsules standing down, as in the first build of 2026-12-08 (see beginSkinDrag:
+/// a tied arm's upper arm held on the chest's skin moved every tied gesture of one generation).
+const bool kUpperArmTrunkJoined = std::getenv("IK_SKIN_UPPER_ARM_TRUNK_JOINED") != nullptr;
+/// IK_SKIN_UPPER_ARM_TRUNK_ANY_DRAG: the A/B probe of the rule's scope — the upper arm against the
+/// trunk in every drag, not only one that has hold of that arm's elbow or upper arm (see
+/// beginSkinDrag: under a HAND's drag the upper arm's rows on the chest carried the cursor's pull
+/// into the body, which leaned away from its own arm).
+const bool kUpperArmTrunkAnyDrag = std::getenv("IK_SKIN_UPPER_ARM_TRUNK_ANY_DRAG") != nullptr;
 /// IK_SKIN_CLAMP_PALM_ONLY: the A/B probe — against the trunk a dragged hand's target is placed
 /// for its palm alone, its fingers and its forearm left to the solve's rows (skinClampNeed).
 const bool kClampPalmOnly = std::getenv("IK_SKIN_CLAMP_PALM_ONLY") != nullptr;
@@ -130,6 +206,12 @@ const bool kFingersAgainstArms = std::getenv("IK_SKIN_FINGERS_VS_ARMS") != nullp
 /// A/B probe: every probe within a field's reach is put to the field, as before the clusters
 /// were asked about first (walkSkin). The answers are the same to the bit: this is the cost's A/B.
 const bool kNoClusterCull = std::getenv("IK_SKIN_NO_CLUSTER_CULL") != nullptr;
+/// A/B probe of THE UNITS ON THE POOL (walkSkin, 2026-12-08): the walk's (probe bone, field bone)
+/// units are walked one after the other on the calling thread, as before. The answers are the same
+/// to the bit (the finds are told in the units' order either way): this is the cost's A/B.
+const bool kWalkSerial = std::getenv("IK_SKIN_WALK_SERIAL") != nullptr;
+/// Fewer units than this are walked on the calling thread (waking the pool costs more than they do).
+const int kWalkParallelLeast = envIntOr("IK_SKIN_WALK_PARALLEL_LEAST", 4);
 /// IK_SKIN_NO_FINGER_ROWS_ON_TRUNK: a finger's skin makes no rows against the trunk — a COST
 /// switch, not the default: such a row weighs a ten-thousandth of a plane row and holds nothing
 /// (the drag target is placed for the fingers: skinClampNeed), and with both hands at the body
@@ -140,6 +222,11 @@ const bool kFingerRowsAgainstTrunk = std::getenv("IK_SKIN_NO_FINGER_ROWS_ON_TRUN
 
 // The limbs of the pair rules.
 constexpr int kArmLeft = 0, kArmRight = 1, kLegLeft = 2, kLegRight = 3, kTrunk = 4, kHead = 5;
+/// THE BODY'S CORE to an arm: the parts whose own skin a forearm and a hand are asked about, where
+/// the body volumes' capsules stand down for them — the trunk, and the head with the neck.
+inline bool armCore(int limb) {
+    return (limb == kTrunk && !kNoArmTrunk) || (limb == kHead && !kNoArmHead);
+}
 
 /// THE THIGHS GIVE TO EACH OTHER (buildSkinLegGive): the other leg may sink into a thigh this share
 /// of the flesh between the thigh's line and its skin (IK_SKIN_LEG_GIVE), at most kLegGiveMost (m,
@@ -215,6 +302,82 @@ constexpr float kSlideLead = 0.03f;
 constexpr float kTrunkDeep = 0.08f;
 constexpr float kTrunkThin = 2.0f;
 constexpr float kTrunkSlideGain = 2.0f;
+/// ... and against the HEAD (m a tick, figure-scaled): see clampOutOfSkin.
+const float kHeadShallowPace = [] {
+    const char* v = std::getenv("IK_SKIN_HEAD_SHALLOW_PACE");
+    return v != nullptr ? static_cast<float>(std::atof(v)) : 0.010f;
+}();
+const bool  kHeadPaceAsTrunk = std::getenv("IK_SKIN_HEAD_PACE_AS_TRUNK") != nullptr;
+const bool  kHeadWalkNeverStalls = std::getenv("IK_SKIN_HEAD_WALK_NEVER_STALLS") != nullptr; // A/B probe (clampOutOfSkin)
+/// IK_SKIN_TRUNK_WALK_NEVER_STALLS: the A/B probe of the stall rule on the TRUNK (2026-12-08) — the
+/// head's alone, as the rule was built (clampOutOfSkin).
+const bool  kTrunkWalkNeverStalls = std::getenv("IK_SKIN_TRUNK_WALK_NEVER_STALLS") != nullptr;
+/// A FOREARM'S GIVE AGAINST THE HEAD — NONE (walkSkin's allowance; IK_SKIN_FOREARM_HEAD_GIVE=<m>
+/// is the lever): how far a forearm's skin may stand in the head's before a row holds it out (m,
+/// figure-scaled). Built at a centimetre on 2026-12-07, while the forearm had no say in where the
+/// drag target is placed against the head: a hand laid on top of the head has its forearm against
+/// the side of it, the forearm props the wrist, and held out exactly the hand hung centimetres
+/// over the crown. With the forearm back in the target's placing (skinClampNeed's lever) the hand
+/// comes down within 5mm of the crown on every one of twelve strokes with no give at all — and
+/// the give's cost was a wrist 5-8mm INTO the forehead on four of the eight reference rigs (a
+/// hand laid on the forehead or the chin presses with the heel of the hand). So it is 0, and the
+/// lever stays for the look.
+const float kForearmHeadGive = [] {
+    const char* v = std::getenv("IK_SKIN_FOREARM_HEAD_GIVE");
+    return v != nullptr ? static_cast<float>(std::atof(v)) : 0.0f;
+}();
+
+/// How far under the head's skin a cursor is DEEP in the head (m, figure-scaled): the core a hand's
+/// length across in the middle of it, from which there is no one way out (clampOutOfSkin).
+constexpr float kHeadDeep = 0.065f;
+/// The most the walk's answer is let down onto the head's skin in one tick (m, figure-scaled).
+constexpr float kHeadSettleMost = 0.01f;
+/// skinOverHeadPoint, for a point UNDER the head's skin and a caller that asks: the cosine between
+/// the line from the middle of the part and the skin's own way out where the line crosses it —
+/// up to kOverGrazing "the skin over the point" is the nearest skin, from kOverSquare the skin
+/// on the line, and a blend of the two places between.
+constexpr float kOverGrazing = 0.35f;
+constexpr float kOverSquare = 0.7f;
+/// skinOverHeadPoint, for a caller that lays a palm on the place: the line from the middle of the
+/// part is followed out until it stands kOverHover clear of the skin (m, figure-scaled) and
+/// meets none of the same part's flesh for kOverPocketSteps more (of 5mm, figure-scaled: 3.5cm)
+/// — the slit between the lips and the bubble the field has behind them are gaps in the flesh
+/// and no skin — and the way the skin faces is read that far off it.
+/// IK_SKIN_OVER_FIRST_CROSSING=1 is the A/B of the whole reading: the first skin the line comes
+/// to, the field's slope at the skin itself; IK_SKIN_OVER_NORMAL_AT_SKIN=1 of the slope alone.
+constexpr float kOverHover = 0.010f;
+constexpr int   kOverPocketSteps = 7;
+const bool      kOverFirstCrossing = std::getenv("IK_SKIN_OVER_FIRST_CROSSING") != nullptr;
+const bool      kOverNormalAtSkin = std::getenv("IK_SKIN_OVER_NORMAL_AT_SKIN") != nullptr;
+/// ON THE HEAD, UNDER A CURSOR THAT STANDS, A WALK THAT COMES NO NEARER COMES NO FURTHER IN
+/// (clampOutOfSkin): after this many ticks with no new nearest place — nearer by kHeadProgress (m,
+/// figure-scaled) — to where it is going.
+const int       kHeadStallTicks = [] {
+    const char* v = std::getenv("IK_SKIN_HEAD_STALL_TICKS");
+    return v != nullptr ? std::atoi(v) : 12;
+}();
+constexpr float kHeadProgress = 0.0005f;
+/// How far the head must hold the walk's answer back from the cursor for an answer that was on
+/// the head to stay "on the head" through a tick with no pushed step (m, figure-scaled).
+constexpr float kOnHeadHeld = 0.005f;
+
+/// IK_SKIN_HEAD_AIM_AT_CURSOR: the A/B probe — round the head the drag target's walk heads for the
+/// cursor itself and nothing else, as round the trunk: stuck against the side of the head it
+/// never sets out for the place on the skin over the cursor (a hand taken to the top of the head
+/// in one stroke then stays against the temple).
+const bool  kHeadAimAtCursor = std::getenv("IK_SKIN_HEAD_AIM_AT_CURSOR") != nullptr;
+/// IK_SKIN_HEAD_AHEAD_BY_NEED=1: A/B — the head's rules of the drag target's walk hold wherever the
+/// head's or the neck's skin is what puts the hand out most, whichever part the cursor is under.
+const bool  kHeadAheadByNeed = std::getenv("IK_SKIN_HEAD_AHEAD_BY_NEED") != nullptr;
+/// ... and how far from that place the walk must be stuck to set out for it (m, figure-scaled;
+/// IK_SKIN_HEAD_ROUND_FROM): further than a feature of a face is wide. At 4cm a hand brought up
+/// under a chin set out round it to its front and was still on its way when an 80-tick hold
+/// ended (one reference rig: the touch matrix's rest row); at 6 and at 8 no held hand does, and
+/// the temple is ten from the crown.
+const float kHeadRoundFrom = [] {
+    const char* v = std::getenv("IK_SKIN_HEAD_ROUND_FROM");
+    return v != nullptr ? static_cast<float>(std::atof(v)) : 0.06f;
+}();
 const float kTrunkShallowPace = [] {
     const char* v = std::getenv("IK_SKIN_WALK_TRUNK_PACE"); // (m a tick: the lever)
     return v != nullptr && v[0] != 0 ? static_cast<float>(std::atof(v)) : 0.025f;
@@ -324,7 +487,9 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
     m_skin.reset();
     m_skinGroups.clear();
     m_skinGroupOf.clear();
+    m_skinGroupByRole.clear();
     m_skinFinger.clear();
+    m_skinArmpit.clear();
     m_skinEndJoint.clear();
     m_skinClampState.clear();
     m_skinPairs.clear();
@@ -346,18 +511,26 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
     std::vector<SkinPart> part(n, SkinPart::None);
     std::vector<int>      limb(n, -1);
     std::vector<int>      placed(n, -1); // the bone itself, or the nearest placed bone above an unplaced one
+    // (The FACE RIG's bones are the head's since 2026-12-07 — see the file comment; under the A/B
+    // probe they have no part, as before.)
+    const auto partOfRole = [](RigRole role) {
+        if (!kNoArmHead && (role == RigRole::Jaw || role == RigRole::Eye || role == RigRole::Face)) {
+            return SkinPart::Head;
+        }
+        return skinPartOf(role);
+    };
     for (std::size_t i = 0; i < n; ++i) {
         if (!m_bodyNode[i]) {
             continue;
         }
         const RigRoleTag& tag = m_roles.tag(static_cast<int>(i));
-        SkinPart          p = skinPartOf(tag.role);
+        SkinPart          p = partOfRole(tag.role);
         int               from = static_cast<int>(i);
         if (p == SkinPart::None && (tag.role == RigRole::Helper || tag.role == RigRole::Other)) {
             for (int cur = m_parents[i]; cur >= 0 && m_bodyNode[static_cast<std::size_t>(cur)]; cur = m_parents[static_cast<std::size_t>(cur)]) {
                 const RigRoleTag& up = m_roles.tag(cur);
-                if (skinPartOf(up.role) != SkinPart::None) {
-                    p = skinPartOf(up.role);
+                if (partOfRole(up.role) != SkinPart::None) {
+                    p = partOfRole(up.role);
                     from = cur;
                     break;
                 }
@@ -401,6 +574,12 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
     in.fieldOf.assign(n, -1);
     in.probeCell.assign(n, 0.0f);
     in.clusterCell.assign(n, 0.0f);
+    // (THE HEAD's field is made of the skin that shows: with the face rig's skin it carries the
+    // eyeballs, the teeth and the inside of the mouth — SkinShellInput::outerOnly.)
+    in.outerOnly.assign(n, 0);
+    if (const int head = m_roles.find(RigRole::Head); head >= 0) {
+        in.outerOnly[static_cast<std::size_t>(head)] = 1;
+    }
     for (std::size_t i = 0; i < n; ++i) {
         if (part[i] == SkinPart::None) {
             continue;
@@ -419,6 +598,9 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
             owner = m_roles.find(RigRole::Ball, side);
         } else if (role == RigRole::Carpal) {
             owner = m_roles.find(RigRole::Hand, side);
+        } else if (role == RigRole::Jaw || role == RigRole::Eye || role == RigRole::Face) {
+            const int head = m_roles.find(RigRole::Head);
+            owner = head >= 0 ? head : owner; // (the face: one skin with the head, rigid with it)
         } else if (role == RigRole::Heel) {
             owner = m_roles.find(RigRole::Foot, side);
         }
@@ -447,6 +629,32 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
                 m_skinEndJoint[i] = cur;
                 break;
             }
+        }
+    }
+    // ... and THE ARMPIT (kArmpitShare): per probe of an upper arm's bone, whether it lies nearer
+    // the shoulder joint than that share of the way to the elbow — no part of the pair with the
+    // trunk (walkSkin). (Bind places: a bind is translation-only, so a probe's place in its bone's
+    // frame is its offset from the bone's joint in the world.)
+    m_skinArmpit.assign(n, {});
+    for (std::size_t i = 0; i < n && !kNoUpperArmTrunk; ++i) {
+        if (part[i] != SkinPart::UpperArm || m_skin->probes(static_cast<int>(i)).empty()) {
+            continue;
+        }
+        const RigSide side = m_roles.side(placed[i]);
+        const int     shoulder = m_roles.find(RigRole::UpperArm, side);
+        const int     elbow = m_roles.find(RigRole::Forearm, side);
+        if (shoulder < 0 || elbow < 0) {
+            continue;
+        }
+        const glm::vec3  s = m_bindPos[static_cast<std::size_t>(shoulder)];
+        const glm::vec3  se = m_bindPos[static_cast<std::size_t>(elbow)] - s;
+        const float      len2 = glm::dot(se, se);
+        const auto&      probes = m_skin->probes(static_cast<int>(i));
+        std::vector<char>& mask = m_skinArmpit[i];
+        mask.assign(probes.size(), 0);
+        for (std::size_t k = 0; k < probes.size() && len2 > 1.0e-8f; ++k) {
+            const glm::vec3 p = m_bindPos[i] + probes[k];
+            mask[k] = glm::dot(p - s, se) / len2 < kArmpitShare ? 1 : 0;
         }
     }
     for (std::size_t i = 0; i < n; ++i) {
@@ -480,6 +688,16 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
             m_skinGroups[static_cast<std::size_t>(group)].fielded.push_back(static_cast<int>(i));
         }
     }
+    //    ... and, per bone, the group of its limb's part by its ROLE, skin of its own or none (skinLimbOf).
+    m_skinGroupByRole.assign(n, -1);
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t g = 0; part[i] != SkinPart::None && g < m_skinGroups.size(); ++g) {
+            if (m_skinGroups[g].limb == limb[i] && m_skinGroups[g].part == part[i]) {
+                m_skinGroupByRole[i] = static_cast<int>(g);
+                break;
+            }
+        }
+    }
     // 4. The pairs (the file comment's rules): the probes of the first group against the fields of the second.
     for (std::size_t a = 0; a < m_skinGroups.size(); ++a) {
         for (std::size_t b = 0; b < m_skinGroups.size(); ++b) {
@@ -502,15 +720,25 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
             }
         }
     }
-    //    ... and the pairs of an ARM that is moved: each FOREARM against the other (the hand is
-    //    asked about the other arm always). The upper arms stay the capsules'.
+    //    ... and the pairs of an ARM that is moved: each FOREARM against the other, and against
+    //    the other UPPER ARM (the hand is asked about the other arm always). Two upper arms stay
+    //    the capsules'.
     for (std::size_t a = 0; a < m_skinGroups.size() && !kArmsHandOnly; ++a) {
         for (std::size_t b = 0; b < m_skinGroups.size(); ++b) {
             const SkinGroup&          probes = m_skinGroups[a];
             const SkinGroup&          fields = m_skinGroups[b];
             const bool                arms = (probes.limb == kArmLeft || probes.limb == kArmRight) && (fields.limb == kArmLeft || fields.limb == kArmRight);
             const std::pair<int, int> pair(static_cast<int>(a), static_cast<int>(b));
-            if (arms && probes.part == SkinPart::Forearm && fields.part == SkinPart::Forearm && skinPairRule(probes, fields, true) &&
+            // (... AND EACH FOREARM AGAINST THE OTHER UPPER ARM, both ways — 2026-12-07,
+            // IK_SKIN_ARMS_NO_UPPER is the A/B: the upper arm's capsule stands at its median
+            // radius, inside the skin of a full or a muscular arm, and with the arms crossed a
+            // forearm sank 13-32mm into the other upper arm on eight characters of the sweep and
+            // 7-10 on four of the reference rigs (the touch matrix). The capsules stay beside the
+            // skin here — they hold where they stand outside it — so this only adds.)
+            const bool forearms = probes.part == SkinPart::Forearm && fields.part == SkinPart::Forearm;
+            const bool withUpper = !kArmsNoUpper && ((probes.part == SkinPart::Forearm && fields.part == SkinPart::UpperArm) ||
+                                                     (probes.part == SkinPart::UpperArm && fields.part == SkinPart::Forearm));
+            if (arms && (forearms || withUpper) && skinPairRule(probes, fields, true) &&
                 std::find(m_skinPairs.begin(), m_skinPairs.end(), pair) == m_skinPairs.end()) {
                 m_skinArmExtra.push_back(pair);
             }
@@ -545,6 +773,7 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
         const SkinPart volumePart = part[static_cast<std::size_t>(v.a)];
         const int      volumeLimb = limb[static_cast<std::size_t>(v.a)];
         const bool     trunkVolume = volumePart == SkinPart::Trunk;
+        const bool     headVolume = volumePart == SkinPart::Head; // (the one capsule from the neck's base to the crown)
         const bool     legVolume = volumeLimb == kLegLeft || volumeLimb == kLegRight;
         const bool     forearmVolume = (volumeLimb == kArmLeft || volumeLimb == kArmRight) && volumePart == SkinPart::Forearm;
         for (std::size_t i = 0; i < n; ++i) {
@@ -554,9 +783,13 @@ void IkRig::buildSkinShell(const std::vector<BodyMeshPoint>* mesh) {
             const bool arm = limb[i] == kArmLeft || limb[i] == kArmRight;
             const bool leg = limb[i] == kLegLeft || limb[i] == kLegRight;
             char       covers = 0;
-            if (trunkVolume && !kNoArmTrunk && arm &&
+            if (((trunkVolume && !kNoArmTrunk) || (headVolume && !kNoArmHead)) && arm &&
                 (part[i] == SkinPart::Hand || (part[i] == SkinPart::Forearm && m_roles.role(placed[i]) != RigRole::Forearm))) {
-                covers = kSkinCoversAlways; // (an arm against the torso — the ELBOW stays the capsules': the upper arm against the ribs is theirs)
+                covers = kSkinCoversAlways; // (an arm against the torso or the head)
+            } else if (trunkVolume && !kNoArmTrunk && !kNoUpperArmTrunk && arm &&
+                       ((part[i] == SkinPart::Forearm && m_roles.role(placed[i]) == RigRole::Forearm) ||
+                        (part[i] == SkinPart::UpperArm && m_roles.role(placed[i]) != RigRole::UpperArm))) {
+                covers = kSkinCoversUpperArm; // (THE ELBOW and the upper arm's middle against the TORSO: the upper arm's own skin answers since 2026-12-08 — against the head the capsule stays; not for an arm with a joined pin: beginSkinDrag)
             } else if (legVolume && leg && limb[i] != volumeLimb && !kLegsFeetOnly && !kLegCapsulesStay) {
                 covers = kSkinCoversMovedLegs; // (one leg against the other, where a leg is moved)
             } else if (forearmVolume && arm && limb[i] != volumeLimb && !kArmsHandOnly &&
@@ -664,8 +897,10 @@ bool IkRig::skinPairRule(const SkinGroup& probes, const SkinGroup& fields, bool 
     }
     if (fields.limb == kTrunk || fields.limb == kHead) {
         if (probeArm) {
-            // A FOREARM AND A HAND AGAINST THE TRUNK (2026-12-04): see the file comment.
-            return !kNoArmTrunk && fields.limb == kTrunk && (probes.part == SkinPart::Forearm || probes.part == SkinPart::Hand);
+            // A FOREARM AND A HAND AGAINST THE TRUNK (2026-12-04) AND THE HEAD (2026-12-07), AND THE
+            // UPPER ARM AGAINST THE TRUNK (2026-12-08; beyond the armpit: m_skinArmpit): see the file comment.
+            return armCore(fields.limb) && (probes.part == SkinPart::Forearm || probes.part == SkinPart::Hand ||
+                                            (probes.part == SkinPart::UpperArm && fields.limb == kTrunk && !kNoUpperArmTrunk));
         }
         return probes.part == SkinPart::Shin || probes.part == SkinPart::Foot;
     }
@@ -727,6 +962,13 @@ void IkRig::walkSkin(const std::vector<glm::vec3>& positions, const std::vector<
             fieldBalls[g] = {mid, radius};
         }
     }
+    struct WalkUnit {
+        int              a, b;
+        const SkinField* field;
+        bool             upperArmOnTrunk;
+        float            forearmHeadGive, upperArmGive;
+    };
+    std::vector<WalkUnit> units;
     for (const auto& [ga, gb] : pairs) {
         const Ball& pa = probeBalls[static_cast<std::size_t>(ga)];
         const Ball& fb = fieldBalls[static_cast<std::size_t>(gb)];
@@ -748,9 +990,12 @@ void IkRig::walkSkin(const std::vector<glm::vec3>& positions, const std::vector<
         const int  limbA = m_skinGroups[static_cast<std::size_t>(ga)].limb;
         const int  limbB = m_skinGroups[static_cast<std::size_t>(gb)].limb;
         const bool armOnArm = (limbA == kArmLeft || limbA == kArmRight) && (limbB == kArmLeft || limbB == kArmRight);
-        const bool armOnTrunk = (limbA == kArmLeft || limbA == kArmRight) && limbB == kTrunk;
+        const bool armOnTrunk = (limbA == kArmLeft || limbA == kArmRight) && (limbB == kTrunk || limbB == kHead);
         const bool legOnLeg = (limbA == kLegLeft || limbA == kLegRight) && (limbB == kLegLeft || limbB == kLegRight);
         const bool noFingers = (!kFingersAgainstArms && armOnArm) || (deepestOfCluster && !kFingerRowsAgainstTrunk && armOnTrunk);
+        const float forearmHeadGive = m_skinGroups[static_cast<std::size_t>(ga)].part == SkinPart::Forearm && limbB == kHead ? kForearmHeadGive * m_sizeScale : 0.0f;
+        const bool  upperArmOnTrunk = m_skinGroups[static_cast<std::size_t>(ga)].part == SkinPart::UpperArm && limbB == kTrunk; // (the armpit is no part of it: m_skinArmpit)
+        const float upperArmGive = upperArmOnTrunk ? kUpperArmTrunkGive * m_sizeScale : 0.0f;
         for (const int b : m_skinGroups[static_cast<std::size_t>(gb)].fielded) {
             if (exempt != nullptr && (*exempt)[static_cast<std::size_t>(b)]) {
                 continue;
@@ -759,9 +1004,7 @@ void IkRig::walkSkin(const std::vector<glm::vec3>& positions, const std::vector<
                                      : legOnLeg && legsSoftNow() && static_cast<std::size_t>(b) < m_skinLegSoft.size() && m_skinLegSoft[static_cast<std::size_t>(b)]
                                          ? *m_skinLegSoft[static_cast<std::size_t>(b)] // (the other leg meets a thigh's soft flesh: buildSkinLegGive)
                                          : skinFieldOf(b);
-            const glm::vec3  fieldAt = boneBall(b, field.centre);
-            const glm::mat3  toField = glm::transpose(rotations[static_cast<std::size_t>(b)]);
-            const glm::vec3& fieldJoint = positions[static_cast<std::size_t>(b)];
+            const glm::vec3 fieldAt = boneBall(b, field.centre);
             for (const int a : m_skinGroups[static_cast<std::size_t>(ga)].probed) {
                 if ((exempt != nullptr && (*exempt)[static_cast<std::size_t>(a)]) ||
                     (onlyProbes != nullptr && !(*onlyProbes)[static_cast<std::size_t>(a)]) ||
@@ -773,152 +1016,130 @@ void IkRig::walkSkin(const std::vector<glm::vec3>& positions, const std::vector<
                 if (glm::dot(apart, apart) > reach * reach) {
                     continue;
                 }
-                float allowedAtBind = 0.0f;
-                if (bindAllowance && !m_skinBindAllow.empty()) {
-                    const auto it = m_skinBindAllow.find(pairKey(a, b));
-                    allowedAtBind = it != m_skinBindAllow.end() ? it->second : 0.0f;
+                units.push_back(WalkUnit{a, b, &field, upperArmOnTrunk, forearmHeadGive, upperArmGive});
+            }
+        }
+    }
+    // THE UNITS, ON THE POOL (2026-12-08): each (probe bone, field bone) is walked by itself, and
+    // its finds are told to `found` in the units' order — the order a serial walk tells them in, so
+    // every reader's answer is the same to the bit (IK_SKIN_WALK_SERIAL is the A/B: the cost's). The
+    // solve asks for the contacts some forty times a tick on the GUI thread while the pool sleeps.
+    const auto runUnit = [&](const WalkUnit& unit, auto&& sink) {
+        const int        a = unit.a;
+        const int        b = unit.b;
+        const SkinField& field = *unit.field;
+        const bool       upperArmOnTrunk = unit.upperArmOnTrunk;
+        const float      forearmHeadGive = unit.forearmHeadGive;
+        const float      upperArmGive = unit.upperArmGive;
+        const glm::vec3  fieldAt = boneBall(b, field.centre);
+        const glm::mat3  toField = glm::transpose(rotations[static_cast<std::size_t>(b)]);
+        const glm::vec3& fieldJoint = positions[static_cast<std::size_t>(b)];
+        float allowedAtBind = 0.0f;
+        if (bindAllowance && !m_skinBindAllow.empty()) {
+            const auto it = m_skinBindAllow.find(pairKey(a, b));
+            allowedAtBind = it != m_skinBindAllow.end() ? it->second : 0.0f;
+        }
+        if (bindAllowance) {
+            allowedAtBind += forearmHeadGive + upperArmGive; // (a forearm against the head: kForearmHeadGive; an upper arm against the trunk: kUpperArmTrunkGive)
+        }
+        float allowed = allowedAtBind;
+        if (dragAllowance && !m_skinDragAllow.empty()) {
+            const auto it = m_skinDragAllow.find(pairKey(a, b));
+            allowed += it != m_skinDragAllow.end() ? it->second : 0.0f;
+        }
+        const std::vector<glm::vec3>& probes = skin.probes(a);
+        const char* const             armpit = upperArmOnTrunk && static_cast<std::size_t>(a) < m_skinArmpit.size() &&
+                                                 m_skinArmpit[static_cast<std::size_t>(a)].size() == probes.size()
+                                             ? m_skinArmpit[static_cast<std::size_t>(a)].data()
+                                             : nullptr;
+        const glm::mat3&              fromProbe = rotations[static_cast<std::size_t>(a)];
+        const glm::vec3&              probeJoint = positions[static_cast<std::size_t>(a)];
+        const float                   inReach = field.radius + margin;
+        // THE CLUSTERS ARE ASKED ABOUT FIRST. Most probes within a field's reach are
+        // nowhere near its skin (the back of a forearm that lies on a thigh; a shin
+        // inside a thigh's bounding sphere), and the solve asks for the contacts some
+        // fifty times a tick. A cluster whose sphere lies wholly outside the field's
+        // grid has no probe the field answers for; and one whose CENTRE reads further
+        // out than the margin by more than the field can fall over the sphere's
+        // radius (SkinField::steepest) has no probe within the margin. Both are passed
+        // over whole. Exact, not a heuristic: a probe passed over here is one `found`
+        // would never have been called for (the slack below is a thousand times the
+        // arithmetic's rounding), so every reader's answer is the same to the bit.
+        const std::vector<int>&       clusterOf = skin.probeClusters(a);
+        // (The probe bone in the field's frame, worked out ONCE for the tests that carry
+        // their own slack — a cluster's centre, a probe put to the field's floor: one
+        // turn where the reading itself, which must be the reading it always was, takes
+        // the probe to the world and back.)
+        const glm::mat3 nearTurn = toField * fromProbe;
+        const glm::vec3 nearShift = toField * (probeJoint - fieldJoint);
+        thread_local std::vector<char> passedOver;
+        const bool                     culling = !kNoClusterCull && field.steepest > 0.0f && !field.floorUnder.empty();
+        if (culling) {
+            const std::vector<glm::vec3>& centres = skin.clusterCentres(a);
+            const std::vector<float>&     radii = skin.clusterRadii(a);
+            passedOver.assign(centres.size(), 0);
+            char* const skip = passedOver.data(); // (a thread-local is not read in a loop)
+            bool        any = false;
+            for (std::size_t c = 0; c < centres.size(); ++c) {
+                const glm::vec3 local = nearTurn * centres[c] + nearShift; // (the short way: these tests carry their own slack)
+                const float     r = radii[c] * 1.001f + 2.0e-5f;
+                const float     fall = field.steepest * 1.001f * r - allowed + margin + 2.0e-5f; // (further out than this at its centre: no probe within the margin)
+                float           d = 0.0f;
+                if (field.outsideBy(local) > r) {
+                    skip[c] = 1;
+                } else if (field.floorNear(local, d) && d >= fall) {
+                    skip[c] = 1; // (the floor under the field says so already: one reading of a small grid)
+                } else if (field.distanceAt(local, d) && d >= fall) {
+                    skip[c] = 1;
+                } else {
+                    any = true;
                 }
-                float allowed = allowedAtBind;
-                if (dragAllowance && !m_skinDragAllow.empty()) {
-                    const auto it = m_skinDragAllow.find(pairKey(a, b));
-                    allowed += it != m_skinDragAllow.end() ? it->second : 0.0f;
-                }
-                const std::vector<glm::vec3>& probes = skin.probes(a);
-                const glm::mat3&              fromProbe = rotations[static_cast<std::size_t>(a)];
-                const glm::vec3&              probeJoint = positions[static_cast<std::size_t>(a)];
-                const float                   inReach = field.radius + margin;
-                // THE CLUSTERS ARE ASKED ABOUT FIRST. Most probes within a field's reach are
-                // nowhere near its skin (the back of a forearm that lies on a thigh; a shin
-                // inside a thigh's bounding sphere), and the solve asks for the contacts some
-                // fifty times a tick. A cluster whose sphere lies wholly outside the field's
-                // grid has no probe the field answers for; and one whose CENTRE reads further
-                // out than the margin by more than the field can fall over the sphere's
-                // radius (SkinField::steepest) has no probe within the margin. Both are passed
-                // over whole. Exact, not a heuristic: a probe passed over here is one `found`
-                // would never have been called for (the slack below is a thousand times the
-                // arithmetic's rounding), so every reader's answer is the same to the bit.
-                const std::vector<int>&       clusterOf = skin.probeClusters(a);
-                // (The probe bone in the field's frame, worked out ONCE for the tests that carry
-                // their own slack — a cluster's centre, a probe put to the field's floor: one
-                // turn where the reading itself, which must be the reading it always was, takes
-                // the probe to the world and back.)
-                const glm::mat3 nearTurn = toField * fromProbe;
-                const glm::vec3 nearShift = toField * (probeJoint - fieldJoint);
-                thread_local std::vector<char> passedOver;
-                const bool                     culling = !kNoClusterCull && field.steepest > 0.0f && !field.floorUnder.empty();
-                if (culling) {
-                    const std::vector<glm::vec3>& centres = skin.clusterCentres(a);
-                    const std::vector<float>&     radii = skin.clusterRadii(a);
-                    passedOver.assign(centres.size(), 0);
-                    char* const skip = passedOver.data(); // (a thread-local is not read in a loop)
-                    bool        any = false;
-                    for (std::size_t c = 0; c < centres.size(); ++c) {
-                        const glm::vec3 local = nearTurn * centres[c] + nearShift; // (the short way: these tests carry their own slack)
-                        const float     r = radii[c] * 1.001f + 2.0e-5f;
-                        const float     fall = field.steepest * 1.001f * r - allowed + margin + 2.0e-5f; // (further out than this at its centre: no probe within the margin)
-                        float           d = 0.0f;
-                        if (field.outsideBy(local) > r) {
-                            skip[c] = 1;
-                        } else if (field.floorNear(local, d) && d >= fall) {
-                            skip[c] = 1; // (the floor under the field says so already: one reading of a small grid)
-                        } else if (field.distanceAt(local, d) && d >= fall) {
-                            skip[c] = 1;
-                        } else {
-                            any = true;
-                        }
-                    }
-                    if (!any) {
-                        continue;
-                    }
-                }
-                if (deepestOfCluster && culling) {
-                    // ONE READING IN FULL A CLUSTER — AND ONLY THE CLUSTERS THAT WERE NOT PASSED OVER
-                    // ARE WALKED. A reader that keeps each cluster's deepest probe alone (the solve's
-                    // rows) is told of that probe alone: the distance is read at the probes of each
-                    // cluster still standing (SkinShell::clusterMembers: a loop over EVERY probe of
-                    // the bone, to skip nine in ten, was two thirds of this function's time), the
-                    // deepest kept as the readers kept it — the first of equals, by the same sum —
-                    // and only it read in full. The clusters are told of in the order their first
-                    // probes within the margin stand in the bone's list: the order the reader first
-                    // heard of them when every probe was told of.
-                    thread_local std::vector<std::pair<int, int>> heardOfStore; // (a cluster's first probe within the margin, its deepest)
-                    std::vector<std::pair<int, int>>&             heardOf = heardOfStore;
-                    heardOf.clear();
-                    const char* const skip = passedOver.data();
-                    const int* const  starts = skin.clusterStarts(a).data();
-                    const int* const  members = skin.clusterMembers(a).data();
-                    const std::size_t clusters = skin.clusterCentres(a).size();
-                    long long         reachedHere = 0, askedHere = 0;
-                    for (std::size_t c = 0; c < clusters; ++c) {
-                        if (skip[c]) {
-                            continue;
-                        }
-                        int   first = -1, best = -1;
-                        float bestClear = 0.0f;
-                        for (int at = starts[c]; at < starts[c + 1]; ++at) {
-                            const std::size_t k = static_cast<std::size_t>(members[at]);
-                            // (THE FLOOR FIRST, and by the short way: one reading of the field's
-                            // half-resolution floor says "no nearer than" for the whole cell the
-                            // probe is in — SkinField::floorUnder — and four probes in five of a
-                            // cluster still standing are further out than the margin.)
-                            // AND A PROBE THAT CANNOT BE THE DEEPEST IS NOT READ: once the cluster has
-                            // a probe within the margin, a later one changes nothing unless it reads
-                            // strictly nearer — and one the floor already puts no nearer (by the
-                            // same slack) is passed over as the margin passes one over.
-                            float       d = 0.0f;
-                            const float bar = best < 0 ? margin : bestClear; // (bestClear < margin: it got in)
-                            ++reachedHere;
-                            if (field.floorNear(nearTurn * probes[k] + nearShift, d) && d + allowed >= bar + 2.0e-5f) {
-                                continue;
-                            }
-                            const glm::vec3 world = probeJoint + fromProbe * probes[k];
-                            const glm::vec3 off = world - fieldAt;
-                            if (glm::dot(off, off) > inReach * inReach) {
-                                continue;
-                            }
-                            const glm::vec3 local = toField * (world - fieldJoint);
-                            ++askedHere;
-                            if (!field.distanceAt(local, d) || d + allowed >= margin) {
-                                continue;
-                            }
-                            if (best < 0) {
-                                first = static_cast<int>(k);
-                            } else if (bestClear <= d + allowed) {
-                                continue;
-                            }
-                            bestClear = d + allowed;
-                            best = static_cast<int>(k);
-                        }
-                        if (best >= 0) {
-                            heardOf.emplace_back(first, best);
-                        }
-                    }
-                    if (gSkinTime.on) {
-                        gSkinTime.reached.fetch_add(reachedHere, std::memory_order_relaxed);
-                        gSkinTime.asked.fetch_add(askedHere, std::memory_order_relaxed);
-                    }
-                    std::sort(heardOf.begin(), heardOf.end());
-                    for (const auto& [first, best] : heardOf) {
-                        (void)first;
-                        const std::size_t k = static_cast<std::size_t>(best);
-                        const glm::vec3   world = probeJoint + fromProbe * probes[k];
-                        const glm::vec3   local = toField * (world - fieldJoint);
-                        float             d = 0.0f, validity = 0.0f, slope = 1.0f;
-                        glm::vec3         out(0.0f);
-                        if (!field.sample(local, d, out, validity, slope) || d + allowed >= margin) {
-                            continue; // (never: the two readings of the distance are one sum)
-                        }
-                        if (gSkinTime.on) {
-                            gSkinTime.sampled.fetch_add(1, std::memory_order_relaxed);
-                            gSkinTime.within.fetch_add(1, std::memory_order_relaxed);
-                        }
-                        found(a, b, static_cast<int>(k), probes[k], world, local, out, d, allowed, validity, slope);
-                    }
+            }
+            if (!any) {
+                return;
+            }
+        }
+        if (deepestOfCluster && culling) {
+            // ONE READING IN FULL A CLUSTER — AND ONLY THE CLUSTERS THAT WERE NOT PASSED OVER
+            // ARE WALKED. A reader that keeps each cluster's deepest probe alone (the solve's
+            // rows) is told of that probe alone: the distance is read at the probes of each
+            // cluster still standing (SkinShell::clusterMembers: a loop over EVERY probe of
+            // the bone, to skip nine in ten, was two thirds of this function's time), the
+            // deepest kept as the readers kept it — the first of equals, by the same sum —
+            // and only it read in full. The clusters are told of in the order their first
+            // probes within the margin stand in the bone's list: the order the reader first
+            // heard of them when every probe was told of.
+            thread_local std::vector<std::pair<int, int>> heardOfStore; // (a cluster's first probe within the margin, its deepest)
+            std::vector<std::pair<int, int>>&             heardOf = heardOfStore;
+            heardOf.clear();
+            const char* const skip = passedOver.data();
+            const int* const  starts = skin.clusterStarts(a).data();
+            const int* const  members = skin.clusterMembers(a).data();
+            const std::size_t clusters = skin.clusterCentres(a).size();
+            long long         reachedHere = 0, askedHere = 0;
+            for (std::size_t c = 0; c < clusters; ++c) {
+                if (skip[c]) {
                     continue;
                 }
-                const char* const skipProbe = culling ? passedOver.data() : nullptr; // (a thread-local is not read in a loop)
-                for (std::size_t k = 0; k < probes.size(); ++k) {
-                    if (skipProbe != nullptr && skipProbe[static_cast<std::size_t>(clusterOf[k])]) {
+                int   first = -1, best = -1;
+                float bestClear = 0.0f;
+                for (int at = starts[c]; at < starts[c + 1]; ++at) {
+                    const std::size_t k = static_cast<std::size_t>(members[at]);
+                    if (armpit != nullptr && armpit[k]) {
+                        continue; // (the armpit: no part of the upper arm's pair with the trunk)
+                    }
+                    // (THE FLOOR FIRST, and by the short way: one reading of the field's
+                    // half-resolution floor says "no nearer than" for the whole cell the
+                    // probe is in — SkinField::floorUnder — and four probes in five of a
+                    // cluster still standing are further out than the margin.)
+                    // AND A PROBE THAT CANNOT BE THE DEEPEST IS NOT READ: once the cluster has
+                    // a probe within the margin, a later one changes nothing unless it reads
+                    // strictly nearer — and one the floor already puts no nearer (by the
+                    // same slack) is passed over as the margin passes one over.
+                    float       d = 0.0f;
+                    const float bar = best < 0 ? margin : bestClear; // (bestClear < margin: it got in)
+                    ++reachedHere;
+                    if (field.floorNear(nearTurn * probes[k] + nearShift, d) && d + allowed >= bar + 2.0e-5f) {
                         continue;
                     }
                     const glm::vec3 world = probeJoint + fromProbe * probes[k];
@@ -927,39 +1148,118 @@ void IkRig::walkSkin(const std::vector<glm::vec3>& positions, const std::vector<
                         continue;
                     }
                     const glm::vec3 local = toField * (world - fieldJoint);
-                    float           d = 0.0f, validity = 0.0f, slope = 1.0f;
-                    glm::vec3       out(0.0f);
-                    if (gSkinTime.on) {
-                        gSkinTime.reached.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    // (HOW FAR before WHICH WAY: two probes in three that the field answers for
-                    // stand beyond the margin, and the distance alone is half the reading. The
-                    // slack is far above the two readings' rounding; the test that decides is
-                    // still the one below, on sample()'s own value.)
-                    if (culling && (!field.noNearerThan(local, d) || d + allowed >= margin + 2.0e-5f)) {
-                        continue; // (the floor first: see the deepest-of-a-cluster loop above)
-                    }
-                    if (gSkinTime.on) {
-                        gSkinTime.asked.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    if (culling && (!field.distanceAt(local, d) || d + allowed >= margin + 2.0e-5f)) {
+                    ++askedHere;
+                    if (!field.distanceAt(local, d) || d + allowed >= margin) {
                         continue;
                     }
-                    if (!field.sample(local, d, out, validity, slope)) {
+                    if (best < 0) {
+                        first = static_cast<int>(k);
+                    } else if (bestClear <= d + allowed) {
                         continue;
                     }
-                    if (gSkinTime.on) {
-                        gSkinTime.sampled.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    if (d + allowed >= margin) {
-                        continue;
-                    }
-                    if (gSkinTime.on) {
-                        gSkinTime.within.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    found(a, b, static_cast<int>(k), probes[k], world, local, out, d, allowed, validity, slope);
+                    bestClear = d + allowed;
+                    best = static_cast<int>(k);
+                }
+                if (best >= 0) {
+                    heardOf.emplace_back(first, best);
                 }
             }
+            if (gSkinTime.on) {
+                gSkinTime.reached.fetch_add(reachedHere, std::memory_order_relaxed);
+                gSkinTime.asked.fetch_add(askedHere, std::memory_order_relaxed);
+            }
+            std::sort(heardOf.begin(), heardOf.end());
+            for (const auto& [first, best] : heardOf) {
+                (void)first;
+                const std::size_t k = static_cast<std::size_t>(best);
+                const glm::vec3   world = probeJoint + fromProbe * probes[k];
+                const glm::vec3   local = toField * (world - fieldJoint);
+                float             d = 0.0f, validity = 0.0f, slope = 1.0f;
+                glm::vec3         out(0.0f);
+                if (!field.sample(local, d, out, validity, slope) || d + allowed >= margin) {
+                    continue; // (never: the two readings of the distance are one sum)
+                }
+                if (gSkinTime.on) {
+                    gSkinTime.sampled.fetch_add(1, std::memory_order_relaxed);
+                    gSkinTime.within.fetch_add(1, std::memory_order_relaxed);
+                }
+                sink(a, b, static_cast<int>(k), probes[k], world, local, out, d, allowed, validity, slope);
+            }
+            return;
+        }
+        const char* const skipProbe = culling ? passedOver.data() : nullptr; // (a thread-local is not read in a loop)
+        for (std::size_t k = 0; k < probes.size(); ++k) {
+            if ((skipProbe != nullptr && skipProbe[static_cast<std::size_t>(clusterOf[k])]) || (armpit != nullptr && armpit[k])) {
+                continue;
+            }
+            const glm::vec3 world = probeJoint + fromProbe * probes[k];
+            const glm::vec3 off = world - fieldAt;
+            if (glm::dot(off, off) > inReach * inReach) {
+                continue;
+            }
+            const glm::vec3 local = toField * (world - fieldJoint);
+            float           d = 0.0f, validity = 0.0f, slope = 1.0f;
+            glm::vec3       out(0.0f);
+            if (gSkinTime.on) {
+                gSkinTime.reached.fetch_add(1, std::memory_order_relaxed);
+            }
+            // (HOW FAR before WHICH WAY: two probes in three that the field answers for
+            // stand beyond the margin, and the distance alone is half the reading. The
+            // slack is far above the two readings' rounding; the test that decides is
+            // still the one below, on sample()'s own value.)
+            if (culling && (!field.noNearerThan(local, d) || d + allowed >= margin + 2.0e-5f)) {
+                continue; // (the floor first: see the deepest-of-a-cluster loop above)
+            }
+            if (gSkinTime.on) {
+                gSkinTime.asked.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (culling && (!field.distanceAt(local, d) || d + allowed >= margin + 2.0e-5f)) {
+                continue;
+            }
+            if (!field.sample(local, d, out, validity, slope)) {
+                continue;
+            }
+            if (gSkinTime.on) {
+                gSkinTime.sampled.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (d + allowed >= margin) {
+                continue;
+            }
+            if (gSkinTime.on) {
+                gSkinTime.within.fetch_add(1, std::memory_order_relaxed);
+            }
+            sink(a, b, static_cast<int>(k), probes[k], world, local, out, d, allowed, validity, slope);
+        }
+    };
+    if (kWalkSerial || units.size() < static_cast<std::size_t>(kWalkParallelLeast)) {
+        for (const WalkUnit& unit : units) {
+            runUnit(unit, found);
+        }
+        return;
+    }
+    struct WalkFound {
+        int       a, b, k;
+        glm::vec3 probe, world, local, normal;
+        float     d, allowed, validity, slope;
+    };
+    thread_local std::vector<std::vector<WalkFound>> heardStore; // (the caller's: the workers write into it by reference)
+    std::vector<std::vector<WalkFound>>&             heard = heardStore;
+    if (heard.size() < units.size()) {
+        heard.resize(units.size());
+    }
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        heard[i].clear();
+    }
+    parallelFor(static_cast<int>(units.size()), [&](int i) {
+        std::vector<WalkFound>& into = heard[static_cast<std::size_t>(i)];
+        runUnit(units[static_cast<std::size_t>(i)], [&into](int pa, int pb, int pk, const glm::vec3& probe, const glm::vec3& world, const glm::vec3& local,
+                                                            const glm::vec3& normal, float d, float allowed, float validity, float slope) {
+            into.push_back(WalkFound{pa, pb, pk, probe, world, local, normal, d, allowed, validity, slope});
+        });
+    });
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        for (const WalkFound& f : heard[i]) {
+            found(f.a, f.b, f.k, f.probe, f.world, f.local, f.normal, f.d, f.allowed, f.validity, f.slope);
         }
     }
 }
@@ -1064,6 +1364,18 @@ void IkRig::skinContacts(const std::vector<glm::vec3>& positions, const std::vec
     }
 }
 
+bool IkRig::skinUpperArmOffInDrag(int node) const {
+    const int limb = skinLimbOf(node);
+    return (limb == kArmLeft || limb == kArmRight) && m_dragUpperArmOff[limb];
+}
+
+bool IkRig::upperArmTrunkPairOff(const std::pair<int, int>& pair) const {
+    const SkinGroup& probes = m_skinGroups[static_cast<std::size_t>(pair.first)];
+    const SkinGroup& fields = m_skinGroups[static_cast<std::size_t>(pair.second)];
+    return probes.part == SkinPart::UpperArm && fields.limb == kTrunk && (probes.limb == kArmLeft || probes.limb == kArmRight) &&
+           m_dragUpperArmOff[probes.limb];
+}
+
 float IkRig::skinCostMargin() const {
     return 0.25f * kRowBand * m_sizeScale;
 }
@@ -1088,7 +1400,23 @@ float IkRig::skinDepth(const std::vector<glm::vec3>& positions, const std::vecto
     // (A TURN — the forward-kinematics stop, with its `moved` — is a leg moved: the legs' own pairs,
     // and the thighs' soft flesh.)
     const SkinLegsSoft soft(*this, moved != nullptr);
-    walkSkin(positions, rotations, 0.0f, everyPair ? m_skinEveryPair : moved != nullptr ? m_skinMovedPairs : m_skinPairs, true, false, nullptr, nullptr, false,
+    // (THE MEASURE OF WHAT THE LAST DRAG HELD — the scripts' `skindepth`, 2026-12-08: the upper arm
+    // against the trunk is the skin's only for an arm the drag had hold of by its elbow or its upper
+    // arm, beginSkinDrag; for the other arm it is the capsules', and read by the skin anyway the
+    // measure put an idle, hanging upper arm 5-13 mm "into" the chest — kept out by the hang's own
+    // capsule stop, as ever, and by no row of the drag.)
+    const std::vector<std::pair<int, int>>*        pairs = everyPair ? &m_skinEveryPair : moved != nullptr ? &m_skinMovedPairs : &m_skinPairs;
+    thread_local std::vector<std::pair<int, int>> heldPairs;
+    if (!everyPair && moved == nullptr && (m_dragUpperArmOff[0] || m_dragUpperArmOff[1])) {
+        heldPairs.clear();
+        for (const std::pair<int, int>& pair : m_skinPairs) {
+            if (!upperArmTrunkPairOff(pair)) {
+                heldPairs.push_back(pair);
+            }
+        }
+        pairs = &heldPairs;
+    }
+    walkSkin(positions, rotations, 0.0f, *pairs, true, false, nullptr, nullptr, false,
              [&](int a, int b, int, const glm::vec3&, const glm::vec3&, const glm::vec3&, const glm::vec3&, float d, float allowed, float validity, float) {
                  if (moved != nullptr && ((*moved)[static_cast<std::size_t>(a)] != 0) == ((*moved)[static_cast<std::size_t>(b)] != 0)) {
                      return; // (no relative motion: this turn cannot change the pair)
@@ -1111,7 +1439,7 @@ float IkRig::skinDepth(const std::vector<glm::vec3>& positions, const std::vecto
 }
 
 float IkRig::skinDepthHeld(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, int* probeBone,
-                           int* fieldBone) const {
+                           int* fieldBone, const std::vector<char>* exempt) const {
     float worst = 0.0f;
     if (probeBone != nullptr) {
         *probeBone = -1;
@@ -1122,7 +1450,8 @@ float IkRig::skinDepthHeld(const std::vector<glm::vec3>& positions, const std::v
     if (!m_skin) {
         return worst;
     }
-    walkSkin(positions, rotations, 0.0f, m_dragSkinPairsValid ? m_dragSkinPairs : m_skinPairs, true, true, nullptr, nullptr, false,
+    walkSkin(positions, rotations, 0.0f, m_dragSkinPairsValid ? m_dragSkinPairs : m_skinPairs, true, true,
+             exempt != nullptr && exempt->size() == m_bindPos.size() ? exempt : nullptr, nullptr, false,
              [&](int a, int b, int, const glm::vec3&, const glm::vec3&, const glm::vec3&, const glm::vec3&, float d, float allowed, float validity, float) {
                  if (validity < kMeasuredValidity || m_skinFinger[static_cast<std::size_t>(a)]) {
                      return; // (a measure reads the bone's own skin — see skinDepth — and a finger gives)
@@ -1482,13 +1811,13 @@ void IkRig::skinTouches(int fieldBone, const glm::vec3& shift, const std::vector
 }
 
 bool IkRig::skinDistanceToTrunk(const glm::vec3& point, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, float& distance,
-                                glm::vec3& outward, int* fieldBone) const {
+                                glm::vec3& outward, int* fieldBone, bool withHead) const {
     if (!m_skin || positions.size() != m_bindPos.size() || rotations.size() != m_bindPos.size()) {
         return false;
     }
     bool any = false;
     for (const SkinGroup& group : m_skinGroups) {
-        if (group.limb != kTrunk) {
+        if (group.limb != kTrunk && !(withHead && group.limb == kHead && !kNoArmHead)) {
             continue;
         }
         for (const int b : group.fielded) {
@@ -1513,7 +1842,391 @@ bool IkRig::skinDistanceToTrunk(const glm::vec3& point, const std::vector<glm::v
     return any;
 }
 
+float IkRig::skinGapOfParts(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, int nodeA, int nodeB,
+                            int* probeBone, int* fieldBone, bool partsOnly, float clearOfA, bool withFingers) const {
+    if (probeBone != nullptr) {
+        *probeBone = -1;
+    }
+    if (fieldBone != nullptr) {
+        *fieldBone = -1;
+    }
+    const float none = 1.0e9f;
+    const int   limbA = m_skin ? skinLimbOf(nodeA) : -1;
+    const int   limbB = m_skin ? skinLimbOf(nodeB) : -1;
+    if (limbA < 0 || limbB < 0 || limbA == limbB) {
+        return none;
+    }
+    const auto groupOf = [&](int node) {
+        if (!kSkinLimbBySkin && node >= 0 && static_cast<std::size_t>(node) < m_skinGroupByRole.size() &&
+            m_skinGroupByRole[static_cast<std::size_t>(node)] >= 0) {
+            return m_skinGroupByRole[static_cast<std::size_t>(node)]; // (a segment whose skin its helpers carry: its own part's group)
+        }
+        for (int cur = node; cur >= 0 && static_cast<std::size_t>(cur) < m_skinGroupOf.size(); cur = m_parents[static_cast<std::size_t>(cur)]) {
+            if (m_skinGroupOf[static_cast<std::size_t>(cur)] >= 0) {
+                return m_skinGroupOf[static_cast<std::size_t>(cur)];
+            }
+        }
+        return -1;
+    };
+    const int groupA = groupOf(nodeA), groupB = groupOf(nodeB);
+    // Every part of the one against every part of the other, both ways, WHATEVER the pair rules
+    // say (skinPairRule is not asked): the measure of a pose, not of what a drag holds.
+    std::vector<std::pair<int, int>> pairs;
+    for (std::size_t a = 0; a < m_skinGroups.size(); ++a) {
+        for (std::size_t b = 0; b < m_skinGroups.size(); ++b) {
+            const SkinGroup& probes = m_skinGroups[a];
+            const SkinGroup& fields = m_skinGroups[b];
+            if (probes.probed.empty() || fields.fielded.empty()) {
+                continue;
+            }
+            const bool between = (probes.limb == limbA && fields.limb == limbB) || (probes.limb == limbB && fields.limb == limbA);
+            const bool parts = (static_cast<int>(a) == groupA && static_cast<int>(b) == groupB) ||
+                               (static_cast<int>(a) == groupB && static_cast<int>(b) == groupA);
+            if (partsOnly ? parts : between) {
+                pairs.emplace_back(static_cast<int>(a), static_cast<int>(b));
+            }
+        }
+    }
+    float           least = none;
+    const glm::vec3 jointA = positions[static_cast<std::size_t>(nodeA)];
+    m_walkSkinAsBuilt = true; // (a measure of the pose: the skin as built)
+    walkSkin(positions, rotations, 0.30f * m_sizeScale, pairs, false, false, nullptr, nullptr, false,
+             [&](int a, int b, int, const glm::vec3&, const glm::vec3& world, const glm::vec3&, const glm::vec3&, float d, float, float validity, float) {
+                 if (validity < kMeasuredValidity || (!withFingers && m_skinFinger[static_cast<std::size_t>(a)])) {
+                     return; // (a measure reads the bone's own skin; fingers and toes give, and are told of apart)
+                 }
+                 if (clearOfA > 0.0f && glm::length(world - jointA) < clearOfA) {
+                     return; // (skin by the joint itself: the armpit's, the groin's)
+                 }
+                 if (d < least) {
+                     least = d;
+                     if (probeBone != nullptr) {
+                         *probeBone = a;
+                     }
+                     if (fieldBone != nullptr) {
+                         *fieldBone = b;
+                     }
+                 }
+             });
+    m_walkSkinAsBuilt = false;
+    return least;
+}
+
+bool IkRig::skinDistanceToLimbOf(int node, const glm::vec3& point, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations,
+                                 float& distance, glm::vec3& outward, int* fieldBone) const {
+    const int limb = m_skin ? skinLimbOf(node) : -1;
+    if (limb < 0 || positions.size() != m_bindPos.size() || rotations.size() != m_bindPos.size()) {
+        return false;
+    }
+    bool any = false;
+    for (const SkinGroup& group : m_skinGroups) {
+        if (group.limb != limb) {
+            continue;
+        }
+        for (const int b : group.fielded) {
+            const SkinField& field = m_skin->field(b);
+            const glm::mat3& turn = rotations[static_cast<std::size_t>(b)];
+            const glm::vec3  local = glm::transpose(turn) * (point - positions[static_cast<std::size_t>(b)]);
+            float            d = 0.0f, validity = 0.0f, slope = 1.0f;
+            glm::vec3        out(0.0f);
+            if (!field.sample(local, d, out, validity, slope) || validity < kMeasuredValidity) {
+                continue; // (out of this field's grid, or past its skin's rim: the next bone's field answers there)
+            }
+            if (!any || d < distance) {
+                any = true;
+                distance = d;
+                outward = turn * out;
+                if (fieldBone != nullptr) {
+                    *fieldBone = b;
+                }
+            }
+        }
+    }
+    return any;
+}
+
+bool IkRig::skinIsHeads(int bone) const {
+    return skinLimbOf(bone) == kHead;
+}
+
+bool IkRig::skinTargetOnHead(int node) const {
+    for (const SkinClampState& s : m_skinClampState) {
+        if (s.node == node) {
+            return s.onHead;
+        }
+    }
+    return false;
+}
+
+bool IkRig::skinOverHeadPoint(const glm::vec3& point, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, glm::vec3& onSkin,
+                              glm::vec3& outward, float& distance, int* fieldBone, bool forPalm) const {
+    int bone = -1;
+    if (!skinDistanceToTrunk(point, positions, rotations, distance, outward, &bone, true) || !skinIsHeads(bone)) {
+        return false;
+    }
+    onSkin = point - outward * distance;
+    const std::size_t part = static_cast<std::size_t>(bone);
+    const glm::vec3   middle = positions[part] + rotations[part] * m_skin->field(bone).centre;
+    glm::vec3         ray = point - middle;
+    const float       length = glm::length(ray);
+    const float       step = 0.005f * m_sizeScale;
+    if (length >= 1.0e-4f) {
+        ray /= length;
+    }
+    // (The skin's nearest to a point under it, the field's own way out followed twice: the slope turns on the way.)
+    const auto nearestTo = [&](glm::vec3 from) {
+        float     dAt = 0.0f;
+        glm::vec3 outAt(0.0f);
+        if (skinDistanceToTrunk(from, positions, rotations, dAt, outAt, nullptr, true)) {
+            from -= outAt * dAt;
+        }
+        return from;
+    };
+    if (forPalm && !kOverFirstCrossing && length >= 1.0e-4f) {
+        // FOR A PALM, THE SKIN IS THE SKIN AS A PALM MEETS IT (2026-12-07; IK_SKIN_OVER_FIRST_CROSSING
+        // is the A/B: the reading below, the first skin the line comes to). A head's field is made
+        // of the skin that shows and still has "outside" in it that no hand can reach: the slit
+        // between closed lips, and a bubble behind them (the lips' own edges curl in and face the
+        // back of the head, so the field reads the space behind them as air — a millimetre from a
+        // pointer held three centimetres under the lips on one reference rig, a centimetre behind
+        // it on another). Read by the first skin the line comes to, or by the field's own way out,
+        // "the skin over" such a pointer was the wall of the bubble or the bottom of the slit: it
+        // faced up, down, sideways or the back of the head from one tick to the next, and a hand
+        // brought to the mouth swung its elbow up to 11cm a tick for a quarter of a second after
+        // the pointer stopped (the touch matrix's chin gesture, whose pointer ends there on every
+        // rig: its hold read 22-110mm, 8-32 while a capsule stood for the head). So the line is
+        // followed out until it stands kOverHover CLEAR of the skin — a slit narrower than twice
+        // that never lets it — and stays clear of THIS PART's flesh for kOverPocketSteps more (a
+        // stretch of air that ends in the same part's flesh is a gap in it; another part's flesh
+        // — the neck's under a jaw — ends the line where it left this one). The place is where
+        // the line stood clear, less the clearance; a point that reads outside but has the part's
+        // own flesh beyond it is under the skin like any other; and WHICH WAY THE SKIN FACES is
+        // the field's slope where the line stands clear: the way out of the skin that shows, at
+        // the scale of what is laid on it. (The field's slope AT the skin is the skin's own,
+        // texel by texel.)
+        const float h = kOverHover * m_sizeScale;
+        const bool  startsInFlesh = distance < 0.0f;
+        bool        in = startsInFlesh, under = startsInFlesh, exited = false;
+        float       tFlesh = 0.0f, tExit = 0.0f, tClear = -1.0f;
+        int         clear = 0;
+        for (int k = 1; k <= 30; ++k) {
+            const float t = step * static_cast<float>(k);
+            float       dAt = 0.0f;
+            glm::vec3   outAt(0.0f);
+            int         boneAt = -1;
+            const bool  read = skinDistanceToTrunk(point + ray * t, positions, rotations, dAt, outAt, &boneAt, true);
+            if (in) {
+                if (read && dAt < 0.0f) {
+                    tFlesh = t;
+                    continue;
+                }
+                in = false;
+                exited = true;
+                tExit = t;
+                tClear = -1.0f;
+                clear = 0;
+            } else if (read && dAt < 0.0f) {
+                // (Flesh again. Another part's — the neck's under a jaw — or a LEAF of this one's,
+                // thinner than two steps on along the line — an ear, which the line from the middle
+                // of the head comes to a centimetre outside the skull: the line left the part
+                // where it did. A hand taken past the ear to the top of the head read "the skin
+                // over the pointer" on the far side of the ear, and stayed edge-on against the
+                // side of the head on one stroke of twelve.)
+                bool solid = boneAt == bone;
+                for (int ahead = 1; ahead <= 2 && solid; ++ahead) {
+                    float     dOn = 0.0f;
+                    glm::vec3 outOn(0.0f);
+                    solid = skinDistanceToTrunk(point + ray * (t + step * static_cast<float>(ahead)), positions, rotations, dOn, outOn, nullptr, true) && dOn < 0.0f;
+                }
+                if (!solid) {
+                    break;
+                }
+                in = true; // (a gap in the part's own flesh: on, to the skin beyond it)
+                under = true;
+                exited = false;
+                tFlesh = t;
+                continue;
+            }
+            if (!read || dAt >= h) {
+                if (tClear < 0.0f) {
+                    tClear = t;
+                }
+                if (++clear > kOverPocketSteps) {
+                    break;
+                }
+            }
+        }
+        if (under) {
+            const bool haveLine = exited && !in;
+            // (THE NEAREST SKIN, for a line that only grazes the skin — a chin, a jaw; below — must
+            // be skin that shows too: not for a point that stood in a gap, whose nearest skin is
+            // the gap's own wall, nor where that skin, followed out its own way, comes into the
+            // part's flesh again.)
+            bool      nearestShows = startsInFlesh;
+            glm::vec3 nearest = onSkin;
+            if (nearestShows) {
+                nearest = nearestTo(nearest);
+                float     dAt = 0.0f;
+                glm::vec3 wayOut(0.0f);
+                if (skinDistanceToTrunk(nearest, positions, rotations, dAt, wayOut, nullptr, true)) {
+                    for (int k = 2; k <= kOverPocketSteps && nearestShows; ++k) {
+                        glm::vec3 outAt(0.0f);
+                        int       boneAt = -1;
+                        if (skinDistanceToTrunk(nearest + wayOut * (step * static_cast<float>(k)), positions, rotations, dAt, outAt, &boneAt, true) && dAt < 0.0f &&
+                            boneAt == bone) {
+                            nearestShows = false;
+                        }
+                    }
+                }
+            }
+            if (!haveLine && !nearestShows) {
+                return false;
+            }
+            glm::vec3 onLine = nearest;
+            float     through = 1.0f;
+            if (haveLine) {
+                glm::vec3 clearAt(0.0f); // (where the line stands clear, or has just come out)
+                if (tClear >= 0.0f) {
+                    float lo = tClear - step, hi = tClear;
+                    for (int k = 0; k < 6; ++k) {
+                        const float mid = 0.5f * (lo + hi);
+                        float       dAt = 0.0f;
+                        glm::vec3   outAt(0.0f);
+                        (skinDistanceToTrunk(point + ray * mid, positions, rotations, dAt, outAt, nullptr, true) && dAt < h ? lo : hi) = mid;
+                    }
+                    clearAt = point + ray * hi;
+                    onLine = clearAt - ray * h;
+                } else {
+                    float lo = tFlesh, hi = tExit; // (it never stood clear: where it left the flesh)
+                    for (int k = 0; k < 6; ++k) {
+                        const float mid = 0.5f * (lo + hi);
+                        float       dAt = 0.0f;
+                        glm::vec3   outAt(0.0f);
+                        (skinDistanceToTrunk(point + ray * mid, positions, rotations, dAt, outAt, nullptr, true) && dAt < 0.0f ? lo : hi) = mid;
+                    }
+                    clearAt = onLine = point + ray * hi;
+                }
+                if (nearestShows) {
+                    // (How squarely the line meets the skin it comes out by — kOverGrazing ..
+                    // kOverSquare, as below — read where it stands clear.)
+                    float     dAt = 0.0f;
+                    glm::vec3 outAt(0.0f);
+                    if (skinDistanceToTrunk(clearAt, positions, rotations, dAt, outAt, nullptr, true)) {
+                        through = glm::smoothstep(kOverGrazing, kOverSquare, glm::dot(ray, outAt));
+                    }
+                }
+            }
+            onSkin = !haveLine ? nearest : nearestShows ? glm::mix(nearest, onLine, through) : onLine;
+            if (!startsInFlesh) {
+                distance = -glm::length(onSkin - point); // (it stood in a gap of the flesh: under the skin by how far the skin that shows is)
+            }
+        }
+        float d = 0.0f;
+        if (!skinDistanceToTrunk(onSkin, positions, rotations, d, outward, &bone, true) || !skinIsHeads(bone)) {
+            return false;
+        }
+        if (!kOverNormalAtSkin) {
+            const std::size_t now = static_cast<std::size_t>(bone);
+            glm::vec3         radial = onSkin - (positions[now] + rotations[now] * m_skin->field(bone).centre);
+            const float       far = glm::length(radial);
+            float             dAt = 0.0f;
+            glm::vec3         outAt(0.0f);
+            int               boneAt = -1;
+            if (far >= 1.0e-4f && skinDistanceToTrunk(onSkin + radial * (h / far), positions, rotations, dAt, outAt, &boneAt, true) && skinIsHeads(boneAt) &&
+                dAt > 0.25f * h) {
+                outward = outAt;
+            }
+        }
+        if (fieldBone != nullptr) {
+            *fieldBone = bone;
+        }
+        return true;
+    }
+    if (distance < 0.0f) {
+        // UNDER THE SKIN: THE SKIN ON THE LINE FROM THE MIDDLE OF THE PART — and, where the caller
+        // asks (forPalm, under its A/B), THE NEAREST SKIN WHERE THAT LINE ONLY GRAZES IT. Deep in a
+        // ball the nearest skin is no one place (the nearest skin of a point three centimetres
+        // under the brow is the forehead on one tick and the temple on the next) and the line
+        // from the middle is; but a chin or a jaw is a small thing far from the middle of the
+        // head, the line from there runs ALONG its skin, and a point a centimetre under the chin
+        // read "the skin over it" under the jaw one tick and beside it the next — a hand held on
+        // the chin was turned back and forth for as long as it was held (the touch matrix, one
+        // reference rig). How squarely the line meets the skin it comes out by says which: square
+        // (the crown, the temple, a cheek) it is the line's place, grazing (kOverGrazing ..
+        // kOverSquare of the cosine between the line and the skin's own way out) the nearest
+        // skin, the two places blended between. (A blend by the point's DEPTH was built first:
+        // a hand taken to the top of the head comes in through the temple just under the skin,
+        // read "the temple" there, and stayed edge-on against the side of the head on two
+        // strokes of twelve.)
+        const glm::vec3 nearest = nearestTo(onSkin);
+        glm::vec3       onLine = nearest;
+        bool            haveLine = false;
+        float           through = 1.0f;
+        if (length >= 1.0e-4f) {
+            // (Out along the line until the skin is crossed, then the crossing by halves.)
+            float inside = 0.0f, outside = 0.0f;
+            bool  crossed = false, lost = false;
+            for (int k = 1; k <= 30 && !crossed && !lost; ++k) {
+                float     dAt = 0.0f;
+                glm::vec3 outAt(0.0f);
+                outside = step * static_cast<float>(k);
+                if (!skinDistanceToTrunk(point + ray * outside, positions, rotations, dAt, outAt, nullptr, true)) {
+                    lost = true; // (out of every field's reach before the skin was crossed: no place to read)
+                } else if (dAt >= 0.0f) {
+                    crossed = true;
+                } else {
+                    inside = outside;
+                }
+            }
+            if (crossed) {
+                for (int k = 0; k < 6; ++k) {
+                    const float mid = 0.5f * (inside + outside);
+                    float       dAt = 0.0f;
+                    glm::vec3   outAt(0.0f);
+                    if (skinDistanceToTrunk(point + ray * mid, positions, rotations, dAt, outAt, nullptr, true) && dAt < 0.0f) {
+                        inside = mid;
+                    } else {
+                        outside = mid;
+                    }
+                }
+                onLine = point + ray * outside;
+                haveLine = true;
+                if (forPalm) {
+                    float     dAt = 0.0f;
+                    glm::vec3 outAt(0.0f);
+                    if (skinDistanceToTrunk(onLine, positions, rotations, dAt, outAt, nullptr, true)) {
+                        through = glm::smoothstep(kOverGrazing, kOverSquare, glm::dot(ray, outAt));
+                    }
+                }
+            }
+        }
+        if (!haveLine && !forPalm) {
+            return false;
+        }
+        onSkin = haveLine ? glm::mix(nearest, onLine, through) : nearest;
+    }
+    float d = 0.0f;
+    if (!skinDistanceToTrunk(onSkin, positions, rotations, d, outward, &bone, true) || !skinIsHeads(bone)) {
+        return false;
+    }
+    if (fieldBone != nullptr) {
+        *fieldBone = bone;
+    }
+    return true;
+}
+
 int IkRig::skinLimbOf(int node) const {
+    // WHOSE LIMB A JOINT IS, BY ITS ROLE (2026-12-07). A segment whose skin its twist helpers carry
+    // — the newest generation's upper arm and thigh, an imported rig's — has no skin of its own,
+    // and read by "the nearest bone at or above it that carries skin" its limb was the TRUNK's
+    // (the collar, the pelvis): such a joint dragged, pinned or joined was no arm's or leg's to
+    // the rules that ask (a leg that is moved, a limb that goes with this one), and the harness's
+    // touch matrix read a hand brought to the other shoulder as the moved arm against its own
+    // collar. The walk up is the answer for a bone with no role's part (a helper under one).
+    if (!kSkinLimbBySkin && node >= 0 && static_cast<std::size_t>(node) < m_skinGroupByRole.size() &&
+        m_skinGroupByRole[static_cast<std::size_t>(node)] >= 0) {
+        return m_skinGroups[static_cast<std::size_t>(m_skinGroupByRole[static_cast<std::size_t>(node)])].limb;
+    }
     for (int cur = node; cur >= 0 && static_cast<std::size_t>(cur) < m_skinGroupOf.size(); cur = m_parents[static_cast<std::size_t>(cur)]) {
         const int group = m_skinGroupOf[static_cast<std::size_t>(cur)];
         if (group >= 0) {
@@ -1533,6 +2246,7 @@ void IkRig::beginSkinDrag(const std::vector<glm::vec3>& positions) {
     m_dragSkinPairsValid = false;
     m_dragSkinLegs = false;
     m_dragSkinArms = false;
+    m_dragUpperArmOff[0] = m_dragUpperArmOff[1] = false;
     if (!m_skin || m_boneRot.size() != positions.size()) {
         return;
     }
@@ -1591,6 +2305,58 @@ void IkRig::beginSkinDrag(const std::vector<glm::vec3>& positions) {
             m_dragSkinPairs.push_back(m_skinArmExtra[k]);
         }
     }
+    // THE UPPER ARM AGAINST THE TRUNK IS FOR AN ARM DRAWN IN (2026-12-08): its upper arm is asked
+    // about against the trunk's skin, and the torso's capsules stand down for its elbow and its
+    // upper arm's middle, only where this drag has hold of THAT ARM'S ELBOW OR UPPER ARM (the
+    // effector or a secondary: the Forearm role's joint — the elbow — the UpperArm's, an upper arm's
+    // twist helper). Elsewhere the capsules keep them as before the rule. Under a HAND's drag the
+    // upper arm's rows on the chest carry the cursor's pull into the body — the hand cannot go
+    // where its arm is held off, and the body leans away from its own arm: a hand laid on the hip
+    // moved a heavy character's head 97mm where it moved 3, a hand to the side of the neck another's
+    // 76 where 0 (the 23-character sweep), and the tied gestures' set-ups — the hands brought
+    // together in front before the tie — ended elsewhere on two generations. (The Transform dials
+    // and B / S / T stop at the skin whatever the drag: a turn does not push the body.) AND AN ARM
+    // WITH A JOINED PIN IN IT keeps the capsules whatever is dragged: a tied arm is held across the
+    // body by its tie, and its upper arm held to the chest's skin turned every tied gesture of one
+    // generation into another (pulling one tied elbow, the other hand came 15mm where it came 207).
+    bool drawn[2] = {kUpperArmTrunkAnyDrag, kUpperArmTrunkAnyDrag};
+    {
+        const auto draws = [&](int node) {
+            if (node < 0) {
+                return;
+            }
+            const int     limb = skinLimbOf(node);
+            const RigRole role = m_roles.role(node);
+            if ((limb == kArmLeft || limb == kArmRight) &&
+                (role == RigRole::UpperArm || role == RigRole::UpperArmTwist || role == RigRole::Forearm)) {
+                drawn[limb] = true;
+            }
+        };
+        draws(m_effector);
+        for (int secondary : m_secondaries) {
+            draws(secondary);
+        }
+    }
+    m_dragUpperArmOff[0] = !drawn[0];
+    m_dragUpperArmOff[1] = !drawn[1];
+    for (std::size_t k = 0; !kUpperArmTrunkJoined && k < m_joinedNodes.size(); ++k) {
+        const int limb = skinLimbOf(m_joinedNodes[k]);
+        if (limb == kArmLeft || limb == kArmRight) {
+            m_dragUpperArmOff[limb] = true;
+        }
+    }
+    if (m_dragUpperArmOff[0] || m_dragUpperArmOff[1]) {
+        m_dragSkinPairs.erase(std::remove_if(m_dragSkinPairs.begin(), m_dragSkinPairs.end(),
+                                             [&](const std::pair<int, int>& pair) { return upperArmTrunkPairOff(pair); }),
+                              m_dragSkinPairs.end());
+        for (BodyVolume& v : m_dragVolumes) {
+            for (std::size_t i = 0; i < v.skinCovers.size(); ++i) {
+                if (v.skinCovers[i] == kSkinCoversUpperArm && skinUpperArmOffInDrag(static_cast<int>(i))) {
+                    v.skinCovers[i] = 0;
+                }
+            }
+        }
+    }
     m_dragSkinPairsValid = true;
     // What each pair of bones is found overlapping by, as the drag begins: allowed, and no more.
     if (kNoDragAllowance) {
@@ -1613,6 +2379,7 @@ void IkRig::beginSkinDrag(const std::vector<glm::vec3>& positions) {
 glm::vec3 IkRig::skinClampNeed(int node, glm::vec3 target, const std::vector<glm::vec3>& positions, bool* trunkMet) const {
     if (trunkMet != nullptr) {
         *trunkMet = false;
+        tlClampCore = -1;
     }
     const std::size_t n = m_bindPos.size();
     if (!m_skin || node < 0 || static_cast<std::size_t>(node) >= n || positions.size() != n || m_boneRot.size() != n) {
@@ -1768,6 +2535,7 @@ glm::vec3 IkRig::skinClampNeed(int node, glm::vec3 target, const std::vector<glm
         float     most = 0.0f; // how far the target must go, along `out`, for the part that needs it most
         glm::vec3 out(0.0f);
         bool      byTrunk = false;
+        int       coreLimb = -1; // which of the core the deepest contact is with (the trunk or the head)
         walkSkin(moved, *turned, 0.0f, pairs, true, true, nullptr, &carried, false,
                  [&](int a, int b, int, const glm::vec3&, const glm::vec3& world, const glm::vec3&, const glm::vec3& normal, float d, float allowed, float, float) {
                      if (isAtOrUnder(b, node)) {
@@ -1783,8 +2551,21 @@ glm::vec3 IkRig::skinClampNeed(int node, glm::vec3 target, const std::vector<glm
                      float      lever = 1.0f;
                      const char only = trunkOnly[static_cast<std::size_t>(a)];
                      if (only != 0) {
-                         if (group < 0 || m_skinGroups[static_cast<std::size_t>(group)].limb != kTrunk) {
+                         if (group < 0 || !armCore(m_skinGroups[static_cast<std::size_t>(group)].limb)) {
                              return; // (against a leg or the other arm fingers give and the forearm is the rows': as before)
+                         }
+                         // AGAINST THE HEAD THE FINGERS GIVE (2026-12-07). The trunk is broad: a
+                         // target placed for the fingers too is a hand's breadth further out and
+                         // on the same side. The head is a ball a hand's length across: placed
+                         // for straight, rigid fingers that arrive first (a hand raised to the
+                         // cheek from the hip comes fingers up) the target was pushed a finger's
+                         // length out and ROUND the head, and the body leaned after it — the head
+                         // 7cm from where it was on the base figure, 1.8 with the palm and the
+                         // forearm alone (measured with the solve's skin rows switched off too:
+                         // it was the target's own travel, not a push). A finger's row asks next
+                         // to nothing, so a fingertip dips into the scalp as it does into a thigh.
+                         if (only == 1 && m_skinGroups[static_cast<std::size_t>(group)].limb == kHead && !kClampHeadFingers) {
+                             return;
                          }
                          if (only == 2) {
                              lever = toWrist2 > 1.0e-8f ? glm::dot(world - elbowAt, toWrist) / toWrist2 : 0.0f;
@@ -1802,7 +2583,8 @@ glm::vec3 IkRig::skinClampNeed(int node, glm::vec3 target, const std::vector<glm
                      if (need > most) {
                          most = need;
                          out = m_boneRot[static_cast<std::size_t>(b)] * normal;
-                         byTrunk = group >= 0 && m_skinGroups[static_cast<std::size_t>(group)].limb == kTrunk;
+                         byTrunk = group >= 0 && armCore(m_skinGroups[static_cast<std::size_t>(group)].limb);
+                         coreLimb = byTrunk ? m_skinGroups[static_cast<std::size_t>(group)].limb : -1;
                          if (kTrace || kWalkTrace) {
                              tlClampProbe = a;
                              tlClampField = b;
@@ -1815,6 +2597,7 @@ glm::vec3 IkRig::skinClampNeed(int node, glm::vec3 target, const std::vector<glm
         target += out * most;
         if (trunkMet != nullptr && byTrunk) {
             *trunkMet = true;
+            tlClampCore = coreLimb;
         }
     }
     return target;
@@ -1856,7 +2639,21 @@ glm::vec3 IkRig::clampOutOfSkin(int node, const glm::vec3& target, const std::ve
         }
     }
     const float scale = m_sizeScale;
-    glm::vec3   cur = state != nullptr ? state->at : positions[static_cast<std::size_t>(node)];
+    // (A PLACE ON THE HEAD GOES WITH THE HEAD — IK_SKIN_WALK_STAYS_IN_ROOM is the A/B: where the
+    // last answer was a place on the head's own skin, it and the place the walk is on its way round
+    // to are carried by whatever the head has moved since. The cursor row's target rides the head
+    // inside a solve (ikCursorRows); kept in the room from one tick to the next, the answer was put
+    // out of a head that had moved by a hair, the arm followed, the body's balance answered the
+    // arm, the head moved again — a hand held on top of the head wandered for as long as the
+    // button was down and never came to rest.)
+    static const bool kWalkStaysInRoom = std::getenv("IK_SKIN_WALK_STAYS_IN_ROOM") != nullptr; // A/B probe
+    const int         headBone = m_roles.find(RigRole::Head);
+    const bool        carried = !kWalkStaysInRoom && state != nullptr && state->onHead && headBone >= 0;
+    const auto        withHead = [&](const glm::vec3& was) {
+        const std::size_t hb = static_cast<std::size_t>(headBone);
+        return positions[hb] + m_boneRot[hb] * (glm::transpose(state->headTurn) * (was - state->headAt));
+    };
+    glm::vec3   cur = state != nullptr ? (carried ? withHead(state->at) : state->at) : positions[static_cast<std::size_t>(node)];
     const float asked = state != nullptr ? glm::length(target - state->asked) : glm::length(target - cur);
     bool        contact = state != nullptr && state->contact;
     float       left = asked + (contact ? kClampRelease : kSlideCatchUp) * scale;
@@ -1872,10 +2669,38 @@ glm::vec3 IkRig::clampOutOfSkin(int node, const glm::vec3& target, const std::ve
     // it stands; toward one only just under the skin (a hand laid ON the body) it goes on along the
     // skin at kTrunkShallowPace once the cursor stands, until a step gets it no nearer. Against a
     // limb the walk is as it was. IK_SKIN_WALK_TRUNK_AS_LIMB is the A/B.
-    bool  trunkDeep = false, trunkAhead = false;
-    float trunkSlide = 0.0f, trunkShallow = 0.0f;
+    bool      trunkDeep = false, trunkAhead = false;
+    float     trunkSlide = 0.0f, trunkShallow = 0.0f;
+    bool      stalled = false;   // (on the head or the trunk, under a still cursor: the walk has come no nearer for kHeadStallTicks)
+    bool      stallable = false; // (... a walk the stall rule is for: against the head's skin or the trunk's)
+    bool      waited = false;  // (this tick the target waited for its joint: kSlideLead)
+    glm::vec3 direct = target; // (the cursor put out of the skin the nearest way)
+    bool      headAhead = false;
     if (!kTrunkAsLimb) {
-        const glm::vec3 direct = skinClampNeed(node, target, positions, &trunkAhead);
+        direct = skinClampNeed(node, target, positions, &trunkAhead);
+        headAhead = trunkAhead && tlClampCore == kHead;
+        // (THE HEAD IS AHEAD WHERE THE CURSOR ITSELF IS THE HEAD'S — 2026-12-07,
+        // IK_SKIN_HEAD_AHEAD_BY_NEED is the A/B. Whose skin puts the hand out most is read off
+        // the hand as it is turned, and where the neck meets the trunk that is one part's on one
+        // tick and the other's on the next: a hand laid on the upper chest stands under the jaw
+        // with its fingers by the neck, a hand laid on the side of the neck rests its heel on
+        // the shoulder. With it the head's own rules, the target's ride on the head among them,
+        // came and went for as long as the hand was held: on three characters of the sweep a
+        // hand on the upper chest never came to rest, and on a fourth a hand on the side of the
+        // neck lost the ride for good, pushed the head 12cm away and sprang 29cm when the button
+        // was let go. The head's rules are for a cursor at or under the HEAD's skin — the head's
+        // or the neck's is the skin nearest it, the deepest it is under — whatever else the hand
+        // touches; under the trunk's skin the trunk's rules hold, whatever the fingers touch. A
+        // function of the cursor and the pose. Where the cursor is in reach of no skin at all,
+        // whose skin the hand is put out of says it, as it did.)
+        if (trunkAhead && !kHeadAheadByNeed) {
+            float     dAt = 0.0f;
+            glm::vec3 outAt(0.0f);
+            int       boneAt = -1;
+            if (skinDistanceToTrunk(target, positions, m_boneRot, dAt, outAt, &boneAt, true)) {
+                headAhead = skinIsHeads(boneAt);
+            }
+        }
         if (trunkAhead) {
             const glm::vec3 outOf = direct - target;
             trunkDeep = glm::length(outOf) >= kTrunkDeep * scale;
@@ -1883,19 +2708,118 @@ glm::vec3 IkRig::clampOutOfSkin(int node, const glm::vec3& target, const std::ve
                 const glm::vec3 across = target - outOf * kTrunkThin;
                 trunkDeep = glm::length(skinClampNeed(node, across, positions) - across) < 1.0e-6f; // (the body ends that near the other way: no one way out)
             }
+            // (IN THE HEAD, DEEP IS THE CURSOR'S OWN DEPTH UNDER THE SKIN — IK_SKIN_HEAD_DEEP_BY_NEED
+            // is the A/B. `direct` is the cursor put out as far as the HAND needs, as it is turned: a
+            // cursor five centimetres under the crown read 7.9cm "deep" with the hand one way and
+            // 8.1 with it a few degrees on, either side of kTrunkDeep, and a hand held on top of the
+            // head went round a three-tick cycle for as long as the button was down — deep, so the
+            // walk stood still and lost its contact; not in contact, so it set off at the free
+            // pace; shallow again — the fingers 15-20mm a tick. The head is a ball: a cursor is deep
+            // in it by how far under the skin it stands, and nothing else.)
+            static const bool kHeadDeepByNeed = std::getenv("IK_SKIN_HEAD_DEEP_BY_NEED") != nullptr; // A/B probe
+            if (headAhead && !kHeadDeepByNeed) {
+                glm::vec3 onSkin(0.0f), outward(0.0f);
+                float     under = 0.0f;
+                if (skinOverHeadPoint(target, positions, m_boneRot, onSkin, outward, under)) {
+                    trunkDeep = -under >= kHeadDeep * scale;
+                }
+            }
             const float standing = 1.0f - glm::smoothstep(kTrunkStill * scale, kTrunkMoving * scale, asked);
             trunkSlide = kTrunkSlideGain * asked;
-            trunkShallow = std::max(trunkSlide, asked + kTrunkShallowPace * scale * standing);
+            // (ON THE HEAD THE LAST OF THE WAY IS TAKEN SLOWER, kHeadShallowPace — 2026-12-07,
+            // IK_SKIN_HEAD_PACE_AS_TRUNK is the A/B: the trunk is broad and a target that goes
+            // on 2.5cm a tick along it turns nothing; round a chin or a jaw the same pace carried
+            // the target round the feature in two ticks and the arm swivelled after it, the
+            // elbow 6cm a tick for four ticks of a still hold on the reference rigs.)
+            const float pace = headAhead && !kHeadPaceAsTrunk ? kHeadShallowPace : kTrunkShallowPace;
+            trunkShallow = std::max(trunkSlide, asked + pace * scale * standing);
             if (contact) {
                 left = trunkDeep ? trunkSlide : trunkShallow;
             }
+            // ON THE HEAD, UNDER A CURSOR THAT STANDS, A WALK THAT COMES NO NEARER COMES NO FURTHER
+            // IN (2026-12-07; IK_SKIN_HEAD_WALK_NEVER_STALLS is the A/B). What a place needs is read
+            // off the hand as it is turned NOW, and a hand that follows the target onto a chin, a
+            // jaw or the side of the neck turns as it comes: the walk went in a centimetre, the hand
+            // turned into the skin, the walk was put out a centimetre and a half, the hand turned
+            // back — for as long as the button was down (the touch matrix: a hand held on the chin
+            // moved 5-30mm a tick through the whole of an 80-tick hold on one reference rig, and
+            // stepped again when the button was let go on three). While the walk is still getting
+            // somewhere — a new nearest place to where it is going, every few ticks — it goes on as
+            // it did, put-backs and all; once kHeadStallTicks have brought none it takes no step IN
+            // (and is not let down onto the skin) until the cursor moves. It is still put OUT of
+            // the skin at once, so from there the answer can only go one way, and comes to rest.
+            // (A pace halved at each put-back was tried first: the put-backs of the way THERE
+            // stalled a hand two or three centimetres short of the chin on two rigs.)
+            // (AND ON THE TRUNK — 2026-12-08, IK_SKIN_TRUNK_WALK_NEVER_STALLS is the A/B. The
+            // same cycle met the trunk's shallow walk: a hand laid on the upper chest with its
+            // forearm across a breast — the forearm's skin against the breast's firm core is what
+            // puts the target out — went round 54-63mm from its cursor, a millimetre or two a tick,
+            // for as long as the button was down, and the hold never came to rest (one character of
+            // the sweep under the softer breast defaults; the walk's own trace: "1.9mm nearer" each
+            // tick, put back by as much as the forearm turned). A walk that is still getting
+            // somewhere is untouched, as on the head; one that has converged takes no step anyway.)
+            stallable = headAhead || (!kTrunkWalkNeverStalls && !trunkDeep);
+            stalled = stallable && state != nullptr && asked <= kTrunkStill * scale && state->stillStall >= kHeadStallTicks &&
+                      !(headAhead && kHeadWalkNeverStalls);
+            if (stalled) {
+                left = 0.0f;
+                met = contact; // (it rests where it rested: no step is tried, and none is needed to say so)
+            }
         }
     }
+    // STUCK AGAINST THE SIDE OF THE HEAD, THE WALK SETS OUT ROUND IT (2026-12-07;
+    // IK_SKIN_HEAD_AIM_AT_CURSOR is the A/B). A hand taken from the hip to the top of the head in
+    // ONE stroke meets the side of the head on the way, and its cursor ends a few centimetres
+    // under the crown: from the temple that cursor lies almost straight BEHIND the skin — a step
+    // toward it is put straight back out, 1.2mm nearer for 15 — so the walk took the hand to be
+    // resting, and it stayed edge-on against the temple, ten centimetres from the cursor (the
+    // hands gallery's hand on the head, which lay flat on the crown while one rounded shape stood
+    // for the head: its dome let the same step slide). A cursor only just under the skin means
+    // "here, on it", and where that is, is no question: the skin over the cursor (`place`,
+    // below). The head is a ball a hand's length across, so where the walk toward
+    // the cursor comes to nothing more than kHeadRoundFrom from that place, it sets out for the
+    // PLACE instead — along the skin, at the head's own pace, the hand waiting for a joint that is
+    // held back as ever — and a hand that met the temple goes on over the crown. Once it has set
+    // out it goes on for as long as the hand stays against the head (stopped again where it came
+    // within kHeadRoundFrom, as first built, it rested that far short of the place); while the
+    // cursor moves the place is read afresh, and once the cursor stands it is KEPT as it was,
+    // carried with the head (a goal that moves under a still cursor is never reached). ONLY WHERE
+    // IT IS STUCK FAR FROM IT: heading for the place always, as first built, a hand held on a cheek, a
+    // chin or the neck — which the walk toward the cursor brings within a centimetre or two of
+    // the place and lets rest — went on creeping after it for the whole of an 80-tick hold on
+    // seven of the eight reference rigs (the touch matrix: 14-60 ticks of motion before). Round
+    // the TRUNK the walk heads for the cursor and nothing else: the place over a cursor that lies
+    // under the far side of a body is half way round it, and a hand that meets the belly head-on
+    // rests there.
+    const bool mayRound = headAhead && !trunkDeep && !kHeadAimAtCursor;
+    // (THE PLACE: the head's skin over the joint's own target — not `direct`, the target put out
+    // the nearest way FROM WHERE IT IS: that is read off the hand as it is turned and the forearm
+    // as it stands, and for a hand edge-on at the temple with its elbow low in front it lay in
+    // front of the forehead; the hand went over the crown and on down the brow, and pushed the
+    // head 4cm back.)
+    static const bool kRoundToDirect = std::getenv("IK_SKIN_HEAD_ROUND_TO_DIRECT") != nullptr; // A/B probe
+    glm::vec3         place = direct;
+    if (mayRound && !kRoundToDirect) {
+        glm::vec3 onSkin(0.0f), outward(0.0f);
+        float     under = 0.0f;
+        if (skinOverHeadPoint(target, positions, m_boneRot, onSkin, outward, under)) {
+            // (... the point of the skin itself, whichever way the hand is turned: every step of
+            // the walk toward it is put out of the skin by what the palm needs THERE, so the hand
+            // goes round touching and comes to rest touching. A place read off the hand's turn
+            // (IK_SKIN_HEAD_PLACE_BY_NEED, the A/B) moves as the hand turns onto it; one stood the
+            // joint's clearance off the skin left the palm hanging a centimetre over the crown
+            // wherever the arm ran out short of it.)
+            static const bool kPlaceByNeed = std::getenv("IK_SKIN_HEAD_PLACE_BY_NEED") != nullptr; // A/B probe
+            place = kPlaceByNeed ? skinClampNeed(node, onSkin, positions) : onSkin;
+        }
+    }
+    bool      rounding = state != nullptr && state->rounding && contact && mayRound;
+    glm::vec3 goal = !rounding ? target : asked <= kTrunkStill * scale ? (carried ? withHead(state->roundGoal) : state->roundGoal) : place;
     const SkinPart ownPart = m_skinGroups[static_cast<std::size_t>(m_skinGroupOf[static_cast<std::size_t>(node)])].part;
     const bool     leadCapped = !kNoSlideLead && (ownPart == SkinPart::Hand || ownPart == SkinPart::Foot);
     tlClampProbe = tlClampField = -1;
     for (int k = 0; k < kSlideSteps; ++k) {
-        const glm::vec3 to = target - cur;
+        const glm::vec3 to = goal - cur;
         const float     dist = glm::length(to);
         if (dist < 1.0e-5f || left <= 1.0e-6f) {
             break;
@@ -1916,11 +2840,16 @@ glm::vec3 IkRig::clampOutOfSkin(int node, const glm::vec3& target, const std::ve
         if (kWalkTrace) {
             std::fprintf(stderr, "[skin-walk] node %d step %d: %.1f mm to go, a step of %.1f, pushed %.1f mm by the skin, %.2f mm nearer (bone %d's skin against bone %d's)\n",
                          node, k, dist * 1000.0f, step * 1000.0f, glm::length(cand - straight) * 1000.0f,
-                         (dist - glm::length(target - cand)) * 1000.0f, tlClampProbe, tlClampField);
+                         (dist - glm::length(goal - cand)) * 1000.0f, tlClampProbe, tlClampField);
         }
-        if (dist - glm::length(target - cand) < kSlideLeastGain * step) {
+        if (dist - glm::length(goal - cand) < kSlideLeastGain * step) {
             if (pushed && glm::length(cand - cur) > step) {
                 cur = cand; // (the part's turn has put the place it stood inside the skin: out at once)
+            }
+            if (mayRound && !rounding && glm::length(place - cur) > kHeadRoundFrom * scale) {
+                rounding = true; // (stuck far from the place over the cursor: round the head to it)
+                goal = place;
+                continue;
             }
             break; // (no nearer: it rests against the skin, or has slid as near as the skin lets it)
         }
@@ -1929,11 +2858,42 @@ glm::vec3 IkRig::clampOutOfSkin(int node, const glm::vec3& target, const std::ve
             const glm::vec3& here = positions[static_cast<std::size_t>(node)];
             const float      lead = glm::length(cand - here);
             if (lead > kSlideLead * scale && lead > glm::length(cur - here)) {
+                waited = true;
                 break;
             }
         }
         left -= byTrunk && pushed && trunkAhead ? glm::length(cand - cur) : step; // (along the trunk: what the target really went, as the volumes' walk counts it)
         cur = cand;
+    }
+    // ON THE HEAD, WHERE THE WALK STOPS THE HAND IS LET DOWN ONTO THE SKIN (2026-12-07;
+    // IK_SKIN_HEAD_NO_SETTLE is the A/B). The walk stops where a step gets no nearer, or where the
+    // joint is held back and the target waits for it (kSlideLead) — and that place is as far off
+    // the skin as the last push-out left it, which was made for the hand a step further on: on top
+    // of the head, where the arm runs out three centimetres short of the place over the cursor and
+    // the crown falls away under the hand, the whole hand hung 12mm over the skin, on every one of
+    // twelve strokes. The answer is lowered along the way the skin under it faces for as far as the
+    // hand, carried there as it is turned, is still clear (by halves: the last place nothing
+    // pushes it out of), so it rests touching; where it touches already, nothing moves.
+    static const bool kHeadNoSettle = std::getenv("IK_SKIN_HEAD_NO_SETTLE") != nullptr; // A/B probe
+    if (!kHeadNoSettle && headAhead && (met || contact) && !stalled) {
+        glm::vec3 onSkin(0.0f), outward(0.0f);
+        float     off = 0.0f;
+        if (skinOverHeadPoint(cur, positions, m_boneRot, onSkin, outward, off) && off > 1.0e-4f) {
+            const auto clearAt = [&](float down) {
+                const glm::vec3 at = cur - outward * down;
+                return glm::length(skinClampNeed(node, at, positions) - at) < 1.0e-5f;
+            };
+            float clear = 0.0f, most = std::min(off, kHeadSettleMost * scale);
+            if (clearAt(most)) {
+                clear = most;
+            } else {
+                for (int k = 0; k < 6; ++k) {
+                    const float mid = 0.5f * (clear + most);
+                    (clearAt(mid) ? clear : most) = mid;
+                }
+            }
+            cur -= outward * clear;
+        }
     }
     {
         // (Where it rests must itself be outside: the part may have turned since the last tick.)
@@ -1950,6 +2910,29 @@ glm::vec3 IkRig::clampOutOfSkin(int node, const glm::vec3& target, const std::ve
         state->at = cur;
         state->asked = target;
         state->contact = met;
+        state->rounding = rounding && met;
+        state->roundGoal = goal;
+        // (ON THE HEAD: the head's skin stood in a step's way this tick — or it did before, and the
+        // head still holds the answer back from the cursor. A tick in which no step was pushed
+        // — the walk took none, or the hand had turned clear for a moment — is not a tick off
+        // the head: read by the tick's own steps alone the answer was "on the head" every other
+        // tick of a hold, the cursor row's ride came and went with it, and a walk that stalled
+        // on such a tick was off the head for good, the head pushed three centimetres by a hand
+        // that stood a centimetre short of the cheek.)
+        state->onHead = headAhead && (met || (state->onHead && glm::length(target - cur) > kOnHeadHeld * scale));
+        if (!(stallable && asked <= kTrunkStill * scale)) {
+            state->stillBest = 1.0e9f;
+            state->stillStall = 0;
+        } else if (glm::length(goal - cur) < state->stillBest - kHeadProgress * scale) {
+            state->stillBest = glm::length(goal - cur);
+            state->stillStall = 0;
+        } else if (!waited) {
+            ++state->stillStall; // (a tick spent waiting for the joint is no tick of coming no nearer)
+        }
+        if (headBone >= 0) {
+            state->headAt = positions[static_cast<std::size_t>(headBone)];
+            state->headTurn = m_boneRot[static_cast<std::size_t>(headBone)];
+        }
         if (kTrace && glm::length(cur - target) > 1.0e-4f) {
             std::fprintf(stderr, "[skin-clamp] node %d's target stands %.1f mm from the one asked (the skin in its way: %d; last met: bone %d's skin against bone %d's)\n",
                          node, glm::length(cur - target) * 1000.0f, met ? 1 : 0, tlClampProbe, tlClampField);

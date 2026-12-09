@@ -21,15 +21,17 @@ namespace pose::softbody {
 inline bool  g_enabled = true;
 /// The breasts hang and swing with the chest's orientation against gravity, by their size.
 inline bool  g_breastMotion = false;
-/// A multiplier on everything the breasts do — the hang and the bounce alike (1 = the calibrated
-/// amount; the tab's Softness, 0-200 %).
+/// The tab's Softness as a share (0-2: 0-200 %; 1 = its 100 %): a multiplier on everything the
+/// breasts do — the hang and the bounce alike. Read it through breastStrength(), which applies
+/// the dial's unit (kBreastSoftnessUnit, below).
 inline float g_breastStrength = 1.0f;
-/// A multiplier on the breasts' DYNAMIC response alone — a jolt's and a landing's — on top of
-/// the strength (the tab's Bounce, 0-200 %).
+/// The tab's Bounce as a share: a multiplier on the breasts' DYNAMIC response alone — a jolt's
+/// and a landing's — on top of the strength. Read through breastBounce().
 inline float g_breastBounce = 1.0f;
-/// How far a breast GIVES AND CHANGES SHAPE under a limb that presses on it (the tab's Squish,
-/// 0-200 %; armaturebreastsquash.cpp): 0 = it moves out of the limb's way as one piece and no
-/// further than its jiggle goes, 1 = the calibrated squash — by its size — and above 1 more of it.
+/// The tab's Squish as a share: how far a breast GIVES AND CHANGES SHAPE under a limb that
+/// presses on it (armaturebreastsquash.cpp): 0 = it moves out of the limb's way as one piece and
+/// no further than its jiggle goes, 1 = the dial's 100 % — by its size — and above 1 more of it.
+/// Read through breastSquish().
 inline float g_breastSquish = 1.0f;
 /// The buttocks jiggle with the hips' movement (never a hang).
 inline bool  g_buttockMotion = false;
@@ -48,6 +50,24 @@ inline float g_foldStrength = 1.0f;
 
 inline float clampShare(float v) { return v < 0.0f ? 0.0f : v > 2.0f ? 2.0f : v; }
 
+/// WHAT THE BREASTS' THREE DIALS' 100 % IS, in the calibration the engine was tuned in
+/// (2026-12-08; the user, of the dials as they were: Softness 120, Bounce 50 and Squish 90 were
+/// the sweet spot — "lets make those values the default 100% for each"). The engine reads the
+/// dial's share times its unit (breastStrength() and its two siblings), so every amount a dial
+/// scales — the hang, the jolt's share, the landing's kick, the give under a limb, the dent, the
+/// squash — is at its 100 % what it was at those settings, clamps included. The stored dials were
+/// moved to new preference keys with it (constants.h): a value stored in the old unit is not read.
+//
+// AND AGAIN (2026-12-09; the user, of the dials as they were then: Softness 140 and Bounce 90 —
+// "lets once again change the 100% to match the current values … This produces a more realistic
+// experience"). So the units are those settings in the first calibration's terms: 1.2 x 1.4 and
+// 0.5 x 0.9. (A pose's hang is answered with a share of the Softness alone — armaturebreasts.cpp's
+// kBreastPoseShare — so the breasts hang in a bow as the old Softness 90 had them: the user's
+// other word of the same day.) The keys moved again (constants.h).
+inline constexpr float kBreastSoftnessUnit = 1.2f * 1.4f;
+inline constexpr float kBreastBounceUnit = 0.5f * 0.9f;
+inline constexpr float kBreastSquishUnit = 0.9f;
+
 inline bool  breastMotion() { return g_enabled && g_breastMotion; }
 inline bool  buttockMotion() { return g_enabled && g_buttockMotion; }
 inline bool  thighMotion() { return g_enabled && g_thighMotion; }
@@ -59,9 +79,9 @@ inline void  setFoldContact(bool on, float strength = 1.0f) {
     g_foldContact = on;
     g_foldStrength = clampShare(strength);
 }
-inline float breastStrength() { return g_breastStrength; }
-inline float breastBounce() { return g_breastBounce; }
-inline float breastSquish() { return g_breastSquish; }
+inline float breastStrength() { return g_breastStrength * kBreastSoftnessUnit; }
+inline float breastBounce() { return g_breastBounce * kBreastBounceUnit; }
+inline float breastSquish() { return g_breastSquish * kBreastSquishUnit; }
 inline void  setBreastSquish(float squish) { g_breastSquish = clampShare(squish); }
 inline float buttockStrength() { return g_buttockStrength; }
 inline float thighStrength() { return g_thighStrength; }

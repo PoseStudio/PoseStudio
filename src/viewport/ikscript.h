@@ -63,6 +63,12 @@ struct IkScript {
     bool        materialLinked = true; ///< The Materials tab's "Edit matching zones together" for `material` (matlink on|off).
     int         waitTicks = 0;         ///< The ticks a `wait` has left (scriptWaitTick: each one also advances a fall in flight).
     bool        waitForTraced = false; ///< `tracedwait`: the wait also ends once the Rendered mode's picture is finished.
+    /// `softtail live`: THE SOFT TAIL (the window's: a soft body still moving after a drag, a fall
+    /// or a dial ticks on by itself) advances only in a `wait`, so a script can read a bounce that
+    /// goes on after a release, a press or a dial. By default (`softtail drain`) it is ticked to
+    /// rest before the next line — the soft body at rest after every line that moved it, as when
+    /// the drag's own settle ticked it — so a line's readings and shots do not depend on it.
+    bool        softTailLive = false;
     int         waitedTicks = 0;       ///< … and how many ticks it took (the log's).
     // The last `render` (a production render through the engine): whether it finished, how long
     // it took, the picture's mean display value (0-255), and its covered share (percent of pixels

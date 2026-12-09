@@ -697,9 +697,11 @@ public:
     /// (m; 0 = none): its own pairs — the rig's, and every pair of parts of two limbs pinned to
     /// each other — beyond what each pair is allowed at bind AND as this drag found it; the
     /// fingers left out (they give). What the shell's rows promise of a pose: the harness's gate.
-    /// After a drag has ended it still reads that drag's pairs and allowances.
+    /// After a drag has ended it still reads that drag's pairs and allowances. @p exempt (per
+    /// bone) leaves out what no row is on — an arm that hangs idle (Armature::hangingArmBones):
+    /// its skin against the chest as the body bends is the hang's, not the drag's.
     float skinDepthHeld(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations,
-                        int* probeBone = nullptr, int* fieldBone = nullptr) const;
+                        int* probeBone = nullptr, int* fieldBone = nullptr, const std::vector<char>* exempt = nullptr) const;
     /// The deepest one LEG's skin stands inside the OTHER leg's (m; 0 = none) beyond what the pair
     /// has at bind — knee in knee, shin in shin, a thigh in a thigh — whatever the pairs in force
     /// hold: a measure of the pose itself, for the harness's leg-against-leg gate (which must read
@@ -729,9 +731,57 @@ public:
     /// in the given pose (@p distance, m; negative inside) and which way is out there (@p outward,
     /// a unit world vector) — the nearest of the trunk bones' fields that answer for the point as
     /// their own skin. False where none does (the figure has no shell, or the point is out of
-    /// every field's reach). What a hand laid on the body reads its surface off (ikHandLayRows).
+    /// every field's reach). What a hand laid on the body reads its surface off (ikHandLayRows) —
+    /// with @p withHead the head's and the neck's skin too, where an arm is asked about them by the
+    /// skin (a hand laid on a cheek lies on the cheek).
     bool skinDistanceToTrunk(const glm::vec3& point, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, float& distance,
-                             glm::vec3& outward, int* fieldBone = nullptr) const;
+                             glm::vec3& outward, int* fieldBone = nullptr, bool withHead = false) const;
+    /// HOW FAR ANY TWO BODY PARTS' SKINS STAND FROM EACH OTHER, WHATEVER RULE HOLDS THE PAIR (m;
+    /// negative: that deep inside; 1e9 where nothing of one is within the measure's 30 cm reach of
+    /// the other, the two are of one limb, or the figure has no shell): the least distance from
+    /// the probes of @p nodeA's limb to the fields of @p nodeB's and back — the trunk and the head
+    /// count as limbs here, so "a hand against the face", "an upper arm against the ribs" and "a
+    /// thigh against the belly" are read too, which skinGapBetween (the pairs a drag may hold)
+    /// leaves out. Fingers and toes are left out. THE TOUCH MATRIX's measure (the harness's
+    /// `touch-matrix` phases): does a part brought to another stop SHORT of its skin (a gap, with
+    /// the body holding the drag's target back), or sink INTO it. @p partsOnly: the two bones'
+    /// own parts alone. @p clearOfA (m): skin within this of @p nodeA's own joint is left out —
+    /// an upper arm's skin meets the trunk's at the armpit in every pose, and "the elbow against
+    /// the ribs" is read off the arm's lower half. @p withFingers: the fingers' and the toes'
+    /// skin is read too ("does the hand rest on its thumb").
+    float skinGapOfParts(const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, int nodeA, int nodeB,
+                         int* probeBone = nullptr, int* fieldBone = nullptr, bool partsOnly = false, float clearOfA = 0.0f,
+                         bool withFingers = false) const;
+    /// Whether @p bone's skin field is the HEAD's (the head, the neck, the face): a surface of
+    /// small features, which a hand lies on by a palm-wide reading (ikHandLayRows).
+    bool skinIsHeads(int bone) const;
+    /// THE HEAD'S SKIN OVER A POINT: the place on the head's (the neck's, the face's) skin that
+    /// @p point stands over or under, in the given pose (@p onSkin), which way the skin faces
+    /// there (@p outward, a unit world vector) and how far the point itself stands from the skin
+    /// (@p distance, m; negative under it). For a point OFF the skin that place is the skin's
+    /// nearest — the field's own way out, which is sound outside it; for a point UNDER the skin
+    /// it is where the line from the middle of the part through the point comes out: never the
+    /// field's way out read inside the head, which turns over at every ridge of the distance
+    /// within (the nearest skin of a point three centimetres under the brow is the forehead on
+    /// one tick and the temple on the next). False where the point is in reach of no field of the
+    /// head's, or no skin is crossed. What a hand laid on the head reads its surface off, and
+    /// where the drag target's walk heads for round the head (ikHandLayRows, clampOutOfSkin).
+    /// With @p forPalm — a caller that lays a palm on the place — the skin is the skin AS A PALM
+    /// MEETS IT: the line is followed out until it stands kOverHover clear of the skin, across a
+    /// gap in the part's own flesh (the slit between the lips, the bubble the field has behind
+    /// them; a point standing in one is under the skin, and @p distance then says how far the
+    /// skin is), @p outward is the field's slope that far off the skin, and a point under the
+    /// skin is read by the skin's NEAREST where the line only grazes the skin it comes out by
+    /// (kOverGrazing .. kOverSquare): the line from the middle of the head runs ALONG the skin
+    /// of a chin or a jaw, and "the skin over" a point a centimetre under it was under the jaw
+    /// on one tick and beside it on the next.
+    bool skinOverHeadPoint(const glm::vec3& point, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations, glm::vec3& onSkin,
+                           glm::vec3& outward, float& distance, int* fieldBone = nullptr, bool forPalm = false) const;
+    /// THE SKIN OF @p node's LIMB AT A POINT (the trunk and the head count as limbs): as
+    /// skinDistanceToTrunk, read off the fields of every part of that limb. What a test gesture
+    /// aims itself by: "three centimetres under the skin of THIS body's cheek".
+    bool skinDistanceToLimbOf(int node, const glm::vec3& point, const std::vector<glm::vec3>& positions, const std::vector<glm::mat3>& rotations,
+                              float& distance, glm::vec3& outward, int* fieldBone = nullptr) const;
     /// How deep a finger may sink into another part before an FK turn is stopped by it (m, figure-scaled).
     float skinFingerGive() const;
     /// Whether the last drag (this one, while it runs) holds a leg, so that the two legs are the
@@ -741,6 +791,14 @@ public:
     /// ... and whether it holds an ARM, so that the two forearms are the skin's (a forearm against
     /// the other forearm) and the forearm capsules stand down between them (kSkinCoversMovedArms).
     bool skinArmsInForce() const { return m_dragSkinArms; }
+    /// Whether @p node is of an ARM whose upper arm keeps the torso's capsules in this drag — the
+    /// drag has no hold of its elbow or upper arm, or a joined pin is in it (kSkinCoversUpperArm
+    /// stands down: beginSkinDrag).
+    bool skinUpperArmOffInDrag(int node) const;
+    /// Whether @p pair (probe group, field group) is an upper arm against the trunk that the last
+    /// drag left to the capsules (skinUpperArmOffInDrag): beginSkinDrag drops it from the drag's
+    /// pairs, and skinDepth's measure of what the drag held leaves it out.
+    bool upperArmTrunkPairOff(const std::pair<int, int>& pair) const;
     /// The joint a hand's or a foot's skin turns about — the wrist for a bone of the hand (the
     /// hand itself, a carpal, a finger), the ankle for one of the foot — or -1 for any other bone.
     int skinEndJoint(int bone) const { return bone >= 0 && static_cast<std::size_t>(bone) < m_skinEndJoint.size() ? m_skinEndJoint[static_cast<std::size_t>(bone)] : -1; }
@@ -771,6 +829,10 @@ public:
     /// taking that tick's step (the harness's "the cursor the app can serve"). The joints at
     /// @p positions; the rotations are setBoneRotations'.
     glm::vec3 clampOutOfSkin(int node, const glm::vec3& target, const std::vector<glm::vec3>& positions, bool advance = true) const;
+    /// Whether the last clampOutOfSkin() of @p node's target was held back by THE HEAD's own skin
+    /// (the head's, the face's, the neck's): the target it answered is then a place on the head,
+    /// which goes where the head goes (the cursor row's target rides it: ikCursorRows).
+    bool skinTargetOnHead(int node) const;
     /// ... and what the target needs in this pose alone, with no memory.
     glm::vec3 skinClampNeed(int node, glm::vec3 target, const std::vector<glm::vec3>& positions, bool* trunkMet = nullptr) const;
 
@@ -1206,7 +1268,11 @@ private:
     std::shared_ptr<const SkinShell>                      m_skin;
     std::vector<SkinGroup>                                m_skinGroups;
     std::vector<int>                                      m_skinGroupOf;
+    /// Per bone: the group of its limb's part BY ITS ROLE, whether or not the bone carries skin of
+    /// its own (-1: none, or no such group) — whose limb a joint is (skinLimbOf).
+    std::vector<int>                                      m_skinGroupByRole;
     std::vector<char>                                     m_skinFinger;    ///< Per bone: a finger's (it asks nothing between two arms: walkSkin).
+    std::vector<std::vector<char>>                        m_skinArmpit;    ///< Per bone, per probe: an upper arm's probe in the armpit — no part of its pair with the trunk (ikrigskin.cpp, kArmpitShare).
     std::vector<int>                                      m_skinEndJoint;  ///< Per bone: see skinEndJoint().
     /// Per dragged joint of this drag: where its target last stood once out of the skin, the
     /// target it was asked for then, and whether the skin stood in its way (clampOutOfSkin).
@@ -1215,12 +1281,19 @@ private:
         glm::vec3 at{0.0f};
         glm::vec3 asked{0.0f};
         bool      contact = false;
+        bool      rounding = false; ///< The walk is on its way ROUND THE HEAD to roundGoal (clampOutOfSkin) ...
+        glm::vec3 roundGoal{0.0f};  ///< ... the place on the skin over the cursor, as it was when the walk set out for it.
+        bool      onHead = false;   ///< The answer is a place ON THE HEAD: its skin stood in a step's way, this tick or before with the head still holding the answer back (skinTargetOnHead).
+        glm::vec3 headAt{0.0f};     ///< ... and where the head stood then, and how it was turned: a place on the head goes with the head
+        glm::mat3 headTurn{1.0f};   ///<     from one tick to the next (clampOutOfSkin carries `at` and `roundGoal` along).
+        float     stillBest = 1.0e9f; ///< On the head, under a cursor that stands: the nearest the walk has come to where it is going ...
+        int       stillStall = 0;     ///< ... and for how many ticks it has come no nearer (kHeadStallTicks: then it comes no further IN).
     };
     mutable std::vector<SkinClampState>                   m_skinClampState;
     mutable std::vector<SkinClampState>                   m_volumeClampState; ///< ... and the same for the body volumes (walkOutOfVolumes).
     std::vector<std::pair<int, int>>                      m_skinPairs;
     std::vector<std::pair<int, int>>                      m_skinLegPairs;  ///< ... and with every part of the two legs against the other's: a leg that is dragged or turned.
-    std::vector<std::pair<int, int>>                      m_skinArmExtra;  ///< The pairs an ARM that is dragged or turned adds: each forearm against the other.
+    std::vector<std::pair<int, int>>                      m_skinArmExtra;  ///< The pairs an ARM that is dragged or turned adds: each forearm against the other forearm and upper arm.
     std::vector<std::pair<int, int>>                      m_skinMovedPairs; ///< m_skinLegPairs and m_skinArmExtra: what a dial's turn is read against (skinDepth).
     std::vector<std::pair<int, int>>                      m_skinEveryPair; ///< ... and every pair two limbs pinned to each other would add.
     std::unordered_map<std::uint64_t, float>              m_skinBindAllow;
@@ -1234,6 +1307,7 @@ private:
     bool                                                  m_dragSkinPairsValid = false;
     bool                                                  m_dragSkinLegs = false; ///< This drag holds a leg: the two legs are the skin's (skinLegsInForce).
     bool                                                  m_dragSkinArms = false; ///< This drag holds an arm: the two forearms are the skin's (skinArmsInForce).
+    bool                                                  m_dragUpperArmOff[2] = {false, false}; ///< Per arm: this drag has no hold of its elbow or upper arm, or a joined pin is in it — its upper arm against the trunk is the capsules' in this drag (skinUpperArmOffInDrag).
     /// Per bone: a THIGH's field as the OTHER LEG reads it — its soft flesh given way (buildSkinLegGive) — else null.
     std::vector<std::shared_ptr<const SkinField>>         m_skinLegSoft;
     /// The field @p probeBone's skin is kept out of at @p fieldBone: the soft thigh for the other

@@ -375,6 +375,11 @@ constexpr float kDeepBetter = 0.85f;
 /// was thrown to its limit toward the sternum for a touch no move of it could answer.
 constexpr float kFullSayShare = 0.55f;
 const bool      kNoGuards = envSet("POSESTUDIO_BREAST_NO_GUARDS");
+/// POSESTUDIO_BREAST_WAYS_UNMIRRORED: the A/B probe — the ways a deep touch is tried along are listed +x first for
+/// BOTH breasts, as until 2026-12-07. +x is outward for the left breast and INWARD for the right, a later way is taken
+/// only where it is clearly cheaper (kDeepBetter), and so a mirror-symmetric press with two sideways ways near a tie
+/// sent the left breast toward the armpit and the right toward the sternum. The lists run outward first on both now.
+const bool      kWaysUnmirrored = envSet("POSESTUDIO_BREAST_WAYS_UNMIRRORED");
 /// (A trunk field's touch re-read where its skin has gone — read(): the A/B, and how much of the
 /// field's own skin the place must be to give its way out; ikrigskin.cpp's kMeasuredValidity.)
 const bool      kTrunkAsBuilt = envSet("POSESTUDIO_BREAST_TRUNK_AS_BUILT");
@@ -1416,10 +1421,11 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                 if (glm::dot(own, own) > 1.0e-20f) {
                     candidates[count++] = glm::normalize(own);
                 }
-                const glm::vec3 fixed[13] = {glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(-1.0f, 0.0f, 0.0f),
+                const float outward = kWaysUnmirrored ? 1.0f : b.side; // (outward first on both breasts: kWaysUnmirrored)
+                const glm::vec3 fixed[13] = {glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(outward, 0.0f, 0.0f), glm::vec3(-outward, 0.0f, 0.0f),
                                              glm::vec3(0.0f, 0.0f, -1.0f), glm::normalize(glm::vec3(0.0f, up, -in)), glm::normalize(glm::vec3(0.0f, -down, -in)),
-                                             glm::normalize(glm::vec3(side, 0.0f, -in)), glm::normalize(glm::vec3(-side, 0.0f, -in)), glm::normalize(glm::vec3(side, up, 0.0f)),
-                                             glm::normalize(glm::vec3(-side, up, 0.0f)), glm::normalize(glm::vec3(side, -down, 0.0f)), glm::normalize(glm::vec3(-side, -down, 0.0f))};
+                                             glm::normalize(glm::vec3(outward * side, 0.0f, -in)), glm::normalize(glm::vec3(-outward * side, 0.0f, -in)), glm::normalize(glm::vec3(outward * side, up, 0.0f)),
+                                             glm::normalize(glm::vec3(-outward * side, up, 0.0f)), glm::normalize(glm::vec3(outward * side, -down, 0.0f)), glm::normalize(glm::vec3(-outward * side, -down, 0.0f))};
                 for (const glm::vec3& way : fixed) {
                     candidates[count++] = way;
                 }
@@ -1551,10 +1557,11 @@ glm::vec3 Armature::breastContactProject(const Breast& b, const glm::vec3& free,
                         }
                     }
                     if (!ownWay || bestCost > kDeepOwnWayEnough) {
-                        const glm::vec3 others[9] = {glm::vec3(0.0f, 1.0f, 0.0f),  glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f),
-                                                     glm::vec3(-1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::normalize(glm::vec3(0.0f, upHere, -inHere)),
-                                                     glm::normalize(glm::vec3(0.0f, -downHere, -inHere)), glm::normalize(glm::vec3(sideHere, 0.0f, -inHere)),
-                                                     glm::normalize(glm::vec3(-sideHere, 0.0f, -inHere))};
+                        const float outward = kWaysUnmirrored ? 1.0f : b.side; // (outward first on both breasts: kWaysUnmirrored)
+                        const glm::vec3 others[9] = {glm::vec3(0.0f, 1.0f, 0.0f),  glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(outward, 0.0f, 0.0f),
+                                                     glm::vec3(-outward, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::normalize(glm::vec3(0.0f, upHere, -inHere)),
+                                                     glm::normalize(glm::vec3(0.0f, -downHere, -inHere)), glm::normalize(glm::vec3(outward * sideHere, 0.0f, -inHere)),
+                                                     glm::normalize(glm::vec3(-outward * sideHere, 0.0f, -inHere))};
                         for (const glm::vec3& way : others) {
                             consider(way, ownWay ? kDeepBetter : 1.0f);
                         }
@@ -1995,7 +2002,7 @@ void Armature::rememberHeldUp(Breast& b, const std::vector<HeldUpPart>& parts) {
     }
 }
 
-void Armature::holdBreastPush(Breast& b, const glm::vec3& target, bool home) {
+void Armature::holdBreastPush(Breast& b, const glm::vec3& target, bool home, bool stillPose) {
     // THE TARGET IS HELD WITH SLACK (kBreastHeldBall): it steps only as far as the reading has
     // left the slack behind, so a reading that hunts by a hair leads the push nowhere; a step that
     // goes back on the one before is a hunt between two places, and the slack widens to hold both
@@ -2004,7 +2011,13 @@ void Armature::holdBreastPush(Breast& b, const glm::vec3& target, bool home) {
         b.contactTarget = glm::vec3(0.0f); // (nothing on it: all the way home, no slack left standing)
         b.contactBall = 0.0f;
         b.contactWent = glm::vec3(0.0f);
+        b.contactStillCap = -1.0f;
+        b.contactStillRun = 0;
         return;
+    }
+    if (!stillPose || kBreastTargetStillFree) {
+        b.contactStillCap = -1.0f; // (something moved: the target goes where the reading says, at its own pace)
+        b.contactStillRun = 0;
     }
     if (!std::isfinite(target.x + target.y + target.z)) {
         return; // (a reading that went wrong is no place to lead the push to: held where it is)
@@ -2034,6 +2047,22 @@ void Armature::holdBreastPush(Breast& b, const glm::vec3& target, bool home) {
         b.contactBall = 0.0f;
         step = off * (1.0f - kBreastHeldBall / apart);
     }
+    if (stillPose && !kBreastTargetStillFree) {
+        // (UNDER A STILL POSE A HUNT OF ANY WIDTH SETTLES — kBreastStillPose: a step that goes back
+        // on the one before halves what the target may step from then on.)
+        const float length = glm::length(step);
+        if (length > 0.0f && glm::dot(step, b.contactWent) < 0.0f) {
+            const float before = b.contactStillCap >= 0.0f ? b.contactStillCap : glm::length(b.contactWent);
+            b.contactStillCap = 0.5f * std::min(before, length);
+            b.contactStillRun = 0;
+        } else if (b.contactStillCap >= 0.0f && ++b.contactStillRun >= kBreastStillRunFree) {
+            b.contactStillCap = -1.0f; // (going somewhere, kBreastStillRunFree: no cap)
+            b.contactStillRun = 0;
+        }
+        if (b.contactStillCap >= 0.0f && length > b.contactStillCap) {
+            step *= b.contactStillCap / length;
+        }
+    }
     b.contactTarget += step;
     b.contactWent = step;
 }
@@ -2048,6 +2077,7 @@ void Armature::refreshBreastContacts() {
         if (!on) {
             b.contact = b.contactVel = b.contactTarget = b.contactWent = glm::vec3(0.0f);
             b.contactPush = b.contactResidual = b.contactBall = 0.0f;
+            b.contactStillCap = -1.0f;
             b.contactTouches = 0;
             b.contactSettled = true;
             b.heldUp.clear();
@@ -2107,6 +2137,7 @@ void Armature::forgetBreastContacts() {
     for (Breast& b : m_breasts) {
         b.contact = b.contactVel = b.contactTarget = b.contactWent = glm::vec3(0.0f);
         b.contactWay = glm::vec3(0.0f);
+        b.contactStillCap = -1.0f;
         b.heldUp.clear();
         b.contactBall = 0.0f;
         b.contactSettled = true;

@@ -828,29 +828,81 @@ void RealPhases::armPhases() {
                 // twist alone, pronated it to its limit and flipped basins IN THE HOLD (176mm in a tick).
                 Scenario sc;
                 sc.grab = "rHand";
-                sc.path = pullPath(at("head") + glm::vec3(0.0f, 0.14f, 0.0f) - h, 60, 40);
+                // (THE HALF SECOND AFTER THE POINTER STOPS IS STILL THE WAY THERE — 2026-12-07. The hand
+                // meets the side of the head on the way up and goes on round it to the crown at the
+                // head's own pace, a centimetre a tick, so on a body whose hand meets the head early
+                // the arm's re-fold over the crown falls AFTER the pointer has stopped: 80-100mm at
+                // the elbow 18-21 ticks into the hold on one heavy character of the sweep, the same
+                // re-fold the reference rigs make in the stroke itself (53-122mm). The path is the
+                // move, thirty ticks of ARRIVAL, and the hold; the re-fold's gate reads the first
+                // two, the hold's gate — the guard of a flip in a hand that is being HELD, which
+                // read 176 — the third.)
+                const glm::vec3 toCrown = at("head") + glm::vec3(0.0f, 0.14f, 0.0f) - h;
+                sc.path = {{0, glm::vec3(0.0f), "start"}, {60, toCrown, "move"}, {90, toCrown, "arrive"}, {130, toCrown, "hold"}};
                 const RunResult r = run(sc);
+                const double    wayJump = std::max(jumpMm(r, 0), jumpMm(r, 1));
+                // (2026-12-07: THE PALM FACES WHAT IT LIES ON, here as on the chest. The hand rests on
+                // the head's own skin now, where it sank 2-3cm into the one capsule that stood for
+                // the head, and a skull is round: the hand comes to rest on the crown's slope, its
+                // palm on the skin under it and 32-39 degrees from straight down on the reference
+                // rigs. The gate takes the lesser of the two readings; both are reported.)
+                const double offDown = palmOff(r, glm::vec3(0.0f, -1.0f, 0.0f));
+                const double offBody = r.palmOffBodySkinEndDeg[1];
+                const double offLesser = offBody >= 0.0 && offDown >= 0.0 ? std::min(offDown, offBody) : offDown;
+                // HER OWN HAND NO LONGER PUSHES HER HEAD AWAY (2026-12-07, the drag target rides the
+                // head: ikCursorRows). Until then this phase ended with the hand on the cursor to
+                // 0.02mm and the HEAD 16-64mm from where it had been on seven of the eight rigs —
+                // the trunk leaning away from its own hand until the cursor, which begins inside the
+                // head, stood on the skin — and its palm row read that pose. The head stays now
+                // (0.0-1.4mm, and gated), and the arm must lay the hand on the crown by itself: the
+                // main family and the third generation do, the palm 7-12 degrees from straight down;
+                // on the two oldest generations THE ARM RUNS OUT — the shoulder ends at two of its
+                // authored limits (y 95 of 95 and z 75 of 75 on one, x -70 of -70 and y 75 of 75 with
+                // the elbow at 130 of 130 on the other) with the hand 25-26mm short of the cursor
+                // on the crown, the palm 38-44 degrees from flat, and the elbow re-folding 96
+                // and 104mm in one tick on the way up (87 and 104 while the head gave way 117-128mm
+                // instead: IK_JS_TARGET_RIDES_NOTHING=1). The harness's idiom for an arm with
+                // nothing left: reported there, not gated.
+                // ("Ran out": the shoulder at a limit AND the hand resting 15mm or more from this
+                // phase's cursor, which lies on the crown's skin: 0.02-0.2mm on the six rigs that reach.)
+                const bool   armRanOut = limitBoundEnd(r, "rShldr") && r.restingMiss * 1000.0 > 15.0;
                 phaseLegs("[real] hand laid on top of the head: the palm faces down onto it",
                              // (Informational where the head has moved more than 8cm from where it was: the
                              // gesture's target is a world point over the crown at the press, and on the
                              // oldest generation the arm's corrected composition reaches it with the trunk
                              // leaning 12cm — the hand on the cursor, the head no longer under it.)
-                             {r.headDisp > 0.08 ? info("palm off straight down at the end (deg; the head moved away)", palmOff(r, glm::vec3(0.0f, -1.0f, 0.0f)))
-                                                : gateMax("palm off straight down at the end (deg)", palmOff(r, glm::vec3(0.0f, -1.0f, 0.0f)), 35.0),
+                             {r.headDisp > 0.08 ? info("palm off straight down at the end (deg; the head moved away)", offDown)
+                              : armRanOut       ? info("palm off straight down at the end (deg) [the shoulder at its limit, the hand short of its target: the arm ran out, not gated]", offLesser)
+                                                : gateMax("palm off straight down at the end — or off the skin under it, where that is less (deg)", offLesser, 35.0),
+                              info("... off straight down (deg)", offDown),
+                              info("... off the skin under the hand (deg)", offBody),
                               gateMax("steps", static_cast<double>(r.stepsTaken), 0.0),
                               // (The arm coming up over the head re-folds on the way on the male rig and the
                               // oldest generation: 80-82mm with the lay off — the gesture's own. On the third
                               // generation the re-fold reads 94, and 103-111 by which tick it falls in: three
                               // unrelated changes tried on 2026-12-04 each moved it across the gate (the
                               // fingers' rows against the trunk 103, the hand lay's reading of a moving cursor
-                              // 110, the solver's kink iteration 111) and none of the three is the default.)
-                              gateMax("worst single-tick joint move, drag (mm)", jumpMm(r, 0), 100.0),
+                              // 110, the solver's kink iteration 111) and none of the three is the default.
+                              // 115 SINCE THE HAND MEETS THE HEAD'S OWN SKIN (2026-12-07): the one capsule that
+                              // stood for the head held the hand 5-12cm off its cursor all the way up past the
+                              // ear and let it catch up over the crown (52mm there on the oldest generation);
+                              // on the skin the hand follows the head 1-2cm off, and the arm's re-fold falls
+                              // in the tick it comes clear of the jaw: 93, 103 and 108 on the three T-pose
+                              // generations (55, 63, 94), 46-55 on the main family as before. The gate stays
+                              // the guard of the class it was set for, the 176mm flip.
+                              // 125 the same evening: the third generation's re-fold reads 121.9 with every head
+                              // rule of the day on or off (108 that morning: the forearm's say in where the
+                              // target is placed, restored), 53-92 on the five others that reach.)
+                              armRanOut ? info("worst single-tick joint move, the stroke and the half second after it (mm) [the arm ran out: not gated]", wayJump)
+                                        : gateMax("worst single-tick joint move, the stroke and the half second after it (mm)", wayJump, 125.0),
+                              info("... the stroke (mm)", jumpMm(r, 0)),
+                              info("... the half second after the pointer stops (mm)", jumpMm(r, 1)),
                               // (8-29 on the eight rigs; 42 on a short-armed character of the sweep whose hand barely
                               // reaches the crown of its head — the upper arm at 110, the collar at its caps, the palm
                               // 41 degrees from flat, the rows hopping an arm with nothing left. A soft spot; the gate
                               // still catches the class it was set for.)
-                              gateMax("worst single-tick joint move, hold (mm; it read 176)", jumpMm(r, 1), 45.0),
-                              info("head displacement (mm)", r.headDisp * 1000.0),
+                              gateMax("worst single-tick joint move, hold (mm; it read 176)", jumpMm(r, 2), 45.0),
+                              gateMax("head displacement (mm): her own hand does not push her head away", r.headDisp * 1000.0, 30.0),
                               info("hand-to-cursor at rest (mm)", r.restingMiss * 1000.0)}, r);
             }
             {

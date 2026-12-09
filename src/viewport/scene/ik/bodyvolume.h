@@ -97,6 +97,11 @@ struct BodyVolume {
 constexpr char kSkinCoversAlways = 1;
 constexpr char kSkinCoversMovedLegs = 2;
 constexpr char kSkinCoversMovedArms = 3;
+/// THE UPPER ARM AGAINST THE TRUNK (2026-12-08): the elbow's and the upper arm's middle joints
+/// against the torso — the skin answers as for kSkinCoversAlways (the dials' stop), but a drag keeps
+/// the capsules for an arm whose elbow or upper arm it has no hold of, or that has a joined pin in
+/// it (IkRig::beginSkinDrag: the drag's copy of the volumes).
+constexpr char kSkinCoversUpperArm = 4;
 
 /// Whether the skin shell answers for @p node against @p v (BodyVolume::skinCovers). @p legsBySkin:
 /// the reader's case is one where the two legs are the skin's (a leg dragged or turned);
@@ -106,7 +111,7 @@ inline bool volumeYieldsToSkin(const BodyVolume& v, int node, bool legsBySkin = 
         return false;
     }
     const char c = v.skinCovers[static_cast<std::size_t>(node)];
-    return c == kSkinCoversAlways || (c == kSkinCoversMovedLegs && legsBySkin) || (c == kSkinCoversMovedArms && armsBySkin);
+    return c == kSkinCoversAlways || c == kSkinCoversUpperArm || (c == kSkinCoversMovedLegs && legsBySkin) || (c == kSkinCoversMovedArms && armsBySkin);
 }
 
 /// Whether @p v tests the SEGMENT into a joint that applies to it as @p applies.

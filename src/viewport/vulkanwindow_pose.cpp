@@ -172,7 +172,9 @@ void VulkanWindow::setJointTransformDial(int dial, double value, bool absolute) 
     const bool  inRange = dial >= 0 && dial < 3;
     const bool  knownAsk = inRange && m_dialAskedValid[dial];
     const float previous = knownAsk ? m_dialAsked[dial] : 0.0f;
+    primeDialSoftBody(); // (THE SOFT BODY RUNS ON: the springs start here, so the turn is felt)
     if (scene().setSelectedJointDial(dial, static_cast<float>(value), absolute, knownAsk ? &previous : nullptr)) {
+        continueDialSoftBody();
         requestUpdate();
     }
     if (inRange) {
@@ -185,7 +187,9 @@ void VulkanWindow::setFigurePosition(int axis, double cm) {
     if (!beginJointTransformEdit()) {
         return;
     }
+    primeDialSoftBody();
     if (scene().setFigurePosition(axis, static_cast<float>(cm))) {
+        continueDialSoftBody();
         requestUpdate();
     }
 }
@@ -194,7 +198,9 @@ void VulkanWindow::setFigureRotation(int axis, double degrees) {
     if (!beginJointTransformEdit()) {
         return;
     }
+    primeDialSoftBody();
     if (scene().setFigureRotationDeg(axis, static_cast<float>(degrees))) {
+        continueDialSoftBody();
         requestUpdate();
     }
 }
@@ -561,6 +567,7 @@ void VulkanWindow::deleteModel(int index) {
     // first — a settle or fall would otherwise keep ticking past the delete and retarget to
     // whatever figure remains.
     closeOpenPoseEdits();
+    softTailModelRemoved(index); // (the soft tail's indices follow the models')
     m_renderer->deleteModel(static_cast<std::size_t>(index));
     // THE HISTORY KEEPS WHAT IS NOT THE DELETED MODEL'S. Its own entries — its poses, its
     // material edits — are meaningless now and go; an entry of a model listed after it follows

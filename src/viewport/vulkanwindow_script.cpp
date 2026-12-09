@@ -206,6 +206,13 @@ void VulkanWindow::scriptStep() {
     }
     // The command families (vulkanwindow_script_commands.cpp), asked in turn for a line that is
     // none of the driver's own.
+    if (!s.softTailLive && scriptSoftTailPending()) {
+        // THE SOFT TAIL FIRST (`softtail drain`, the default): a soft body the last line set moving
+        // — a drag's, a landing's, a dial's — is ticked to rest before the next line runs, in
+        // script time, so what that line reads does not depend on how far it had got.
+        QTimer::singleShot(16, this, &VulkanWindow::scriptSoftTailDrain);
+        return;
+    }
     using Family = ScriptFlow (VulkanWindow::*)(const QString&, const QStringList&, const QString&);
     static constexpr Family kFamilies[] = {
         &VulkanWindow::scriptCameraCommand,   &VulkanWindow::scriptPoseCommand,     &VulkanWindow::scriptGestureCommand,
@@ -252,6 +259,12 @@ void VulkanWindow::scriptStep() {
             s.waitedTicks = 0;
             QTimer::singleShot(16, this, &VulkanWindow::scriptWaitTick);
             return;
+        } else if (cmd == QLatin1String("softtail") && w.size() > 1 &&
+                   (w[1] == QLatin1String("live") || w[1] == QLatin1String("drain"))) {
+            // softtail live|drain: whether THE SOFT TAIL (a soft body still moving after a drag, a
+            // fall or a dial) runs on only in `wait` ticks — live, to read a bounce that outlives
+            // its gesture — or is ticked to rest before every line (drain, the default).
+            s.softTailLive = w[1] == QLatin1String("live");
         } else if (cmd == QLatin1String("expect") && w.size() < 4) {
             // An assertion that asserts nothing — `expect grab <` — is a FAILED one: logged as
             // "ignored", as it was, it was a gate that could not fire.
@@ -328,6 +341,27 @@ void VulkanWindow::scriptStep() {
     endScriptedRun(std::min(s.failures, 100)); // diagnostic mode: no teardown; the exit code is the failures
 }
 
+bool VulkanWindow::scriptSoftTailPending() const {
+    for (const SoftTailEntry& e : m_softTail.figures) {
+        if (!softBodyTickedElsewhere(e.figure)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void VulkanWindow::scriptSoftTailDrain() {
+    if (!m_script) {
+        return;
+    }
+    softTailStep();
+    if (scriptSoftTailPending()) {
+        QTimer::singleShot(16, this, &VulkanWindow::scriptSoftTailDrain);
+        return;
+    }
+    scriptStep();
+}
+
 /// One tick of a `wait` or a `tracedwait`: advances a fall or a landing bounce in flight (under a
 /// script the fall keeps the wait's ticks, not the wall clock), ends a `tracedwait` whose picture is
 /// finished, and either schedules the next tick or resumes the script.
@@ -337,6 +371,9 @@ void VulkanWindow::scriptWaitTick() {
     }
     if (m_fall.timer != nullptr && m_fall.timer->isActive()) {
         onFallTick(); // (the timer's own timeouts are ignored under a script: see onFallTick)
+    }
+    if (!m_softTail.figures.empty()) {
+        softTailStep(); // (THE SOFT TAIL keeps the wait's ticks too: onSoftTailTick)
     }
     if (m_script->waitForTraced) {
         // `tracedwait`: over as soon as the Rendered mode's picture is the finished one.

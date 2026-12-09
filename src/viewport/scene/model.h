@@ -312,6 +312,7 @@ public:
     bool  tickSoftBody(float dt) { return m_armature.tickSoftBody(dt); }
     void  settleSoftBody() { m_armature.settleSoftBody(); }
     bool  softBodyMoving() const { return m_armature.softBodyMoving(); }
+    void  primeSoftBody() { m_armature.primeSoftBody(); }
     void  applySoftBodySettings() { m_armature.applySoftBodySettings(); }
     float breastSwingDeg(int side) const { return m_armature.breastSwingDeg(side); }
     float breastHangMm(int side) const { return m_armature.breastHangMm(side); }

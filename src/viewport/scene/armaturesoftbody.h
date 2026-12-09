@@ -65,6 +65,35 @@ struct BreastEdgeCache {
     std::vector<BreastEdgeTouch> touches;         ///< In the order the readings take them; a touch not trusted at all is left out.
 };
 
+/// THE ACCELERATION READER the soft body's masses read their jolt with (armaturebreasts.cpp,
+/// armaturebuttocks.cpp, armaturethighs.cpp — one reader a mass, at the place of its flesh):
+/// a point's velocity SMOOTHED before it is differenced and the acceleration smoothed after, so
+/// a millimetre of tick-to-tick tremble (a g and a half raw) reads as nothing while a jolt keeps
+/// its impulse; then the dead band and the cap.
+struct SoftBodyAccelReader {
+    glm::vec3 pos{0.0f}, vel{0.0f}, accel{0.0f}; ///< The last position and smoothed velocity (world), the smoothed acceleration (g).
+    int       samples = 0;
+    bool      fromRest = false; ///< The next sample is a sequence's first, taken of a body that STOOD STILL until now (startAtRest).
+    void      reset() { pos = vel = accel = glm::vec3(0.0f); samples = 0; fromRest = false; }
+    /// A SEQUENCE OF TICKS BEGINS WITH THE BODY AT REST (2026-12-07): a drag's first tick, a fall's,
+    /// a figure move's. The first sample is then taken as the place of a point whose velocity is
+    /// KNOWN to be nothing, so the next one reads the whole change of velocity as the acceleration
+    /// it is. With reset() alone the first sample only stored the place and the second ADOPTED the
+    /// velocity it found with no acceleration read — the impulse a sequence begins with was thrown
+    /// away while the one it ends with was read whole: the flesh hardly lagged as a quick move
+    /// began and overshot as it stopped (a 12-tick carry trailed 4.5mm and overshot 10 on the base
+    /// figure). A landing's kick keeps reset(): the kick IS that stop's impulse.
+    /// POSESTUDIO_SOFTBODY_READER_COLD_START=1 is the A/B.
+    void startAtRest() {
+        reset();
+        fromRest = true;
+    }
+    /// One tick: the acceleration the mass feels (g, world) after the band and the cap, @p magOut its magnitude.
+    /// @p dt is the time the point REALLY travelled for since the last sample — never the springs'
+    /// clamped integration step (tickSoftBody keeps the two apart).
+    glm::vec3 sample(const glm::vec3& p, float dt, float velSmooth, float accelSmooth, float deadG, float maxG, float& magOut);
+};
+
 /// A BREAST's mass (armaturebreasts.cpp): what carries it, how full it is, where it hangs from,
 /// and the spring's state.
 struct Breast {
@@ -78,6 +107,13 @@ struct Breast {
     float     side = 1.0f;       ///< +1 the left breast (outward is +x), -1 the right.
     glm::vec3 disp{0.0f};        ///< The FREE mass's displacement from the sculpt (m, chest frame: sideways, along the chest, out along the tether): the jiggle's own, with nothing of a limb in it (`contact`).
     glm::vec3 vel{0.0f};
+    // THE JOLT IS READ AT THE FLESH (2026-12-07): each breast reads the acceleration of ITS OWN
+    // place on the chest — the middle of its body, carried by the chest as it stands — and feels
+    // its own effective gravity. Read at the chest JOINT, as it was (one reader for both), a
+    // turn of the chest about its own joint jolted nothing: a torso twisted or rolled quickly
+    // carried two breasts as still as stones, and the two could never move against each other.
+    SoftBodyAccelReader reader;                  ///< The acceleration of the breast's own place (Armature::breastMassPoint).
+    glm::vec3           gravity{0.0f, -1.0f, 0.0f}; ///< Effective gravity in g (world): g less that acceleration, smoothed.
     // WHAT PRESSES ON IT (armaturebreastcontact.cpp): where the breast stands — its apex and the
     // chest wall behind it at bind (model space) and how far it reaches across the chest — and
     // what a limb in its way has done to it.
@@ -104,6 +140,8 @@ struct Breast {
     float     contactMoved = 0.0f;    ///< How far the last tick moved the push (m): the trace's.
     float     contactBall = 0.0f;     ///< The slack the target is held with, where a hunt wider than kBreastHeldBall has widened it (m; 0 = the plain one).
     glm::vec3 contactWent{0.0f};      ///< The last step the held target took (m, chest frame): a step that goes back on it is the reading hunting between two places.
+    float     contactStillCap = -1.0f; ///< Under a STILL POSE, the most the held target may step (m; negative: no cap): halved at each step that goes back on the one before (holdBreastPush), dropped the moment a joint moves ...
+    int       contactStillRun = 0;     ///< ... or after kBreastStillRunFree steps in a row that did not go back: the target is going somewhere.
     bool      contactRedraw = false;  ///< BETWEEN TICKS: the last reading changed what the skin shows (its contact or its squash): the pectoral's skin transform is to be written again.
     // THE SKIN'S SHARE OF THE BREAST'S MOTION (a breast a BONE carries; armaturebreastcontact.cpp):
     // skin weights blend across the edge of the pectoral's patch — half the breast's motion AT the
@@ -135,21 +173,6 @@ struct Breast {
     glm::vec3 squashShift{0.0f};      ///< The part of the mass's displacement the skin shows as a change of SHAPE and not as a move (m, chest frame, in what the skin shows).
     glm::vec3 squashCarry{0.0f};      ///< A bone-carried breast: the move a limb's push gives its BODY as one (m, chest frame) — the carry fields' weight; the skin transform shows it by the skin weights, the fields the rest.
     float     squash[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}; ///< The strain it is in, in the chest's frame at bind: xx yy zz xy xz yz (the twelve squash fields' weights: Armature::softBodyWeight).
-};
-
-/// THE ACCELERATION READER the soft body's masses share (armaturebreasts.cpp, armaturebuttocks.cpp,
-/// armaturethighs.cpp — one reader for the chest, one for the hips, one per thigh):
-/// a joint's velocity SMOOTHED before it is differenced and the acceleration smoothed after, so
-/// a millimetre of tick-to-tick tremble (a g and a half raw) reads as nothing while a jolt keeps
-/// its impulse; then the dead band and the cap.
-struct SoftBodyAccelReader {
-    glm::vec3 pos{0.0f}, vel{0.0f}, accel{0.0f}; ///< The last position and smoothed velocity (world), the smoothed acceleration (g).
-    int       samples = 0;
-    void      reset() { pos = vel = accel = glm::vec3(0.0f); samples = 0; }
-    /// One tick: the acceleration the mass feels (g, world) after the band and the cap, @p magOut its magnitude.
-    /// @p dt is the time the joint REALLY travelled for since the last sample — never the springs'
-    /// clamped integration step (tickSoftBody keeps the two apart).
-    glm::vec3 sample(const glm::vec3& p, float dt, float velSmooth, float accelSmooth, float deadG, float maxG, float& magOut);
 };
 
 /// A BONELESS breast's delta field (armaturebreastfield.cpp): where the breast stands on the
@@ -186,8 +209,10 @@ struct FoldJoint {
 struct Buttock {
     float     side = 1.0f;     ///< +1 the left cheek (outward is +x), -1 the right.
     glm::vec3 apexBind{0.0f};  ///< The cheek's fullest point at bind (model space): the field's centre.
+    glm::vec3 massBind{0.0f};  ///< Where its jolt is read (model space at bind): part of the way from the hip joint to the apex — the middle of the cheek's flesh.
     glm::vec3 disp{0.0f};      ///< The mass's displacement (m, hips frame: sideways, along the trunk; z unused).
     glm::vec3 vel{0.0f};
+    SoftBodyAccelReader reader; ///< The acceleration of the cheek's own place (the jolt at the flesh: armaturebuttocks.cpp).
 };
 
 /// A THIGH's mass (armaturethighs.cpp): where the thigh lies at bind — the field is laid out

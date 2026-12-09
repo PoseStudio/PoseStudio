@@ -443,10 +443,18 @@ void Armature::resetFootAndHandState() {
     m_jsAkimboBone = -1;
     m_jsAkimboShare = 0.0f;
     m_jsAkimboEase = 0.0f;
+    m_jsTargetRide = 0.0f;
     m_jsDangle = 0.0f;
     m_jsHandSlideEase = 0.0f;
     m_jsHandLayValid = false;
     m_jsHandLayEase = 0.0f;
+    m_jsHandLayShare = 0.0f;
+    m_jsHandLayShareStep = 1.0f;
+    m_jsHandLayShareWent = 0;
+    m_jsHandLayShareValid = false;
+    m_jsHandLayNormalStep = 1.0f;
+    m_jsHandLayNormalWent = glm::vec3(0.0f);
+    m_jsHandLayNormalValid = false;
     m_jsRawTargetValid = false;
     m_restCursorValid = false;
     m_restQuietTicks = 0;
@@ -1008,6 +1016,16 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
             target = m_ikRig->clampOutOfSkin(m_ikRig->dragEffector(), target, current);
         }
     }
+    // (THE TARGET RIDES THE HEAD — ikCursorRows: by how far it is a place on the head's own skin.)
+    {
+        const float want = m_ikRig->skinTargetOnHead(m_ikRig->dragEffector()) ? 1.0f : 0.0f;
+        m_jsTargetRide += glm::clamp(want - m_jsTargetRide, -kTargetRideStep, kTargetRideStep);
+        static const bool kRideTrace = std::getenv("IK_JS_RIDE_TRACE") != nullptr; // probe
+        if (kRideTrace) {
+            std::fprintf(stderr, "[js-ride] on the head %.0f -> share %.2f; raw (%.3f %.3f %.3f) target (%.3f %.3f %.3f)", want, m_jsTargetRide, m_jsRawTarget.x, m_jsRawTarget.y, m_jsRawTarget.z, target.x, target.y, target.z);
+            std::fputc(10, stderr);
+        }
+    }
     std::vector<glm::vec3>& before = m_jsRestPositionsBuf; // (kept across ticks: no allocation)
     jointPositions(before);
     m_restCostFresh = false;
@@ -1048,7 +1066,7 @@ bool Armature::settleIkTick() {
     // in, and wants a measured round.)
     const bool pinlessDrag = !m_digitDrag && !m_figureMove && m_ikRig && m_ikRig->dragActive() && !m_bones.empty() &&
                              m_ikRig->pins().empty();
-    if ((m_figureMove || pinlessDrag) && m_jsSoftBodyMoving && ++m_ikSettleTicks <= 120) {
+    if ((m_figureMove || pinlessDrag) && m_jsSoftBodyMoving && !m_softBodyTailOutside && ++m_ikSettleTicks <= 120) {
         m_jsSoftBodyMoving = tickSoftBody(kTickSeconds);
         return m_jsSoftBodyMoving;
     }
@@ -1074,7 +1092,11 @@ void Armature::syncRigRotations() {
 }
 
 void Armature::endIkDrag() {
-    settleSoftBody(); // (the soft body's springs end with the drag: the resting swing from here)
+    if (!m_softBodyTailOutside) {
+        settleSoftBody(); // (the soft body's springs end with the drag: the resting swing from here)
+    }
+    // (In the application the springs are handed on as they are: the window's soft tail ticks them
+    // to rest, or the next drag goes on from them — THE SOFT BODY RUNS ON, armature.h.)
     closeIkDrag();
 }
 

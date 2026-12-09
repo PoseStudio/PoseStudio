@@ -309,6 +309,7 @@ private:
     void skinPhases();            ///< skin-collide
     void tiedPhases();            ///< tied-both, hold-rest
     void touchPhases();           ///< arm-touch, breast-press
+    void matrixPhases();          ///< touch-matrix
     void sitPhases();             ///< sit, floor-seat
     void stancePhases();          ///< deep-crouch, hover-heal, strained-release, foot-lift, foot-place
     void limbDragPhases();        ///< knee-drag, elbow-drag

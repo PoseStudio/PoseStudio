@@ -1126,6 +1126,15 @@ void ScenarioRun::assembleResult() {
         if (lHand >= 0 && rHand >= 0) {
             r.armsApartEnd = static_cast<double>(arm.skinGapBetween(lHand, rHand));
         }
+        for (const Scenario::GapPair& pair : sc.gapPairs) {
+            const int a = resolveBone(arm, pair.a), b = resolveBone(arm, pair.b);
+            int       probeBone = -1, fieldBone = -1;
+            r.gapPairsEnd.push_back(a >= 0 && b >= 0 ? static_cast<double>(arm.skinGapOfParts(a, b, &probeBone, &fieldBone, pair.partsOnly, pair.clearOfA, pair.fingers))
+                                                     : 1.0e9);
+            r.gapPairsWho.push_back(probeBone >= 0 && fieldBone >= 0
+                                        ? bones[static_cast<std::size_t>(probeBone)].name + " / " + bones[static_cast<std::size_t>(fieldBone)].name
+                                        : std::string());
+        }
     }
     {
         // The arms against the trunk's skin, and the breasts under a limb (RunResult has what each is).
@@ -1146,6 +1155,10 @@ void ScenarioRun::assembleResult() {
                 if (glm::length(palm) > 0.5f && arm.trunkSkinAt(arm.boneWorldPosition(static_cast<std::size_t>(parts[0])), distance, outward) &&
                     distance < 0.12f) {
                     r.palmOffSkinEndDeg[s] = static_cast<double>(glm::degrees(std::acos(glm::clamp(glm::dot(palm, -outward), -1.0f, 1.0f))));
+                }
+                if (glm::length(palm) > 0.5f &&
+                    arm.trunkSkinAt(arm.boneWorldPosition(static_cast<std::size_t>(parts[0])), distance, outward, true) && distance < 0.12f) {
+                    r.palmOffBodySkinEndDeg[s] = static_cast<double>(glm::degrees(std::acos(glm::clamp(glm::dot(palm, -outward), -1.0f, 1.0f))));
                 }
             }
             r.breastFullness[s] = static_cast<double>(arm.breastFullnessOf(s));

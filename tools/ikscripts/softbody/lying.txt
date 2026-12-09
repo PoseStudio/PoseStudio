@@ -1,0 +1,55 @@
+# A FULL BUST LYING DOWN (2026-12-07; armaturebreasts.cpp's THE TWO BREASTS MEET and THE FLOOR
+# UNDER A BREAST): on her side the upper breast falls across the chest and comes to rest ON the
+# lower one — the two pressed together, where each fell as if the other were not there and they
+# stood centimetres inside each other — and face down on the floor a breast lies on the floor,
+# where it hung eight centimetres through it. NOT run by run_all.sh (the subfolder); run_extra.sh
+# runs it on POSESTUDIO_FULL_BUST_FIGURE and skips it without one. A FULL-BUSTED figure (fullness
+# 1.6 or more; on the base figure the breasts stand apart and the first section moves nothing):
+#   POSESTUDIO_TEST_FIGURE=<full-busted character> tools/ikscripts/run.sh tools/ikscripts/softbody/lying.txt <out>
+# On the fullest test bust: the upper breast 123 mm across (157 with POSESTUDIO_BREASTS_PASS=1, which
+# fails the line), the lower one 94 mm out; face down on the floor the hang reads -20 mm — pressed
+# in a little, the nipple on the floor (THROUGH_FLOOR=1 fails it). (2026-12-08: the Softness dial's
+# 100 % is the old 120 %, and every fall is a fifth larger — 104 / 131 / 78 / -17 before; the line
+# between meeting and passing was 118 and is 140, the same share of the way.)
+
+# 1. ON HER SIDE, in the air: the upper breast (her left) toward the sternum, the lower one away.
+lift 0.6
+fk hip 0 0 90
+wait 30
+expect breastsidel < -60
+expect breastsidel > -140
+expect breastsider > 40
+view front
+closeup chest 0.30
+shot 01_on_her_side
+orbit 0 -50
+shot 02_on_her_side_from_her_head
+# ... and the other side: the mirror image (her right breast is the upper one).
+fk hip 0 0 -180
+wait 30
+expect breastsider < -60
+expect breastsider > -140
+expect breastsidel > 40
+reset
+
+# 2. FACE DOWN ON THE FLOOR: the Ground button rests her sculpted breast on the floor; the hang
+#    must not take it through.
+lift 0.3
+fk hip 90 0 0
+ground
+wait 120
+expect breasthangl < 1
+expect breasthangr < 1
+view right
+closeup chest 0.40
+shot 03_face_down_on_the_floor
+reset
+
+# 3. FACE DOWN IN THE AIR, well over the floor: nothing is in the way and the breasts hang.
+lift 0.6
+fk hip 90 0 0
+wait 30
+expect breasthangl > 30
+view right
+closeup chest 0.40
+shot 04_face_down_in_the_air

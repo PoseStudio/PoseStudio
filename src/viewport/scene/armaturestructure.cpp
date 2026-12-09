@@ -323,7 +323,7 @@ float Armature::skinGapBetween(int boneA, int boneB, int* probeBone, int* fieldB
     return m_ikRig->skinGapBetween(at, turned, boneA, boneB, probeBone, fieldBone, partsOnly);
 }
 
-bool Armature::trunkSkinAt(const glm::vec3& point, float& distance, glm::vec3& outward) const {
+bool Armature::trunkSkinAt(const glm::vec3& point, float& distance, glm::vec3& outward, bool withHead) const {
     if (!m_ikRig || m_ikRig->skin() == nullptr) {
         return false;
     }
@@ -334,7 +334,41 @@ bool Armature::trunkSkinAt(const glm::vec3& point, float& distance, glm::vec3& o
         at[i] = glm::vec3(m_poseGlobal[i][3]);
         turned[i] = glm::mat3(m_poseGlobal[i]);
     }
-    return m_ikRig->skinDistanceToTrunk(point, at, turned, distance, outward);
+    return m_ikRig->skinDistanceToTrunk(point, at, turned, distance, outward, nullptr, withHead);
+}
+
+float Armature::skinGapOfParts(int boneA, int boneB, int* probeBone, int* fieldBone, bool partsOnly, float clearOfA, bool withFingers) const {
+    if (probeBone != nullptr) {
+        *probeBone = -1;
+    }
+    if (fieldBone != nullptr) {
+        *fieldBone = -1;
+    }
+    if (!m_ikRig || m_ikRig->skin() == nullptr) {
+        return 1.0e9f;
+    }
+    const std::size_t      n = m_bones.size();
+    std::vector<glm::vec3> at(n);
+    std::vector<glm::mat3> turned(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        at[i] = glm::vec3(m_poseGlobal[i][3]);
+        turned[i] = glm::mat3(m_poseGlobal[i]);
+    }
+    return m_ikRig->skinGapOfParts(at, turned, boneA, boneB, probeBone, fieldBone, partsOnly, clearOfA, withFingers);
+}
+
+bool Armature::limbSkinAt(int bone, const glm::vec3& point, float& distance, glm::vec3& outward) const {
+    if (!m_ikRig || m_ikRig->skin() == nullptr) {
+        return false;
+    }
+    const std::size_t      n = m_bones.size();
+    std::vector<glm::vec3> at(n);
+    std::vector<glm::mat3> turned(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        at[i] = glm::vec3(m_poseGlobal[i][3]);
+        turned[i] = glm::mat3(m_poseGlobal[i]);
+    }
+    return m_ikRig->skinDistanceToLimbOf(bone, point, at, turned, distance, outward);
 }
 
 // --- The FK collision stop's measure ----------------------------------------------------------

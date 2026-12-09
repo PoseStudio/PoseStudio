@@ -322,7 +322,87 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
             float     d = 0.0f;
             glm::vec3 out(0.0f);
             int       fieldBone = -1;
-            bool      have = rig.skinDistanceToTrunk(T, at, turned, d, out, &fieldBone);
+            // ON THE HEAD THE NORMAL IS A PALM'S, NOT A POINT'S (2026-12-07;
+            // IK_JS_HAND_LAY_HEAD_POINT_NORMAL is the A/B). The trunk's skin turns over a hand's
+            // breadth; a face turns over a finger's — the lips, the chin's point, the jaw's edge —
+            // and a palm asked to face the skin's normal AT ONE POINT was turned back and forth
+            // as the hand slid over them: a hand brought to the chin swung its elbow 7cm in one
+            // tick on three of the reference rigs (the touch matrix), 2cm with the lay reading no
+            // skin. The normal there is the mean of the skin's own at the point and at four more
+            // a palm's half-width round it, across the normal: what a flat palm bridges.
+            static const bool kHeadPointNormal = std::getenv("IK_JS_HAND_LAY_HEAD_POINT_NORMAL") != nullptr; // A/B probe
+            const auto        palmNormal = [&](const glm::vec3& point, glm::vec3& outward, int bone) {
+                if (kHeadPointNormal || bone < 0 || !rig.skinIsHeads(bone)) {
+                    return;
+                }
+                const glm::vec3 seed = std::abs(outward.y) < 0.9f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+                const glm::vec3 t1 = glm::normalize(glm::cross(seed, outward));
+                const glm::vec3 t2 = glm::cross(outward, t1);
+                const float     reach = kHandLayPalmReach * scale;
+                glm::vec3       sum = outward;
+                for (const glm::vec3& step : {t1, -t1, t2, -t2}) {
+                    float     dAt = 0.0f;
+                    glm::vec3 outAt(0.0f);
+                    int       boneAt = -1;
+                    if (rig.skinDistanceToTrunk(point + step * reach, at, turned, dAt, outAt, &boneAt, true) && rig.skinIsHeads(boneAt)) {
+                        sum += outAt;
+                    }
+                }
+                if (glm::dot(sum, sum) > 0.25f) {
+                    outward = glm::normalize(sum);
+                }
+            };
+            bool      have = rig.skinDistanceToTrunk(T, at, turned, d, out, &fieldBone, true); // (the head's and the neck's skin with the trunk's)
+            if (have) {
+                palmNormal(T, out, fieldBone);
+            }
+            // ON THE HEAD THE PALM FACES THE SKIN WHERE THE POINTER HOLDS THE HAND (2026-12-07;
+            // IK_JS_HAND_LAY_HEAD_NORMAL_AT_WRIST is the A/B: the wrist target's own reading). A
+            // hand is held by a point of its palm or its back, a palm's length from the wrist,
+            // and the head is a ball a hand's length across: the skin under the WRIST and the
+            // skin under the PALM face ways tens of degrees apart. A hand taken to the top of
+            // the head has its wrist at the hairline, by the temple, and read there the palm was
+            // laid on the temple's slope — tangent to the skull at the wrist, the fingers
+            // standing off the crown in the air, 41 degrees from flat (the hands gallery's hand
+            // on the head; while one rounded shape stood for the head its dome read "up" from
+            // anywhere near the top, and the forearm passed through the temple to get there).
+            // Where the pointer — the grabbed point's own place — is at or under the head's
+            // skin, the surface the hand lies on is the skin OVER THE POINTER, and the palm's
+            // reading is taken there (IkRig::skinOverHeadPoint: the skin's nearest for a pointer off
+            // the skin; for one under it the line from the middle of the part through it, or the
+            // skin's nearest where that line only grazes the skin — a chin, a jaw). It comes in
+            // over the last kHandLayHeadCursorBand of the pointer's way to the skin and goes
+            // again for a pointer deep in the head (kHandLayHeadDeepFrom/Gone), where "the skin
+            // over it" is no one place — a function of the pointer and the head's pose alone.
+            // The trunk is broad, its skin at the wrist and at the palm alike: read as it was.
+            static const bool kHeadNormalAtWrist = std::getenv("IK_JS_HAND_LAY_HEAD_NORMAL_AT_WRIST") != nullptr; // A/B probe
+            // (IK_JS_HAND_LAY_HEAD_PALM_AT_SKIN: the palm's four other readings round the pointer's
+            // place taken at the skin itself, not a finger's breadth off it.)
+            static const bool kPalmAtSkin = std::getenv("IK_JS_HAND_LAY_HEAD_PALM_AT_SKIN") != nullptr; // A/B probe
+            if (!kHeadNormalAtWrist && have && rig.skinIsHeads(fieldBone) && (m_jsGroupCursorValid || m_jsRawTargetValid)) {
+                const glm::vec3 pointer = m_jsGroupCursorValid ? m_jsGroupCursorRaw : m_jsRawTarget;
+                float           dPointer = 0.0f;
+                glm::vec3       onSkin(0.0f), outSkin(0.0f);
+                int             boneSkin = -1;
+                if (rig.skinOverHeadPoint(pointer, at, turned, onSkin, outSkin, dPointer, &boneSkin, true)) {
+                    const float under = (1.0f - glm::smoothstep(0.0f, kHandLayHeadCursorBand * scale, dPointer)) *
+                                        (1.0f - glm::smoothstep(kHandLayHeadDeepFrom * scale, kHandLayHeadDeepGone * scale, -dPointer));
+                    if (under > 1.0e-4f) {
+                        // (... its four other readings from the same finger's breadth off the skin
+                        // the place's own way out was read at: IkRig::skinOverHeadPoint.)
+                        palmNormal(kPalmAtSkin ? onSkin : onSkin + outSkin * (kHandLayHeadHover * scale), outSkin, boneSkin);
+                        const glm::vec3 mixed = glm::mix(out, outSkin, under);
+                        if (kHandLayTrace) {
+                            std::fprintf(stderr, "[js-lay] the head's skin over the pointer (%.1fmm from it) faces (%.2f %.2f %.2f), under the wrist (%.2f %.2f %.2f): share %.2f; pointer (%.4f %.4f %.4f) on the skin at (%.4f %.4f %.4f)",
+                                         dPointer * 1000.0f, outSkin.x, outSkin.y, outSkin.z, out.x, out.y, out.z, under, pointer.x, pointer.y, pointer.z, onSkin.x, onSkin.y, onSkin.z);
+                            std::fputc(10, stderr);
+                        }
+                        if (glm::dot(mixed, mixed) > 0.04f) {
+                            out = glm::normalize(mixed);
+                        }
+                    }
+                }
+            }
             const bool haveAtTarget = have; // (the wrist's own target within the skin's reach)
             float     gap = have ? d : 1.0e9f;
             // ... or the CURSOR's: a cursor at or under the skin is a hand on it — the joint's raw
@@ -341,12 +421,33 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
                 float     dAt = 0.0f;
                 glm::vec3 outAt(0.0f);
                 int       boneAt = -1;
-                if (rig.skinDistanceToTrunk(point, at, turned, dAt, outAt, &boneAt)) {
+                if (rig.skinDistanceToTrunk(point, at, turned, dAt, outAt, &boneAt, true)) {
                     gap = std::min(gap, dAt + clearance);
                     if (!have && !kLaySkinAtTarget) {
                         have = true;
                         out = outAt;
                         fieldBone = boneAt;
+                        // (ON THE HEAD THE POINTER'S READING IS THE SKIN OVER IT HERE TOO — 2026-12-07,
+                        // IK_JS_HAND_LAY_HEAD_POINTER_PLAIN is the A/B. This is the reading of a hand
+                        // whose wrist target stands out of the skin's reach: a hand edge-on against
+                        // the side of the head, a palm's width off it. The field's own way out at a
+                        // pointer UNDER the head's skin is no surface's, and with it the palm kept
+                        // facing the side of the head it was stuck against: one stroke of twelve to
+                        // the top of the head ended so, by a hair's difference in how the hand first
+                        // met the temple — the reading that turns the palm onto the crown is the one
+                        // a stuck hand needs most.)
+                        static const bool kPointerPlain = std::getenv("IK_JS_HAND_LAY_HEAD_POINTER_PLAIN") != nullptr; // A/B probe
+                        float             dOver = 0.0f;
+                        glm::vec3         onSkin(0.0f), outSkin(0.0f);
+                        int               boneSkin = -1;
+                        if (!kPointerPlain && !kHeadNormalAtWrist && rig.skinIsHeads(boneAt) &&
+                            rig.skinOverHeadPoint(point, at, turned, onSkin, outSkin, dOver, &boneSkin, true)) {
+                            palmNormal(kPalmAtSkin ? onSkin : onSkin + outSkin * (kHandLayHeadHover * scale), outSkin, boneSkin);
+                            out = outSkin;
+                            fieldBone = boneSkin;
+                        } else {
+                            palmNormal(point, out, fieldBone);
+                        }
                     }
                 }
             };
@@ -412,6 +513,72 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
         const float speed = kTargetSpeedOnly ? targetSpeed : std::min(targetSpeed, m_jsCursorSpeed);
         const float still = kAnySpeed ? 1.0f : 1.0f - glm::smoothstep(kSpeedFrom * scale, kSpeedTo * scale, speed);
         lay *= still;
+        // THE LIE COMES TO REST UNDER A CURSOR THAT STANDS (2026-12-07; IK_JS_HAND_LAY_NORMAL_FREE
+        // is the lie as it was). The way the surface faces is the blend of every surface in reach
+        // by its share, read off where those surfaces ARE — and one of them may be an arm that
+        // hangs idle, which the hang's post-step puts in its place AFTER the solve the lie went
+        // into. The lie turns the palm, the trunk gives a degree or two with the turn, the hang
+        // carries the idle arm back to where it hangs, its share of the blend is another, and the
+        // blend faces another way: on one character of the sweep a hand held on the other upper
+        // arm had its lie turned ten degrees and back on alternate ticks and its ELBOW 3-4cm from
+        // where it had been on every tick, for as long as the button was down and through the
+        // settle's whole 120 ticks — and ended two centimetres off the arm it had been touching
+        // (the touch matrix: a hold that never rested). An iteration that feeds its own input is
+        // under-relaxed (the seat's fade, 2026-12-03): while the user's cursor stands still the
+        // normal turns toward its reading by a step that HALVES each time it turns back on
+        // itself, so the swings shrink geometrically and the pose settles; the moment the cursor
+        // moves it is its reading again, in full.
+        // AND SO DOES HOW FAR THE HAND LIES ON IT, the lay's own share: the head's skin answers
+        // only within a few centimetres of itself, so a hand laid flat on the chin, its wrist
+        // carried a palm's thickness further out by the lie, read no skin at all on the next
+        // tick — the lay 1.00 on one tick and 0.08 on the next, the palm flat and edge-on by
+        // turns, 3cm at a fingertip on every tick of the hold on one character and 2-4cm on two
+        // of the reference rigs (the hand to the chin, new with the head's skin this round: the
+        // matrix's settle rows found it). The share moves toward its reading by its own halving
+        // step. (The same rule on the drag target's walk along the skin was built with these and
+        // taken out: it did nothing for either hold and left one a little less calm.)
+        static const bool kLayNormalFree = std::getenv("IK_JS_HAND_LAY_NORMAL_FREE") != nullptr; // A/B probe: the normal
+        static const bool kLayShareFree = std::getenv("IK_JS_HAND_LAY_SHARE_FREE") != nullptr;   // A/B probe: the share
+        if (!kLayShareFree) {
+            const bool cursorStands = m_jsCursorSpeed < kHandLayRestSpeed * scale;
+            if (!cursorStands || !m_jsHandLayShareValid) {
+                m_jsHandLayShareStep = 1.0f;
+                m_jsHandLayShareWent = 0;
+            } else {
+                const float want = lay - m_jsHandLayShare;
+                const int   went = want > kHandLayRestBand ? 1 : want < -kHandLayRestBand ? -1 : 0;
+                if (went != 0 && m_jsHandLayShareWent != 0 && went != m_jsHandLayShareWent) {
+                    m_jsHandLayShareStep = std::max(m_jsHandLayShareStep * 0.5f, kHandLayRestStepLeast);
+                }
+                if (went != 0) {
+                    m_jsHandLayShareWent = went;
+                }
+                lay = m_jsHandLayShare + want * m_jsHandLayShareStep;
+            }
+            m_jsHandLayShare = lay;
+            m_jsHandLayShareValid = true;
+        }
+        if (!kLayNormalFree) {
+            const bool cursorStands = m_jsCursorSpeed < kHandLayRestSpeed * scale;
+            if (!cursorStands || !m_jsHandLayNormalValid || lay <= 1.0e-3f) {
+                m_jsHandLayNormalStep = 1.0f;
+                m_jsHandLayNormalWent = glm::vec3(0.0f);
+            } else {
+                const glm::vec3 want = bestNormal - m_jsHandLayNormal;
+                if (glm::length(want) > kHandLayRestBand) {
+                    if (glm::dot(want, m_jsHandLayNormalWent) < 0.0f) {
+                        m_jsHandLayNormalStep = std::max(m_jsHandLayNormalStep * 0.5f, kHandLayRestStepLeast);
+                    }
+                    m_jsHandLayNormalWent = want;
+                }
+                const glm::vec3 turned = m_jsHandLayNormal + want * m_jsHandLayNormalStep;
+                if (glm::length(turned) > 1.0e-4f) {
+                    bestNormal = glm::normalize(turned);
+                }
+            }
+            m_jsHandLayNormal = bestNormal;
+            m_jsHandLayNormalValid = lay > 1.0e-3f;
+        }
         const glm::vec3 fingers = m_ikBindPos[static_cast<std::size_t>(tip)] - m_ikBindPos[hnode];
         if (kHandLayTrace && lay <= 1.0e-3f && bestA >= 0) {
             std::fprintf(stderr, "[js-lay] %s near no surface: nearest %s-%s, gap %.1fmm (clearance %.1f, band to %.1f); target (%.3f %.3f %.3f)\n",
@@ -649,6 +816,49 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
                 const glm::vec3 lieNormal = -nOut * m_jsHandLaySide;
                 const glm::mat3 world(h, lieNormal, glm::cross(h, lieNormal));
                 glm::mat3       lieRot = world * glm::transpose(local);
+                // ON THE HEAD THE HAND IS TIPPED DOWN ONTO THE SKIN (2026-12-07; kHandLayHeadTip*;
+                // IK_JS_HAND_LAY_HEAD_LEVEL is the A/B). The lie turns the palm to FACE the skin; on a
+                // ball a hand's length across that is not the same as lying on it. On top of the head
+                // the forearm rests against the head and holds the wrist up by its own thickness, and
+                // a hand held level from there hung a centimetre over the crown, the whole of it, on
+                // every stroke. So the lie is tipped about the hand's own cross axis by the angle that
+                // takes the middle of the palm — where it would be with the hand level, half way out
+                // along the fingers' heading from the wrist — down onto the skin under it: a function
+                // of the wrist's place and the heading, never of how far the hand has tipped already
+                // (read off the hand as it is, the tip would undo itself as it was made). The palm's
+                // side only, and no more than kHandLayHeadTipMostDeg.
+                static const bool  kHeadLevel = std::getenv("IK_JS_HAND_LAY_HEAD_LEVEL") != nullptr; // A/B probe
+                static const float kTipClear = envOr("IK_JS_HANDLAYHEADTIPCLEAR", kHandLayHeadTipClear);
+                if (!kHeadLevel && m_jsHandLaySide > 0.0f && bestA >= 0 && rig.skinIsHeads(bestA) && s.skinPos.size() == n && s.skinRot.size() == n) {
+                    const float     reach = kHandLayHeadTipAt * glm::length(fingers);
+                    const glm::vec3 middle = glm::vec3(m_poseGlobal[hnode][3]) + h * reach;
+                    glm::vec3       onSkin(0.0f), outward(0.0f);
+                    float           off = 0.0f;
+                    if (reach > 1.0e-3f) {
+                        // (NO SKIN WITHIN A FIELD'S REACH of the palm's middle — five centimetres or
+                        // so — is a palm FURTHER off than that, where the tip has long reached its
+                        // most: read as "no tip", a hand wrapped round the side of the neck, its
+                        // middle 44-48mm off the skin, lost all twenty degrees in the tick the
+                        // reading failed and had them back in the next, and never came to rest.
+                        // Where there IS skin in reach and it is not the head's to read — the palm's
+                        // middle over the chest under a chin, or under the skin — there is nothing
+                        // to tip onto.)
+                        const bool  read = rig.skinOverHeadPoint(middle, s.skinPos, s.skinRot, onSkin, outward, off);
+                        float       dAny = 0.0f;
+                        glm::vec3   outAny(0.0f);
+                        const bool  far = !read && !rig.skinDistanceToTrunk(middle, s.skinPos, s.skinRot, dAny, outAny, nullptr, true);
+                        const float most = glm::radians(kHandLayHeadTipMostDeg);
+                        const float tipped = read ? glm::clamp(std::atan2(off - kTipClear * scale, reach), 0.0f, most) : far ? most : 0.0f;
+                        if (tipped > 1.0e-4f) {
+                            lieRot = glm::mat3(glm::rotate(glm::mat4(1.0f), tipped, glm::normalize(glm::cross(nOut, h)))) * lieRot;
+                            if (kHandLayTrace) {
+                                std::fprintf(stderr, "[js-lay] on the head: the palm's middle would stand %.1fmm off the skin with the hand level -> tipped %.1f deg onto it",
+                                             off * 1000.0f, glm::degrees(tipped));
+                                std::fputc(10, stderr);
+                            }
+                        }
+                    }
+                }
                 if (m_jsHandLayEase < 1.0f) {
                     static const float kLayStep = envOr("IK_JS_HANDLAYSTEP", kHandLayTurnStepDeg);
                     const float        step = kLayStep * lay; // (the ease advances WITH the lay)
@@ -667,6 +877,23 @@ void Armature::ikHandLayRows(IkSolveScratch& s) {
                 const glm::dvec3 fore(h);
                 lie.frame = glm::dmat3(glm::cross(up, fore), up, fore);
                 lie.axisWeights = glm::dvec3(kPitch, kHeading, kLevel) * static_cast<double>(lay);
+                // THE LIE ON THE HEAD RIDES THE HEAD (2026-12-07; IK_JS_HAND_LAY_RIDES_NOTHING is the
+                // A/B). The palm's lie is an orientation AGAINST THE SKIN, and the head's skin turns
+                // with the head; held to a direction in the room, a wrist that had run out left the
+                // rows unmet, and a tilt of the whole trunk — which turns the hand and the head alike —
+                // was credited with turning the palm onto its lie: a hand laid on top of the head
+                // leaned the trunk back and to the side, the head 3cm (3mm with the lay off). The
+                // rows' target and frame turn with the head inside the solve, so only what turns the
+                // hand AGAINST the head answers them. (The trunk's own surfaces — a hip, the chest,
+                // the belly — are read as they were: what a lay there asks of the trunk is in every
+                // hand-lay gate of the reference rigs.)
+                static const bool kLayRidesNothing = std::getenv("IK_JS_HAND_LAY_RIDES_NOTHING") != nullptr; // A/B probe
+                const bool onHeadSkin = bestA >= 0 && rig.skinIsHeads(bestA) && rig.headNode() >= 0 && rig.headNode() != effector &&
+                                        !boneUnder(effector, rig.headNode());
+                if (!kLayRidesNothing && onHeadSkin) {
+                    lie.rideBone = rig.headNode();
+                    lie.rideShare = 1.0;
+                }
                 problem.orientations.push_back(lie);
                 if (kHandLayTrace) {
                     const glm::vec3 palmNow = now * palm;
@@ -752,6 +979,26 @@ void Armature::ikCursorRows(IkSolveScratch& s) {
         // 6cm up onto her toes, and with a foot pinned a far chest drag turned the planted one
         // 10-12 degrees.)
         task.huber = kCursorPull * (effector == root ? kCursorRootPull : 1.0) / (2.0 * kEffectorWeight);
+        // THE TARGET RIDES THE HEAD (2026-12-07; IK_JS_TARGET_RIDES_NOTHING is the A/B). A hand's
+        // target that the head's own skin holds back is a place ON THE HEAD — the drag's target put
+        // out of that skin (IkRig::clampOutOfSkin) — and it goes where the head goes. The row took
+        // it for a place in the room: with the hand at the brow and its place on the crown behind
+        // it, a lean of the whole trunk BACKWARD carries the hand toward that place for the length
+        // of one step — the cheapest thing in the model, the trunk moving 0.3mm for every unit of
+        // the cursor's pull — and the next tick's place is read off the head where the lean has
+        // left it: she walked herself over backward a tick at a time, the head 4-6cm back and the
+        // hand slid down onto the forehead (the hand taken to the top of the head in one stroke:
+        // nine of twelve strokes a centimetre or two apart, where all twelve passed while one
+        // rounded shape that the forearm could pass through stood for the head). The row's target
+        // rides the head by the share the walk's answer is the head's (m_jsTargetRide): a channel
+        // that carries the hand and the head alike then does nothing for the row, and what brings
+        // the hand to its place is the arm.
+        static const bool kTargetRidesNothing = std::getenv("IK_JS_TARGET_RIDES_NOTHING") != nullptr; // A/B probe
+        if (!kTargetRidesNothing && m_jsTargetRide > 1.0e-3f && dragTarget != nullptr && !kneeDrag && !elbowDrag && rig.headNode() >= 0 &&
+            rig.headNode() != effector && !boneUnder(effector, rig.headNode())) {
+            task.rideBone = rig.headNode();
+            task.rideShare = static_cast<double>(m_jsTargetRide);
+        }
         problem.positions.push_back(task);
     } else {
         goalTask = static_cast<std::size_t>(-1);

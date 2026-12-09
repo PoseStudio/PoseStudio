@@ -82,7 +82,8 @@ double volumePenetration(const Armature& arm, int* worstNode, int* worstVolume, 
             if (!applies || (applies == kVolumeAppliesRider) != riders) {
                 continue;
             }
-            if (volumeYieldsToSkin(v, i, rig->skinLegsInForce(), rig->skinArmsInForce())) {
+            if (volumeYieldsToSkin(v, i, rig->skinLegsInForce(), rig->skinArmsInForce()) &&
+                !(v.skinCovers[static_cast<std::size_t>(i)] == kSkinCoversUpperArm && rig->skinUpperArmOffInDrag(i))) {
                 continue; // (a hand, its fingers or a forearm's middle against the torso: the skin shell's promise now — RunResult::skinHeldMax)
             }
             const glm::vec3 P = pos(i);
@@ -156,7 +157,9 @@ double skinHeldPenetration(const Armature& arm, int* probeBone, int* fieldBone) 
         positions[i] = glm::vec3(arm.poseGlobal(i)[3]);
         rotations[i] = glm::mat3(arm.poseGlobal(i));
     }
-    return static_cast<double>(rig->skinDepthHeld(positions, rotations, probeBone, fieldBone));
+    std::vector<char> hanging; // (an arm that hangs idle: no row is on it, and the measure leaves it out — Armature::hangingArmBones)
+    arm.hangingArmBones(hanging);
+    return static_cast<double>(rig->skinDepthHeld(positions, rotations, probeBone, fieldBone, &hanging));
 }
 
 double skinLegsPenetration(const Armature& arm) {

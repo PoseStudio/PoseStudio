@@ -105,6 +105,15 @@ struct JointPositionTask {
     /// Per world axis multiplier on the miss (0 = that axis is not held): a UNILATERAL contact
     /// holds its place on the floor (x, z) and leaves the height to the floor's one-sided row.
     glm::dvec3 axisScale{1.0};
+    /// THE TARGET RIDES A BONE (rideBone >= 0, by rideShare 0..1): the target is a place ON THE
+    /// BODY — a hand's target put on the head's own skin — and goes with that bone as the pose
+    /// changes: where the bone carries the point @p target stood at when the solve began, by the
+    /// share. A row that ignored it credits a lean of the trunk — which carries the hand AND the
+    /// head it lies on — with bringing the hand nearer its place (the plane rows' own lesson:
+    /// JointPlaneTask::refBone): for one step the lean does, the target is then read off the
+    /// moved head, and the body walks itself over a tick at a time.
+    int    rideBone = -1;
+    double rideShare = 0.0;
 };
 
 /// @p bone's world rotation held at @p target — uniformly, or with a weight PER AXIS of a world
@@ -117,6 +126,14 @@ struct JointOrientationTask {
     bool       perAxis = false;       ///< Use @p frame / @p axisWeights instead of @p weight.
     glm::dmat3 frame{1.0};            ///< Orthonormal world axes (columns) ...
     glm::dvec3 axisWeights{1.0};      ///< ... and the hold's weight about each, per rad^2.
+    /// THE HOLD RIDES A BONE (rideBone >= 0, by rideShare 0..1): the target is an orientation
+    /// AGAINST THE BODY — a palm laid flat on the head's skin — and it, and the frame its weights
+    /// are given in, turn with that bone as the pose changes (by the turn the bone has made since
+    /// the solve began, taken by the share). The position rows' lesson (JointPositionTask::
+    /// rideBone) for a rotation: a row that ignored it credits a tilt of the trunk — which turns
+    /// the hand AND the head it lies on — with turning the palm onto its lie.
+    int    rideBone = -1;
+    double rideShare = 0.0;
 };
 
 /// A ONE-SIDED row: the point on @p bone (its joint + @p offset in the bone's frame) must not
@@ -347,6 +364,7 @@ private:
     struct DescentLimit {
         int    giveUpAfter = 0;      ///< 0: never given up
         double giveUpAbove = 0.0;
+        bool   deferStoodAt = false; ///< The poses this descent stands at are told to Problem::planesStoodAt by the CALLER, and only if it keeps the descent (Workspace::stoodDeferred).
     };
     Result descend(Pose& pose, const Problem& problem, const Settings& settings, const DescentLimit* limit = nullptr) const;
     // descend's traces, each behind its env probe (jointsolver.cpp says what each prints).
@@ -378,6 +396,8 @@ private:
         double     D = 0.0;
         double     norm2 = 0.0;
         glm::dvec3 sqrtW{0.0}; ///< per axis: sqrt(axisWeights); .x = sqrt(weight) for a uniform row
+        glm::dmat3 frame{1.0}; ///< the row's frame as it stands (the task's own, or turned with the bone it rides)
+        bool       rides = false; ///< the row rides a bone (JointOrientationTask::rideBone)
     };
     /// The descent's scratch, kept across descents (mutable: a solver serves one descent at a time,
     /// and the Armature's solve is single-threaded). Every buffer is assigned before it is read;
@@ -405,6 +425,7 @@ private:
         std::vector<JointPlaneTask>   refusedRows; ///< descend: the rows of the smallest REFUSED trial an iteration read (where the kink's other rows are found).
         std::vector<JointPlaneTask>   kinkRows;    ///< descend: the compliant rows a refused trial made that the pose's own set has no twin of.
         std::vector<double>           costCurve; ///< A limited descent's cost after each of its iterations (what its give-up reads its pace off).
+        std::vector<JointPlaneTask>   stoodDeferred; ///< The compliant rows of the poses a KICKED descent stood at: handed to Problem::planesStoodAt only if that descent is kept (DescentLimit::deferStoodAt).
         std::uint64_t                 retryKicked = 0;
         double                        retryTaskCost = 0.0;
         std::uint32_t                 gramEpoch = 0;
@@ -428,6 +449,10 @@ private:
         ComModel                      com;
         std::vector<double>           subCoeff;  ///< linearize: the balance row's subtree sums ...
         std::vector<glm::dvec3>       subMoment;
+        std::vector<glm::dvec3>       posRide;   ///< solve: per position row whose target rides a bone, the target in that bone's frame at the solve's start
+        std::vector<glm::dvec3>       posRideX;  ///< linearize: ... and where the bone has it now
+        Frames                        rideFrames; ///< solve: the pose it began in, for posRide
+        std::vector<glm::dmat3>       oriRide;   ///< solve: per orientation row that rides a bone, the bone's rotation at the solve's start, transposed
         std::vector<glm::dvec3>       posX;      ///< linearize: each position row's point ...
         std::vector<double>           posSw;     ///< ... and its weight's root (the Huber and the bounded ask folded in)
         std::vector<OrientationTerms> ori;       ///< linearize: each orientation row's terms

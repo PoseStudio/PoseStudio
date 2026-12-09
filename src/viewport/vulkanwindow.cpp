@@ -128,6 +128,12 @@ VulkanWindow::VulkanWindow(QVulkanInstance* instance, uint32_t apiVersion, QStri
     m_fall.timer->setInterval(16);
     connect(m_fall.timer, &QTimer::timeout, this, &VulkanWindow::onFallTick);
 
+    // THE SOFT TAIL (vulkanwindow_ik.cpp): a soft body still moving after its drag, its fall or a
+    // dial's change ticks on here, at the drags' rate, until it rests.
+    m_softTail.timer = new QTimer(this);
+    m_softTail.timer->setInterval(16);
+    connect(m_softTail.timer, &QTimer::timeout, this, &VulkanWindow::onSoftTailTick);
+
     m_diag = IkDiagnostics::fromEnvironment(); // null unless POSESTUDIO_IK_PERF / _BENCH is set
     m_script = IkScript::fromEnvironment();    // null unless POSESTUDIO_IK_SCRIPT is set
 
@@ -323,6 +329,10 @@ void VulkanWindow::releaseVulkan() {
     QTimer* const fallTimer = m_fall.timer;
     m_fall = GroundFall{};
     m_fall.timer = fallTimer;
+    if (m_softTail.timer) {
+        m_softTail.timer->stop(); // (the figures it ticked go with the renderer)
+    }
+    m_softTail.figures.clear();
     if (m_ikTimer) {
         m_ikTimer->stop();
     }

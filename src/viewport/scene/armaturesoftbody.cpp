@@ -24,6 +24,7 @@
  */
 
 #include "armature.h"
+#include "armaturesoftbodyshared.h" // the acceleration reader's levers and the dead band's knee
 
 #include "ikmath.h" // normalizedFrame
 #include "softbodysettings.h"
@@ -129,6 +130,15 @@ glm::vec3 armaturestate::SoftBodyAccelReader::sample(const glm::vec3& p, float d
         velSmooth = 1.0f - std::pow(1.0f - glm::clamp(velSmooth, 0.0f, 1.0f), ticks);
         accelSmooth = 1.0f - std::pow(1.0f - glm::clamp(accelSmooth, 0.0f, 1.0f), ticks);
     }
+    if (samples == 0 && fromRest && !kSoftBodyReaderColdStart) {
+        // (A sequence's first sample, of a body that stood still: the place, and a velocity of nothing.)
+        pos = p;
+        vel = accel = glm::vec3(0.0f);
+        samples = 2;
+        fromRest = false;
+        magOut = 0.0f;
+        return glm::vec3(0.0f);
+    }
     glm::vec3 raw(0.0f);
     if (samples >= 1) {
         const glm::vec3 velRaw = (p - pos) / dt;
@@ -147,9 +157,16 @@ glm::vec3 armaturestate::SoftBodyAccelReader::sample(const glm::vec3& p, float d
     if (mag < deadG) {
         felt = glm::vec3(0.0f);
         mag = 0.0f;
-    } else if (mag > maxG) {
-        felt *= maxG / mag;
-        mag = maxG;
+    } else {
+        if (!kSoftBodyDeadBandHard && mag < deadG * kSoftBodyDeadBandKnee) {
+            const float knee = glm::smoothstep(deadG, deadG * kSoftBodyDeadBandKnee, mag); // (the band's knee: armaturesoftbodyshared.h)
+            felt *= knee;
+            mag *= knee;
+        }
+        if (mag > maxG) {
+            felt *= maxG / mag;
+            mag = maxG;
+        }
     }
     magOut = mag;
     return felt;
@@ -173,6 +190,17 @@ void Armature::settleSoftBody() {
 
 bool Armature::softBodyMoving() const {
     return breastsMoving() || buttocksMoving() || thighsMoving();
+}
+
+void Armature::primeSoftBody() {
+    if (m_breastDynamic || m_buttockDynamic || m_thighDynamic) {
+        return; // (a sequence is running: it feels what comes next as it is)
+    }
+    // A tick of a body at rest: each part starts a sequence (its readers at the place they stand,
+    // still; the breasts' free mass at its rest) and nothing moves. The pose change that follows is
+    // read by the next tick as motion — and the breasts' mass, left at THIS pose's rest, lags the
+    // new one and swings to it.
+    tickSoftBody(1.0f / 60.0f); // (a 60 Hz tick: the window's soft tail and every drag tick at it)
 }
 
 // softBodyWeight decodes an index by these: the folds' block is kMaxFolds x kFoldFields wide,

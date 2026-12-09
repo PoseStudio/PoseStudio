@@ -222,6 +222,12 @@ struct SkinShellInput {
     /// cluster (the deepest) without its choice of probes ever changing what a pose costs.
     /// 0 or less: all of the bone's probes are one cluster (a finger's).
     std::vector<float> clusterCell;
+    /// Per bone (read for a field's OWNER; empty: none): 1 = the field is made of the skin THAT
+    /// SHOWS alone — a sample that other skin of the same field covers, along its own normal, is
+    /// left out. For a part that carries surfaces INSIDE itself: a head with the face rig's skin
+    /// has the eyeballs (whole spheres), the teeth, the tongue and the inside of the mouth, and
+    /// taken as its skin they make pockets of "outside" in the middle of the head.
+    std::vector<char>  outerOnly;
     float              sizeScale = 1.0f; ///< The figure's size against the reference (IkRig::sizeScale).
 };
 

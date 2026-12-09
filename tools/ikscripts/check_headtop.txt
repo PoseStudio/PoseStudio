@@ -1,0 +1,124 @@
+# A HAND TAKEN TO THE TOP OF THE HEAD IN ONE STROKE, TWELVE TIMES (2026-12-07). The stroke is a knife
+# edge: the hand meets the side of the head on the way up, must go on over the crown with the palm
+# turning down onto it, and whether it does has turned on a centimetre of where the pointer ends —
+# so the same stroke is made to twelve end points a centimetre or two apart, and every one must
+# arrive: the palm flat on the crown (`palm.rHand.y`), the grabbed point within a hand's thickness
+# of the skin over the pointer (`grab`: the pointer ends under the skin, and the hand rests ON it),
+# HER HEAD WHERE IT WAS (`head`: until the drag target rode the head her own hand pushed it 2-13 cm
+# aside, and nothing read it), and no joint thrown in one tick (`jump`: the elbow's re-fold as the
+# hand clears the side of the head is 42-58 mm on eleven strokes and 93 on one).
+# With IK_JS_TARGET_RIDES_NOTHING=1 all twelve fail (the head 69-171 mm away) and with
+# IK_JS_HAND_LAY_RIDES_NOTHING=1 all twelve (39-86 mm); with IK_SKIN_HEAD_AIM_AT_CURSOR=1 six fail
+# and with IK_SKIN_HEAD_ROUND_TO_DIRECT=1 four (the hand stays against the side of the head, or
+# lies askew). The harness's top-of-the-head phases make the stroke once on every rig.
+view front
+reset
+press rHand
+dragw 0.510 0.660 -0.020 60 40
+report stroke01
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.520 0.660 -0.020 60 40
+report stroke02
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.500 0.660 -0.020 60 40
+report stroke03
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.510 0.670 -0.020 60 40
+report stroke04
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.510 0.650 -0.020 60 40
+report stroke05
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.510 0.660 -0.005 60 40
+report stroke06
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.510 0.660 -0.035 60 40
+report stroke07
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.520 0.670 -0.010 60 40
+report stroke08
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.500 0.650 -0.030 60 40
+report stroke09
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.530 0.660 -0.020 60 40
+report stroke10
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.490 0.660 -0.020 60 40
+report stroke11
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+reset
+press rHand
+dragw 0.510 0.680 -0.020 60 40
+report stroke12
+expect palm.rHand.y < -0.8
+expect grab < 100
+expect head < 30
+expect jump < 125
+release
+closeup head 0.45
+shot 90_hand_on_top_of_the_head

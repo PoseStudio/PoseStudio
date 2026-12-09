@@ -218,12 +218,13 @@ void Armature::tickThighs(float dt, float readDt, bool& movingOut) {
     }
     if (!m_thighDynamic) {
         for (Thigh& t : m_thighs) {
-            t.reader.reset(); // (the first tick of a sequence: no velocity to read yet)
+            t.reader.startAtRest(); // (the first tick of a sequence: the body stood still until now)
             t.disp = glm::vec3(0.0f);
             t.vel = glm::vec3(0.0f);
         }
     }
-    const float strength = softbody::thighStrength();
+    const float sized = m_ikRig ? m_ikRig->sizeScale() : 1.0f; // (by the figure's size, as the buttocks': armaturebuttocks.cpp)
+    const float strength = softbody::thighStrength() * sized;
     const int   substeps = softBodySubsteps(dt, kThighSubstepHz, 4); // (the tick in seconds, kThighSubstepHz a second)
     const float h = dt / static_cast<float>(substeps);
     bool        moving = false;
@@ -247,7 +248,7 @@ void Armature::tickThighs(float dt, float readDt, bool& movingOut) {
         const glm::vec3 rest = (-(kThighAcross * across) - kThighAlong * (t.axisBind * glm::dot(a, t.axisBind))) * strength;
         const float     omega = glm::two_pi<float>() * kThighHz * (t.side < 0.0f ? kThighDetune : 1.0f);
         for (int k = 0; k < substeps; ++k) {
-            softBodyStiffenedStep(t.disp, t.vel, rest, omega, kThighDamping, kThighCap, kThighStiffenMax, h);
+            softBodyStiffenedStep(t.disp, t.vel, rest, omega, kThighDamping, kThighCap * sized, kThighStiffenMax, h);
         }
         if (!std::isfinite(t.disp.x + t.disp.y + t.disp.z + t.vel.x + t.vel.y + t.vel.z)) {
             t.disp = glm::vec3(0.0f);
@@ -283,7 +284,8 @@ void Armature::kickThighs(float impactSpeed) {
         }
         // The kick is the landing's whole deceleration: the reader forgets the fall.
         t.reader.reset();
-        t.vel += worldInBoneFrame(t.bone, glm::vec3(0.0f, -1.0f, 0.0f)) * (impactSpeed * kThighImpactShare * softbody::thighStrength());
+        t.vel += worldInBoneFrame(t.bone, glm::vec3(0.0f, -1.0f, 0.0f)) *
+                 (impactSpeed * kThighImpactShare * softbody::thighStrength() * (m_ikRig ? m_ikRig->sizeScale() : 1.0f));
     }
 }
 

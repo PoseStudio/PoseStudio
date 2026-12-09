@@ -24,6 +24,7 @@
 #include "scene/scene.h"
 
 #include <QTimer>
+#include <QtGlobal>
 
 #include <algorithm>
 #include <cmath>
@@ -190,6 +191,7 @@ void VulkanWindow::abortIkDrag() {
         return;
     }
     scene().endBoneIkDrag();
+    continueSoftBody(scene().activeFigureIndex()); // (THE SOFT BODY RUNS ON: what the drag set bouncing bounces on)
     m_ik.dragging = false;
     m_ik.hasTarget = false;
     m_ikTimer->stop();
@@ -217,6 +219,9 @@ void VulkanWindow::finishIkSettle() {
     forgetVrDrag(); // (… nor one whose drag the MOUSE's release sent to its settle)
     if (m_renderer) {
         scene().endBoneIkDrag();
+        // THE SOFT BODY RUNS ON: the settle ended with the POSE, and a breast still bouncing — or
+        // a press that cut the settle short — hands it to the soft tail, not to a snap to rest.
+        continueSoftBody(scene().activeFigureIndex());
         scene().finalizePose(); // the settled-pose hook, deferred through drag AND settle
         commitPoseUndo();
         requestUpdate(); // the landed pose must show — several callers reach here on paths with
@@ -396,23 +401,12 @@ void VulkanWindow::onFallTick() {
     const float t = m_script ? m_fall.lastT + 1.0f / 60.0f : static_cast<float>(m_fall.clock.nsecsElapsed()) * 1e-9f;
     const float dt = t > m_fall.lastT ? t - m_fall.lastT : 1.0f / 60.0f;
     m_fall.lastT = t;
-    if (m_fall.softTail) {
-        // Landed with nothing to absorb (not on her feet): the breasts' spring settles on.
-        if (!scene().tickSoftBody(m_fall.figure, dt) || t > m_fall.landedAt + 1.0f) {
-            scene().settleSoftBody(m_fall.figure);
-            m_fall.timer->stop();
-            m_fall.softTail = false;
-            m_fall.figure = -1;
-            commitGroundDrop();
-        }
-        requestUpdate();
-        return;
-    }
     if (m_fall.bouncing) {
         // The landing bounce: the pose for this moment, until the bounce is over — then the
-        // pose she landed in, exactly.
+        // pose she landed in, exactly (and the soft body, still moving, on in the soft tail).
         if (!scene().landingBounceTick(m_fall.figure, t - m_fall.landedAt)) {
             scene().endLandingBounce(m_fall.figure);
+            continueSoftBody(m_fall.figure);
             m_fall.timer->stop();
             m_fall.bouncing = false;
             m_fall.figure = -1;
@@ -456,14 +450,139 @@ void VulkanWindow::onFallTick() {
             // met the floor, the bounce's first tick also integrated the time between that and
             // this tick, up to two ticks' worth.)
             m_fall.landedAt = t;
-        } else if (scene().softBodyMoving(m_fall.figure)) {
-            m_fall.softTail = true; // (the timer runs on for the breasts' settle)
-            m_fall.landedAt = t;
         } else {
+            // (Landed with nothing to absorb — not on her feet: the breasts' spring settles on in
+            // the soft tail. It had a timer of its own here, of one second.)
+            continueSoftBody(m_fall.figure);
             m_fall.timer->stop();
             m_fall.figure = -1;
             commitGroundDrop();
         }
+    }
+}
+
+// --- THE SOFT TAIL ------------------------------------------------------------------------------
+// THE SOFT BODY RUNS ON (2026-12-08). The breasts', buttocks' and thighs' springs used to belong to
+// whatever moved them: a drag ticked them to rest in its settle and snapped them there at its end,
+// so a press during that settle — or during a landing's bounce — ended the bounce at once, and
+// nothing that was not a drag (a Transform dial, B / S / T, the Figure group) ever set them moving.
+// Here they tick on by themselves until they rest; a drag of the figure takes them over where they
+// are (its ticks go on from the springs' state), and a dial's change is primed before it is made,
+// so the next tick reads it as motion.
+
+namespace {
+/// The most ticks a figure stays in the soft tail (five seconds): a spring that never comes to rest
+/// (a breast a limb holds as it hunts) is settled then. The drag's settle stopped at 120 ticks for
+/// pose and springs together.
+constexpr int kSoftTailMostTicks = 300;
+/// POSESTUDIO_SOFTBODY_TAIL_IN_DRAG=1: the A/B — the soft body is the drag's again (Model sets no
+/// tail outside), a dial does not prime it, and a press during a landing's bounce settles it.
+const bool kSoftTailInDrag = qEnvironmentVariableIsSet("POSESTUDIO_SOFTBODY_TAIL_IN_DRAG");
+} // namespace
+
+bool VulkanWindow::softBodyTickedElsewhere(int index) const {
+    if (!m_renderer) {
+        return false;
+    }
+    // (A drag ticks the soft body from its first solve on: a press held before the mouse moves
+    // has no target and no tick, and the tail goes on meanwhile — handed over, a bounce froze
+    // for as long as the button was held still.)
+    const bool drag = ((m_ik.dragging && m_ik.hasTarget) || m_ik.settling) &&
+                      index == scene().activeFigureIndex();
+    const bool fall = m_fall.timer != nullptr && m_fall.timer->isActive() && index == m_fall.figure;
+    return drag || fall;
+}
+
+void VulkanWindow::continueSoftBody(int index, int minTicks) {
+    if (!m_renderer || index < 0) {
+        return;
+    }
+    auto it = std::find_if(m_softTail.figures.begin(), m_softTail.figures.end(),
+                           [index](const SoftTailEntry& e) { return e.figure == index; });
+    if (minTicks <= 0 && !scene().softBodyMoving(index) && (it == m_softTail.figures.end() || it->ticks >= it->minTicks)) {
+        // (Nothing moves: at rest exactly, as the drag's own end left it.)
+        scene().settleSoftBody(index);
+        if (it != m_softTail.figures.end()) {
+            m_softTail.figures.erase(it);
+        }
+        return;
+    }
+    if (it == m_softTail.figures.end()) {
+        m_softTail.figures.push_back(SoftTailEntry{index, 0, minTicks});
+    } else {
+        it->ticks = 0;
+        it->minTicks = std::max(it->minTicks - it->ticks, minTicks);
+    }
+    if (!m_softTail.timer->isActive()) {
+        m_softTail.timer->start();
+    }
+}
+
+void VulkanWindow::onSoftTailTick() {
+    if (m_script) {
+        return; // (under a script the script's own ticks drive the tail: scriptWaitTick, scriptStep)
+    }
+    softTailStep();
+}
+
+bool VulkanWindow::softTailStep() {
+    bool ticked = false;
+    if (!m_renderer) {
+        m_softTail.figures.clear();
+    }
+    for (std::size_t i = 0; i < m_softTail.figures.size();) {
+        SoftTailEntry& e = m_softTail.figures[i];
+        if (softBodyTickedElsewhere(e.figure)) {
+            ++i; // (its drag or its fall ticks it meanwhile; handed back at their end)
+            continue;
+        }
+        const bool moving = scene().tickSoftBody(e.figure, 1.0f / 60.0f);
+        ticked = true;
+        ++e.ticks;
+        if ((moving || e.ticks < e.minTicks) && e.ticks < kSoftTailMostTicks) {
+            ++i;
+            continue;
+        }
+        scene().settleSoftBody(e.figure);
+        m_softTail.figures.erase(m_softTail.figures.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    if (m_softTail.figures.empty()) {
+        m_softTail.timer->stop();
+    }
+    if (ticked) {
+        requestUpdate();
+    }
+    return ticked;
+}
+
+void VulkanWindow::primeDialSoftBody() {
+    if (!m_renderer || m_editStaticModel >= 0 || kSoftTailInDrag) {
+        return; // (a static model's rows: no soft body)
+    }
+    scene().primeSoftBody(scene().activeFigureIndex());
+}
+
+void VulkanWindow::continueDialSoftBody() {
+    if (!m_renderer || m_editStaticModel >= 0 || kSoftTailInDrag) {
+        return;
+    }
+    continueSoftBody(scene().activeFigureIndex(), 3); // (the change is felt at the next tick: ticked at least that far)
+}
+
+void VulkanWindow::softTailModelRemoved(int index) {
+    for (std::size_t i = 0; i < m_softTail.figures.size();) {
+        SoftTailEntry& e = m_softTail.figures[i];
+        if (e.figure == index) {
+            m_softTail.figures.erase(m_softTail.figures.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        if (e.figure > index) {
+            --e.figure;
+        }
+        ++i;
+    }
+    if (m_softTail.figures.empty()) {
+        m_softTail.timer->stop();
     }
 }
 
@@ -494,15 +613,19 @@ void VulkanWindow::finishGroundFall() {
         requestUpdate();
     }
     if (m_renderer && m_fall.figure >= 0) {
-        // (Whatever ended the fall — a press mid-air included: left as it stood, a breast floated
-        // weightless through the fall stayed floated until the next drag ticked it, 2026-11-07.)
-        scene().settleSoftBody(m_fall.figure);
+        // (Whatever ended the fall — a press mid-air or mid-bounce included: the soft body goes on
+        // from where it was, in the soft tail or in the drag the press begins. Settled here, as it
+        // was from 2026-11-07, a press cut a landing's bounce short and the breasts snapped to rest.)
+        if (kSoftTailInDrag) {
+            scene().settleSoftBody(m_fall.figure);
+        } else {
+            continueSoftBody(m_fall.figure);
+        }
         requestUpdate();
     }
     m_fall.height = 0.0f;
     m_fall.dropped = 0.0f;
     m_fall.bouncing = false;
-    m_fall.softTail = false;
     m_fall.figure = -1;
     if (m_renderer) {
         commitGroundDrop();

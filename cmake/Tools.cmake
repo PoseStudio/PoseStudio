@@ -98,6 +98,7 @@ posestudio_check_tool(PoseStudioIkHarness ik-harness
         tools/ikharness/realphases_skin.cpp   # ... the skin shell: parts against parts
         tools/ikharness/realphases_tied.cpp   # ... wrists and ankles tied; a held drag at rest
         tools/ikharness/realphases_touch.cpp  # ... the arm laid on the body's own skin; a limb pressing on a breast
+        tools/ikharness/realphases_matrix.cpp # ... the touch matrix: every part brought to every other, short of the skin or through it
         tools/ikharness/realphases_trunk.cpp  # ... the trunk
     INCLUDES
         tools/ikharness

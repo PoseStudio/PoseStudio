@@ -153,6 +153,10 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     }
     m_armature.prepareIkRig(); // (the rig and the standard's roles exist from the import on)
     m_armature.setupSoftBodyFields();
+    // (The viewport window ticks the soft body on after a drag: armature.h. POSESTUDIO_SOFTBODY_TAIL_IN_DRAG=1
+    // is the A/B — the drag ticks it to rest and snaps it there at its end, a press cutting it short.)
+    static const bool kTailInDrag = std::getenv("POSESTUDIO_SOFTBODY_TAIL_IN_DRAG") != nullptr;
+    m_armature.setSoftBodyTailOutside(!kTailInDrag);
     // Debug hook: POSESTUDIO_DUMP_SKELETON=<path> dumps the imported skeleton (one bone per
     // line) so the IK harness (tools/ikharness/) can run its drag-loop tests against REAL figure
     // rigs instead of synthetic approximations. No-op unless the environment variable is set.

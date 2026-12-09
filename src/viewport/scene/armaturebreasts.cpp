@@ -20,7 +20,9 @@
  * COMPLIANCE per axis (kBreastDown, kBreastSide, kBreastHangOut: metres per g at fullness 1, by
  * the breast's weight): along the chest the bounce, sideways the sway and the fall onto her side,
  * and out along the tether the hang, which goes INTO the chest only as a bounded press-in (on
- * her back: flatter and wider, with a spread outward). Rendered, the RESTING displacement across
+ * her back: flatter and wider, with a spread outward). The POSE's gravity is answered with a share
+ * of the compliance (kBreastPoseShare, 2026-12-09: the user wanted the bounce of a softer breast
+ * with the hang of a firmer one), a jolt's with the whole of it. Rendered, the RESTING displacement across
  * the tether is mostly a SHIFT of the whole breast — a solid body moves as one piece — and a
  * share of it (kBreastTiltShare along the chest, kBreastTiltShareSide sideways) a tilt about the
  * breast's upper attachment (kBreastLever over the nipple on the chest wall) that carries the
@@ -65,9 +67,14 @@
  * end of its stretch under standing gravity (no pose rests the mass below it), so below the
  * sculpt along the chest the mass meets a FLOOR — kBreastFloorStiffen over the bounce's spring,
  * with its own damping on the way in (kBreastFloorDamping: the hit is absorbed) and none on the
- * way out (what it stored springs the mass back up) — a few millimetres of give under a landing,
- * a fraction of one under a jolt — while above the sculpt and sideways it moves on the ordinary
- * spring. And HOWEVER LARGE THE BUST THE JIGGLE HAS A CEILING (the same look: "for very large
+ * way out (what it stored springs the mass back up) — while above the sculpt and sideways it moves
+ * on the ordinary spring. BUT THE TISSUE STRETCHES A LITTLE FIRST (2026-12-09; the user: "there
+ * should be some downward movement, but not much — natural breasts do stretch slightly when
+ * bouncing"): for kBreastStretch below the sculpt (by the square root of the weight and the
+ * Softness) the floor is a soft spring, kBreastStretchStiffen over the bounce's, and only past it
+ * the floor's own — a quick move dips a breast a few millimetres before it springs up (2-3 on the
+ * base female, 4-5 on a full bust), a landing a little further, and nothing much further. And
+ * HOWEVER LARGE THE BUST THE JIGGLE HAS A CEILING (the same look: "for very large
  * breasts there should be an upper limit to how extreme the bounce/jiggle can get"): a soft WALL
  * about the POSE's rest across the tether, at kBreastBounceCap by the square root of the weight
  * and never more than kBreastJiggleCapMax, kBreastWallStiffen past it — a jolt's rest shift or
@@ -139,6 +146,9 @@ constexpr float kBreastJiggleCapMaxDefault = 0.036f; ///< ... and never more tha
 constexpr float kBreastWallStiffenDefault = 15.0f;  ///< The wall's spring, as a factor over the bounce's: past the cap the mass is pushed back this many times as hard as the spring pulls it out (a 1.25 m/s kick sideways runs 20 mm past the cap and comes back).
 constexpr float kBreastFloorStiffenDefault = 150.0f; ///< THE FLOOR: below the sculpt along the chest the tissue is at the end of its stretch (the tenth look: "downward movement is pretty much already at its limit by default — something in a bag has nowhere to go downward, but can swing side to side and can go upward") — a spring this many times the bounce's: a landing's kick dips 5-10 mm into it, a jolt that asks the rest below the sculpt sinks a fraction of a millimetre (60 at the tenth look; stiffer with the larger kick of the eleventh, so the dip stays a few millimetres).
 constexpr float kBreastFloorDampingDefault = 0.15f; ///< ... with this damping ratio (against the floor's own frequency) on the way IN — a little of the hit absorbed — and none on the way out, so what the floor stored springs the mass back UP past the rest: the bounce the user described goes up (0.35 at the tenth look; less absorbed since the eleventh, for a higher bounce).
+constexpr float kBreastStretchDefault = 0.003f;        ///< THE STRETCH (2026-12-09; the user: "breasts currently don't travel downward when bouncing, this is correct, but there should be some downward movement, but not much — natural breasts do stretch slightly when bouncing"): the floor below the sculpt first GIVES this far (m at fullness 1, by the square root of the weight and the Softness: about 5 mm on the base female at the dials' 100, 8 on a full bust) at the soft spring below, and only past that is it the floor's full stiffness. POSESTUDIO_BREAST_STRETCH (mm; 0 = the floor as it was, hard from the sculpt).
+constexpr float kBreastStretchStiffenDefault = 12.0f;  ///< ... the stretch's spring, as a factor over the bounce's (the floor's own is kBreastFloorStiffen, added past the stretch). POSESTUDIO_BREAST_STRETCH_FLOOR.
+constexpr float kBreastPoseShareDefault = 0.9f / 1.4f; ///< THE POSE'S SHARE (2026-12-09; the user, of the dials' new 100: "breasts seem to hang a bit too much when bent forward, they seem to be stretching too much" — and Softness 90, as it was, hung right): how much of the Softness the POSE's gravity is answered with — the hang in a bow, the fall onto her side, the press-in and spread on her back — where a jolt's and a landing's are answered with the whole of it. At the dials' 100 a pose hangs the breasts as Softness 90 did before this round, and they bounce as Softness 140 did. POSESTUDIO_BREAST_POSE_SHARE.
 constexpr float kBreastHzDefault = 3.2f;            ///< The bounce's frequency at fullness 1; a fuller breast slower by the fourth root of its weight (a large bust at 2.8 Hz, a small one at 5). Tissue answers quickly and stops; fluid sloshes slowly (2.0 read as a sack of fluid; 2.4 until the fourteenth look, 2026-11-07: "the bounce feels a little laggy, sluggish … needs to bounce faster when movement drives them" — at 2.4 the mass took six ticks to arrive where the rest went).
 constexpr float kBreastDampingDefault = 0.7f;       ///< Its damping ratio across the tether: a small overshoot past the rest and a settle — tissue, not gel (0.25 rang three or four times and read as jello, the user's fifth look: "breasts are a bit more solid than a springy gel"; 0.45 still read as "sacks filled with fluid", the sixth; 0.6 — one swing past the rest — "too much elasticity, too much bounce, breasts aren't so springy", the tenth; 0.8 until the fourteenth, which read as sluggish: 0.7 comes back a little quicker with one small overshoot).
 constexpr float kBreastTetherDamping = 1.0f;        ///< ... and ALONG the tether critically damped, at one and a half times the frequency: the hang follows the pose and never bounces in its length.
@@ -146,7 +156,7 @@ constexpr float kBaseBelowFold = 0.03f;             ///< The chest wall under th
 constexpr float kBreastImpactShare = 0.6f;         ///< THE LANDING'S KICK: the share of the impact speed the breasts keep as the chest stops (the whole of it flung a large bust a hand's length down the chest, past what tissue allows; 0.3 while the acceleration reader counted the stop as well, 0.5 once the kick was the whole of it; 0.4 at the tenth look, when the floor took the kick — the share sets how far the mass springs back UP — and 0.6 at the eleventh, for a higher bounce: a 50 cm landing dips a full bust 5-10 mm into the floor and lifts it 25-35 above the rest, once, the wall rounding the fullest).
 constexpr float kBreastKickSizeMax = 1.3f;          ///< The kick grows with the bust — by the square root of the weight — up to this (1.0, the base female's, until the eleventh look: a fuller breast bounced no higher than hers; the wall keeps the fullest under its ceiling).
 constexpr float kBreastDetune = 0.985f;              ///< The right breast's frequency against the left's: the two never move quite together.
-constexpr int   kBreastSubsteps = 10;               ///< The spring is integrated in at least this many substeps per 60 Hz tick — more for a longer tick, so a substep never exceeds 1/600 s (stability: semi-implicit Euler holds while omega × step is well under 2, and the floor's and the wall's springs together are sqrt(1 + kBreastWallStiffen + kBreastFloorStiffen) times the bounce's — at the weight floor, omega 42 at 3.2 Hz, 550/s: 0.9 a substep; a tick clamped at 1/20 s in ten substeps was 2.7, a runaway; see tickBreasts).
+constexpr int   kBreastSubsteps = 10;               ///< The spring is integrated in at least this many substeps per 60 Hz tick — more for a longer tick, so a substep never exceeds 1/600 s (stability: semi-implicit Euler holds while omega × step is well under 2, and the floor's and the wall's springs together are sqrt(1 + kBreastWallStiffen + kBreastStretchStiffen + kBreastFloorStiffen) times the bounce's — at the weight floor, omega 42 at 3.2 Hz, 560/s: 0.93 a substep; a tick clamped at 1/20 s in ten substeps was 2.7, a runaway; see tickBreasts).
 constexpr float kBreastAccelMaxG = 1.5f;            ///< The chest's acceleration is read up to this, in g (a quick drag's start and stop are what set the breasts bouncing; a landing's deceleration is the KICK's, below; 2.5 until the ninth look).
 constexpr float kBreastVelSmoothDefault = 0.55f;    ///< THE CHEST'S ACCELERATION IS READ OFF A SMOOTHED VELOCITY: the chest joint's velocity low-passed by this per tick, differenced, and the acceleration low-passed by kBreastAccelSmooth. A trembling hand (and the IK's own tick-to-tick tremble) moves the chest a millimetre a tick, which raw is 4 mm/tick² = 1.5 g — the "jumping around" of the ninth look; through the two filters it is under a tenth of a g, under the dead band, while a real jolt keeps its impulse and lands two ticks later (0.4 and 0.3 until the fourteenth look: the two filters put a real jolt four ticks late, the first of the lag the user felt; a 1 mm tremble reads 0.08 g through 0.55 / 0.45, a 2 mm one 0.16 — under the dead band both). POSESTUDIO_BREAST_VEL_SMOOTH / _ACCEL_SMOOTH / _DEAD_G.
 constexpr float kBreastAccelSmoothDefault = 0.45f;  ///< ... (0.35 on the raw acceleration until the ninth look: a cursor's jitter is not a force; a drag's jolt is).
@@ -178,6 +188,9 @@ const float kBreastJiggleCapMax = envNonEmptyOr("POSESTUDIO_BREAST_CAPMAX", kBre
 const float kBreastWallStiffen = envNonEmptyOr("POSESTUDIO_BREAST_WALL", kBreastWallStiffenDefault);
 const float kBreastFloorStiffen = envNonEmptyOr("POSESTUDIO_BREAST_FLOOR", kBreastFloorStiffenDefault);
 const float kBreastFloorDamping = envNonEmptyOr("POSESTUDIO_BREAST_FLOOR_DAMPING", kBreastFloorDampingDefault);
+const float kBreastStretch = envNonEmptyOr("POSESTUDIO_BREAST_STRETCH", kBreastStretchDefault * 1000.0f) / 1000.0f;
+const float kBreastStretchStiffen = envNonEmptyOr("POSESTUDIO_BREAST_STRETCH_FLOOR", kBreastStretchStiffenDefault);
+const float kBreastPoseShare = envNonEmptyOr("POSESTUDIO_BREAST_POSE_SHARE", kBreastPoseShareDefault);
 const float kBreastHz = envNonEmptyOr("POSESTUDIO_BREAST_HZ", kBreastHzDefault);
 const float kBreastDamping = envNonEmptyOr("POSESTUDIO_BREAST_DAMPING", kBreastDampingDefault);
 const float kBreastJoltShare = envNonEmptyOr("POSESTUDIO_BREAST_JOLT", kBreastJoltShareDefault);
@@ -498,13 +511,15 @@ void Armature::setupBreasts() {
     }
     m_breastsReady = true;
     m_breastDynamic = false;
-    m_breastReader.reset();
-    m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
     updateBreastGive(); // (the posing lets a limb as far into a breast as the breast gives: armaturebreastcontact.cpp)
 }
 
 float Armature::breastCapOf(const Breast& b) const {
     return std::min(kBreastBounceCap * std::sqrt(std::max(0.05f, breastWeight(b.size))), kBreastJiggleCapMax);
+}
+
+float Armature::breastStretchOf(const Breast& b) const {
+    return kBreastStretch * std::sqrt(std::max(0.05f, breastWeight(b.size))) * softbody::breastStrength();
 }
 
 float Armature::breastPressMostOf(const Breast& b) const {
@@ -515,10 +530,105 @@ glm::vec3 Armature::breastGravityInChest(const Breast& b, bool effective) const 
     // Gravity (in g) in the chest's frame — EFFECTIVE (g less the chest's acceleration, smoothed)
     // or the pose's own; the chest's rotation is its world rotation away from the bind (binds are
     // translation-only), the model transform taken off first.
-    return worldInBoneFrame(b.parent, effective ? m_breastGravity : glm::vec3(0.0f, -1.0f, 0.0f));
+    return worldInBoneFrame(b.parent, effective ? b.gravity : glm::vec3(0.0f, -1.0f, 0.0f));
+}
+
+glm::vec3 Armature::breastMassPoint(const Breast& b) const {
+    // THE MIDDLE OF THE BREAST'S BODY — half way from the chest wall behind the nipple to the
+    // nipple — carried by the chest as it stands: where the mass is, and so where its jolt is
+    // read. A turn of the chest about its own joint moves this point (a twist swings it sideways,
+    // a roll takes one breast up and the other down, a quick bow lifts both), and the joint not at all.
+    const std::size_t chest = static_cast<std::size_t>(kSoftBodyJoltAtJoint ? m_breasts.front().parent : b.parent);
+    if (kSoftBodyJoltAtJoint) {
+        return glm::vec3(m_transform * m_poseGlobal[chest][3]);
+    }
+    const glm::vec3 bind = 0.5f * (b.apexBind + b.baseBind);
+    return glm::vec3(m_transform * m_poseGlobal[chest] * m_bones[chest].inverseBind * glm::vec4(bind, 1.0f));
+}
+
+const Armature::Breast* Armature::otherBreast(const Breast& b) const {
+    for (const Breast& each : m_breasts) {
+        if (&each != &b && (each.side > 0.0f) != (b.side > 0.0f)) {
+            return &each;
+        }
+    }
+    return nullptr;
+}
+
+float Armature::breastMeetGiveBack(const Breast& b, const glm::vec3& mine, const Breast& other, const glm::vec3& others, bool soft) const {
+    // THE TWO BREASTS MEET (2026-12-07). Each breast was a mass of its own that knew nothing of the
+    // other: on her side the upper breast of a full bust fell thirteen centimetres across the
+    // chest while the lower one fell eight the other way, and the two stood centimetres INSIDE
+    // each other; a limb pushing one toward the sternum pushed it through the other. Two bodies
+    // side by side: each has its room to the body's midline (its body's inner side as sculpted),
+    // and what the two travel TOWARD each other in all — one may go as the other makes way — is
+    // held, softly from where they touch, to that room and how far they press together
+    // (kBreastMeetGive of their half-widths). What is given back comes off the breast that is
+    // moving in, by its share of the inward travel: on her side the upper one, which comes to
+    // rest ON the lower. A breast carried back along the way gravity took it loses hang, not
+    // shape (armaturebreastsquash.cpp), so nothing else needs to know.
+    if (kBreastsPass || b.squashRadii.x <= 0.0f || other.squashRadii.x <= 0.0f) {
+        return 0.0f;
+    }
+    const float in = -b.side * mine.x;         // (+ toward the sternum)
+    const float otherIn = -other.side * others.x;
+    if (in <= 0.0f) {
+        return 0.0f;
+    }
+    const float approach = in + otherIn;
+    const float room = kBreastMeetRoom * (std::max(0.0f, b.side * b.squashCentre.x - b.squashRadii.x) + std::max(0.0f, other.side * other.squashCentre.x - other.squashRadii.x));
+    const float give = std::max(kBreastMeetGive * (b.squashRadii.x + other.squashRadii.x), 1.0e-4f);
+    if (approach <= room) {
+        return 0.0f;
+    }
+    const float allowed = soft ? room + give * std::tanh((approach - room) / give) : std::min(approach, room + give);
+    return (approach - allowed) * in / (in + std::max(otherIn, 0.0f));
+}
+
+glm::vec3 Armature::breastOverFloor(const Breast& b, glm::vec3 d) const {
+    // THE FLOOR UNDER A BREAST (2026-12-07). Out of a chest that faces the floor a breast hangs
+    // along its tether — three centimetres on the base figure, eight on a full bust — and it did
+    // so lying face down ON the floor too: the posing rests her sculpted breast on the floor (the
+    // floor's rows are on the flesh as built) and the hang then drew it that far THROUGH it. The
+    // floor stops the nipple: the part of the displacement along the tether is cut back to what
+    // leaves the nipple, carried by the chest and moved by the rest of the displacement, on the
+    // floor — and where the chest itself comes lower than the breast is deep, the breast is
+    // pressed IN, by no more than it presses in on her back (flattened under her, as it is). A
+    // chest that does not face the floor, or stands clear of it, is not touched.
+    if (kBreastThroughFloor || b.parent < 0 || static_cast<std::size_t>(b.parent) >= m_poseGlobal.size()) {
+        return d;
+    }
+    const std::size_t chest = static_cast<std::size_t>(b.parent);
+    const glm::mat3   frame = glm::mat3(m_transform) * normalizedFrame(m_poseGlobal[chest]); // (the chest's axes, world)
+    const float       down = -frame[2].y;                                                    // (how squarely the tether points at the floor)
+    if (down < 0.1f) {
+        return d;
+    }
+    const glm::vec3 nipple(m_transform * m_poseGlobal[chest] * m_bones[chest].inverseBind * glm::vec4(b.apexBind, 1.0f));
+    float           most = (nipple.y + frame[0].y * d.x + frame[1].y * d.y) / down; // (along the tether: the nipple on the floor)
+    if (b.bone >= 0) {
+        // (A bone-carried breast is also TILTED about its upper attachment by a share of what it
+        // has gone across the tether — breastSwingMatrix — and the tilt swings the nipple, the
+        // lever below the attachment and the protrusion in front of it, further OUT: 18mm on the
+        // full bust lying face down, which stood that far through the floor without this.)
+        const float tilt = std::atan2(glm::length(glm::vec2(kBreastTiltShareSide * d.x, kBreastTiltShare * d.y)), b.lever);
+        most -= b.lever * std::sin(tilt) - b.protrusion * (1.0f - std::cos(tilt));
+    }
+    if (d.z > most) {
+        d.z = std::max(most, std::min(d.z, -breastPressMostOf(b)));
+    }
+    return d;
 }
 
 glm::vec3 Armature::breastRestDisplacement(const Breast& b, bool effective) const {
+    glm::vec3 rest = breastRestAlone(b, effective);
+    if (const Breast* other = otherBreast(b)) {
+        rest.x += b.side * breastMeetGiveBack(b, rest, *other, breastRestAlone(*other, effective), true);
+    }
+    return breastOverFloor(b, rest);
+}
+
+glm::vec3 Armature::breastRestAlone(const Breast& b, bool effective) const {
     if (b.parent < 0 || static_cast<std::size_t>(b.parent) >= m_poseGlobal.size()) {
         return glm::vec3(0.0f);
     }
@@ -528,19 +638,24 @@ glm::vec3 Armature::breastRestDisplacement(const Breast& b, bool effective) cons
     // gravity — the chest's jolts set the mass bouncing sideways and along the chest; ALONG it
     // the pose's gravity alone: the hang and the press-in are the pose's, never a jolt's (the
     // eighth look: "in/out movement feels unnatural").
+    // THE POSE'S SHARE (kBreastPoseShare): what the POSE's gravity does is answered with that share
+    // of the Softness, a jolt — the effective gravity's difference from the pose's — with the
+    // whole of it: at the dials' 100 a pose hangs the breasts less than the bounce alone would
+    // have them hang (the user, 2026-12-09: the bounce of Softness 140 with the hang of 90).
     const glm::vec3 gChest = breastGravityInChest(b, effective);
-    const glm::vec3 delta = gChest - glm::vec3(0.0f, -1.0f, 0.0f);
     const glm::vec3 gPose = breastGravityInChest(b, false);
+    const glm::vec3 delta = (gPose - glm::vec3(0.0f, -1.0f, 0.0f)) * kBreastPoseShare + (gChest - gPose);
     const float     along = gPose.z; // (the standing pull has no part along the tether)
     const float     w = breastWeight(b.size) * softbody::breastStrength();
+    const float     wPose = w * kBreastPoseShare; // (the pose's alone: the hang, the press-in, the drape, the spread)
     const float     press = std::max(0.0f, -along); // (gravity into the chest: on her back)
-    const float     out = along > 0.0f ? kBreastHangOut * along * w
-                                       : -std::min(kBreastPressMax * b.protrusion, kBreastPressShare * b.protrusion * press * w);
+    const float     out = along > 0.0f ? kBreastHangOut * along * wPose
+                                       : -std::min(kBreastPressMax * b.protrusion, kBreastPressShare * b.protrusion * press * wPose);
     // THE UPPER BREAST HANGS ACROSS: the pose's gravity toward the sternum (on her side, the upper
     // breast's) drapes it across the chest wall by kBreastAcross more per g than the sideways
     // compliance alone — the pose's gravity, so a jolt's sway stays even either way.
     const float inward = std::max(0.0f, -b.side * gPose.x); // (g toward the sternum: + for either breast)
-    return glm::vec3(kBreastSide * delta.x * w - b.side * kBreastAcross * inward * w + b.side * kBreastSpreadOnBack * press * w,
+    return glm::vec3(kBreastSide * delta.x * w - b.side * kBreastAcross * inward * wPose + b.side * kBreastSpreadOnBack * press * wPose,
                      kBreastDown * delta.y * w, out);
 }
 
@@ -575,27 +690,50 @@ glm::mat4 Armature::breastSwingMatrix(const Breast& b) const {
 
 void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
     if (!m_breastDynamic) {
-        m_breastReader.reset(); // (the first tick of a sequence: no velocity to read yet, no acceleration carried over)
+        for (Breast& b : m_breasts) {
+            b.reader.startAtRest(); // (the first tick of a sequence: the body stood still until now — no acceleration carried over)
+        }
         startBreastSequence();
     }
-    // EFFECTIVE GRAVITY: g less the chest's acceleration, off the chest joint's motion — the
-    // velocity SMOOTHED before it is differenced, and the acceleration smoothed after (a millimetre
-    // of tick-to-tick tremble is a g and a half raw; the two filters keep a jolt's impulse and lose
-    // the tremble), the dead band, the cap, and the share of it the mass feels.
-    const std::size_t chestBone = static_cast<std::size_t>(m_breasts.front().parent);
-    float             mag = 0.0f;
-    const glm::vec3   felt = m_breastReader.sample(glm::vec3(m_transform * m_poseGlobal[chestBone][3]), readDt, kBreastVelSmooth, // (readDt: the tick's real length — tickSoftBody)
-                                                   kBreastAccelSmooth, kBreastAccelDeadG, kBreastAccelMaxG, mag);
-    // The share, and the fast motion's emphasis on top of it: the faster the move, the more of its
-    // acceleration the mass feels (kBreastJoltGainG; a slow move is under the dead band and feels
-    // nothing, as before).
-    const float joltGain = kBreastJoltShare * softbody::breastBounce() * (1.0f + (kBreastJoltGainG > 0.0f ? mag / kBreastJoltGainG : 0.0f)); // (the tab's Bounce scales the dynamics alone)
-    m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f) - felt * joltGain;
+    // EFFECTIVE GRAVITY, A BREAST AT A TIME: g less the acceleration of the breast's own place on
+    // the chest (breastMassPoint: THE JOLT IS READ AT THE FLESH) — the velocity SMOOTHED before it
+    // is differenced, and the acceleration smoothed after (a millimetre of tick-to-tick tremble is
+    // a g and a half raw; the two filters keep a jolt's impulse and lose the tremble), the dead
+    // band, the cap, and the share of it the mass feels.
+    float traceJolt = 0.0f;
+    for (Breast& b : m_breasts) {
+        float           mag = 0.0f;
+        const glm::vec3 felt = b.reader.sample(breastMassPoint(b), readDt, kBreastVelSmooth, // (readDt: the tick's real length — tickSoftBody)
+                                               kBreastAccelSmooth, kBreastAccelDeadG, kBreastAccelMaxG, mag);
+        // The share, and the fast motion's emphasis on top of it: the faster the move, the more of its
+        // acceleration the mass feels (kBreastJoltGainG; a slow move is under the dead band and feels
+        // nothing, as before).
+        const float joltGain = kBreastJoltShare * softbody::breastBounce() * (1.0f + (kBreastJoltGainG > 0.0f ? mag / kBreastJoltGainG : 0.0f)); // (the tab's Bounce scales the dynamics alone)
+        b.gravity = glm::vec3(0.0f, -1.0f, 0.0f) - felt * joltGain;
+        if (&b == &m_breasts.front()) {
+            traceJolt = mag * joltGain;
+        }
+    }
     // THE SPRING: the mass toward its resting displacement, a fuller breast slower, the right breast a
     // little slower than the left; a FLOOR below the sculpt along the chest and a WALL about the pose's
     // rest across the tether (both below).
     bool  moving = false;
     float traceFloor = 0.0f, traceOverCap = 0.0f;
+    // THE POSE STANDS STILL (holdBreastPush's stillPose, kBreastStillPose): no joint has moved since
+    // the last tick. (A breast's own displacement is its bone's skin transform alone, never its
+    // joint: m_poseGlobal is the pose.)
+    bool stillPose = m_breastPoseSeen.size() == m_bones.size();
+    {
+        m_breastPoseSeen.resize(m_bones.size());
+        const float still = kBreastStillPose * (m_ikRig ? m_ikRig->sizeScale() : 1.0f);
+        for (std::size_t i = 0; i < m_bones.size(); ++i) {
+            const glm::vec3 at(m_poseGlobal[i][3]);
+            if (stillPose && glm::length(at - m_breastPoseSeen[i]) > still) {
+                stillPose = false;
+            }
+            m_breastPoseSeen[i] = at;
+        }
+    }
     for (Breast& b : m_breasts) {
         const float     w = std::max(0.05f, breastWeight(b.size));
         const float     omega = glm::two_pi<float>() * kBreastHz / std::pow(w, 0.25f) * (b.side < 0.0f ? kBreastDetune : 1.0f);
@@ -611,6 +749,7 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
         const glm::vec3 damping(kBreastDamping, kBreastDamping, kBreastTetherDamping);
         const glm::vec3 omegaAxis(omega, omega, 1.5f * omega);
         const float     pressMost = breastPressMostOf(b); // (the press-in never past a share of the breast's depth)
+        const float     stretch = breastStretchOf(b);     // (how far the floor gives before it is the floor)
         // INTEGRATED IN SUBSTEPS: semi-implicit Euler holds only while omega × step is well under 2,
         // and a small bust's spring (omega 42 at the weight floor, 3.2 Hz) under the floor's and the
         // wall's factors is 550/s — one 60 Hz step blew the first stiffening up, the displacement
@@ -652,9 +791,18 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
             // dips a few millimetres and bounces up, a jolt that asks the rest below the sculpt sinks
             // a fraction of one. (No pose rests the mass below the sculpt: the standing pull is the
             // most gravity ever has along the chest, so the floor is never where a rest is.)
+            //
+            // AND THE TISSUE STRETCHES A LITTLE FIRST (kBreastStretch, 2026-12-09: "natural breasts
+            // do stretch slightly when bouncing"): for `stretch` below the sculpt the floor is a soft
+            // spring (kBreastStretchStiffen over the bounce's), and only past it is the floor's own
+            // stiffness added — a bounce dips a few millimetres and comes back up, and no kick goes
+            // much further. The damping is the floor's ratio against the spring the mass is on.
             if (b.disp.y < 0.0f) {
-                const float omegaFloor = omega * std::sqrt(kBreastFloorStiffen);
-                acc.y += omegaFloor * omegaFloor * (-b.disp.y) - 2.0f * kBreastFloorDamping * omegaFloor * std::min(0.0f, b.vel.y);
+                const float depth = -b.disp.y;
+                const float past = stretch > 0.0f ? std::max(0.0f, depth - stretch) : depth;
+                const float soft = stretch > 0.0f ? kBreastStretchStiffen : 0.0f;
+                const float omegaFloor = omega * std::sqrt(soft + (past > 0.0f ? kBreastFloorStiffen : 0.0f));
+                acc.y += omega * omega * (soft * depth + kBreastFloorStiffen * past) - 2.0f * kBreastFloorDamping * omegaFloor * std::min(0.0f, b.vel.y);
                 if (&b == &m_breasts.front()) {
                     traceFloor = std::max(traceFloor, -b.disp.y);
                 }
@@ -675,8 +823,8 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
             b.disp = restFinite ? restEffective : glm::vec3(0.0f);
             b.vel = glm::vec3(0.0f);
             if (!restFinite) {
-                m_breastReader.reset();
-                m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
+                b.reader.reset();
+                b.gravity = glm::vec3(0.0f, -1.0f, 0.0f);
             }
         }
         // A LIMB IN THE BREAST'S WAY — THE PUSH FOLLOWS (2026-12-05; armaturebreastcontact.cpp). The
@@ -698,7 +846,7 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
         b.contactWay = way;
         rememberHeldUp(b, parts);
         const glm::vec3 leadBefore = b.contactTarget;
-        holdBreastPush(b, target, b.contactTouches == 0 && target == glm::vec3(0.0f));
+        holdBreastPush(b, target, b.contactTouches == 0 && target == glm::vec3(0.0f), stillPose);
         if (!kBreastPushUnfiltered && kBreastPushLead > 0.0f && dt > 0.0f) {
             // (No faster than a breast moves: kBreastPushLead.)
             const glm::vec3 stepped = b.contactTarget - leadBefore;
@@ -727,6 +875,7 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
             // non-finite target, so this is the guard's own last word.)
             b.contact = b.contactTarget = b.contactVel = b.contactWent = glm::vec3(0.0f);
             b.contactBall = 0.0f;
+            b.contactStillCap = -1.0f;
         } else if (!std::isfinite(b.contact.x + b.contact.y + b.contact.z + b.contactVel.x + b.contactVel.y + b.contactVel.z) ||
                    (glm::length(b.contact - lead) < kBreastPushArrived && glm::length(b.contactVel) < kBreastPushStill)) {
             b.contact = lead;
@@ -753,7 +902,7 @@ void Armature::tickBreasts(float dt, float readDt, bool& movingOut) {
         // quick move's bounce against a slow one, a landing's drop.
         const Breast&   b = m_breasts.front();
         const glm::vec3 rest = breastRestDisplacement(b);
-        std::fprintf(stderr, "[breast-tick] accel %.2f g | disp %+.1f %+.1f %+.1f mm (rest %+.1f %+.1f %+.1f) floor %.1f over the cap %.1f\n", mag * joltGain,
+        std::fprintf(stderr, "[breast-tick] accel %.2f g | disp %+.1f %+.1f %+.1f mm (rest %+.1f %+.1f %+.1f) floor %.1f over the cap %.1f\n", traceJolt,
                      b.disp.x * 1000.0f, b.disp.y * 1000.0f, b.disp.z * 1000.0f, rest.x * 1000.0f, rest.y * 1000.0f, rest.z * 1000.0f,
                      traceFloor * 1000.0f, traceOverCap * 1000.0f);
         // ... and, per breast, what "still moving" read: the limbs touching it, how far the tick
@@ -782,8 +931,10 @@ void Armature::kickBreasts(float impactSpeed) {
     // smoothed velocity would otherwise read the stop as a g and more over the next ten ticks, on
     // top of the kick — a 50 cm landing dropped a large bust 47 mm where the kick alone drops it
     // 30) and the float's weightlessness ends with the impact.
-    m_breastReader.reset();
-    m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
+    for (Breast& b : m_breasts) {
+        b.reader.reset();
+        b.gravity = glm::vec3(0.0f, -1.0f, 0.0f);
+    }
     static const float kShare = envNonEmptyOr("POSESTUDIO_BREAST_IMPACT", kBreastImpactShare);
     for (Breast& b : m_breasts) {
         if (b.parent < 0 || static_cast<std::size_t>(b.parent) >= m_poseGlobal.size()) {
@@ -804,9 +955,9 @@ void Armature::settleBreasts() {
         return;
     }
     m_breastDynamic = false;
-    m_breastReader.reset();
-    m_breastGravity = glm::vec3(0.0f, -1.0f, 0.0f);
     for (Breast& b : m_breasts) {
+        b.reader.reset();
+        b.gravity = glm::vec3(0.0f, -1.0f, 0.0f);
         // (What a limb has pushed a breast by stays as the tick sequence leaves it: the reading
         // between ticks goes on from there — refreshBreastContacts, the same reading with the same
         // slack — and nothing jumps at the end of a drag. The free mass, let go of in the middle
@@ -866,7 +1017,14 @@ glm::vec3 Armature::breastFreeDisplacement(const Breast& b) const {
 glm::vec3 Armature::breastDisplacement(const Breast& b) const {
     // (... and what a limb in the breast's way adds to it: Breast::contact — led by tickBreasts in
     // a tick sequence, set by refreshBreastContacts between ticks.)
-    return breastFreeDisplacement(b) + b.contact;
+    // (... and never further into the other breast than the two press together: a jiggle's
+    // overshoot or a limb's push taken past it. The rest is held softly under that bound already,
+    // so a breast nothing pushes is where its rest has it.)
+    glm::vec3 shown = breastFreeDisplacement(b) + b.contact;
+    if (const Breast* other = otherBreast(b)) {
+        shown.x += b.side * breastMeetGiveBack(b, shown, *other, breastFreeDisplacement(*other) + other->contact, false);
+    }
+    return breastOverFloor(b, shown); // (... nor through the floor: a bounce's overshoot under a chest that faces it)
 }
 
 float Armature::breastSwingDeg(int side) const {
@@ -886,6 +1044,11 @@ float Armature::breastSideMm(int side) const {
 float Armature::breastUpMm(int side) const {
     const Breast* b = breastOfSide(side);
     return b != nullptr ? 1000.0f * breastDisplacement(*b).y : 0.0f; // (+ up the chest toward the head; below 0 is the floor's give)
+}
+
+float Armature::breastFromRestMm(int side) const {
+    const Breast* b = breastOfSide(side);
+    return b != nullptr ? 1000.0f * glm::length(breastFreeDisplacement(*b) - breastRestDisplacement(*b)) : 0.0f;
 }
 
 float Armature::breastHangMm(int side) const {

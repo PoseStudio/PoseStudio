@@ -31,6 +31,7 @@
 
 #include <QDebug>
 #include <QFileInfo>
+#include <QTimer>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -60,6 +61,8 @@ void VulkanWindow::resetScene(const QString& environment) {
     closeOpenPoseEdits();
     m_lightDrag = LightDrag{}; // (a marker's drag does not outlive the lights it indexed)
     m_pinDrag = PinPointDrag{}; // (nor a joined pin's marker the figure it was on)
+    m_softTail.figures.clear(); // (nor the soft tail the figures it ticked)
+    m_softTail.timer->stop();
     // 2. Every model + selection + active figure (the device-wait guard lives in the renderer,
     //    as for deleteModel).
     m_renderer->clearModels();

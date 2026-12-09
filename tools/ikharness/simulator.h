@@ -82,6 +82,18 @@ struct Scenario {
     /// runs the engine with rigid breasts — this one is how a limb pressing on a breast is tested
     /// (armaturebreastcontact.cpp; RunResult::breastPushEnd and the rows beside it).
     bool                  softBreasts = false;
+    /// THE TOUCH MATRIX's measure: pairs of bones (canonical names) whose LIMBS' skins' distance is
+    /// read at the very end of the run, whatever rule holds the pair (Armature::skinGapOfParts:
+    /// the trunk and the head count as limbs) — RunResult::gapPairsEnd, one value a pair.
+    /// `partsOnly`: the two bones' own parts alone; `clearOfA` (m): skin within this of the first
+    /// bone's joint is left out (an upper arm's skin meets the trunk's at the armpit in any pose).
+    struct GapPair {
+        std::string a, b;
+        bool        partsOnly = false;
+        float       clearOfA = 0.0f;
+        bool        fingers = false; ///< The fingers' and the toes' skin is read too (left out otherwise: they give).
+    };
+    std::vector<GapPair> gapPairs;
     std::vector<PreludeDrag> before;            // drags made and released before the measured one
     /// The measured drag takes the grabbed joint back to where it sat BEFORE the preludes (the
     /// rest pose, pre-pose included): every non-zero waypoint offset is replaced by that one.
@@ -298,6 +310,11 @@ struct RunResult {
     double                   kneesApartEnd = 1.0e9;
     double                   legsApartEnd = 1.0e9;
     double                   armsApartEnd = 1.0e9;
+    /// Scenario::gapPairs at the very end, a value a pair (m; negative: inside; 1e9: out of the
+    /// measure's reach, a bone not found or no shell) — and the two bones nearest each other
+    /// ("<probe bone> / <field bone>").
+    std::vector<double>      gapPairsEnd;
+    std::vector<std::string> gapPairsWho;
     /// THE ARM AGAINST THE TRUNK'S SKIN at the very end (Armature::skinGapToTrunk): how far the skin
     /// of each hand's palm ([side][0]) and of each forearm ([side][1]) stands from the trunk's skin
     /// (m; negative inside it; kNoTrunkGap where it is out of the measure's reach or the rig has no
@@ -310,6 +327,9 @@ struct RunResult {
     /// wrist (Armature::trunkSkinAt) — the surface a hand lies on, where a fixed direction (the
     /// chest's "straight back") is the wrong one on a full bust.
     double                   palmOffSkinEndDeg[2] = {-1.0, -1.0};
+    /// ... and off the skin under the hand with the HEAD's and the neck's skin read too (a hand laid
+    /// on top of the head lies on the crown's slope: 2026-12-07); -1 where no skin is within reach.
+    double                   palmOffBodySkinEndDeg[2] = {-1.0, -1.0};
     /// A LIMB PRESSING ON A BREAST, at the very end (Scenario::softBreasts; side 0 left, 1 right):
     /// that breast's fullness (0 = none on this figure), how far the contact has moved it (mm), how
     /// deep a limb still stands in it as shown (mm), how many points of the limbs' skin press on

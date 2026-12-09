@@ -686,6 +686,16 @@ bool VulkanWindow::scriptSoftBodyMetric(const QString& key, const Armature& arm,
     } else if (key == QLatin1String("breastbulgel") || key == QLatin1String("breastbulger")) {
         // ... and how far its skin swells out across the push at its widest, mm.
         value = static_cast<double>(arm.breastBulgeMm(key == QLatin1String("breastbulgel") ? 0 : 1));
+    } else if (key == QLatin1String("breastfromrestl") || key == QLatin1String("breastfromrestr")) {
+        // THE SOFT BODY RUNS ON: how far the left / right breast's free mass stands from where the
+        // pose would have it rest, mm — the lag and the swing of a bounce (0 at rest).
+        value = static_cast<double>(arm.breastFromRestMm(key == QLatin1String("breastfromrestl") ? 0 : 1));
+    } else if (key == QLatin1String("softbodymoving")) {
+        // ... whether the figure's soft body is still moving (1) or at rest (0) ...
+        value = arm.softBodyMoving() ? 1.0 : 0.0;
+    } else if (key == QLatin1String("softtail")) {
+        // ... and how many figures the window's soft tail is ticking.
+        value = static_cast<double>(m_softTail.figures.size());
     } else if (key == QLatin1String("thighl") || key == QLatin1String("thighr")) {
         // THE SOFT THIGHS: how far that thigh's flesh has moved (mm); 0 at rest, between drags, or off.
         value = static_cast<double>(scene().thighMoveMm(key == QLatin1String("thighl") ? 0 : 1));

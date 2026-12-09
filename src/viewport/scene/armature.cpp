@@ -623,6 +623,7 @@ constexpr float kPoseTranslationLimit = 1.0e5f;
 
 void Armature::applyPose(const std::vector<std::pair<std::string, glm::vec3>>& pose) {
     clearHangBases(); // (a pose from elsewhere: the arms' swing bases are re-read at the next press)
+    settleSoftBody();       // (a pose from elsewhere is no motion: the soft body's springs, if they still ran — the window's soft tail — at rest in it)
     forgetBreastContacts(); // (... and where a limb had left a breast)
     for (glm::vec3& e : m_boneEuler) {
         e = glm::vec3(0.0f); // reset to bind pose first
@@ -712,6 +713,7 @@ bool Armature::resetBone(int index, bool subtree) {
     if (index < 0 || index >= static_cast<int>(m_bones.size())) {
         return false;
     }
+    settleSoftBody(); // (as applyPose: a pose utility is no motion)
     std::vector<int> bones;
     if (subtree) {
         collectSubtree(index, bones);
@@ -735,6 +737,7 @@ bool Armature::resetBone(int index, bool subtree) {
 
 void Armature::resetPose() {
     clearHangBases();
+    settleSoftBody(); // (as applyPose: no motion)
     forgetBreastContacts();
     // (The Figure group's branch memory with it: a figure reset after a Turn of 180 and a Tip past
     // level read Turn 180 / Tip 180 / Tilt 180 standing exactly as imported — the flipped branch was
@@ -755,6 +758,7 @@ void Armature::mirrorPose() {
     // drag after a mirrored stride undid each arm's swing with the OTHER arm's sign, and both arms
     // swung twice as far.)
     clearHangBases();
+    settleSoftBody(); // (as applyPose: no motion)
     forgetBreastContacts();
     // Read the whole pose first: a left/right pair writes each other's slot.
     const std::vector<glm::vec3> euler = m_boneEuler;
@@ -775,6 +779,7 @@ bool Armature::mirrorSubtreeToOpposite(int index) {
         return false;
     }
     clearHangBases(); // (as mirrorPose: an arm mirrored onto the other side carries that side's swing now)
+    settleSoftBody(); // (as applyPose: no motion)
     forgetBreastContacts();
     std::vector<int> bones;
     collectSubtree(index, bones);
