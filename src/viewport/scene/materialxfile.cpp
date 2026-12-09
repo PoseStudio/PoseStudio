@@ -140,6 +140,11 @@ int channelOf(const std::string& output) {
 /// graph is a handful of nodes deep; the limit ends a chain of nodes that never does.)
 constexpr int kMaxTraceDepth = 48;
 
+// The original folder of each top-level element brought in by an include.
+using DocumentFolders = std::unordered_map<const Xml*, std::string>;
+
+bool isAbsoluteHref(const std::string& href);
+
 /// THE NODES OF A DOCUMENT BY NAME. A connection names its node (`nodename="..."`), which is
 /// looked for among the elements of the scope the connection is made in and then among the
 /// document's own. Found by walking those children for every connection, a library document of
@@ -148,9 +153,23 @@ constexpr int kMaxTraceDepth = 48;
 /// of it), and holds while the tree is not changed.
 class NodeIndex {
 public:
-    explicit NodeIndex(const Xml& root) : m_root(root) {}
+    NodeIndex(const Xml& root, const DocumentFolders& folders) : m_root(root), m_folders(folders) {}
 
     const Xml& root() const { return m_root; }
+
+    /// Resolve a texture relative to the document that supplied its filename input.
+    std::string texturePath(const Xml& file, const std::string& name) const {
+        const std::string path = inherited(file, "fileprefix") + name;
+        for (const Xml* at = &file; at != nullptr; at = at->parent) {
+            if (const auto found = m_folders.find(at); found != m_folders.end()) {
+                if (isAbsoluteHref(name)) {
+                    return name;
+                }
+                return isAbsoluteHref(path) ? path : found->second + path;
+            }
+        }
+        return path;
+    }
 
     /// The node named @p name in @p scope, else in the document: the first of that name in the
     /// file's order (an <output> or an <input> is no node). Null where there is none.
@@ -178,6 +197,7 @@ private:
     }
 
     const Xml& m_root;
+    const DocumentFolders& m_folders;
     mutable std::unordered_map<const Xml*, std::unordered_map<std::string, const Xml*>> m_scopes; ///< each scope's nodes, made on first use
 };
 
@@ -438,7 +458,7 @@ private:
         }
         Signal s;
         s.kind = Signal::Kind::Texture;
-        s.file = inherited(*file, "fileprefix") + name;
+        s.file = m_nodes.texturePath(*file, name);
         if (kind == "tiledimage") {
             // uv' = uv * uvtiling - uvoffset
             const glm::vec4 tiling = numberOf(node, "uvtiling", one, depth);
@@ -1076,13 +1096,16 @@ std::string folderOfHref(const std::string& href) {
 /// nested include's href as written, it looked for "shared.mtlx" beside the first document
 /// where it lies beside the second, did not find it, and the materials that needed it read as
 /// none or lost their inputs, in silence.
-void spliceIncludes(Xml& root, const MaterialXInclude& include, int depth, int& budget, const std::string& base) {
+void spliceIncludes(Xml& root, const MaterialXInclude& include, int depth, int& budget, const std::string& base, DocumentFolders& folders) {
     if (!include || depth > 8) {
         return;
     }
     std::vector<std::unique_ptr<Xml>> merged;
     for (auto& child : root.children) {
         if (child->name != "xi:include" && child->name != "include") {
+            if (depth > 0) {
+                folders.emplace(child.get(), base);
+            }
             merged.push_back(std::move(child));
             continue;
         }
@@ -1102,12 +1125,15 @@ void spliceIncludes(Xml& root, const MaterialXInclude& include, int depth, int& 
             if (top->name != "materialx") {
                 continue;
             }
-            spliceIncludes(*top, include, depth + 1, budget, folderOfHref(href));
+            spliceIncludes(*top, include, depth + 1, budget, folderOfHref(href), folders);
             for (auto& element : top->children) {
-                for (const char* key : {"fileprefix", "colorspace"}) {
-                    if (const std::string* value = top->find(key); value != nullptr && element->find(key) == nullptr) {
-                        element->attributes.emplace_back(key, *value);
-                    }
+                // A missing prefix is empty in the original document. Keep it that way
+                // when the element is moved under a root that may have its own prefix.
+                if (element->find("fileprefix") == nullptr) {
+                    element->attributes.emplace_back("fileprefix", top->get("fileprefix"));
+                }
+                if (const std::string* value = top->find("colorspace"); value != nullptr && element->find("colorspace") == nullptr) {
+                    element->attributes.emplace_back("colorspace", *value);
                 }
                 element->parent = &root;
                 merged.push_back(std::move(element));
@@ -1141,9 +1167,10 @@ bool readMaterialXText(const std::string& text, MaterialXDocument& out, std::str
     }
     out.version = root->get("version");
     int includeBudget = kMaxIncludes;
-    spliceIncludes(*root, include, 0, includeBudget, std::string());
+    DocumentFolders folders;
+    spliceIncludes(*root, include, 0, includeBudget, std::string(), folders);
 
-    const NodeIndex          nodes(*root); // (made once the includes are in: the tree does not change from here on)
+    const NodeIndex          nodes(*root, folders); // (made once the includes are in: the tree does not change from here on)
     std::vector<std::string> unknown;      // shading models met that this reader does not read
     const auto               taken = [&out](const std::string& name) {
         return std::any_of(out.materials.begin(), out.materials.end(), [&](const MaterialXMaterial& m) { return m.name == name; });
