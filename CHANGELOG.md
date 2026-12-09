@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > public repository; this changelog and `CMakeLists.txt` (whose `project(VERSION)` stamps
 > `Constants::APP_VERSION` at build time) are the authoritative version record, and releases are tagged from 0.3.0 onward.
 
+## Unreleased
+
+### Fixed
+- MaterialX imports resolve texture paths relative to the included document that names them, including nested libraries (#84).
+
 ## [0.5.1] - 2026-12-09
 
 ### Added
