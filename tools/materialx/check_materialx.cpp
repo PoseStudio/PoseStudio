@@ -707,11 +707,43 @@ void checkDocuments() {
   <xi:include href="library/wood.mtlx" />
   <surfacematerial name="Plank" type="material"><input name="surfaceshader" type="surfaceshader" nodename="Wood" /></surfacematerial>
 )", attributes), &ok, &error, library);
-        check(ok && uses.materials.size() == 1 && hasMap(uses.materials[0], MaterialMap::BaseColor, "textures/wood_color.png") &&
+        check(ok && uses.materials.size() == 1 && hasMap(uses.materials[0], MaterialMap::BaseColor, "library/textures/wood_color.png") &&
                   about(uses.materials[0].params.specularColor.x, 0.21404f),
               attributes[14] == '\0' ? "an included document's own file prefix and color space go with its elements"
                                      : "... whatever the including document says for its own");
     }
+
+    // Included image paths are relative to the document that supplies the filename.
+    const pose::MaterialXInclude imageLibrary = [](const std::string& href, std::string& text) {
+        if (href == "library/outer.mtlx") {
+            text = wrap(R"(<xi:include href="nested/maps.mtlx" />)", "version=\"1.38\" fileprefix=\"wrong/\"");
+            return true;
+        }
+        if (href != "library/nested/maps.mtlx") {
+            return false;
+        }
+        text = wrap(R"(
+  <image name="local" type="color3"><input name="file" type="filename" value="color.png" /></image>
+  <image name="prefixed" type="color3" fileprefix="maps/"><input name="file" type="filename" value="rough.png" /></image>
+  <image name="absolute" type="color3"><input name="file" type="filename" value="/absolute/metal.png" /></image>
+  <standard_surface name="NestedMaps" type="surfaceshader">
+    <input name="base_color" type="color3" nodename="local" />
+    <input name="specular_roughness" type="float" nodename="prefixed" />
+    <input name="metalness" type="float" nodename="absolute" />
+  </standard_surface>
+)");
+        return true;
+    };
+    const MaterialXDocument nestedMaps = read(wrap(R"(
+  <xi:include href="library/outer.mtlx" />
+  <surfacematerial name="Maps" type="material"><input name="surfaceshader" type="surfaceshader" nodename="NestedMaps" /></surfacematerial>
+)", "version=\"1.38\" fileprefix=\"main/\""), &ok, &error, imageLibrary);
+    check(ok && nestedMaps.materials.size() == 1 && hasMap(nestedMaps.materials[0], MaterialMap::BaseColor, "library/nested/color.png"),
+          "a nested image without a prefix is beside the document that names it");
+    check(ok && nestedMaps.materials.size() == 1 && hasMap(nestedMaps.materials[0], MaterialMap::Roughness, "library/nested/maps/rough.png"),
+          "an included image's own relative file prefix is applied inside its document's folder");
+    check(ok && nestedMaps.materials.size() == 1 && hasMap(nestedMaps.materials[0], MaterialMap::Metalness, "/absolute/metal.png"),
+          "an included image's absolute filename is not rebased");
 
     // A NESTED include is written relative to the document it stands in: the reader hands it
     // over relative to the document being read, whose folder is the one the caller knows.
