@@ -358,6 +358,8 @@ add_executable(
     src/help/helpwindow.h
     src/help/helpmanual.cpp               # the manual's manifest, embedded Markdown pages and page styling
     src/help/helpmanual.h
+    src/help/supportdialog.cpp            # Help -> Support: community links and the manual's Troubleshooting page
+    src/help/supportdialog.h
     src/help/whatsnewdialog.cpp           # "What's New in x.y.z": the version's release notes, once per version at startup
     src/help/whatsnewdialog.h
     src/help/licensenotice.cpp            # Help -> License: the copyright, license and trademark notices (AGPL "Appropriate Legal Notices")

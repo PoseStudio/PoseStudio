@@ -11,9 +11,9 @@
  * joint/limb/pose, mirror pose/limb), Turn Joint with Mouse and Preferences; the whole View menu
  * (Show Skeleton, the axis views, Flip, Frame Selected and Home View — all with app-wide
  * shortcuts in Blender's numpad convention — and VR Mode); Render → Render Image / Show Render
- * Window; Help → the User Manual (F1), What's New, the release notes, the website link, Check
- * for Updates, About, License and About Qt. The remaining entries (Open Recent, Save Copy,
- * Export, Undo History, Copy / Paste, Tutorials, Support) are disabled placeholders that
+ * Window; Help → the User Manual (F1), What's New, the release notes, Tutorials, Support, the
+ * website link, Check for Updates, About, License and About Qt. The remaining entries (Open Recent,
+ * Save Copy, Export, Undo History, Copy / Paste) are disabled placeholders that
  * establish the menu structure and icon conventions those features will slot into — enabling one
  * means replacing its disabled entry with a real handler here.
  *
@@ -33,6 +33,7 @@
 #include "constants.h"
 #include "updatecheck.h"
 #include "helpwindow.h"
+#include "supportdialog.h"
 #include "whatsnewdialog.h"
 #include "licensenotice.h"   // Help → License: the program's legal notices (see the header)
 #include "renderwindow.h"    // Render → Render Image: the Render window and its session
@@ -423,8 +424,15 @@ void MenuManager::buildHelpMenu() {
     QObject::connect(releaseNotesAction, &QAction::triggered, mainWindow, [this]() {
         HelpWindow::open(mainWindow, QStringLiteral("whats-new"));
     });
-    helpMenu->addAction(tr("Tutorials"))->setEnabled(false);
-    helpMenu->addAction(tr("Support"))->setEnabled(false);
+    QAction *tutorialsAction = helpMenu->addAction(tr("Tutorials"));
+    QObject::connect(tutorialsAction, &QAction::triggered, mainWindow, [this]() {
+        HelpWindow::open(mainWindow, QStringLiteral("poses"));
+    });
+    QAction *supportAction = helpMenu->addAction(tr("Support"));
+    QObject::connect(supportAction, &QAction::triggered, mainWindow, [this]() {
+        auto *dialog = new SupportDialog(mainWindow);
+        dialog->open();
+    });
     helpMenu->addSeparator();
 
     QAction *websiteAction = helpMenu->addAction(QIcon(":/resources/icons/globe.png"), "PoseStudio.org");

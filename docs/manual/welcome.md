@@ -17,7 +17,7 @@ This manual describes everything that works in the version you are running. It o
 
 ## What it does not do yet
 
-PoseStudio is an early-stage project. Animation and timelines are on the roadmap but do not exist in this build. The menu entries that are always greyed out — File → Open Recent, Save Copy and Export; Edit → Undo History, Copy and Paste; Help → Tutorials and Support — are placeholders for something planned. (Other entries are greyed only until they have something to act on: the Edit menu's pose entries until a joint is selected or a figure is in the scene, View → Recenter VR View until VR Mode is on.) The project's website and release notes say what is coming; see [What's New](changelog.md) for what changed in this version.
+PoseStudio is an early-stage project. Animation and timelines are on the roadmap but do not exist in this build. The menu entries that are always greyed out — File → Open Recent, Save Copy and Export; Edit → Undo History, Copy and Paste — are placeholders for something planned. (Other entries are greyed only until they have something to act on: the Edit menu's pose entries until a joint is selected or a figure is in the scene, View → Recenter VR View until VR Mode is on.) The project's website and release notes say what is coming; see [What's New](changelog.md) for what changed in this version.
 
 ## How to use this manual
 
