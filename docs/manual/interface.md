@@ -40,7 +40,10 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 
 **Render** — *Render Image* (`F12`) opens the Render window on its Cycles tab and makes a Cycles render of the scene as it is now; *Show Render Window* brings the window and its last picture back; *Cartoon Settings…* opens the window on its Cartoon tab, the cartoon renderer's settings. See [Rendering](rendering.md) and [Cartoon Rendering](cartoon.md).
 
-**Help** — this manual (`F1`), *What's New…* (this version's release notes in their own window — the one that opens by itself the first time a new version starts, see [Privacy and Updates](privacy-updates.md#whats-new-after-an-update)), the release notes (the manual's *What's New* page, the full history), the website, the update check, and the About screens. *Tutorials* and *Support* are placeholders.
+**Help** — this manual (`F1`), *What's New…* (this version's release notes in their own window — the one that opens by itself the first time a new version starts, see [Privacy and Updates](privacy-updates.md#whats-new-after-an-update)), the release notes (the manual's *What's New* page, the full history), the website, the update check, and the About screens.
+
+- **Tutorials** opens [Poses Step by Step](poses.md) in the manual.
+- **Support** opens a dialog with links to Discord, GitHub Discussions, bug reporting, and community@posestudio.org. Choose **Troubleshooting** to open the [Troubleshooting page](troubleshooting.md) in the manual.
 
 ## The viewport strip
 
