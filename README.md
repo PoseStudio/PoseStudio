@@ -1,6 +1,6 @@
 <a href="https://discord.gg/SaKvt9aYCM"><img src="https://discord.com/api/guilds/1509182819954458624/widget.png?style=shield" align="right"></a>
 <!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
-[![All Contributors](https://img.shields.io/badge/all_contributors-6-orange.svg?style=flat-square)](#contributors-)
+[![All Contributors](https://img.shields.io/badge/all_contributors-8-orange.svg?style=flat-square)](#contributors-)
 <!-- ALL-CONTRIBUTORS-BADGE:END -->
 <img src="/docs/assets/images/logo_1.png" width="360" alt="PoseStudio">
 
@@ -286,6 +286,10 @@ Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/d
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/FIRA94"><img src="https://avatars.githubusercontent.com/u/57450621?v=4?s=100" width="100px;" alt="Fira94"/><br /><sub><b>Fira94</b></sub></a><br /><a href="#ideas-Fira94" title="Ideas, Planning, & Feedback">🤔</a> <a href="#design-Fira94" title="Design">🎨</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://yash-jain221.github.io/"><img src="https://avatars.githubusercontent.com/u/67899878?v=4?s=100" width="100px;" alt="Yash Jain"/><br /><sub><b>Yash Jain</b></sub></a><br /><a href="https://github.com/PoseStudio/PoseStudio/commits?author=yash-jain221" title="Code">💻</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/DmitryAkDev"><img src="https://avatars.githubusercontent.com/u/25522773?v=4?s=100" width="100px;" alt="DmitryAkDev"/><br /><sub><b>DmitryAkDev</b></sub></a><br /><a href="https://github.com/PoseStudio/PoseStudio/commits?author=DmitryAkDev" title="Code">💻</a> <a href="#platform-DmitryAkDev" title="Packaging/porting to new platform">📦</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/RiyanshJaiswal"><img src="https://avatars.githubusercontent.com/u/157954803?v=4?s=100" width="100px;" alt="Riyansh Jaiswal"/><br /><sub><b>Riyansh Jaiswal</b></sub></a><br /><a href="https://github.com/PoseStudio/PoseStudio/commits?author=RiyanshJaiswal" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/Cap-Rehan"><img src="https://avatars.githubusercontent.com/u/210681391?v=4?s=100" width="100px;" alt="Rehan Ansari"/><br /><sub><b>Rehan Ansari</b></sub></a><br /><a href="https://github.com/PoseStudio/PoseStudio/commits?author=Cap-Rehan" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>

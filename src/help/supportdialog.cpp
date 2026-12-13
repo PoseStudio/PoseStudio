@@ -41,7 +41,9 @@ SupportDialog::SupportDialog(QWidget *owner)
         .arg(link(QStringLiteral("https://discord.gg/SaKvt9aYCM"), tr("Discord")),
              link(QStringLiteral("https://github.com/PoseStudio/PoseStudio/discussions"),
                   tr("GitHub Discussions")),
-             link(QStringLiteral("https://github.com/PoseStudio/PoseStudio/issues/new"),
+             // (The bug report FORM, which asks for the steps, the version and the system: the
+             // bare issues/new address opens a blank issue.)
+             link(QStringLiteral("https://github.com/PoseStudio/PoseStudio/issues/new?template=bug_report.yml"),
                   tr("Report a Bug")),
              link(troubleshooting, tr("Troubleshooting")),
              link(QStringLiteral("mailto:%1").arg(email), tr("Email %1").arg(email))));

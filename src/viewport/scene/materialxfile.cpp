@@ -1096,6 +1096,12 @@ std::string folderOfHref(const std::string& href) {
 /// nested include's href as written, it looked for "shared.mtlx" beside the first document
 /// where it lies beside the second, did not find it, and the materials that needed it read as
 /// none or lost their inputs, in silence.
+/// @p folders takes, for each top-level element that came from an INCLUDED document, that
+/// document's folder (the same @p base): an image file is named relative to the document that
+/// names it, and once the elements are spliced into one tree nothing else says which that was
+/// (NodeIndex::texturePath reads it). An included element that has no `fileprefix` of its own
+/// is given its own root's — an empty one where that root has none — so the prefix of the
+/// document that includes it never applies to it: a document means the same included as alone.
 void spliceIncludes(Xml& root, const MaterialXInclude& include, int depth, int& budget, const std::string& base, DocumentFolders& folders) {
     if (!include || depth > 8) {
         return;

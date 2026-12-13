@@ -269,7 +269,8 @@ gesture) — and talk to the engine only through `ViewportWidget`.
 
 **`src/preferences/`** — `PreferencesDialog` and one `PreferencesPanel` subclass a page.
 **`src/help/`** — `HelpWindow` and `HelpManual` (the manual: Markdown from `docs/manual/`, embedded
-in the executable), `WhatsNewDialog`, `LicenseNotice`. **`src/widgets/`** — the two standard
+in the executable), `WhatsNewDialog`, `LicenseNotice`, `SupportDialog` (Help → Support: the
+ways to get help). **`src/widgets/`** — the two standard
 controls: `DragNumberBox` (every bounded number: a scrub field) and `MenuPickerButton` (every
 dropdown: a button that opens a real `QMenu`).
 
