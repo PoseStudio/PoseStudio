@@ -34,6 +34,8 @@ inline constexpr const char* kShaderNames[] = {
     "depthresolve.frag", "splat.vert",      "splat.frag",      "splatmask.frag",
     "traced.frag",       "depthcutout.frag", "photoresolve.frag",
     "toonedge.frag",     "toonline.frag",    "toonfeature.frag", "toonthin.frag",
+    "backdropimage.vert", "backdropimage.frag",
+    "backdroptraced.frag", // (a VARIANT: backdropimage.frag compiled with BACKDROP_OVER_TRACED, the Rendered mode's)
     "meshcutout.frag", // (a VARIANT: mesh.frag compiled with MESH_CUTOUT — cmake/Shaders.cmake's SHADER_VARIANTS)
     "toonedgems.frag", // (a VARIANT: toonedge.frag compiled with TOON_EDGE_MS, for a multisampled device)
 };

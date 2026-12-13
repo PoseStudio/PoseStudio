@@ -1,0 +1,297 @@
+# THE AI ENHANCE PASS (2026-12-11, docs/AI_ENHANCE_PLAN.md Milestone 3): a Cycles render
+# enhanced once it has finished — here by the TEST helper over stand-in models, which only alters
+# the picture (tools/enhance/fakehelper.cpp), so what is checked is the plumbing: the pass runs
+# after the render, its picture is what is shown and saved, the render's own is kept beside it,
+# the Render window's AI row. The real pass is looked at by hand (the plan's Milestone 3 results).
+# Needs a build with the render engine. run_extra.sh gives it the stand-ins:
+#   POSESTUDIO_ENHANCE_HELPER=<build>/PoseStudioEnhanceFake.exe
+#   POSESTUDIO_ENHANCE_MANIFESTS=<out>/assets_enhance/manifests
+#   POSESTUDIO_ENHANCE_MODELS_DIR=<out>/assets_enhance/standard
+wait 20
+
+# A render with the pass off, then one with it on: the second is saved as the pass's picture
+# (render/enhanced.png) beside the render's own (render/enhanced_plain.png).
+render plain 320 240 16
+expect render.ok == 1
+expect render.enhanced == 0
+render enhanced 320 240 16 enhance 50
+expect render.ok == 1
+expect render.enhanced == 1
+expect render.enhanceseconds > 0
+expect render.enhancediff > 0.2
+# (The exposure keep gives the render's tone back: the stand-in's change is all tone.)
+expect render.mean > 20
+expect render.plainmean > 20
+# THE CLOSE-UPS (2026-12-13): the hands and feet the render shows (masks of their own flesh, read
+# from the scene as captured) each get a pass of their own after the whole picture's.
+expect render.enhanceparts >= 2
+expect render.enhancecloseups >= 2
+render nocloseups 320 240 16 enhance 50 nocloseups
+expect render.enhanced == 1
+expect render.enhanceparts >= 2
+expect render.enhancecloseups == 0
+# THE NEGATIVE PROMPT: the stand-in standard model runs at cfg 1 and takes one at its negativeCfg.
+render negative 320 240 16 enhance 50 negative=blemishes,_spots
+expect render.ok == 1
+expect render.enhanced == 1
+
+# A user's WHOLE CHECKPOINT (the models folder's "My Own Model": its text encoder and VAE inside
+# it) runs as one — handed to the runtime as a diffusion model alone it had no text encoder, and
+# the pass failed: "a checkpoint or text encoder path is required" (2026-12-12; the stand-in
+# helper keeps the runtime's rule).
+render mine 320 240 16 enhance 50 model=own
+expect render.ok == 1
+expect render.enhanced == 1
+expect render.enhancediff > 0.2
+# (A model of the user's own makes no close-ups unless its settings file gives it them.)
+expect render.enhancecloseups == 0
+
+# THE RENDER WINDOW (2026-12-12): no AI switch — the AI Enhance tab is always live, and the pass
+# runs only when Render AI, the Render button with that tab in front, is pressed. The button is
+# greyed while anything renders (renderactive counts a Cycles render and the pass alike); Esc stops.
+renderwindow
+wait 10
+expect uicount.render.tabs == 1
+expect uivalue.render.tabs.0 == 0
+expect uicount.render.enhance == 0
+expect uicount.render.stop == 0
+ui set render.samples 0 16
+# The Render tab's Render: a Cycles render, greyed while it runs, and no pass after it.
+ui click render.start 0
+expect renderactive == 1
+expect uienabled.render.start.0 == 0
+wait 300
+expect renderactive == 0
+expect uienabled.render.enhance.compare.0 == 0
+# … and greyed once it has finished (2026-12-13): what it would make is what is shown. A setting
+# changed brings it back; the same setting again greys it again; the scene unchanged keeps it greyed.
+expect uienabled.render.start.0 == 0
+ui set render.samples 0 17
+expect uienabled.render.start.0 == 1
+ui set render.samples 0 16
+expect uienabled.render.start.0 == 0
+wait 30
+expect uienabled.render.start.0 == 0
+uishot 01_cycles_only
+# The AI Enhance tab: live, nothing changed on it runs anything.
+ui pick render.tabs 0 1
+expect uivalue.render.tabs.0 == 1
+expect uienabled.render.enhance.strength.0 == 1
+expect uivalue.render.enhance.strength.0 == 50
+expect uivisible.render.enhance.model.0 == 1
+expect uicount.render.enhance.prompt.apply == 0
+expect uienabled.render.enhance.closeups.0 == 1
+ui set render.enhance.strength 0 60
+expect renderactive == 0
+# Render AI with the Cycles render shown: the pass alone, on it (its picture is kept: no new render).
+ui click render.start 0
+expect renderactive == 1
+expect uienabled.render.start.0 == 0
+expect uienabled.render.save.0 == 1
+wait 300
+expect renderactive == 0
+expect uienabled.render.enhance.compare.0 == 1
+uishot 02_enhanced
+# Asked again at the same settings: Render AI is greyed (the result is shown), nothing runs.
+expect uienabled.render.start.0 == 0
+ui click render.start 0
+expect renderactive == 0
+# Another Strength runs nothing until asked; Esc stops the pass, the earlier result still shown.
+ui set render.enhance.strength 0 80
+expect renderactive == 0
+ui click render.start 0
+expect renderactive == 1
+ui key render.window 0 esc
+expect renderactive == 0
+expect uienabled.render.enhance.compare.0 == 1
+ui click render.start 0
+wait 300
+expect renderactive == 0
+uishot 03_strength80
+
+# THE MODELS FOLDER (2026-12-12): one folder for every model — the stand-in standard model at its
+# top and, as a user's would, a model of their own in a folder of its own and a LoRA. The list is
+# always shown: the standard model, the user's model, and a greyed line saying a file is no model.
+expect uivisible.render.enhance.openmodels.0 == 1
+expect uienabled.render.enhance.openmodels.0 == 1
+ui click render.enhance.openmodels 0
+expect uivalue.render.enhance.model.0 == 0
+# (The greyed line cannot be chosen.)
+ui pick render.enhance.model 0 2
+expect uivalue.render.enhance.model.0 == 0
+
+# THE PROMPT: the model's own in the box ("a stand-in"), Reset greyed until it is changed. No
+# Apply: Render AI (Ctrl+Enter) runs the pass with what the box holds; typing, a pick and Reset
+# run nothing.
+expect uivisible.render.enhance.prompt.0 == 1
+expect uivalue.render.enhance.prompt.0 == 10
+expect uivalue.render.enhance.promptpicker.0 == 0
+expect uienabled.render.enhance.prompt.reset.0 == 0
+ui type render.enhance.prompt 0 a stand-in, with warmer light
+expect uivalue.render.enhance.promptpicker.0 == -1
+expect uienabled.render.enhance.prompt.reset.0 == 1
+expect renderactive == 0
+ui click render.start 0
+expect renderactive == 1
+wait 200
+uishot 04_prompt
+# Saved under a name: the picker shows it.
+ui call render.window 0 savePromptAs Warm light
+expect uivalue.render.enhance.promptpicker.0 == 1
+# Reset: the model's own again.
+ui click render.enhance.prompt.reset 0
+expect renderactive == 0
+expect uivalue.render.enhance.prompt.0 == 10
+expect uivalue.render.enhance.promptpicker.0 == 0
+expect uienabled.render.enhance.prompt.reset.0 == 0
+# The saved prompt chosen: in the box.
+ui pick render.enhance.promptpicker 0 1
+expect renderactive == 0
+expect uivalue.render.enhance.prompt.0 == 29
+expect uivalue.render.enhance.promptpicker.0 == 1
+# Deleted: the text stays, and no saved prompt holds it.
+ui call render.window 0 deletePrompt Warm light
+expect uivalue.render.enhance.promptpicker.0 == -1
+ui click render.enhance.prompt.reset 0
+# THE NEGATIVE PROMPT (2026-12-13): the stand-in has none of its own, and takes one (its negativeCfg).
+# Typed, it is an edit; Reset empties it again; saved, a prompt carries it.
+expect uivisible.render.enhance.negative.0 == 1
+expect uienabled.render.enhance.negative.0 == 1
+expect uivalue.render.enhance.negative.0 == 0
+ui type render.enhance.negative 0 blemishes, spots
+expect uivalue.render.enhance.promptpicker.0 == -1
+expect uienabled.render.enhance.prompt.reset.0 == 1
+expect renderactive == 0
+ui call render.window 0 savePromptAs No spots
+expect uivalue.render.enhance.promptpicker.0 == 1
+ui click render.enhance.prompt.reset 0
+expect uivalue.render.enhance.negative.0 == 0
+expect uivalue.render.enhance.promptpicker.0 == 0
+ui pick render.enhance.promptpicker 0 1
+expect uivalue.render.enhance.negative.0 == 16
+expect uivalue.render.enhance.prompt.0 == 10
+ui call render.window 0 deletePrompt No spots
+ui click render.enhance.prompt.reset 0
+expect uivalue.render.enhance.negative.0 == 0
+ui type render.enhance.prompt 0 a stand-in, with warmer light
+# Another model: a prompt of the user's stays; Reset gives that model's own ("my own model's prompt").
+ui pick render.enhance.model 0 1
+expect renderactive == 0
+expect uivalue.render.enhance.model.0 == 1
+expect uivalue.render.enhance.prompt.0 == 29
+ui click render.enhance.prompt.reset 0
+expect uivalue.render.enhance.prompt.0 == 21
+# … and its own negative prompt ("my own model's negative", run with guidance); it makes no close-ups.
+expect uivalue.render.enhance.negative.0 == 23
+expect uienabled.render.enhance.negative.0 == 1
+expect uienabled.render.enhance.closeups.0 == 0
+# Back to the standard model: the boxes, holding the model's own prompts, follow it.
+ui pick render.enhance.model 0 0
+expect uivalue.render.enhance.model.0 == 0
+expect uivalue.render.enhance.prompt.0 == 10
+expect uivalue.render.enhance.negative.0 == 0
+expect uienabled.render.enhance.closeups.0 == 1
+uishot 05_models
+
+# RENDER AI WITH NO CYCLES RENDER SHOWN: a Cartoon picture (the Cartoon tab's Render Cartoon),
+# then Render AI — a Cycles render is made first, and the pass runs once it has finished.
+ui pick render.tabs 0 2
+ui click render.start 0
+expect renderactive == 0
+expect uienabled.render.enhance.compare.0 == 0
+ui pick render.tabs 0 1
+ui click render.start 0
+expect renderactive == 1
+expect uienabled.render.save.0 == 0
+wait 400
+expect renderactive == 0
+expect uienabled.render.save.0 == 1
+expect uienabled.render.enhance.compare.0 == 1
+uishot 06_cycles_then_ai
+ui pick render.tabs 0 0
+
+# THE TABS (2026-12-12): the settings stand on three tabs right of the picture — Render, AI
+# Enhance and Cartoon, the last the cartoon renderer's settings (a tab of the main window's until
+# that day: there is one Cartoon panel, the Render window's). A tab picked is brought to the front
+# and the others' controls are hidden.
+expect uicount.toon.style == 1
+ui pick render.tabs 0 2
+expect uivalue.render.tabs.0 == 2
+expect uivisible.toon.style.0 == 1
+expect uivisible.render.enhance.prompt.0 == 0
+uishot 07_cartoon_tab
+ui pick render.tabs 0 0
+# (The Cycles tab: no Engine picker since 2026-12-13 — a Cartoon render is the Cartoon tab's.)
+expect uicount.render.engine == 0
+expect uivisible.render.samples.0 == 1
+expect uivisible.toon.style.0 == 0
+
+# THE RENDER BUTTON FOLLOWS THE TAB (2026-12-12): with the Cartoon tab in front it makes a
+# Cartoon render — at once, nothing runs after the click; on the Cycles tab, a Cycles render. The
+# Cartoon tab has no buttons of its own to render or to switch the viewport, and there is no Stop
+# button: Esc stops a running render.
+expect uicount.toon.show == 0
+expect uicount.toon.render == 0
+ui pick render.tabs 0 2
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+expect renderactive == 0
+expect uienabled.render.save.0 == 1
+expect uienabled.render.enhance.compare.0 == 0
+# Greyed once made; a cartoon setting changed (the Cartoon tab's, read from the scene) brings it back.
+expect uienabled.render.start.0 == 0
+toon shadowSize 60
+wait 20
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+expect uienabled.render.start.0 == 0
+uishot 08_cartoon_rendered
+ui pick render.tabs 0 0
+ui click render.start 0
+wait 2
+expect renderactive == 1
+expect uienabled.render.start.0 == 0
+uishot 09_rendering
+ui key render.window 0 esc
+wait 5
+expect renderactive == 0
+expect uienabled.render.start.0 == 1
+expect uicount.render.start == 1
+
+# THE MAIN WINDOW'S RENDER (2026-12-13): Render → Render Image, F12 there and the strip's Render
+# button open the window on its Cycles tab and render the scene as it is now, whatever tab the
+# window was left on.
+ui pick render.tabs 0 2
+renderwindow start
+wait 10
+expect uivalue.render.tabs.0 == 0
+expect renderactive == 1
+wait 300
+expect renderactive == 0
+# Greyed once it has finished, and kept so while nothing changes; the scene changed brings it back.
+expect uienabled.render.start.0 == 0
+wait 30
+expect uienabled.render.start.0 == 0
+orbit 10 0
+wait 20
+expect uienabled.render.start.0 == 1
+# Render AI on a render of the scene as it was before the change: a Cycles render is made first.
+ui pick render.tabs 0 1
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+expect renderactive == 1
+expect uienabled.render.save.0 == 0
+wait 400
+expect renderactive == 0
+expect uienabled.render.enhance.compare.0 == 1
+expect uienabled.render.start.0 == 0
+uishot 10_ai_after_change
+# The main window's render again with nothing changed: a render all the same.
+renderwindow start
+wait 10
+expect uivalue.render.tabs.0 == 0
+expect renderactive == 1
+ui key render.window 0 esc
+wait 5
+expect renderactive == 0
+expect uienabled.render.start.0 == 1

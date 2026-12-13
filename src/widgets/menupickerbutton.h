@@ -27,6 +27,7 @@
 #include <QPushButton>
 #include <QString>
 
+class QAction;
 class QActionGroup;
 class QMenu;
 
@@ -44,6 +45,7 @@ public:
         QString label;                ///< Menu text; also the caption when chosen
         bool    separatorAfter = false; ///< Draw a separator under this entry (groups)
         QString toolTip;              ///< Optional tooltip (the menu opts into showing them)
+        bool    enabled = true;       ///< A greyed entry says something and cannot be chosen
     };
 
     explicit MenuPickerButton(QWidget* parent = nullptr);
@@ -63,6 +65,11 @@ public:
     /// Shows a caption that is not one of the items (e.g. "Perspective" once the camera leaves
     /// every named view). Every check mark is cleared; currentIndex() becomes -1.
     void setDetachedCaption(const QString& caption);
+
+    /// Actions that are no choices — "Save Prompt As…" under a list of prompts — shown under a
+    /// separator after the items, and kept there by every setItems(). Not checkable, never in the
+    /// exclusive group, never the caption; the caller owns them (and wires their triggered()).
+    void setTrailingActions(const QList<QAction*>& actions);
 
     /// The underlying menu, for per-picker styling (a stylesheet, a minimum width).
     QMenu* pickerMenu() const { return m_menu; }
@@ -84,7 +91,10 @@ signals:
 private:
     void updateCaption();
 
+    void appendTrailingActions();
+
     QList<Item>   m_items;
+    QList<QAction*> m_trailing;
     QMenu*        m_menu = nullptr;
     QActionGroup* m_group = nullptr;
     QString       m_prefix;

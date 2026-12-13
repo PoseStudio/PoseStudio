@@ -25,8 +25,9 @@
 #                                 posestudio_glm for anything that includes GLM, Qt modules
 #     [DEFINITIONS <defs...>])    compile definitions of its own
 #
-# No tool has a Q_OBJECT in it, so Qt's generators (moc, uic, rcc) are switched off for all of
-# them: nothing generated is compiled into a tool, and no tool gets an _autogen project.
+# Qt's generators (moc, uic, rcc) are switched off for every tool: nothing generated is compiled
+# into one, and none gets an _autogen project. The one tool that tests a class with signals
+# (the AI Enhance check, at the end of this file) switches moc back on for itself.
 #
 # A tool that links Qt needs Qt's DLLs when it runs, and nothing copies them next to it (that is
 # done for a release package only): on Windows its test gets Qt's bin folder at the front of its
@@ -295,6 +296,24 @@ posestudio_check_tool(PoseStudioMaterialFileCheck material-file-check
         posestudio_glm
 )
 
+# The environment's reflection map's guard (tools/environment): the rough mips of the prefiltered
+# cube hold the GGX lobe's true average of the panorama — a small bright sun included, which read
+# as points made a scatter of hot dots (wet-looking skin in the viewport) — against an exact sum
+# over every texel. No Qt, no Vulkan.
+posestudio_check_tool(PoseStudioEnvironmentCheck environment-check
+    SOURCES
+        tools/environment/check_environment.cpp
+        src/viewport/scene/environment.cpp
+        src/viewport/stb_impl.cpp  # --report reads a real .hdr
+    INCLUDES
+        src/viewport/scene
+        src/viewport/rendering     # ibldata.h (environment.h's bake products)
+        src/viewport/util
+        ${stb_SOURCE_DIR}
+    LIBRARIES
+        posestudio_glm
+)
+
 # The MaterialX material reader's guard and report tool (tools/materialx): the four shading
 # models, the texture nodes (slot, channel, factor, placement), prefixes and color spaces, the
 # older document form, includes, and what is not a material file — on documents written in the
@@ -363,6 +382,7 @@ posestudio_check_tool(PoseStudioScriptLinkCheck script-link-check
         tools/scriptlink/check_links.cpp
         src/assets/assetscriptlink.cpp
     INCLUDES
+        src
         src/assets
         src/core
     LIBRARIES
@@ -385,6 +405,7 @@ posestudio_check_tool(PoseStudioAssetDbCheck asset-db-check
         src/core/builtinlibrary.cpp
         src/core/database.cpp
         src/core/librarypaths.cpp
+        src/core/preferencesmanager.cpp
     INCLUDES
         src
         src/assets
@@ -540,3 +561,140 @@ posestudio_check_tool(PoseStudioImportCheck import-check
         posestudio_glm
         lightusd_static
 )
+
+# THE AI ENHANCE HELPER'S PROTOCOL (tools/enhance): the test helper and the check that drives it.
+#
+# PoseStudioEnhanceFake is the REAL helper's command loop (engines/enhance/helperloop.cpp) over a
+# stand-in that loads nothing and only alters the picture (tools/enhance/fakehelper.cpp) — built
+# always, so that the protocol is tested in every build, also one made without the engine
+# (cmake/EnhanceEngine.cmake). It is no check of its own: the check below starts it.
+add_executable(PoseStudioEnhanceFake
+    tools/enhance/fakehelper.cpp
+    engines/enhance/helperloop.cpp
+    engines/enhance/helperloop.h
+    engines/enhance/modelfile.cpp
+    engines/enhance/modelfile.h
+    src/render/enhance/enhanceprotocol.h
+)
+set_target_properties(PoseStudioEnhanceFake PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+posestudio_own_code(PoseStudioEnhanceFake)
+target_include_directories(PoseStudioEnhanceFake PRIVATE
+    engines/enhance
+    src/render/enhance
+    ${nlohmann_json_SOURCE_DIR}/single_include
+    ${stb_SOURCE_DIR}
+)
+if(WIN32)
+    # (UTF-8 as the process's code page, as the application and the real helper have it.)
+    target_sources(PoseStudioEnhanceFake PRIVATE ${CMAKE_SOURCE_DIR}/resources/PoseStudio.manifest)
+endif()
+
+# The check: the protocol spoken directly to the test helper, and the application's backend
+# (LocalEnhanceBackend, src/render/enhance) driving it — runs, progress, the helper kept between
+# jobs, cancel, a crash, a bad request, another protocol version, a mute or missing helper. The
+# backend has signals, so this tool (unlike the others) has moc run over it.
+posestudio_check_tool(PoseStudioEnhanceCheck enhance-protocol-check
+    SOURCES
+        tools/enhance/check_enhance.cpp
+        tools/enhance/testmodelfiles.h
+        src/render/enhance/enhancebackend.h
+        src/render/enhance/enhancehelperprocess.cpp
+        src/render/enhance/enhancehelperprocess.h
+        src/render/enhance/localenhancebackend.cpp
+        src/render/enhance/localenhancebackend.h
+        src/render/enhance/enhanceprotocol.h
+    INCLUDES
+        src/render/enhance
+        ${nlohmann_json_SOURCE_DIR}/single_include
+    DEFINITIONS
+        POSESTUDIO_ENHANCE_FAKE_PATH="$<TARGET_FILE:PoseStudioEnhanceFake>"
+    LIBRARIES
+        Qt6::Core
+        Qt6::Gui
+)
+set_target_properties(PoseStudioEnhanceCheck PROPERTIES AUTOMOC ON)
+add_dependencies(PoseStudioEnhanceCheck PoseStudioEnhanceFake)
+
+# The models: the descriptions (manifests, the families, an override) and every one shipped in
+# engines/enhance/models; the store over folders the check makes, read by the test helper
+# (EnhanceProber); and the downloader against an HTTP server in the check itself — resume, a
+# server without ranges, a redirect, a checksum or a size that differs, a timeout, a cancel, the
+# refusal in a scripted run. Like the check above, moc runs over it.
+posestudio_check_tool(PoseStudioEnhanceModelCheck enhance-model-check
+    SOURCES
+        tools/enhance/check_enhancemodels.cpp
+        tools/enhance/testmodelfiles.h
+        src/render/enhance/enhancebackend.h
+        src/render/enhance/enhancedownloader.cpp
+        src/render/enhance/enhancedownloader.h
+        src/render/enhance/enhancehelperprocess.cpp
+        src/render/enhance/enhancehelperprocess.h
+        src/render/enhance/enhancemodels.cpp
+        src/render/enhance/enhancemodels.h
+        src/render/enhance/enhancemodelstore.cpp
+        src/render/enhance/enhancemodelstore.h
+        src/render/enhance/enhanceprober.cpp
+        src/render/enhance/enhanceprober.h
+        src/render/enhance/enhanceprotocol.h
+        src/render/enhance/localenhancebackend.cpp
+        src/render/enhance/localenhancebackend.h
+    INCLUDES
+        src/render/enhance
+        src/core
+        ${nlohmann_json_SOURCE_DIR}/single_include
+    DEFINITIONS
+        POSESTUDIO_ENHANCE_FAKE_PATH="$<TARGET_FILE:PoseStudioEnhanceFake>"
+        POSESTUDIO_ENHANCE_MODELS_SOURCE="${CMAKE_SOURCE_DIR}/engines/enhance/models"
+    LIBRARIES
+        Qt6::Core
+        Qt6::Network
+        Qt6::Concurrent
+)
+set_target_properties(PoseStudioEnhanceModelCheck PROPERTIES AUTOMOC ON)
+add_dependencies(PoseStudioEnhanceModelCheck PoseStudioEnhanceFake)
+
+# THE AI ENHANCE PASS AS A RENDER'S LAST STEP (tools/enhance/check_enhancestage.cpp): the exposure
+# keep on pictures the check makes, the hands' and feet's masks of a render (src/render/renderparts.h),
+# and the stage (src/render/enhance/enhancestage.h) run through the process's service with the test
+# helper over stand-in model files — its close-ups included.
+posestudio_check_tool(PoseStudioEnhanceStageCheck enhance-stage-check
+    SOURCES
+        tools/enhance/check_enhancestage.cpp
+        src/render/enhance/enhancebackend.h
+        src/render/enhance/enhancedownloader.cpp
+        src/render/enhance/enhancedownloader.h
+        src/render/enhance/enhancehelperprocess.cpp
+        src/render/enhance/enhancehelperprocess.h
+        src/render/enhance/enhancemodels.cpp
+        src/render/enhance/enhancemodels.h
+        src/render/enhance/enhancemodelstore.cpp
+        src/render/enhance/enhancemodelstore.h
+        src/render/enhance/enhanceprober.cpp
+        src/render/enhance/enhanceprober.h
+        src/render/enhance/enhanceprotocol.h
+        src/render/enhance/enhanceservice.cpp
+        src/render/enhance/enhanceservice.h
+        src/render/enhance/enhancestage.cpp
+        src/render/enhance/enhancestage.h
+        src/render/enhance/exposurekeep.cpp
+        src/render/enhance/exposurekeep.h
+        src/render/enhance/localenhancebackend.cpp
+        src/render/enhance/localenhancebackend.h
+        src/render/renderparts.cpp
+        src/render/renderparts.h
+    INCLUDES
+        src/render/enhance
+        src/render
+        src/core
+        src/viewport/util
+        ${nlohmann_json_SOURCE_DIR}/single_include
+    DEFINITIONS
+        POSESTUDIO_ENHANCE_FAKE_PATH="$<TARGET_FILE:PoseStudioEnhanceFake>"
+    LIBRARIES
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Network
+        Qt6::Concurrent
+)
+set_target_properties(PoseStudioEnhanceStageCheck PROPERTIES AUTOMOC ON)
+add_dependencies(PoseStudioEnhanceStageCheck PoseStudioEnhanceFake)

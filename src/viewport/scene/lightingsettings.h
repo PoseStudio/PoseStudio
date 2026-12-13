@@ -22,8 +22,8 @@ namespace pose {
 
 struct LightingSettings {
     float exposure              = 0.65f; ///< Overall brightness multiplier applied before tonemapping.
-    float diffuseIntensity      = 0.5f;  ///< Scales the environment (SH) diffuse contribution.
-    float specularIntensity     = 1.0f;  ///< Scales the prefiltered-environment specular reflection.
+    float diffuseIntensity      = 0.5f;  ///< The environment's strength: its soft (SH) diffuse light and, under the Specular dial, its reflection (a render's environment strength).
+    float specularIntensity     = 1.0f;  ///< The environment's reflection on top of its strength (the Diffuse dial): 1 = as a render reflects it (cameraubo.cpp).
     float ambientFill           = 0.15f; ///< Flat diffuse lift so a directional HDRI's shadow side isn't black.
     float keyIntensity          = 1.25f; ///< Intensity of the single analytic key light layered over the IBL.
     float environmentRotationDeg = 0.0f; ///< Spins the environment about the vertical axis (degrees).
@@ -45,11 +45,25 @@ struct LightingSettings {
                                          ///< lights the figure without being drawn behind it),
                                          ///< 1 = environment (infinite sphere), 2 = ground-projected
                                          ///< dome (the figure stands on the environment's floor
-                                         ///< instead of a horizon at infinity).
+                                         ///< instead of a horizon at infinity), 3 = IMAGE: a
+                                         ///< picture behind the scene, in EVERY shade mode
+                                         ///< (scene/backdropimage.h; the picture itself is the
+                                         ///< window's, not a dial: VulkanWindow::setBackdropImage).
+    int   backdropImageFit      = 0;     ///< Image mode: 0 = Fill (covers the picture, cropped),
+                                         ///< 1 = Fit (all of it, the rest the flat backdrop),
+                                         ///< 2 = Stretch (to the picture's shape).
     float backdropBlur          = 1.0f;  ///< Defocus in prefiltered-mip steps (0 = sharp).
     float backdropBrightness    = 1.0f;  ///< Backdrop-only exposure multiplier (the photographer's
                                          ///< "background a stop down" — subject lighting unchanged).
     float domeRadius            = 12.0f; ///< Dome mode: dome radius in world units (~metres).
+    // Image mode (backdropMode 3), in the tab's own units (scene/backdropimage.h applies them).
+    float backdropImageZoom       = 100.0f; ///< Percent of the fitted size, about the middle.
+    float backdropImageOffsetX    = 0.0f;   ///< Percent of the frame's width, + to the right.
+    float backdropImageOffsetY    = 0.0f;   ///< Percent of the frame's height, + up.
+    float backdropImageBrightness = 100.0f; ///< Percent: a multiplier on the picture's LIGHT.
+    float backdropImageContrast   = 100.0f; ///< Percent, about mid grey (display values).
+    float backdropImageSaturation = 100.0f; ///< Percent: 0 = grey, 200 = twice the color.
+    float backdropImageBlur       = 0.0f;   ///< Percent: 100 = a soft focus (backdropimage.h's kBlurFull).
     // Key-light shadows (the figure's self-shadowing + the PCSS ground shadow on the grid).
     bool  shadowsEnabled        = true;  ///< Off skips the shadow pass entirely (figure + ground).
     float shadowIntensity       = 0.75f; ///< 0..1: scales both the ground shadow's opacity and how
@@ -89,6 +103,13 @@ inline constexpr LightingFloat kLightingFloats[] = {
     {"backdropBlur", &LightingSettings::backdropBlur},
     {"backdropBrightness", &LightingSettings::backdropBrightness},
     {"domeRadius", &LightingSettings::domeRadius},
+    {"backdropImageZoom", &LightingSettings::backdropImageZoom},
+    {"backdropImageOffsetX", &LightingSettings::backdropImageOffsetX},
+    {"backdropImageOffsetY", &LightingSettings::backdropImageOffsetY},
+    {"backdropImageBrightness", &LightingSettings::backdropImageBrightness},
+    {"backdropImageContrast", &LightingSettings::backdropImageContrast},
+    {"backdropImageSaturation", &LightingSettings::backdropImageSaturation},
+    {"backdropImageBlur", &LightingSettings::backdropImageBlur},
     {"shadowIntensity", &LightingSettings::shadowIntensity},
     {"shadowSoftness", &LightingSettings::shadowSoftness},
     {"shadowReach", &LightingSettings::shadowReach},
@@ -97,16 +118,28 @@ inline constexpr LightingSwitch kLightingSwitches[] = {
     {"tonemap", &LightingSettings::tonemap},
     {"shadowsEnabled", &LightingSettings::shadowsEnabled},
 };
-/// ... and the one dial that is a whole number, the backdrop's mode (LightingSettings::backdropMode).
+/// ... and the two dials that are whole numbers, the backdrop's mode (LightingSettings::backdropMode)
+/// and the image backdrop's fit (LightingSettings::backdropImageFit).
 inline constexpr const char* kLightingBackdropModeKey = "backdropMode";
+inline constexpr const char* kLightingBackdropFitKey = "backdropImageFit";
+/// The backdrop modes (LightingSettings::backdropMode) and the image's fits, by name.
+inline constexpr int kBackdropOff = 0;
+inline constexpr int kBackdropEnvironment = 1;
+inline constexpr int kBackdropDome = 2;
+inline constexpr int kBackdropImage = 3;
+inline constexpr int kBackdropModeCount = 4;
+inline constexpr int kBackdropFitFill = 0;
+inline constexpr int kBackdropFitFit = 1;
+inline constexpr int kBackdropFitStretch = 2;
+inline constexpr int kBackdropFitCount = 3;
 
 // A dial declared in the struct and left out of the tables would be compared by no equality and
-// saved by no project. Every field occupies one four-byte slot (a float, the int, or a switch
+// saved by no project. Every field occupies one four-byte slot (a float, the two ints, or a switch
 // padded to the next field's alignment), so the struct's size counts them: this fails to compile
 // for a field the tables do not list. (Two switches declared side by side would share a slot and
 // break the count the other way — then say so here, with the arithmetic.)
 static_assert(sizeof(LightingSettings) ==
-                  (sizeof(kLightingFloats) / sizeof(kLightingFloats[0]) + sizeof(kLightingSwitches) / sizeof(kLightingSwitches[0]) + 1) *
+                  (sizeof(kLightingFloats) / sizeof(kLightingFloats[0]) + sizeof(kLightingSwitches) / sizeof(kLightingSwitches[0]) + 2) *
                       sizeof(float),
               "a LightingSettings field is missing from kLightingFloats / kLightingSwitches (lightingsettings.h)");
 
@@ -124,7 +157,7 @@ inline bool operator==(const LightingSettings& a, const LightingSettings& b) {
             return false;
         }
     }
-    return a.backdropMode == b.backdropMode;
+    return a.backdropMode == b.backdropMode && a.backdropImageFit == b.backdropImageFit;
 }
 inline bool operator!=(const LightingSettings& a, const LightingSettings& b) { return !(a == b); }
 

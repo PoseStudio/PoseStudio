@@ -69,13 +69,21 @@ public:
     void clear();
     /// Whether there is a picture to draw.
     bool hasImage() const { return m_hasImage; }
+    /// Whether a picture is there to be drawn (one has been written into the image).
+    bool ready() const { return m_hasImage && m_imageWritten; }
+    /// The picture's set and its layout: the image backdrop's Rendered-mode draw samples the
+    /// picture itself and lays it over the backdrop (backdropimage.frag's BACKDROP_OVER_TRACED).
+    VkDescriptorSetLayout setLayout() const { return m_setLayout.get(); }
+    VkDescriptorSet       set() const { return m_set; }
 
     /// Uploads a picture handed over since the last frame. Call while recording frame slot
     /// @p frameIndex's command buffer, OUTSIDE any render pass.
     void prepare(VkCommandBuffer cmd, uint32_t frameIndex);
     /// Draws the picture over the whole target. Call inside the HDR scene pass, first, with the
-    /// viewport and scissor set.
-    void record(VkCommandBuffer cmd);
+    /// viewport and scissor set — or right after an IMAGE BACKDROP (@p overBackdrop): the picture
+    /// is then laid over it by its own alpha, premultiplied (the engine rendered over nothing).
+    /// Without one its alpha is taken for 1 (an opaque film's picture, as it always was).
+    void record(VkCommandBuffer cmd, bool overBackdrop = false);
 
 private:
     void createImage(uint32_t width, uint32_t height);

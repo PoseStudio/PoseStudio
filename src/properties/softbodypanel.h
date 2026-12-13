@@ -96,6 +96,7 @@ private:
     Row             m_breastSoftness;
     Row             m_breastBounce;
     Row             m_breastSquish;    ///< How far a breast gives and changes shape under a limb that presses on it (armaturebreastsquash.cpp).
+    Row             m_breastWeight;    ///< How far the breasts settle under gravity beyond the sculpt (armaturebreasts.cpp's kBreastSettle).
     QCheckBox*      m_buttocks = nullptr;
     Row             m_buttockSoftness;
     QCheckBox*      m_thighs = nullptr; ///< SOFT THIGHS: the thighs jiggle with the legs' movement.

@@ -1,0 +1,67 @@
+{
+  "format": "posestudio.enhance-families",
+  "version": 1,
+  "about": "Settings for a model of the user's own, by the family the helper reads it as. A model's own <name>.json beside its file overrides any of them. These models change the picture by redrawing it from noise (img2img): above a denoise of about 0.3 they redraw the person (hair on a bald head, another face), and dpm++2m at cfg 5 left colour blotches on skin at 0.1-0.4 where euler at cfg 4 is clean (an SDXL checkpoint, 2026-12-12).",
+  "families": {
+    "SDXL": {
+      "recipe": "img2img",
+      "steps": 30,
+      "cfg": 4.0,
+      "sampler": "euler",
+      "prompt": "A photograph of a real person. Photorealistic, natural human skin with fine texture, pores and subtle color variation, realistic eyes, natural lighting, sharp focus, high detail.",
+      "negative": "3d render, cgi, video game, cartoon, plastic skin, doll, blurry, deformed hands, extra fingers",
+      "denoise": [
+        0.1,
+        0.3
+      ],
+      "strength": 50,
+      "maxPixels": 1048576,
+      "flashAttention": true
+    },
+    "SD 1.x": {
+      "recipe": "img2img",
+      "steps": 30,
+      "cfg": 4.0,
+      "sampler": "euler",
+      "prompt": "A photograph of a real person. Photorealistic, natural human skin with fine texture, pores and subtle color variation, realistic eyes, natural lighting, sharp focus, high detail.",
+      "negative": "3d render, cgi, video game, cartoon, plastic skin, doll, blurry, deformed hands, extra fingers",
+      "denoise": [
+        0.1,
+        0.3
+      ],
+      "strength": 50,
+      "maxPixels": 589824,
+      "flashAttention": true
+    },
+    "Flux": {
+      "recipe": "img2img",
+      "steps": 20,
+      "cfg": 1.0,
+      "sampler": "euler",
+      "prompt": "A photograph of a real person. Photorealistic, natural human skin with fine texture, pores and subtle color variation, realistic eyes, natural lighting, sharp focus, high detail.",
+      "negative": "",
+      "denoise": [
+        0.1,
+        0.3
+      ],
+      "strength": 50,
+      "maxPixels": 1048576,
+      "flashAttention": true
+    }
+  },
+  "default": {
+    "recipe": "img2img",
+    "steps": 20,
+    "cfg": 4.0,
+    "sampler": "euler",
+    "prompt": "A photograph of a real person. Photorealistic, natural human skin with fine texture, pores and subtle color variation, realistic eyes, natural lighting, sharp focus, high detail.",
+    "negative": "3d render, cgi, video game, cartoon, plastic skin, doll, blurry, deformed hands, extra fingers",
+    "denoise": [
+      0.1,
+      0.3
+    ],
+    "strength": 50,
+    "maxPixels": 1048576,
+    "flashAttention": true
+  }
+}

@@ -18,6 +18,7 @@
 #include "colorcurves.h"
 #include "ikscript.h"
 #include "rendering/vulkanrenderer.h"
+#include "rendersession.h" // the scripted `renderactive`
 #include "scene/armature.h"
 #include "scene/ik/ikrig.h"
 #include "scene/mesh.h"
@@ -142,6 +143,7 @@ bool longestChildDirection(const Armature& arm, int bone, glm::vec3& direction) 
 ///   traced.*                          the Rendered mode       (scriptTracedMetric, vulkanwindow_traced.cpp)
 ///   toon.*                            the cartoon renderer    (scriptToonMetric, vulkanwindow_toon.cpp)
 ///   lamps, lampselected, lamp.*       the light objects       (scriptLampMetric, vulkanwindow_lights.cpp)
+///   backdrop.*                        the image backdrop      (scriptBackdropMetric, vulkanwindow_backdrop.cpp)
 ///   figures, dirty, shademode, selection, exists.*, count.*   the document and the run's folder
 ///   shot.*, render.*, matfile.*, maticon.*                    pictures read as numbers
 ///   zones, zone, zonename.*, matlinked, mat.*, matimported.*, matmap.*, mattex.*, matstore.*,
@@ -157,6 +159,10 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     // THE CARTOON RENDERER: toon.<key>, toon.<color>.<r|g|b>, toon.style … (scriptToonMetric).
     if (name.startsWith(QLatin1String("toon."), Qt::CaseInsensitive)) {
         return scriptToonMetric(name, value);
+    }
+    // THE IMAGE BACKDROP: backdrop.on / .image / .mode / .width / .height / .failed.
+    if (name.startsWith(QLatin1String("backdrop."), Qt::CaseInsensitive)) {
+        return scriptBackdropMetric(name, value);
     }
     // THE LIGHT OBJECTS: lamps, lampselected, lamp.<n>.<field> (scriptLampMetric).
     if (name.startsWith(QLatin1String("lamp"), Qt::CaseInsensitive)) {
@@ -305,6 +311,12 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
         }
         return true;
     }
+    // renderactive: how many final renders run in the process now — the Render window's, a
+    // scripted one, an AI Enhance pass (RenderSession::activeRenders; the Rendered mode's is none).
+    if (name.compare(QLatin1String("renderactive"), Qt::CaseInsensitive) == 0) {
+        value = RenderSession::activeRenders();
+        return true;
+    }
     // THE LAST `render`: render.ok (1 = it finished), render.seconds, render.mean (the picture's
     // mean display value, 0-255), render.covered (percent of pixels that are not the backdrop),
     // render.chroma (the most COLOR any of its pixels has: its largest channel less its smallest,
@@ -333,6 +345,22 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
             value = s.renderCovered;
         } else if (what == QLatin1String("splats")) {
             value = s.renderSplats;
+        } else if (what == QLatin1String("enhanced")) {
+            value = s.renderEnhanced;
+        } else if (what == QLatin1String("enhanceseconds")) {
+            value = s.renderEnhanceSeconds;
+        } else if (what == QLatin1String("plainmean")) {
+            value = s.renderPlainMean;
+        } else if (what == QLatin1String("enhancediff")) {
+            value = s.renderEnhanceDiff;
+        } else if (what == QLatin1String("enhanceparts")) { // the hands and feet the render showed
+            value = s.renderEnhanceParts;
+        } else if (what == QLatin1String("enhancecloseups")) { // the close-ups the pass's result was made with
+            value = s.renderEnhanceCloseups;
+        } else if (what == QLatin1String("enhancebackdropdiff")) { // over an image backdrop: the pass's change to the backdrop alone (-1: none)
+            value = s.renderEnhanceBackdropDiff;
+        } else if (what == QLatin1String("backdropcovered")) { // over an image backdrop: the share the render covers
+            value = s.renderBackdropCovered;
         } else if (what == QLatin1String("fromref")) {
             value = meanDifference(s.renderImage, s.renderReference); // (see `shotref`)
             return comparable(s.renderImage, s.renderReference);
@@ -690,6 +718,11 @@ bool VulkanWindow::scriptSoftBodyMetric(const QString& key, const Armature& arm,
         // THE SOFT BODY RUNS ON: how far the left / right breast's free mass stands from where the
         // pose would have it rest, mm — the lag and the swing of a bounce (0 at rest).
         value = static_cast<double>(arm.breastFromRestMm(key == QLatin1String("breastfromrestl") ? 0 : 1));
+    } else if (key == QLatin1String("breastupfromrestl") || key == QLatin1String("breastupfromrestr")) {
+        // ... and how far the left / right breast as shown stands up the chest from the pose's rest, mm,
+        // + toward the head: a bounce read from where the Weight dial settles the breast (breastupl
+        // reads from the sculpt, which the settle has moved off).
+        value = static_cast<double>(arm.breastUpFromRestMm(key == QLatin1String("breastupfromrestl") ? 0 : 1));
     } else if (key == QLatin1String("softbodymoving")) {
         // ... whether the figure's soft body is still moving (1) or at rest (0) ...
         value = arm.softBodyMoving() ? 1.0 : 0.0;

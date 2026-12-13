@@ -1,6 +1,6 @@
 # The Interface
 
-PoseStudio has one main window: a menu bar, the 3D viewport with its floating control strip, and a side panel with eight tabs. Everything else — Preferences, the manual, the import progress dialogs — opens on top of it.
+PoseStudio has one main window: a menu bar, the 3D viewport with its floating control strip, and a side panel with seven tabs. Everything else — Preferences, the manual, the import progress dialogs — opens on top of it.
 
 ## The main window
 
@@ -8,12 +8,13 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 
 ## The menu bar
 
-**File** — starting a new scene, opening and saving the scene as a `.pss` project, importing models and figures, saving and loading poses, and quitting. The greyed entries — Open Recent, Save Copy and Export — are placeholders for planned features.
+**File** — starting a new scene, opening and saving the scene as a `.pss` project, importing models and figures, saving and loading poses, and quitting. The greyed entries — Save Copy and Export — are placeholders for planned features.
 
 | Entry | What it does |
 | --- | --- |
 | New (`Ctrl+N`) | Resets the scene to a fresh launch: removes every model and every light you added, returns the camera to home, restores the startup lighting and HDRI, the Cartoon tab's defaults, the default shading mode and the skeleton overlay off, and clears the undo history. With unsaved changes it asks first: Save, Discard Changes or Cancel. |
 | Open… (`Ctrl+O`) | Opens a `.pss` project — the whole scene. See [Project Files](project-files.md). |
+| Open Recent | The projects you opened or saved last, the latest first (up to ten): choose one to open it. **Clear Recent Projects** empties the list; with none, the submenu says *No Recent Projects*. |
 | Save (`Ctrl+S`) / Save As… (`Ctrl+Shift+S`) | Saves the whole scene as a `.pss` project. See [Project Files](project-files.md). |
 | Import → .OBJ (Wavefront) | Imports a static mesh. See [Importing Content](importing.md#static-models-obj). |
 | Import → .DUF (DUF File) | Imports a rigged character figure. See [Importing Content](importing.md#character-figures-duf-dsf). |
@@ -37,7 +38,7 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 
 **View** — Show Skeleton (the skeleton overlay), the camera views (each with a keyboard shortcut; see [Navigating the Viewport](navigation.md#the-camera-views)), and VR Mode with Recenter VR View (see [VR Mode](vr.md)).
 
-**Render** — *Render Image* (`F12`) opens the Render window and renders the scene as the viewport shows it; *Show Render Window* brings the window and its last picture back. See [Rendering](rendering.md).
+**Render** — *Render Image* (`F12`) opens the Render window on its Cycles tab and makes a Cycles render of the scene as it is now; *Show Render Window* brings the window and its last picture back; *Cartoon Settings…* opens the window on its Cartoon tab, the cartoon renderer's settings. See [Rendering](rendering.md) and [Cartoon Rendering](cartoon.md).
 
 **Help** — this manual (`F1`), *What's New…* (this version's release notes in their own window — the one that opens by itself the first time a new version starts, see [Privacy and Updates](privacy-updates.md#whats-new-after-an-update)), the release notes (the manual's *What's New* page, the full history), the website, the update check, and the About screens. *Tutorials* and *Support* are placeholders.
 
@@ -60,7 +61,7 @@ While the mouse is turning a joint (`B`, `S` or `T` with a joint selected: see [
 
 ## The side panel
 
-The eight tabs sit on the panel's left edge.
+The seven tabs sit on the panel's left edge.
 
 - **Asset Manager** — a tree of your asset libraries, Favorites and Collections above a thumbnail grid, with a search field at the top. Double-clicking an asset opens it as what it is: a model or a figure is imported, a material goes on the selected surface, a pose onto the figure. See [The Asset Manager](asset-manager.md).
 - **Transform** — the figure's place and turn (or a selected object's, with its size), and the selected joint's rotation as three dials: Bend, Side-Side and Twist. See [The Transform tab](posing.md#the-transform-tab).
@@ -69,7 +70,8 @@ The eight tabs sit on the panel's left edge.
 - **Soft Body Physics** — the switches and dials for the breasts', the buttocks' and the thighs' motion — on and off, their softness, the breasts' bounce and how much they squash under a limb — and the switch and amount for flesh pressing together at folded knees and elbows. See [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab).
 - **Environment** — the lighting controls: the HDRI picker, the backdrop, exposure and tone, image-based lighting, the key light, shadows, and skin and rim accents. See [Lighting and Environment](environment.md).
 - **Lights** — the scene's light objects: point, spot, area and sun lights, added, placed and set. See [Lights](lights.md).
-- **Cartoon** — the cartoon renderer's style, shading, lines and paper: what the viewport's Cartoon Shaded mode shows and a Cartoon render draws. See [Cartoon Rendering](cartoon.md).
+
+The cartoon renderer's settings are a tab of the **Render window**, beside its Render and AI Enhance tabs, laid out the same way: open them with **Render → Cartoon Settings…** (see [Cartoon Rendering](cartoon.md) and [The Render window](rendering.md#the-render-window)).
 
 Drag the divider between the tree and the grid inside the Asset Manager or the Materials Library to give either more room.
 

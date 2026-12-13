@@ -10,25 +10,47 @@
 
 #include "constants.h"
 #include "dragnumberbox.h"
+#include "enhancedownloaddialog.h"
+#include "enhanceservice.h"
+#include "enhancestage.h"
 #include "menupickerbutton.h"
 #include "preferencesmanager.h"
+#include "propertyrows.h"
+#include "runmode.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDebug>
+#include <QDesktopServices>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QShowEvent>
+#include <QSplitter>
+#include <QTabWidget>
+#include <QToolButton>
 #include <QApplication>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <iterator>
 
 namespace pose {
@@ -79,9 +101,6 @@ struct BusyPointer {
     BusyPointer(const BusyPointer&) = delete;
     BusyPointer& operator=(const BusyPointer&) = delete;
 };
-
-/// The engines' names in the preferences.
-const char* const kEngineKeys[] = {"cycles", "cartoon"};
 
 } // namespace
 
@@ -138,6 +157,56 @@ private:
     QString m_hint;
 };
 
+/// A page of the window's settings tabs, built as the main window's properties tabs are
+/// (propertyrows.h): a scroll column marked as a properties tab — the style sheet's pane, labels
+/// and checkboxes — titled groups, and ONE LABEL COLUMN over its groups, aligned at the page's
+/// first show (alignLabelColumn says why then and not at construction).
+class RenderTabPage : public QWidget {
+public:
+    RenderTabPage(const QString& name, QWidget* parent) : QWidget(parent) {
+        setObjectName(name);
+        m_scroll = propertyrows::makeScrollColumn(this, name + QStringLiteral("Content"), 12);
+    }
+    /// A titled group (#PropertyGroup) with a form inside, appended to the page.
+    QFormLayout* group(const QString& title) { return propertyrows::addGroup(m_scroll.column, title); }
+    /// A labelled row of @p form; the label joins the page's label column. Returns the label.
+    QLabel* row(QFormLayout* form, const QString& label, QWidget* field) {
+        auto* caption = new QLabel(label);
+        caption->setToolTip(field->toolTip());
+        m_labels.add(caption);
+        form->addRow(caption, field);
+        return caption;
+    }
+    /// A scrub row (propertyrows::makeScrubRow) added to @p form, its label in the column.
+    void scrubRow(QFormLayout* form, const propertyrows::ScrubRow& scrub) {
+        m_labels.add(scrub.label);
+        form->addRow(scrub.label, scrub.field);
+    }
+    /// A grey hint line under a group's rows (word-wrapped; #PropertyHint).
+    static QLabel* hint(QFormLayout* form, const QString& text = QString()) {
+        auto* line = new QLabel(text);
+        propertyrows::styleHint(line);
+        line->setWordWrap(true);
+        form->addRow(line);
+        return line;
+    }
+    /// The page's last step: the groups pushed up, the content handed to the scroll area.
+    void finish() {
+        m_scroll.column->addStretch(1);
+        m_scroll.finish();
+    }
+
+protected:
+    void showEvent(QShowEvent* event) override {
+        QWidget::showEvent(event);
+        m_labels.alignOnce();
+    }
+
+private:
+    propertyrows::ScrollColumn m_scroll;
+    propertyrows::LabelColumn  m_labels;
+};
+
 RenderWindow* RenderWindow::open(QWidget* owner) {
     if (g_window.isNull()) {
         g_window = new RenderWindow(owner);
@@ -151,131 +220,332 @@ RenderWindow* RenderWindow::open(QWidget* owner) {
 RenderWindow::RenderWindow(QWidget* owner)
     : QWidget(owner, Qt::Window) {
     setObjectName(QStringLiteral("RenderWindow"));
+    setProperty("testId", QStringLiteral("render.window"));
     setWindowTitle(tr("Render"));
     setAttribute(Qt::WA_DeleteOnClose, false); // (one window per app: hidden, not destroyed, on close)
-    resize(1280, 820);
+    resize(1400, 860);
     m_engineInstalled = RenderSession::engineInstalled(); // (a folder listing: nothing is loaded)
 
+    // The picture on the left and, on the right, the settings' tab column with the footer of
+    // buttons under it — the main window's layout — over the status line.
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
-    outer->addWidget(buildToolbar());
-    m_view = new RenderImageView(this); // the picture
-    outer->addWidget(m_view, 1);
+    auto* split = new QSplitter(Qt::Horizontal, this);
+    split->setObjectName(QStringLiteral("RenderSplitter"));
+    split->setChildrenCollapsible(false);
+    m_view = new RenderImageView(split); // the picture
+    auto* side = new QWidget(split);    // the tab column and its footer
+    side->setObjectName(QStringLiteral("RenderSide"));
+    auto* sideColumn = new QVBoxLayout(side);
+    sideColumn->setContentsMargins(0, 0, 0, 0);
+    sideColumn->setSpacing(0);
+    m_tabs = new QTabWidget(side);
+    m_tabs->setObjectName(QStringLiteral("RenderTabs"));
+    m_tabs->setTabPosition(QTabWidget::West); // (the main window's side panel)
+    m_tabs->setProperty("testId", QStringLiteral("render.tabs"));
+    m_tabs->addTab(buildCyclesTab(), tr("Cycles"));
+    m_tabs->addTab(buildEnhanceTab(), tr("AI Enhance"));
+    sideColumn->addWidget(m_tabs, 1);
+    sideColumn->addWidget(buildFooter());
+    split->addWidget(m_view);
+    split->addWidget(side);
+    split->setStretchFactor(0, 1);
+    split->setStretchFactor(1, 0);
+    split->setSizes({970, 430});
+    outer->addWidget(split, 1);
     outer->addWidget(buildStatusBar());
 
     m_device->setItems({{QStringLiteral("—"), false, QString()}}); // (until the engine has been asked: ensureDevices)
+    m_stage = m_session.enhanceStage();
     loadSettings();
+    loadSavedPrompts();
+    m_promptDefaultShown = defaultPrompt();
+    m_negativeDefaultShown = defaultNegative();
+    setPromptText(m_promptSetting.isEmpty() ? m_promptDefaultShown : m_promptSetting);
+    setNegativeText(m_negativeOwn ? m_negativeDefaultShown : m_negativeSetting);
+    fillPromptPicker();
     connectControls();
+    applyEnhanceSettings();
+    // THE STAMP'S POLL: the scene changes in the main window, which tells this one nothing — four
+    // times a second while this window is shown, the Render button looks again (syncRenderButton:
+    // a few dozen numbers read off the scene).
+    m_stampPoll = new QTimer(this);
+    m_stampPoll->setInterval(250);
+    connect(m_stampPoll, &QTimer::timeout, this, &RenderWindow::syncRenderButton);
 
     m_view->setHint(idleHint());
     showStatus();
     // The engine's devices, if this window is for a Cycles render — asked from the event loop, so
-    // that whoever opened the window can first say which engine it is for (MenuManager::
-    // renderImage: a window opened by the Cartoon tab's Render button never loads Cycles).
+    // that whoever opened the window can first say which tab it is for (MenuManager::renderImage
+    // brings the Cycles tab forward; a window opened on its Cartoon tab — Render → Cartoon
+    // Settings…, or the tab shown last — never loads Cycles).
     QTimer::singleShot(0, this, [this] {
-        if (engine() == Engine::Cycles) {
+        if (m_tabs->currentIndex() == static_cast<int>(Tab::Cycles)) {
             ensureDevices();
             showStatus();
+        }
+        // The AI Enhance models this machine has — the user's own files read by a helper in the
+        // background — so the Model picker lists them by the time a render has finished.
+        if (EnhanceService::helperPresent()) {
+            if (EnhanceService* service = EnhanceService::instance()) {
+                if (!m_enhanceListening) {
+                    m_enhanceListening = true;
+                    connect(service, &EnhanceService::choicesChanged, this, [this] {
+                        fillEnhanceModels();
+                        showStatus();
+                    });
+                }
+                service->refresh();
+            }
         }
     });
 }
 
-// The toolbar: Render / Stop, what the render is chosen by, Save.
-QWidget* RenderWindow::buildToolbar() {
-    auto* toolbar = new QWidget(this);
-    toolbar->setObjectName(QStringLiteral("RenderToolbar"));
-    auto* bar = new QHBoxLayout(toolbar);
-    bar->setContentsMargins(10, 8, 10, 8);
-    bar->setSpacing(8);
+void RenderWindow::setStampSource(StampSource source) {
+    m_stamp = std::move(source);
+    syncRenderButton();
+}
 
-    m_render = new QPushButton(tr("Render"), toolbar);
+void RenderWindow::setCartoonPanel(QWidget* panel) {
+    if (panel == nullptr || m_cartoonPanel != nullptr) {
+        return;
+    }
+    m_cartoonPanel = panel;
+    m_tabs->addTab(panel, tr("Cartoon")); // (reparented: the window owns it)
+    // The tab shown last, now that every tab is there (loadSettings could not show the Cartoon tab
+    // before it existed).
+    bool      ok = false;
+    const int last = PreferencesManager::instance().getValue(Constants::PREF_RENDER_TAB).toString().toInt(&ok);
+    if (ok && last == static_cast<int>(Tab::Cartoon)) {
+        m_tabs->setCurrentIndex(last);
+    }
+}
+
+void RenderWindow::showTab(Tab tab) {
+    const int index = static_cast<int>(tab);
+    if (index < m_tabs->count()) {
+        m_tabs->setCurrentIndex(index);
+    }
+}
+
+QLabel* RenderWindow::addPickerRow(RenderTabPage* page, QFormLayout* form, const QString& label, MenuPickerButton* picker) {
+    propertyrows::stylePickerField(picker); // (the properties tabs' picker field: the Cartoon tab's Style, the Environment's Mode)
+    return page->row(form, label, picker);
+}
+
+// THE FOOTER under the tab column: what acts on the picture — Render, Compare (the AI Enhance
+// pass's picture against the render's own, while held), Save Image — the buttons sharing the
+// column's width, Render a little apart. A running render is stopped with Esc (keyPressEvent).
+QWidget* RenderWindow::buildFooter() {
+    auto* footer = new QWidget(this);
+    footer->setObjectName(QStringLiteral("RenderFooter"));
+    auto* bar = new QHBoxLayout(footer);
+    bar->setContentsMargins(10, 10, 10, 10);
+    bar->setSpacing(6);
+
+    m_render = new QPushButton(tr("Render"), footer);
     m_render->setObjectName(QStringLiteral("RenderStartButton"));
-    m_render->setToolTip(tr("Render the scene as the viewport shows it now (F12)"));
     m_render->setProperty("testId", QStringLiteral("render.start"));
-    m_stop = new QPushButton(tr("Stop"), toolbar);
-    m_stop->setObjectName(QStringLiteral("RenderStopButton"));
-    m_stop->setToolTip(tr("Stop the render and keep the image so far (Esc)"));
-    m_stop->setProperty("testId", QStringLiteral("render.stop"));
-    bar->addWidget(m_render);
-    bar->addWidget(m_stop);
+    bar->addWidget(m_render, 1);
     bar->addSpacing(10);
 
-    const auto caption = [&](const QString& text) {
-        auto* label = new QLabel(text, toolbar);
-        label->setObjectName(QStringLiteral("RenderCaption"));
-        bar->addWidget(label);
-    };
+    m_compare = new QPushButton(tr("Compare"), footer);
+    m_compare->setObjectName(QStringLiteral("RenderEnhanceButton"));
+    m_compare->setToolTip(tr("Hold to see the render as it was before the AI Enhance pass"));
+    m_compare->setProperty("testId", QStringLiteral("render.enhance.compare"));
+    bar->addWidget(m_compare, 1);
 
-    caption(tr("Engine"));
-    m_engine = new MenuPickerButton(toolbar);
-    m_engine->setObjectName(QStringLiteral("RenderEngineButton"));
-    m_engine->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("RenderEngineButton"), 96)); // (the viewport strip's field)
-    m_engine->setToolTip(tr("What renders the picture. Cycles traces light as it travels: a photograph of the scene. "
-                            "Cartoon draws it as the viewport's Cartoon Shaded mode does — flat colors, stepped light "
-                            "and ink lines, set on the Cartoon tab — at any size, in a moment."));
-    m_engine->setProperty("testId", QStringLiteral("render.engine"));
-    m_engine->setItems({
-        {m_engineInstalled ? tr("Cycles") : tr("Cycles (not installed)"), false,
-         tr("Path traced: photoreal light, shadows and materials")},
-        {tr("Cartoon"), false, tr("Cartoon and line-drawing styles: the Cartoon tab's settings")},
+    m_save = new QPushButton(tr("Save Image…"), footer);
+    m_save->setObjectName(QStringLiteral("RenderSaveButton"));
+    m_save->setToolTip(tr("Save the image: PNG or JPEG as shown, or EXR with the renderer's full linear range (Ctrl+S)"));
+    m_save->setProperty("testId", QStringLiteral("render.save"));
+    bar->addWidget(m_save, 1);
+    return footer;
+}
+
+// THE CYCLES TAB: the path tracer's own settings (Options) and what the picture is (Image — the
+// Cartoon render's size and transparency too: the Cartoon tab has no Image group of its own).
+QWidget* RenderWindow::buildCyclesTab() {
+    auto* page = new RenderTabPage(QStringLiteral("RenderSettingsPanel"), this);
+
+    // --- Options ---
+    QFormLayout* cyclesGroup = page->group(tr("Options"));
+    propertyrows::ScrubRow samples =
+        propertyrows::makeScrubRow(tr("Samples"),
+                                   tr("How many light paths are traced per pixel: more is cleaner and takes longer. "
+                                      "With denoising on, 64 to 256 is usually enough."),
+                                   1, 4096, 8, 0);
+    m_samples = samples.box;
+    m_samples->setFineStep(1);
+    m_samples->setScrubSpan(1024);
+    m_samples->setProperty("testId", QStringLiteral("render.samples"));
+    samples.restore->setToolTip(tr("Back to %1").arg(kDefaultSamples));
+    connect(samples.restore, &QToolButton::clicked, this, [this] {
+        m_samples->setValue(kDefaultSamples);
+        storeSettings();
     });
-    m_engine->setCaptionPrefix(QStringLiteral("  "));
-    bar->addWidget(m_engine);
+    m_samplesLabel = samples.label;
+    m_samplesRestore = samples.restore;
+    page->scrubRow(cyclesGroup, samples);
+    m_device = new MenuPickerButton(page);
+    m_device->setToolTip(tr("What renders: a graphics card is many times faster than the processor."));
+    m_device->setProperty("testId", QStringLiteral("render.device"));
+    m_deviceLabel = addPickerRow(page, cyclesGroup, tr("Device"), m_device);
+    m_denoise = new QCheckBox(tr("Denoise"), page);
+    m_denoise->setToolTip(tr("Clean the finished image of the grain that is left at this many samples"));
+    m_denoise->setProperty("testId", QStringLiteral("render.denoise"));
+    cyclesGroup->addRow(m_denoise);
 
-    caption(tr("Size"));
-    m_size = new MenuPickerButton(toolbar);
-    m_size->setObjectName(QStringLiteral("RenderSizeButton"));
-    m_size->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("RenderSizeButton"), 168));
-    m_size->setToolTip(tr("The image's size in pixels. Viewport Size renders exactly what the viewport frames."));
+    // --- Image ---
+    QFormLayout* imageGroup = page->group(tr("Image"));
+    m_size = new MenuPickerButton(page);
+    m_size->setToolTip(tr("The image's size in pixels — a Cycles render's and a Cartoon render's. Viewport Size renders "
+                          "exactly what the viewport frames."));
     m_size->setProperty("testId", QStringLiteral("render.size"));
     QList<MenuPickerButton::Item> sizes;
     for (const SizePreset& preset : kSizes) {
         sizes.append({tr(preset.label), preset.separatorAfter, QString()});
     }
     m_size->setItems(sizes);
-    m_size->setCaptionPrefix(QStringLiteral("  "));
-    bar->addWidget(m_size);
-
-    caption(tr("Samples"));
-    m_samples = new DragNumberBox(toolbar);
-    m_samples->setRange(1, 4096);
-    m_samples->setDecimals(0);
-    m_samples->setSingleStep(8);
-    m_samples->setFineStep(1);
-    m_samples->setScrubSpan(1024);
-    m_samples->setFixedWidth(84);
-    m_samples->setToolTip(tr("How many light paths are traced per pixel: more is cleaner and takes longer. "
-                             "With denoising on, 64 to 256 is usually enough."));
-    m_samples->setProperty("testId", QStringLiteral("render.samples"));
-    bar->addWidget(m_samples);
-
-    caption(tr("Device"));
-    m_device = new MenuPickerButton(toolbar);
-    m_device->setObjectName(QStringLiteral("RenderDeviceButton"));
-    m_device->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("RenderDeviceButton"), 220));
-    m_device->setToolTip(tr("What renders: a graphics card is many times faster than the processor."));
-    m_device->setProperty("testId", QStringLiteral("render.device"));
-    m_device->setCaptionPrefix(QStringLiteral("  "));
-    bar->addWidget(m_device);
-
-    m_denoise = new QCheckBox(tr("Denoise"), toolbar);
-    m_denoise->setToolTip(tr("Clean the finished image of the grain that is left at this many samples"));
-    m_denoise->setProperty("testId", QStringLiteral("render.denoise"));
-    bar->addWidget(m_denoise);
-    m_transparent = new QCheckBox(tr("Transparent"), toolbar);
+    addPickerRow(page, imageGroup, tr("Size"), m_size);
+    m_transparent = new QCheckBox(tr("Transparent background"), page);
     m_transparent->setToolTip(tr("Leave the background out: the saved image is transparent where the scene is not "
-                                 "(PNG and EXR keep it)"));
+                                 "(PNG and EXR keep it). For a Cartoon render too."));
     m_transparent->setProperty("testId", QStringLiteral("render.transparent"));
-    bar->addWidget(m_transparent);
+    imageGroup->addRow(m_transparent);
 
-    bar->addStretch(1);
-    m_save = new QPushButton(tr("Save Image…"), toolbar);
-    m_save->setObjectName(QStringLiteral("RenderSaveButton"));
-    m_save->setToolTip(tr("Save the image: PNG or JPEG as shown, or EXR with the renderer's full linear range (Ctrl+S)"));
-    m_save->setProperty("testId", QStringLiteral("render.save"));
-    bar->addWidget(m_save);
-    return toolbar;
+    page->finish();
+    return page;
+}
+
+// THE AI ENHANCE TAB: the model the pass runs, its Strength, backdrop and close-ups, and its
+// prompt — the chosen model's own until it is changed — with the prompts the user has saved
+// (Model's Own first) and Reset (the model's own back). Always live: nothing here runs the pass,
+// the footer's Render AI does, with what the tab holds then.
+QWidget* RenderWindow::buildEnhanceTab() {
+    auto* page = new RenderTabPage(QStringLiteral("RenderEnhancePanel"), this);
+
+    // --- Model --- (made first: it is the tab's first group)
+    QFormLayout* modelGroup = page->group(tr("Model"));
+
+    // --- Options ---
+    QFormLayout* passGroup = page->group(tr("Options"));
+    propertyrows::ScrubRow strength =
+        propertyrows::makeScrubRow(tr("Strength"),
+                                   tr("How far the picture may change: low keeps closer to the render, high makes more of it "
+                                      "photographic. Render AI runs the pass at it."),
+                                   0, 100, 5, 0);
+    m_strength = strength.box;
+    m_strength->setFineStep(1);
+    m_strength->setProperty("testId", QStringLiteral("render.enhance.strength"));
+    strength.restore->setToolTip(tr("Back to 50"));
+    connect(strength.restore, &QToolButton::clicked, this, [this] { m_strength->setValue(50); });
+    m_strengthCaption = strength.label;
+    m_strengthRestore = strength.restore;
+    page->scrubRow(passGroup, strength);
+    // Over an IMAGE BACKDROP: ticked, the backdrop is enhanced with the scene; unticked (the
+    // default), it is kept as it was rendered (the pass's picture laid back over it by the
+    // render's coverage: enhancestage.h).
+    m_enhanceBackdrop = new QCheckBox(tr("Enhance backdrop"), page);
+    m_enhanceBackdrop->setToolTip(tr("For a render over a backdrop picture (the Environment tab's Image mode). Ticked, "
+                                     "the AI Enhance pass may change the picture too, and may redraw writing, signs and "
+                                     "faces in it. Unticked, only the scene in front of it is enhanced: the picture, and "
+                                     "the shadow on it, stay as rendered."));
+    m_enhanceBackdrop->setProperty("testId", QStringLiteral("render.enhance.backdrop")); // (1 enhanced too, 0 kept)
+    passGroup->addRow(m_enhanceBackdrop);
+    // THE CLOSE-UPS: each hand and foot in view gets a pass of its own after the whole picture's
+    // (enhancestage.h), laid back in over that part's flesh alone.
+    m_closeups = new QCheckBox(tr("Close-ups of hands and feet"), page);
+    m_closeups->setToolTip(tr("After the whole picture, each hand and foot in view is enlarged and given a pass of its own, "
+                              "which adds knuckles, skin creases and nails, and laid back in over that hand's or foot's "
+                              "own skin. About a second a part. A hand or foot that fills much of the picture needs none."));
+    m_closeups->setProperty("testId", QStringLiteral("render.enhance.closeups"));
+    passGroup->addRow(m_closeups);
+
+    // (The Model group's rows: the group stands above Options.)
+    m_model = new MenuPickerButton(page);
+    m_model->setToolTip(tr("The AI model the pass runs: PoseStudio's standard one, or a model file of your own put in the "
+                           "AI models folder (Open Folder, below). The folder is looked through again each time this "
+                           "list is opened."));
+    m_model->setProperty("testId", QStringLiteral("render.enhance.model"));
+    m_model->pickerMenu()->setProperty("uishot", QStringLiteral("modelmenu")); // (a script's uishot draws it)
+    m_modelCaption = addPickerRow(page, modelGroup, tr("Model"), m_model);
+    // THE MODELS FOLDER: every model is in it — the standard one, downloaded there, and the
+    // user's own files, put there (enhancemodelstore.h). A link opens it.
+    auto* modelActions = new QWidget(page);
+    auto* modelRow = new QHBoxLayout(modelActions);
+    modelRow->setContentsMargins(0, 0, 0, 0);
+    modelRow->setSpacing(8);
+    m_openModels = new QPushButton(tr("Open Models Folder"), modelActions);
+    m_openModels->setObjectName(QStringLiteral("RenderLinkButton"));
+    m_openModels->setCursor(Qt::PointingHandCursor);
+    m_openModels->setToolTip(tr("Open the AI models folder, where the model list's models are. Put a model file of your "
+                                "own in it (.gguf or .safetensors) and it is in the list the next time the list is opened."));
+    m_openModels->setProperty("testId", QStringLiteral("render.enhance.openmodels"));
+    modelRow->addWidget(m_openModels);
+    modelRow->addStretch(1);
+    m_getModel = new QPushButton(tr("Download Model…"), modelActions);
+    m_getModel->setObjectName(QStringLiteral("PropertyResetButton"));
+    m_getModel->setToolTip(tr("Download the AI model the pass needs (once)"));
+    m_getModel->setProperty("testId", QStringLiteral("render.enhance.download"));
+    m_getModel->setVisible(false);
+    modelRow->addWidget(m_getModel);
+    modelGroup->addRow(modelActions);
+
+    // --- Prompt ---
+    QFormLayout* promptGroup = page->group(tr("Prompt"));
+    m_promptPicker = new MenuPickerButton(page);
+    m_promptPicker->setToolTip(tr("The prompts: the chosen model's own (each model has its own: an editing model is "
+                                  "given an instruction, a model of your own a description of the picture) and the ones "
+                                  "you have saved. Choosing one puts it in the boxes; Render AI runs the pass with it."));
+    m_promptPicker->setProperty("testId", QStringLiteral("render.enhance.promptpicker"));
+    m_savePromptAction = new QAction(tr("Save Prompt As…"), this);
+    m_savePromptAction->setToolTip(tr("Keep the prompt in the box under a name of your own, to choose it again later"));
+    m_deletePromptAction = new QAction(tr("Delete Saved Prompt…"), this);
+    m_deletePromptAction->setToolTip(tr("Forget the saved prompt that is in the box"));
+    m_promptPicker->setTrailingActions({m_savePromptAction, m_deletePromptAction});
+    m_promptPicker->pickerMenu()->setProperty("uishot", QStringLiteral("promptmenu"));
+    m_promptCaption = addPickerRow(page, promptGroup, tr("Saved"), m_promptPicker);
+
+    m_prompt = new QPlainTextEdit(page);
+    m_prompt->setObjectName(QStringLiteral("RenderPromptEdit"));
+    m_prompt->setProperty("testId", QStringLiteral("render.enhance.prompt"));
+    m_prompt->setTabChangesFocus(true);
+    m_prompt->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_prompt->setFixedHeight(132); // (about eight lines; it scrolls past them)
+    m_prompt->setToolTip(tr("What the AI model is asked to do with the render. Change it, or add instructions of "
+                            "your own, and press Render AI (Ctrl+Enter). Reset brings back the model's own prompt."));
+    m_prompt->installEventFilter(this); // (Ctrl+Enter: Render AI)
+    promptGroup->addRow(m_prompt);
+
+    // THE NEGATIVE PROMPT: what the picture should not have. It counts only in a run with
+    // guidance; the standard model is given a little for it (EnhanceRecipe::negativeCfg).
+    m_negativeCaption = new QLabel(tr("Negative prompt"), page);
+    promptGroup->addRow(m_negativeCaption);
+    m_negative = new QPlainTextEdit(page);
+    m_negative->setObjectName(QStringLiteral("RenderPromptEdit"));
+    m_negative->setProperty("testId", QStringLiteral("render.enhance.negative"));
+    m_negative->setTabChangesFocus(true);
+    m_negative->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    m_negative->setFixedHeight(60); // (about three lines)
+    m_negative->installEventFilter(this); // (Ctrl+Enter: Render AI)
+    promptGroup->addRow(m_negative);
+
+    auto* promptActions = new QWidget(page);
+    auto* promptRow = new QHBoxLayout(promptActions);
+    promptRow->setContentsMargins(0, 0, 0, 0);
+    promptRow->setSpacing(8);
+    m_resetPrompt = new QPushButton(tr("Reset"), promptActions);
+    m_resetPrompt->setObjectName(QStringLiteral("PropertyResetButton"));
+    m_resetPrompt->setToolTip(tr("Go back to the chosen model's own prompt and negative prompt"));
+    m_resetPrompt->setProperty("testId", QStringLiteral("render.enhance.prompt.reset"));
+    promptRow->addWidget(m_resetPrompt);
+    promptRow->addStretch(1);
+    promptGroup->addRow(promptActions);
+
+    page->finish();
+    return page;
 }
 
 // The status line: what the render is doing, the engine's name, the progress bar.
@@ -305,20 +575,112 @@ QWidget* RenderWindow::buildStatusBar() {
 // the controls must not store them again.)
 void RenderWindow::connectControls() {
     connect(m_render, &QPushButton::clicked, this, &RenderWindow::startRender);
-    connect(m_stop, &QPushButton::clicked, this, &RenderWindow::stopRender);
     connect(m_save, &QPushButton::clicked, this, &RenderWindow::saveImage);
-    connect(m_engine, &MenuPickerButton::currentChanged, this, [this](int) {
-        if (engine() == Engine::Cycles) {
-            ensureDevices();
+    // (Each setting also changes what a render would make: the Render button looks again.)
+    connect(m_size, &MenuPickerButton::currentChanged, this, [this](int) {
+        storeSettings();
+        syncRenderButton();
+    });
+    connect(m_device, &MenuPickerButton::currentChanged, this, [this](int) {
+        storeSettings();
+        syncRenderButton();
+    });
+    connect(m_samples, &DragNumberBox::valueChanged, this, [this](double) { syncRenderButton(); });
+    connect(m_samples, &DragNumberBox::editingFinished, this, [this] { storeSettings(); });
+    connect(m_denoise, &QCheckBox::toggled, this, [this](bool) {
+        storeSettings();
+        syncRenderButton();
+    });
+    connect(m_transparent, &QCheckBox::toggled, this, [this](bool) {
+        storeSettings();
+        syncRenderButton();
+    });
+
+    // The AI Enhance pass's settings: handed to the pass, which runs only at Render AI. A Strength
+    // scrubbed or typed is stored when the gesture ends; a value set from outside a gesture (a
+    // script's `ui set`) is a whole gesture.
+    connect(m_strength, &DragNumberBox::editingStarted, this, [this] { m_strengthEditing = true; });
+    connect(m_strength, &DragNumberBox::valueChanged, this, [this](double) {
+        if (!m_strengthEditing) {
+            storeSettings();
+            applyEnhanceSettings();
+        }
+    });
+    connect(m_strength, &DragNumberBox::editingFinished, this, [this] {
+        m_strengthEditing = false;
+        storeSettings();
+        applyEnhanceSettings();
+    });
+    connect(m_model, &MenuPickerButton::currentChanged, this, [this](int index) {
+        if (index >= 0 && index < m_modelKeys.size() && !m_modelKeys[index].isEmpty()) {
+            m_modelKey = m_modelKeys[index];
         }
         storeSettings();
-        showStatus(); // (what the engine does not use greys; the status line names the engine)
+        followDefaultPrompt(); // (a prompt that is the model's own follows the model)
+        applyEnhanceSettings();
     });
-    connect(m_size, &MenuPickerButton::currentChanged, this, [this](int) { storeSettings(); });
-    connect(m_device, &MenuPickerButton::currentChanged, this, [this](int) { storeSettings(); });
-    connect(m_samples, &DragNumberBox::editingFinished, this, [this] { storeSettings(); });
-    connect(m_denoise, &QCheckBox::toggled, this, [this](bool) { storeSettings(); });
-    connect(m_transparent, &QCheckBox::toggled, this, [this](bool) { storeSettings(); });
+    // The models folder is looked through again whenever the list is opened: a file put in it a
+    // moment ago is in the list (once a helper has read it, in the background: the list says so).
+    connect(m_model->pickerMenu(), &QMenu::aboutToShow, this, [this] {
+        if (EnhanceService::helperPresent()) {
+            if (EnhanceService* service = EnhanceService::instance()) {
+                service->refresh();
+            }
+        }
+        fillEnhanceModels();
+    });
+    connect(m_openModels, &QPushButton::clicked, this, &RenderWindow::openModelsFolder);
+
+    // The prompt row. The box's text is taken by Render AI (Ctrl+Enter), a pick or Reset: what the
+    // box shows is what the pass runs with. Typing runs nothing.
+    // (A prompt typed is a setting changed: Render AI comes back to life for it.)
+    connect(m_prompt, &QPlainTextEdit::textChanged, this, [this] {
+        if (!m_settingPrompt) {
+            syncPromptControls();
+            syncRenderButton();
+        }
+    });
+    connect(m_negative, &QPlainTextEdit::textChanged, this, [this] {
+        if (!m_settingPrompt) {
+            syncPromptControls();
+            syncRenderButton();
+        }
+    });
+    connect(m_closeups, &QCheckBox::toggled, this, [this](bool) {
+        storeSettings();
+        applyEnhanceSettings();
+    });
+    connect(m_resetPrompt, &QPushButton::clicked, this, &RenderWindow::resetPrompt);
+    connect(m_promptPicker, &MenuPickerButton::currentChanged, this, [this](int index) {
+        if (index <= 0) {
+            resetPrompt();
+        } else if (index - 1 < m_savedPrompts.size()) {
+            const SavedPrompt& saved = m_savedPrompts[index - 1];
+            setPromptText(saved.prompt);
+            if (saved.hasNegative) {
+                setNegativeText(saved.negative);
+            }
+            takeBoxPrompt();
+        }
+    });
+    connect(m_savePromptAction, &QAction::triggered, this, &RenderWindow::askSavePrompt);
+    connect(m_deletePromptAction, &QAction::triggered, this, &RenderWindow::askDeletePrompt);
+    connect(m_enhanceBackdrop, &QCheckBox::toggled, this, [this](bool) {
+        storeSettings();
+        applyEnhanceSettings(); // (no run: what is shown is rebuilt with the backdrop kept, or not)
+    });
+    connect(m_compare, &QPushButton::pressed, this, [this] { m_stage->setComparing(true); });
+    connect(m_compare, &QPushButton::released, this, [this] { m_stage->setComparing(false); });
+    connect(m_getModel, &QPushButton::clicked, this, [this] { offerEnhanceDownload(); });
+
+    // The tab shown last is the one the window opens on next time.
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
+        PreferencesManager::instance().setValue(Constants::PREF_RENDER_TAB, QString::number(index));
+        if (index == static_cast<int>(Tab::Cycles)) {
+            ensureDevices(); // (its Device list is the engine's: asked for now, once)
+        }
+        showStatus(); // (the Render button renders a cartoon from the Cartoon tab, and the status line names its engine)
+    });
 
     connect(&m_session, &RenderSession::imageChanged, this, &RenderWindow::refreshPicture);
     connect(&m_session, &RenderSession::statusChanged, this, &RenderWindow::showStatus);
@@ -329,8 +691,169 @@ void RenderWindow::connectControls() {
         if (!m_session.hasImage()) {
             m_view->setHint(m_session.status().state == renderapi::State::Failed ? tr("The render failed.") : idleHint());
         }
+        // RENDER AI's Cycles render has ended: the pass runs on it if it finished (the session
+        // handed it to the pass before saying so) — from the event loop, not from inside the
+        // session's own ending — and is dropped if it failed or was stopped.
+        if (m_aiPending) {
+            if (m_session.status().state == renderapi::State::Finished && m_stage->hasPicture()) {
+                QTimer::singleShot(0, this, [this] {
+                    if (!m_aiPending) {
+                        return; // (Esc in the moment between: nothing runs)
+                    }
+                    m_aiPending = false;
+                    runEnhancePass();
+                    showStatus();
+                });
+            } else {
+                m_aiPending = false;
+            }
+        }
         showStatus();
     });
+}
+
+void RenderWindow::applyEnhanceSettings() {
+    EnhanceSettings settings;
+    settings.strength = static_cast<int>(m_strength->value());
+    settings.modelKey = m_modelKey;
+    settings.prompt = m_promptSetting;
+    settings.negativeIsOwn = m_negativeOwn;
+    settings.negative = m_negativeSetting;
+    settings.keepBackdrop = !m_enhanceBackdrop->isChecked();
+    settings.closeups = m_closeups->isChecked();
+    m_stage->setSettings(settings);
+    showStatus();
+}
+
+QString RenderWindow::wantedEnhanceDownload() const {
+    if (!m_stage->wantsDownload().isEmpty()) {
+        return m_stage->wantsDownload();
+    }
+    if (!EnhanceService::helperPresent()) {
+        return QString();
+    }
+    EnhanceService* service = EnhanceService::instance();
+    if (service == nullptr) {
+        return QString();
+    }
+    const EnhanceModelChoice* choice = service->choice(service->pickChoice(m_modelKey));
+    return (choice != nullptr && choice->standard && !choice->ready) ? choice->manifestId : QString();
+}
+
+void RenderWindow::fillEnhanceModels() {
+    EnhanceService* service = EnhanceService::existing();
+    if (service == nullptr) {
+        return;
+    }
+    const QVector<EnhanceModelChoice>& choices = service->choices();
+    QList<MenuPickerButton::Item> items;
+    m_modelKeys.clear();
+    for (const EnhanceModelChoice& c : choices) {
+        QString label = c.name;
+        if (!c.ready) {
+            label = c.standard ? tr("%1 (not downloaded)").arg(c.name) : tr("%1 (cannot run)").arg(c.name);
+        }
+        items.append({label, false, c.note});
+        m_modelKeys << c.key;
+    }
+    // What else the folder holds, greyed — so a file put in it is never simply missing from the
+    // list: the files a helper is still reading, and the files that are no model the pass runs.
+    const int unread = static_cast<int>(service->store().unprobedFiles().size());
+    const QVector<EnhanceRefusedFile> refused = service->store().refusedFiles();
+    if ((unread > 0 || !refused.isEmpty()) && !items.isEmpty()) {
+        items.last().separatorAfter = true;
+    }
+    if (unread > 0) {
+        items.append({unread == 1 ? tr("Reading 1 new file…") : tr("Reading %1 new files…").arg(unread), false,
+                      tr("New files in the models folder are being looked at; the ones that are models appear here."), false});
+        m_modelKeys << QString();
+    }
+    if (!refused.isEmpty()) {
+        constexpr int kMostListed = 20;
+        QStringList lines;
+        for (int i = 0; i < refused.size() && i < kMostListed; ++i) {
+            lines << QStringLiteral("%1: %2").arg(QFileInfo(refused[i].path).fileName(), refused[i].reason);
+        }
+        if (refused.size() > kMostListed) {
+            lines << tr("… and %1 more").arg(refused.size() - kMostListed);
+        }
+        items.append({refused.size() == 1 ? tr("1 other file is no model it can run")
+                                          : tr("%1 other files are no model it can run").arg(refused.size()),
+                      false, lines.join(QLatin1Char('\n')), false});
+        m_modelKeys << QString();
+    }
+    if (items.isEmpty()) {
+        items.append({tr("No model"), false, tr("There is no AI Enhance model description beside the helper."), false});
+        m_modelKeys << QString();
+    }
+    const QString key = service->pickChoice(m_modelKey);
+    m_model->setItems(items);
+    m_model->setCurrentIndex(qMax(0, static_cast<int>(m_modelKeys.indexOf(key)))); // (silent)
+    m_openModels->setToolTip(tr("Open the AI models folder, where the model list's models are: %1\n\nPut a model file of "
+                                "your own in it (.gguf or .safetensors) and it is in the list the next time the list is opened.")
+                                 .arg(QDir::toNativeSeparators(service->modelsFolder())));
+    // (The model's own prompt may have changed with the list: a model downloaded, its settings file read.)
+    followDefaultPrompt();
+}
+
+bool RenderWindow::offerEnhanceDownload() {
+    const QString manifestId = wantedEnhanceDownload();
+    if (manifestId.isEmpty() || m_offeringDownload) {
+        return false;
+    }
+    m_offeringDownload = true;
+    const bool downloaded = EnhanceDownloadDialog::offer(this, manifestId);
+    m_offeringDownload = false;
+    fillEnhanceModels();
+    showStatus();
+    return downloaded;
+}
+
+QString RenderWindow::enhanceStatus() const {
+    switch (m_stage->state()) {
+    case EnhanceStage::State::Idle:
+        return QString();
+    case EnhanceStage::State::Running:
+        if (m_stage->stage() == QLatin1String("loading")) {
+            return tr("AI Enhance: loading the model…");
+        }
+        if (m_stage->closeupCount() > 0) {
+            return m_stage->steps() > 0 ? tr("AI Enhance: close-up %1 of %2, step %3 of %4")
+                                              .arg(m_stage->closeupIndex())
+                                              .arg(m_stage->closeupCount())
+                                              .arg(m_stage->step())
+                                              .arg(m_stage->steps())
+                                        : tr("AI Enhance: close-up %1 of %2").arg(m_stage->closeupIndex()).arg(m_stage->closeupCount());
+        }
+        if (m_stage->steps() > 0) {
+            return tr("AI Enhance: step %1 of %2").arg(m_stage->step()).arg(m_stage->steps());
+        }
+        return tr("AI Enhance: starting…");
+    case EnhanceStage::State::Done:
+        if (m_stage->comparing()) {
+            return tr("Showing the render without AI Enhance");
+        }
+    {
+        QString text = (m_stage->enhancedPrompt() != defaultPrompt() ? tr("AI Enhanced in %1 s at Strength %2, with your prompt")
+                                                                     : tr("AI Enhanced in %1 s at Strength %2"))
+                           .arg(m_stage->seconds(), 0, 'f', 1)
+                           .arg(m_stage->enhancedStrength());
+        if (m_stage->closeupsMade() == 1) {
+            text += tr(", with a close-up");
+        } else if (m_stage->closeupsMade() > 1) {
+            text += tr(", with %1 close-ups").arg(m_stage->closeupsMade());
+        }
+        return text;
+    }
+    case EnhanceStage::State::Failed:
+        return tr("AI Enhance failed: %1").arg(m_stage->message());
+    case EnhanceStage::State::Stopped:
+        return m_stage->showsEnhanced() ? tr("AI Enhance stopped: the picture made so far is shown")
+                                        : tr("AI Enhance stopped: the render's own picture is shown");
+    case EnhanceStage::State::Unavailable:
+        return tr("AI Enhance: %1").arg(m_stage->message());
+    }
+    return QString();
 }
 
 void RenderWindow::refreshPicture() {
@@ -376,21 +899,6 @@ void RenderWindow::buildDevices() {
     m_device->setCurrentIndex(qMax(index, 0));
 }
 
-void RenderWindow::setEngine(Engine engine) {
-    if (m_engine->currentIndex() != static_cast<int>(engine)) {
-        m_engine->setCurrentIndex(static_cast<int>(engine)); // (silent: no currentChanged)
-        if (engine == Engine::Cycles) {
-            ensureDevices();
-        }
-        storeSettings();
-        showStatus();
-    }
-}
-
-RenderWindow::Engine RenderWindow::engine() const {
-    return m_engine->currentIndex() == static_cast<int>(Engine::Cartoon) ? Engine::Cartoon : Engine::Cycles;
-}
-
 void RenderWindow::loadSettings() {
     const PreferencesManager& prefs = PreferencesManager::instance();
     bool                      ok = false;
@@ -400,11 +908,21 @@ void RenderWindow::loadSettings() {
     m_samples->setValue(ok ? qBound(1, samples, 4096) : kDefaultSamples);
     m_denoise->setChecked(prefs.getValue(Constants::PREF_RENDER_DENOISE, QStringLiteral("1")).toString() != QStringLiteral("0"));
     m_transparent->setChecked(prefs.getValue(Constants::PREF_RENDER_TRANSPARENT).toString() == QStringLiteral("1"));
-    // The engine chosen last; a copy without Cycles starts on the engine it has.
-    const QString engineKey = prefs.getValue(Constants::PREF_RENDER_ENGINE).toString();
-    const bool    cartoon = engineKey == QLatin1String(kEngineKeys[1]) || (engineKey.isEmpty() && !m_engineInstalled);
-    m_engine->setCurrentIndex(cartoon ? 1 : 0);
+    const int strength = prefs.getValue(Constants::PREF_RENDER_ENHANCE_STRENGTH).toString().toInt(&ok);
+    m_strength->setValue(ok ? qBound(0, strength, 100) : 50);
+    m_modelKey = prefs.getValue(Constants::PREF_RENDER_ENHANCE_MODEL).toString();
+    m_promptSetting = prefs.getValue(Constants::PREF_RENDER_ENHANCE_PROMPT).toString().trimmed();
+    m_negativeOwn = prefs.getValue(Constants::PREF_RENDER_ENHANCE_NEGATIVE_OWN, QStringLiteral("1")).toString() != QLatin1String("0");
+    m_negativeSetting = m_negativeOwn ? QString() : prefs.getValue(Constants::PREF_RENDER_ENHANCE_NEGATIVE).toString().trimmed();
+    m_closeups->setChecked(prefs.getValue(Constants::PREF_RENDER_ENHANCE_CLOSEUPS, QStringLiteral("1")).toString() != QLatin1String("0"));
+    // (Absent: the backdrop kept — the default, chosen on test renders: docs/manual/rendering.md.)
+    m_enhanceBackdrop->setChecked(prefs.getValue(Constants::PREF_RENDER_ENHANCE_BACKDROP).toString() == QLatin1String("enhance"));
     // (The device chosen last is put into its picker when the engine's list is: buildDevices.)
+    // The tab shown last (the Cartoon tab once it is handed over: setCartoonPanel).
+    const int tab = prefs.getValue(Constants::PREF_RENDER_TAB).toString().toInt(&ok);
+    if (ok && tab >= 0 && tab < m_tabs->count()) {
+        m_tabs->setCurrentIndex(tab);
+    }
 }
 
 void RenderWindow::storeSettings() {
@@ -413,7 +931,16 @@ void RenderWindow::storeSettings() {
     prefs.setValue(Constants::PREF_RENDER_SAMPLES, QString::number(static_cast<int>(m_samples->value())));
     prefs.setValue(Constants::PREF_RENDER_DENOISE, m_denoise->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
     prefs.setValue(Constants::PREF_RENDER_TRANSPARENT, m_transparent->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
-    prefs.setValue(Constants::PREF_RENDER_ENGINE, QString::fromLatin1(kEngineKeys[engine() == Engine::Cartoon ? 1 : 0]));
+    prefs.setValue(Constants::PREF_RENDER_ENHANCE_STRENGTH, QString::number(static_cast<int>(m_strength->value())));
+    if (!m_modelKey.isEmpty()) {
+        prefs.setValue(Constants::PREF_RENDER_ENHANCE_MODEL, m_modelKey);
+    }
+    prefs.setValue(Constants::PREF_RENDER_ENHANCE_BACKDROP,
+                   m_enhanceBackdrop->isChecked() ? QStringLiteral("enhance") : QStringLiteral("keep"));
+    prefs.setValue(Constants::PREF_RENDER_ENHANCE_PROMPT, m_promptSetting);
+    prefs.setValue(Constants::PREF_RENDER_ENHANCE_NEGATIVE_OWN, m_negativeOwn ? QStringLiteral("1") : QStringLiteral("0"));
+    prefs.setValue(Constants::PREF_RENDER_ENHANCE_NEGATIVE, m_negativeSetting);
+    prefs.setValue(Constants::PREF_RENDER_ENHANCE_CLOSEUPS, m_closeups->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
     const int device = m_device->currentIndex();
     if (device >= 0 && device < m_devices.size()) {
         prefs.setValue(Constants::PREF_RENDER_DEVICE, m_devices[device].id);
@@ -461,6 +988,10 @@ void RenderWindow::startCartoonRender() {
         made = false;
         error = tr("The renderer returned no picture.");
     }
+    if (made) {
+        // (Read after the drawing: the cartoon maps it may have made are no change of the scene.)
+        m_cartoonKeyOfPicture = cartoonKey();
+    }
     if (!made) {
         // The session holds what it held — an earlier render's picture, or none — and that is
         // what Save Image saves: the view shows it again, under its own status line.
@@ -471,22 +1002,89 @@ void RenderWindow::startCartoonRender() {
     showStatus();
 }
 
-void RenderWindow::startRender() {
-    if (engine() == Engine::Cartoon) {
+RenderWindow::Engine RenderWindow::renderEngine() const {
+    const int tab = m_tabs != nullptr ? m_tabs->currentIndex() : static_cast<int>(Tab::Cycles);
+    // (The Cartoon tab's Render renders its settings; Render AI's pass is for a Cycles render.)
+    return tab == static_cast<int>(Tab::Cartoon) ? Engine::Cartoon : Engine::Cycles;
+}
+
+bool RenderWindow::busy() const {
+    return m_session.running() || m_stage->running() || m_aiPending;
+}
+
+void RenderWindow::renderScene() {
+    if (busy()) {
+        return; // (what runs is left to run: Esc stops it)
+    }
+    if (m_engineInstalled) {
+        showTab(Tab::Cycles);
+        startCyclesRender();
+    } else {
+        showTab(Tab::Cartoon); // (a copy without Cycles: the renderer it has)
         startCartoonRender();
+    }
+}
+
+void RenderWindow::startRender() {
+    if (busy() || renderShown()) {
+        return; // (the button is greyed meanwhile; F12 and Ctrl+Enter here do nothing either)
+    }
+    const int tab = m_tabs != nullptr ? m_tabs->currentIndex() : static_cast<int>(Tab::Cycles);
+    if (tab == static_cast<int>(Tab::Enhance)) {
+        startAiRender();
+    } else if (renderEngine() == Engine::Cartoon) {
+        startCartoonRender();
+    } else {
+        startCyclesRender();
+    }
+}
+
+void RenderWindow::startAiRender() {
+    if (!EnhanceService::helperPresent()) {
         return;
     }
+    takeBoxPrompt(); // (what the box holds is what the pass runs with)
+    // The model first: a standard model that is not on this computer is offered for download, and
+    // Render AI goes on once it is here.
+    if (!wantedEnhanceDownload().isEmpty() && !offerEnhanceDownload()) {
+        showStatus();
+        return;
+    }
+    // A finished Cycles render shown (the pass holds it) of the scene as it is, with the Render
+    // tab's settings as they are: the pass runs on it.
+    if (m_stage->hasPicture() && !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey()) {
+        runEnhancePass();
+        showStatus();
+        return;
+    }
+    // None shown — nothing yet, a Cartoon picture, a render that was stopped, a render of the
+    // scene as it was before a change: one is made first, with the Cycles tab's settings, and the
+    // pass runs once it has finished (connectControls).
+    m_aiPending = true;
+    if (!startCyclesRender()) {
+        m_aiPending = false;
+    }
+    showStatus();
+}
+
+void RenderWindow::runEnhancePass() {
+    takeBoxPrompt(); // (what the boxes hold now: they may have been typed in while the render ran)
+    m_enhanceKeyOfRun = enhanceKey();
+    m_stage->run();
+}
+
+bool RenderWindow::startCyclesRender() {
     ensureDevices(); // (the engine loaded, its devices listed, the stored one chosen: at the latest here)
     QString error;
     if (RenderSession::engine(&error) == nullptr) {
         showStatus();
         QMessageBox::information(this, tr("Render"),
                                  (m_engineInstalled ? tr("The Cycles render engine is installed but could not be used.\n\n%1\n\n"
-                                                         "The Cartoon engine needs none: choose it in the Engine picker.")
+                                                         "A Cartoon render needs none: the Cartoon tab makes one.")
                                                     : tr("This copy of PoseStudio has no Cycles render engine.\n\n%1\n\n"
-                                                         "The Cartoon engine needs none: choose it in the Engine picker."))
+                                                         "A Cartoon render needs none: the Cartoon tab makes one."))
                                      .arg(error));
-        return;
+        return false;
     }
     // THE CAPTURE poses every mesh on the processor, paints the overlays into their maps and
     // displaces the zones that ask for it — a moment for a prop, seconds for a heavy scene — on
@@ -502,14 +1100,17 @@ void RenderWindow::startRender() {
     if (!scene) {
         showStatus(); // (the status line back to what the session says)
         QMessageBox::information(this, tr("Render"), tr("The viewport is not ready to be rendered yet."));
-        return;
+        return false;
     }
     if (scene->scene().meshCount == 0 && scene->skippedSplatScenes() == 0) {
         showStatus();
         QMessageBox::information(this, tr("Render"), tr("The scene is empty. Import a figure or a model to render it."));
-        return;
+        return false;
     }
     m_skippedSplats = scene->skippedSplatScenes();
+    // The key the render is made at: the scene as captured (nothing of it moves between the
+    // capture and here), with the settings below.
+    const QString key = cyclesKey();
 
     RenderOptions     options;
     const QSize       size = renderSize(scene->view());
@@ -536,6 +1137,7 @@ void RenderWindow::startRender() {
         started = m_session.start(scene, options, &error);
     }
     if (started) {
+        m_cyclesKeyOfRender = key;
         // (Said again: a running render this one replaces ends on the way, and one that had no
         // picture yet puts its own word in the picture area as it does.)
         m_view->setHint(rendering);
@@ -547,11 +1149,20 @@ void RenderWindow::startRender() {
         QMessageBox::warning(this, tr("Render"), tr("The render could not start.\n\n%1").arg(error));
     }
     showStatus();
+    return started;
 }
 
-void RenderWindow::stopRender() {
+bool RenderWindow::stopRender() {
     if (!m_session.running()) {
-        return;
+        // The AI Enhance pass is the render's last step: Esc ends it too (the picture shown stays
+        // as it was) — and a Render AI about to run its pass on the render just finished.
+        if (m_stage->running() || m_aiPending) {
+            m_aiPending = false;
+            m_stage->stop();
+            showStatus();
+            return true;
+        }
+        return false;
     }
     // Stopping waits until the engine's thread has ended (Engine::cancel returns only then, so
     // that nothing of the engine still reads the scene): at once while it renders, seconds while
@@ -560,6 +1171,7 @@ void RenderWindow::stopRender() {
     m_statusText->repaint();
     const BusyPointer busy;
     m_session.stop(); // (statusChanged then puts the outcome in the status line)
+    return true;
 }
 
 void RenderWindow::saveImage() {
@@ -605,23 +1217,136 @@ void RenderWindow::saveImage() {
     }
 }
 
+QString RenderWindow::cyclesKey() const {
+    const int     device = m_device->currentIndex();
+    const QString deviceId = (device >= 0 && device < m_devices.size()) ? m_devices[device].id : QString();
+    return QStringList{QStringLiteral("cycles"), QString::number(m_stamp ? m_stamp(false) : 0),
+                       QString::number(m_size->currentIndex()), QString::number(m_transparent->isChecked() ? 1 : 0),
+                       QString::number(static_cast<int>(m_samples->value())), deviceId,
+                       QString::number(m_denoise->isChecked() ? 1 : 0)}
+        .join(QLatin1Char('|'));
+}
+
+QString RenderWindow::cartoonKey() const {
+    return QStringList{QStringLiteral("cartoon"), QString::number(m_stamp ? m_stamp(true) : 0),
+                       QString::number(m_size->currentIndex()), QString::number(m_transparent->isChecked() ? 1 : 0)}
+        .join(QLatin1Char('|'));
+}
+
+QString RenderWindow::enhanceKey() const {
+    return QStringList{QStringLiteral("enhance"), QString::number(static_cast<int>(m_strength->value())), m_modelKey,
+                       QString::number(m_closeups->isChecked() ? 1 : 0),
+                       QString::number(m_enhanceBackdrop->isChecked() ? 1 : 0), m_prompt->toPlainText().trimmed(),
+                       m_negative->toPlainText().trimmed()}
+        .join(QChar(0x1f)); // (a separator no prompt holds)
+}
+
+bool RenderWindow::renderShown() const {
+    if (busy() || !m_session.hasImage() || m_session.status().state != renderapi::State::Finished) {
+        return false; // (nothing finished is shown: a render running, stopped or failed, or none)
+    }
+    const int tab = m_tabs != nullptr ? m_tabs->currentIndex() : static_cast<int>(Tab::Cycles);
+    if (tab == static_cast<int>(Tab::Enhance)) {
+        // Render AI: the Cycles render shown is of the scene and settings as they are, and the
+        // pass's picture shown was made with the AI Enhance tab's settings as they are.
+        return !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey() &&
+               m_stage->state() == EnhanceStage::State::Done && m_stage->showsEnhanced() &&
+               m_enhanceKeyOfRun == enhanceKey();
+    }
+    if (renderEngine() == Engine::Cartoon) {
+        return m_session.cartoon() && m_cartoonKeyOfPicture == cartoonKey();
+    }
+    // (A Cycles render the AI Enhance pass was run on is still that render: the Cycles tab's
+    // Render would make it again. Compare shows it as it was.)
+    return !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey();
+}
+
+void RenderWindow::syncRenderButton() {
+    if (m_render == nullptr) {
+        return;
+    }
+    const bool helper = EnhanceService::helperPresent();
+    // THE RENDER BUTTON FOLLOWS THE TAB IN FRONT, and is greyed while anything renders (Esc stops
+    // it) and while what it would make is shown. For Cycles it is live while an engine is
+    // INSTALLED — also one that would not load, or has not been asked yet: pressing Render says
+    // why it cannot. The Cartoon renderer needs none. Where it cannot render, its tooltip says why.
+    const int  tab = m_tabs != nullptr ? m_tabs->currentIndex() : static_cast<int>(Tab::Cycles);
+    const bool idle = !busy();
+    bool       available = true;
+    QString    tip;
+    if (tab == static_cast<int>(Tab::Cartoon)) {
+        m_render->setText(tr("Render Cartoon"));
+        tip = tr("Render the scene as a cartoon picture, with this tab's settings and the Cycles tab's size (F12).");
+    } else if (tab == static_cast<int>(Tab::Enhance)) {
+        m_render->setText(tr("Render AI"));
+        available = helper && m_engineInstalled;
+        tip = !helper            ? tr("This copy of PoseStudio was built without the AI Enhance engine.")
+              : !m_engineInstalled ? tr("AI Enhance works on a Cycles render, and this copy has no Cycles render engine.")
+                                   : tr("Run the AI Enhance pass with this tab's settings on the Cycles render shown — or, "
+                                        "when the picture shown is none, or the scene has changed since it was rendered, "
+                                        "make one first with the Cycles tab's settings (F12, or Ctrl+Enter in a prompt "
+                                        "box). Esc stops it.");
+    } else {
+        m_render->setText(tr("Render"));
+        available = m_engineInstalled;
+        tip = m_engineInstalled ? tr("Render the scene as the viewport shows it now, with this tab's settings (F12). Esc "
+                                     "stops a running render.")
+                                : tr("This copy of PoseStudio has no Cycles render engine. The Cartoon tab renders without "
+                                     "one.");
+    }
+    const bool shown = idle && available && renderShown();
+    m_render->setEnabled(idle && available && !shown);
+    m_render->setToolTip(shown ? tr("Rendered: the picture shown is the scene as it is, with these settings. Change the "
+                                    "scene or a setting, or go to another tab, to render again.")
+                               : tip);
+}
+
 void RenderWindow::syncControls() {
     const bool running = m_session.running();
-    const bool cartoon = engine() == Engine::Cartoon;
+    const bool cartoon = renderEngine() == Engine::Cartoon;
     const bool cycles = !m_devices.isEmpty();
-    // Render is live for Cartoon always, and for Cycles while an engine is INSTALLED — also one
-    // that would not load, or has not been asked yet: pressing Render says why it cannot.
-    m_render->setEnabled(cartoon || m_engineInstalled);
-    m_render->setText(running ? tr("Render Again") : tr("Render"));
-    m_stop->setEnabled(running);
+    const bool helper = EnhanceService::helperPresent();
+    syncRenderButton();
     m_save->setEnabled(m_session.hasImage());
-    // What the path tracer is chosen by means nothing to the cartoon renderer: greyed, kept.
-    m_device->setEnabled(cycles && !cartoon);
-    m_samples->setEnabled(!cartoon);
-    m_denoise->setEnabled(!cartoon);
+    // The Device list is the engine's: greyed until the engine has been asked and offered one.
+    m_device->setEnabled(cycles);
+    m_deviceLabel->setEnabled(cycles);
+    // THE AI ENHANCE TAB is always live — nothing on it runs the pass: Render AI does — but in a
+    // copy without the AI Enhance engine (Render AI's tooltip says why).
+    m_strengthCaption->setEnabled(helper);
+    m_strength->setEnabled(helper);
+    m_strengthRestore->setEnabled(helper);
+    m_modelCaption->setEnabled(helper);
+    m_model->setEnabled(helper);
+    m_enhanceBackdrop->setEnabled(helper);
+    m_compare->setEnabled(!m_stage->enhanced().isNull());
+    m_getModel->setVisible(helper && !wantedEnhanceDownload().isEmpty());
+    m_openModels->setEnabled(helper);
+    m_promptCaption->setEnabled(helper);
+    m_promptPicker->setEnabled(helper);
+    m_prompt->setEnabled(helper);
+    const bool closeups = helper && modelMakesCloseups();
+    m_closeups->setEnabled(closeups);
+    m_closeups->setToolTip(closeups || !helper
+                               ? tr("After the whole picture, each hand and foot in view is enlarged and given a pass of its "
+                                    "own, which adds knuckles, skin creases and nails, and laid back in over that hand's or "
+                                    "foot's own skin. About a second a part. A hand or foot that fills much of the picture "
+                                    "needs none.")
+                               : tr("The chosen model makes no close-ups (a model of your own can be given them in the .json "
+                                    "file beside it: see the manual)."));
+    const bool negative = helper && negativeTakesEffect();
+    m_negativeCaption->setEnabled(negative);
+    m_negative->setEnabled(negative);
+    m_negative->setToolTip(!helper || negative
+                               ? tr("What the picture should not have: for example \"blemishes, spots, wrinkles\", which "
+                                    "keeps the marks the pass can add off a face. With a negative prompt the pass takes "
+                                    "about twice as long. Render AI (Ctrl+Enter) runs the pass with it.")
+                               : tr("The chosen model runs without guidance, so a negative prompt has no effect on it."));
+    m_negativeCaption->setToolTip(m_negative->toolTip());
+    syncPromptControls(); // (Reset: by the box, and by the row's own state just set)
     // The engine named at the right of the status line is the engine of WHAT IS SHOWN — the render
-    // running, else the picture in the window — and the picker's only while there is neither (a
-    // picker flipped to Cartoon over a Cycles picture must not relabel that picture).
+    // running, else the picture in the window — and the tab's only while there is neither (the
+    // Cartoon tab brought forward over a Cycles picture must not relabel that picture).
     const bool showsCycles = running || (m_session.hasImage() && !m_session.cartoon());
     const bool showsCartoon = !running && m_session.hasImage() && m_session.cartoon();
     // (engineName() ASKS the engine, which loads it: not before the list has been built.)
@@ -635,7 +1360,7 @@ void RenderWindow::showStatus() {
     QString                  text;
     switch (status.state) {
     case renderapi::State::Idle:
-        if (engine() != Engine::Cycles || !m_devices.isEmpty() || (m_engineInstalled && !m_devicesBuilt)) {
+        if (renderEngine() != Engine::Cycles || !m_devices.isEmpty() || (m_engineInstalled && !m_devicesBuilt)) {
             text = tr("Ready");
         } else if (m_engineInstalled) {
             // (Installed, asked, and no device: the library would not load — a file missing beside
@@ -679,17 +1404,41 @@ void RenderWindow::showStatus() {
         // room, most likely: the render went without it.)
         text += QStringLiteral("   ·   ") + tr("The Gaussian splat scene could not be drawn at this size and was left out");
     }
+    // The AI Enhance pass's own line, after the render's (and its progress while it runs).
+    const QString enhanced = enhanceStatus();
+    if (!enhanced.isEmpty() && !m_session.cartoon()) {
+        text += QStringLiteral("   ·   ") + enhanced;
+    }
     m_statusText->setText(text);
-    m_progress->setValue(static_cast<int>(status.progress * 1000.0f + 0.5f));
-    m_progress->setVisible(status.state == renderapi::State::Starting || status.state == renderapi::State::Rendering);
-    syncControls(); // (Save, Stop and the Render button's caption follow the session too)
+    if (m_stage->running()) {
+        const int steps = m_stage->steps();
+        m_progress->setRange(0, steps > 0 ? steps : 0); // (0, 0: busy, steps unknown)
+        m_progress->setValue(steps > 0 ? m_stage->step() : 0);
+        m_progress->setVisible(true);
+    } else {
+        m_progress->setRange(0, 1000);
+        m_progress->setValue(static_cast<int>(status.progress * 1000.0f + 0.5f));
+        m_progress->setVisible(status.state == renderapi::State::Starting || status.state == renderapi::State::Rendering);
+    }
+    syncControls(); // (Save and the Render button's caption follow the session too)
+}
+
+void RenderWindow::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    m_stampPoll->start();
+    syncRenderButton();
+}
+
+void RenderWindow::hideEvent(QHideEvent* event) {
+    QWidget::hideEvent(event);
+    m_stampPoll->stop();
 }
 
 void RenderWindow::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Escape) {
-        if (m_session.running()) {
-            stopRender();
-        } else {
+        // Esc stops what is running — a Cycles render, else the AI Enhance pass — and closes the
+        // window when nothing is.
+        if (!stopRender()) {
             close();
         }
         return;
@@ -708,9 +1457,293 @@ void RenderWindow::keyPressEvent(QKeyEvent* event) {
     QWidget::keyPressEvent(event);
 }
 
+bool RenderWindow::eventFilter(QObject* watched, QEvent* event) {
+    if ((watched == m_prompt || watched == m_negative) && event->type() == QEvent::KeyPress) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) && (key->modifiers() & Qt::ControlModifier)) {
+            startRender(); // (the box is on the AI Enhance tab: Render AI)
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+// ---- the prompt row ------------------------------------------------------------------------
+
+QString RenderWindow::defaultPrompt() const {
+    if (!EnhanceService::helperPresent()) {
+        return QString();
+    }
+    EnhanceService* service = EnhanceService::instance();
+    if (service == nullptr) {
+        return QString();
+    }
+    const EnhanceModelChoice* choice = service->choice(service->pickChoice(m_modelKey));
+    return choice != nullptr ? choice->recipe.prompt.trimmed() : QString();
+}
+
+QString RenderWindow::defaultNegative() const {
+    if (!EnhanceService::helperPresent()) {
+        return QString();
+    }
+    EnhanceService* service = EnhanceService::instance();
+    if (service == nullptr) {
+        return QString();
+    }
+    const EnhanceModelChoice* choice = service->choice(service->pickChoice(m_modelKey));
+    return choice != nullptr ? choice->recipe.negative.trimmed() : QString();
+}
+
+bool RenderWindow::negativeTakesEffect() const {
+    EnhanceService* service = EnhanceService::helperPresent() ? EnhanceService::instance() : nullptr;
+    const EnhanceModelChoice* choice = service != nullptr ? service->choice(service->pickChoice(m_modelKey)) : nullptr;
+    return choice != nullptr && choice->recipe.negativeTakesEffect();
+}
+
+bool RenderWindow::modelMakesCloseups() const {
+    EnhanceService* service = EnhanceService::helperPresent() ? EnhanceService::instance() : nullptr;
+    const EnhanceModelChoice* choice = service != nullptr ? service->choice(service->pickChoice(m_modelKey)) : nullptr;
+    return choice != nullptr && choice->recipe.hasCloseups();
+}
+
+void RenderWindow::setNegativeText(const QString& text) {
+    m_settingPrompt = true;
+    m_negative->setPlainText(text);
+    m_settingPrompt = false;
+    syncPromptControls();
+}
+
+bool RenderWindow::promptsAtDefault() const {
+    const QString box = m_prompt->toPlainText().trimmed();
+    return (box.isEmpty() || box == defaultPrompt()) && m_negative->toPlainText().trimmed() == defaultNegative();
+}
+
+QString RenderWindow::boxPromptSetting() const {
+    const QString text = m_prompt->toPlainText().trimmed();
+    return text == defaultPrompt() ? QString() : text;
+}
+
+void RenderWindow::setPromptText(const QString& text) {
+    m_settingPrompt = true;
+    m_prompt->setPlainText(text);
+    m_settingPrompt = false;
+    syncPromptControls();
+}
+
+void RenderWindow::followDefaultPrompt() {
+    // (Each model has its own prompts — an editing model is given an instruction, a model that
+    // redraws from noise a description of the picture — so boxes showing the model's own follow
+    // the model; a prompt of the user's own stays as it is.)
+    const QString ownNegative = defaultNegative();
+    const QString negativeBox = m_negative->toPlainText().trimmed();
+    if (m_negativeOwn && (negativeBox.isEmpty() || negativeBox == m_negativeDefaultShown.trimmed())) {
+        m_negativeDefaultShown = ownNegative;
+        setNegativeText(ownNegative);
+    }
+    m_negativeDefaultShown = ownNegative;
+    const QString own = defaultPrompt();
+    const QString box = m_prompt->toPlainText().trimmed();
+    if (m_promptSetting.isEmpty() && (box.isEmpty() || box == m_promptDefaultShown.trimmed())) {
+        m_promptDefaultShown = own;
+        setPromptText(own);
+        return;
+    }
+    m_promptDefaultShown = own;
+    syncPromptControls();
+}
+
+int RenderWindow::savedPromptInBox() const {
+    const QString box = m_prompt->toPlainText().trimmed();
+    const QString negative = m_negative->toPlainText().trimmed();
+    for (int i = 0; i < m_savedPrompts.size(); ++i) {
+        if (m_savedPrompts[i].prompt == box && (!m_savedPrompts[i].hasNegative || m_savedPrompts[i].negative == negative)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void RenderWindow::fillPromptPicker() {
+    QList<MenuPickerButton::Item> items;
+    items.append({tr("Model's Own"), !m_savedPrompts.isEmpty(),
+                  tr("The chosen model's own prompt and negative prompt: each model has its own")});
+    for (const SavedPrompt& saved : std::as_const(m_savedPrompts)) {
+        const QString shown = saved.prompt.size() > 300 ? saved.prompt.left(300) + QStringLiteral("…") : saved.prompt;
+        items.append({saved.name, false, shown});
+    }
+    m_promptPicker->setItems(items);
+    syncPromptControls();
+}
+
+void RenderWindow::syncPromptControls() {
+    if (m_prompt == nullptr || m_promptPicker == nullptr) {
+        return;
+    }
+    if (m_negative == nullptr) {
+        return;
+    }
+    const QString box = m_prompt->toPlainText().trimmed();
+    const bool    atDefault = promptsAtDefault();
+    const int     saved = savedPromptInBox();
+    // The picker's caption says what is in the boxes: the model's own, a saved prompt, or neither.
+    if (atDefault) {
+        m_promptPicker->setCurrentIndex(0);
+    } else if (saved >= 0) {
+        m_promptPicker->setCurrentIndex(saved + 1);
+    } else {
+        m_promptPicker->setDetachedCaption(tr("Edited"));
+    }
+    const bool on = m_prompt->isEnabled();
+    m_resetPrompt->setEnabled(on && !atDefault);
+    m_savePromptAction->setEnabled(!box.isEmpty());
+    m_deletePromptAction->setEnabled(saved >= 0);
+}
+
+void RenderWindow::takeBoxPrompt() {
+    m_promptSetting = boxPromptSetting();
+    if (m_promptSetting.isEmpty()) {
+        setPromptText(defaultPrompt()); // (an emptied box is the model's own)
+    }
+    // (The negative box: the model's own while it holds it; anything else — empty included, which
+    // is no negative prompt — is the user's.)
+    const QString negative = m_negative->toPlainText().trimmed();
+    m_negativeOwn = negative == defaultNegative();
+    m_negativeSetting = m_negativeOwn ? QString() : negative;
+    storeSettings();
+    applyEnhanceSettings();
+    syncPromptControls();
+}
+
+void RenderWindow::resetPrompt() {
+    setPromptText(defaultPrompt());
+    setNegativeText(defaultNegative());
+    takeBoxPrompt();
+}
+
+void RenderWindow::loadSavedPrompts() {
+    m_savedPrompts.clear();
+    const QByteArray json =
+        PreferencesManager::instance().getValue(Constants::PREF_RENDER_ENHANCE_SAVED_PROMPTS).toString().toUtf8();
+    const QJsonArray array = QJsonDocument::fromJson(json).array();
+    for (const QJsonValue& value : array) {
+        const QJsonObject o = value.toObject();
+        const QString name = o.value(QStringLiteral("name")).toString().trimmed();
+        const QString prompt = o.value(QStringLiteral("prompt")).toString().trimmed();
+        if (!name.isEmpty() && !prompt.isEmpty()) {
+            const QJsonValue negative = o.value(QStringLiteral("negative"));
+            m_savedPrompts.push_back({name, prompt, negative.toString().trimmed(), negative.isString()});
+        }
+    }
+    std::sort(m_savedPrompts.begin(), m_savedPrompts.end(), [](const SavedPrompt& a, const SavedPrompt& b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+}
+
+void RenderWindow::storeSavedPrompts() {
+    QJsonArray array;
+    for (const SavedPrompt& saved : std::as_const(m_savedPrompts)) {
+        QJsonObject o;
+        o.insert(QStringLiteral("name"), saved.name);
+        o.insert(QStringLiteral("prompt"), saved.prompt);
+        if (saved.hasNegative) {
+            o.insert(QStringLiteral("negative"), saved.negative);
+        }
+        array.append(o);
+    }
+    PreferencesManager::instance().setValue(Constants::PREF_RENDER_ENHANCE_SAVED_PROMPTS,
+                                            QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
+}
+
+void RenderWindow::askSavePrompt() {
+    const int current = savedPromptInBox();
+    bool      ok = false;
+    const QString name = QInputDialog::getText(this, tr("Save Prompt"), tr("Save the prompt as:"), QLineEdit::Normal,
+                                               current >= 0 ? m_savedPrompts[current].name : QString(), &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) {
+        return;
+    }
+    const QString box = m_prompt->toPlainText().trimmed();
+    const QString negative = m_negative->toPlainText().trimmed();
+    for (const SavedPrompt& saved : std::as_const(m_savedPrompts)) {
+        if (saved.name.compare(name, Qt::CaseInsensitive) == 0 && (saved.prompt != box || saved.negative != negative)
+            && QMessageBox::question(this, tr("Save Prompt"),
+                                     tr("A prompt named \"%1\" is saved already. Replace it?").arg(saved.name))
+                   != QMessageBox::Yes) {
+            return;
+        }
+    }
+    savePromptAs(name);
+}
+
+void RenderWindow::savePromptAs(const QString& name) {
+    const QString trimmed = name.trimmed();
+    const QString prompt = m_prompt->toPlainText().trimmed();
+    const QString negative = m_negative->toPlainText().trimmed();
+    if (trimmed.isEmpty() || prompt.isEmpty()) {
+        return;
+    }
+    bool replaced = false;
+    for (SavedPrompt& saved : m_savedPrompts) {
+        if (saved.name.compare(trimmed, Qt::CaseInsensitive) == 0) {
+            saved.name = trimmed;
+            saved.prompt = prompt;
+            saved.negative = negative;
+            saved.hasNegative = true;
+            replaced = true;
+        }
+    }
+    if (!replaced) {
+        m_savedPrompts.push_back({trimmed, prompt, negative, true});
+    }
+    std::sort(m_savedPrompts.begin(), m_savedPrompts.end(), [](const SavedPrompt& a, const SavedPrompt& b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+    storeSavedPrompts();
+    fillPromptPicker();
+}
+
+void RenderWindow::askDeletePrompt() {
+    const int current = savedPromptInBox();
+    if (current < 0) {
+        return;
+    }
+    const QString name = m_savedPrompts[current].name;
+    if (QMessageBox::question(this, tr("Delete Saved Prompt"), tr("Delete the saved prompt \"%1\"?").arg(name))
+        == QMessageBox::Yes) {
+        deletePrompt(name);
+    }
+}
+
+void RenderWindow::deletePrompt(const QString& name) {
+    const auto gone = std::remove_if(m_savedPrompts.begin(), m_savedPrompts.end(), [&](const SavedPrompt& saved) {
+        return saved.name.compare(name.trimmed(), Qt::CaseInsensitive) == 0;
+    });
+    if (gone == m_savedPrompts.end()) {
+        return;
+    }
+    m_savedPrompts.erase(gone, m_savedPrompts.end());
+    storeSavedPrompts();
+    fillPromptPicker();
+}
+
+void RenderWindow::openModelsFolder() {
+    EnhanceService* service = EnhanceService::helperPresent() ? EnhanceService::instance() : nullptr;
+    const QString folder = service != nullptr ? service->modelsFolder() : EnhanceModelStore::defaultModelsFolder();
+    if (RunMode::isolated()) {
+        // (A scripted run opens no window of another program: it says which folder it would open.)
+        qInfo().noquote() << "[enhance] the models folder:" << QDir::toNativeSeparators(folder);
+        return;
+    }
+    QDir().mkpath(folder);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+}
+
 void RenderWindow::closeEvent(QCloseEvent* event) {
     // Closing the window is not stopping the render: it goes on, and the window shows it again
     // when it is reopened. (Quitting the application ends it — the session is this window's.)
+    // A prompt typed and never rendered with is kept for next time.
+    takeBoxPrompt();
     event->accept();
 }
 

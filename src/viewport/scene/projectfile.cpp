@@ -142,7 +142,7 @@ bool readLightingSettings(const json& j, LightingSettings& s, std::string& at) {
             return false;
         }
     }
-    return readNamed(j, kLightingBackdropModeKey, s.backdropMode, at);
+    return readNamed(j, kLightingBackdropModeKey, s.backdropMode, at) && readNamed(j, kLightingBackdropFitKey, s.backdropImageFit, at);
 }
 
 /// One figure entry: `source` (a non-empty string), `pose` rows of [name, rx, ry, rz], `pins`
@@ -325,7 +325,7 @@ bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
     return true;
 }
 
-/// The `environment` object: `hdri` path + the `settings` dials.
+/// The `environment` object: `hdri` path + the `settings` dials (+ the image backdrop's picture).
 bool readEnvironment(const json& j, ProjectEnvironment& env, std::string& at) {
     if (!j.is_object()) {
         at = "it is not an object";
@@ -338,6 +338,14 @@ bool readEnvironment(const json& j, ProjectEnvironment& env, std::string& at) {
             return false;
         }
         env.hdri = hdriIt->get<std::string>();
+    }
+    const auto backdropIt = j.find("backdropImage");
+    if (backdropIt != j.end()) {
+        if (!backdropIt->is_string()) {
+            at = "\"backdropImage\" is not a file's path";
+            return false;
+        }
+        env.backdropImage = backdropIt->get<std::string>();
     }
     const auto settingsIt = j.find("settings");
     if (settingsIt != j.end() && !readLightingSettings(*settingsIt, env.settings, at)) {
@@ -567,10 +575,14 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
         settings[dial.key] = s.*dial.member;
     }
     settings[kLightingBackdropModeKey] = s.backdropMode;
+    settings[kLightingBackdropFitKey] = s.backdropImageFit;
     root["environment"] = {
         {"hdri", doc.environment.hdri},
         {"settings", std::move(settings)},
     };
+    if (!doc.environment.backdropImage.empty()) {
+        root["environment"]["backdropImage"] = doc.environment.backdropImage;
+    }
 
     // The light objects (scenelight.h): every field by name.
     json lights = json::array();

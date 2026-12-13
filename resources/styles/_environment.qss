@@ -183,6 +183,13 @@ QWidget[propertyTab="true"] #PropertyHint { color: #8b9096; }
     text-align: left;
 }
 #EnvironmentHdriButton:hover { border-color: #5b87cc; }
+/* A picker the state shown has no use for (the Render window's Device with the Cartoon engine,
+ * its AI Enhance Model with the pass off): dimmed like a greyed row's box and label. */
+#EnvironmentHdriButton:disabled {
+    color: #6f7073;
+    border-color: #3a3b3d;
+    background-color: #262729;
+}
 #EnvironmentHdriButton::menu-indicator {
     subcontrol-origin: padding;
     subcontrol-position: center right;

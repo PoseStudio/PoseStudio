@@ -94,3 +94,28 @@ expect shademode == 6
 shot 15_clay_opened
 expect shot.fromref < 0.01
 shade 0
+
+# FILE → OPEN RECENT (2026-12-13): every project that became the document — saved or opened — is
+# on the list, the latest first: mode_clay, mode_cartoon, mode_pbr, scene (the one that could not
+# be read is not), and Clear Recent Projects under them — five entries to choose from. An entry
+# chosen opens its project as File → Open does (the unsaved-changes question has nobody to ask in
+# a scripted run) and goes to the top; Clear Recent Projects empties the list, leaving a greyed
+# line. (An isolated run: the list lives for the run and is never stored.)
+expect uicount.file.recent == 1
+expect uivalue.file.recent.0 == 5
+uishot 16_recent
+new
+expect figures == 0
+ui call file.recent 0 openEntry 3
+wait 5
+expect figures == 1
+expect dirty == 0
+expect shademode == 0
+expect uivalue.file.recent.0 == 5
+uishot 17_recent_reopened
+ui call file.recent 0 clearList
+expect uivalue.file.recent.0 == 0
+uishot 18_recent_cleared
+new
+openproject scene.pss
+expect uivalue.file.recent.0 == 2

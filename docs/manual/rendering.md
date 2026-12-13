@@ -12,23 +12,53 @@ A second engine draws the scene as a **cartoon** or a line drawing instead of a 
 2. Choose **Render → Render Image**, press `F12`, or click the **Render** button at the left end of the viewport's control strip. The **Render window** opens and the picture appears in it as it renders, grainy at first and cleaner with every pass.
 3. When it is done, **Save Image…** (`Ctrl+S`) saves it.
 
-The render is of the scene *as it was when you pressed Render*. The window is separate from the main one: you can go on posing while a render runs, and nothing you change reaches the picture that is being made. Saving a material meanwhile is fine too — its icon is rendered alongside, and both finish. Press **Render** again — the button reads **Render Again** while one is running — to start over with the scene as it is now: the picture is cleared at once and the new one takes its place. `F12` does the same, in the main window and in the Render window alike.
+The render is of the scene *as it was when you pressed Render*. The window is separate from the main one: you can go on posing while a render runs, and nothing you change reaches the picture that is being made. Saving a material meanwhile is fine too — its icon is rendered alongside, and both finish.
+
+**Render → Render Image**, `F12` in the main window and the strip's **Render** button always make a fresh **Cycles** render of the scene as it is now: the Render window comes up on its **Cycles** tab, whatever tab you left it on, so the picture in it is never one of an earlier scene. From there, its **AI Enhance** and **Cartoon** tabs make the other kinds of picture. A render that is still running is left to finish (`Esc` stops it).
 
 **Render → Show Render Window** brings the window, and the last picture, back without starting a render.
 
 ## The Render window
 
-| Control | What it does |
+The picture fills the left of the window. On the right, a column of tabs holds the settings, laid out as the main window's tabs are: **Cycles**, **AI Enhance** and **Cartoon**. The window opens on the tab you had in front last time. Under the tabs, a footer holds the buttons that act on the picture itself, whichever tab is in front:
+
+| Button | What it does |
 | --- | --- |
-| **Render** | Renders the scene as the viewport shows it now. |
-| **Engine** | What draws the picture: **Cycles**, the path tracer this page describes, or **Cartoon**, the [cartoon renderer](cartoon.md). `F12`, **Render → Render Image** and the strip's Render button choose it for you: Cartoon while the viewport is in the Cartoon Shaded mode, Cycles while it is in PBR Shaded or Rendered, and otherwise the engine chosen last. With Cartoon chosen, Samples, Device and Denoise have nothing to set and are greyed. |
-| **Stop** | Stops the render and keeps the picture so far (`Esc` does the same; with nothing rendering, `Esc` closes the window). |
-| **Size** | The picture's size in pixels. **Viewport Size** renders exactly what the viewport frames; the other entries are common sizes — HD to 4K, square, and portrait. |
-| **Samples** | How many light paths are traced for each pixel. More is cleaner and takes longer. Drag to change it, `Shift` + drag for single steps, or click and type. |
-| **Device** | What does the work: a graphics card, or the processor. |
-| **Denoise** | Cleans the finished picture of the grain that is left at this number of samples. |
-| **Transparent** | Leaves the background out: the picture is transparent wherever the scene is not. |
+| **Render** | What it does follows the tab in front (`F12` in this window does the same): on the **Cycles** tab it makes a Cycles render of the scene as the viewport shows it now, with that tab's settings; on the **AI Enhance** tab it reads **Render AI** and runs [AI Enhance](#ai-enhance); on the **Cartoon** tab it reads **Render Cartoon** and makes a Cartoon render. It is greyed while anything renders — and once the picture it would make is the one shown: after a render has finished it stays greyed until you change the scene (a pose, a material, the lighting, the camera, the size of the viewport), change one of the tab's settings, or bring another tab to the front. Pointing at it says so. |
+| **Compare** | Hold to see the render as it was before AI Enhance. |
 | **Save Image…** | Saves the picture (`Ctrl+S`). |
+
+`Esc` stops a render that is running and keeps the picture so far. While AI Enhance is working, `Esc` stops it, and the window shows what it showed before. With nothing running, `Esc` closes the window.
+
+### The Cycles tab
+
+| Group | Setting | What it does |
+| --- | --- | --- |
+| **Options** | **Samples** | How many light paths are traced for each pixel. More is cleaner and takes longer. Drag to change it, `Shift` + drag for single steps, or click and type; the arrow beside it brings back 256. |
+| | **Device** | What does the work: a graphics card, or the processor. |
+| | **Denoise** | Cleans the finished picture of the grain that is left at this number of samples. |
+| **Image** | **Size** | The picture's size in pixels. **Viewport Size** renders exactly what the viewport frames; the other entries are common sizes — HD to 4K, square, and portrait. A Cartoon render is made at this size too. |
+| | **Transparent background** | Leaves the background out: the picture is transparent wherever the scene is not. For a Cartoon render too. |
+
+A Cartoon render is made on the Cartoon tab, below.
+
+### The AI Enhance tab
+
+| Group | Setting | What it does |
+| --- | --- | --- |
+| **Model** | **Model** | Which AI model AI Enhance runs: every model in the AI models folder. See [The model](#the-model). |
+| | **Open Models Folder** | Opens the AI models folder, where the **Model** list's models are. |
+| | **Download Model…** | Shown when AI Enhance needs a model that is not on this computer yet. |
+| **Options** | **Strength** | How far AI Enhance may change the picture; the arrow beside it brings back 50. See [AI Enhance](#ai-enhance). |
+| | **Enhance backdrop** | Over a backdrop picture: ticked, AI Enhance may change the picture too; unticked (the default), the picture stays as rendered. See [A picture behind the figure](#a-picture-behind-the-figure). |
+| | **Close-ups of hands and feet** | A pass of its own for each hand and foot in view. See [AI Enhance](#ai-enhance). |
+| **Prompt** | **Saved**, the boxes, **Reset** | What the AI model is asked to do, and what the picture should not have, which you can change and save. See [The prompt](#the-prompt). |
+
+Nothing on this tab runs anything: **Render AI**, the footer's Render button while this tab is in front, runs AI Enhance with what the tab holds. Where Render AI cannot run — a copy without AI Enhance or without the Cycles engine — pointing at it says why.
+
+### The Cartoon tab
+
+The [cartoon renderer](cartoon.md)'s settings: its style, shading, lines, eyes and paper. **Render → Cartoon Settings…** opens the Render window on this tab. The viewport's **Cartoon Shaded** mode shows the settings live while you change them. With this tab in front, the footer's **Render** button reads **Render Cartoon** and makes a Cartoon render, at the Cycles tab's **Size**; its light is the Environment tab's key light and the Lights tab's lights.
 
 The line under the picture says what the render is doing — *Capturing the scene…* while the scene is read out of the viewport (a moment for a prop, some seconds for a heavy scene), then the render's own progress, *Stopping…* while a stopped render winds down — then how long it took, at what size and with how many samples. At its right end it names the engine that made the picture you are looking at. The settings are remembered for the next time.
 
@@ -57,7 +87,7 @@ PoseStudio starts on the fastest device it finds. If a render on the graphics ca
 - **Skin** scatters light under its surface, by the zone's Translucency Weight and the Environment tab's **Subsurface** dial.
 - **The lighting**: the environment's panorama at its rotation and strength, the ambient fill, and the key light with its direction and intensity. **Exposure** and the **Tonemap** switch apply to the picture as they do to the viewport.
 - **Your lights**: every [light](lights.md) that is switched on — point, spot, area and sun — at its place, color and intensity, each casting shadows unless its **Casts shadows in a render** switch is off. The size of a source (a point or spot light's Radius, an area light's Width and Height, a sun's Size) is what makes its shadows soft.
-- **The backdrop**: the viewport's grey when the backdrop is off, the panorama when it is on, at the backdrop's brightness.
+- **The backdrop**: the viewport's grey when the backdrop is off, the panorama when it is on, at the backdrop's brightness — or, in the **Image** mode, the picture, as the viewport frames it: see [A picture behind the figure](#a-picture-behind-the-figure) below.
 - **The floor**: with **Shadows** on, the floor shows the shadows that fall on it and nothing else, as in the viewport. The **Softness** dial is the key light's size: crisp shadows at 0, soft ones at 1.
 
 ## Where a render differs from the viewport
@@ -97,6 +127,25 @@ Drawing a capture at a render's size needs room on the graphics card for a momen
 
 The **Rendered** shading mode shows a capture too, laid over the traced picture as the PBR Shaded mode lays it over its own — in front of the figure and behind her. The shadow on the capture's floor, and the soft fringe of hair against the capture, are the render's.
 
+## A picture behind the figure
+
+With the Environment tab's backdrop in the [Image mode](environment.md#a-picture-behind-the-figure), a render puts the picture behind the figure as the viewport does — placed, zoomed, blurred and adjusted the same — and lays the path-traced scene into it as film lays a character into a photographed place:
+
+- **The scene is rendered over nothing**, and laid over the picture: her edges, her hair and her lashes are blended against the picture itself, with no line of grey around them.
+- **Her shadow falls on the picture.** With **Shadows** on, the shadow she casts on the floor darkens the picture where it falls, as light does — on whatever the picture shows there.
+- **The picture lights nothing and is in no reflection**: she is lit by the environment and your lights, as in the viewport. Choose a panorama and lights that agree with the room.
+
+A **Cartoon** render puts the picture where the paper would be. A **Transparent** render — Cycles or Cartoon — leaves the picture out: the figure and her shadow on nothing, ready to be laid over the picture in another program.
+
+The **Rendered** shading mode shows the picture too: the traced picture laid over it, with her shadow on it.
+
+**With AI Enhance**, the pass sees the render with the picture in it. The **Enhance backdrop** checkbox on the Render window's AI Enhance tab says what becomes of the picture:
+
+- **Unticked** (the default): the backdrop is kept. The enhanced figure is laid back over the picture as the render had it, by the render's own outline, softened over a few pixels. The picture comes out of the pass unchanged.
+- **Ticked**: the pass's whole picture, the backdrop included. The AI model then redraws the picture as well: fine detail of the room changes, and writing, signs and faces in it may be redrawn into something else.
+
+Ticking or unticking it changes what is shown at once, without running the pass again. It is greyed in a copy of PoseStudio without AI Enhance; a render with no picture backdrop is enhanced whole either way.
+
 ## Saving
 
 **Save Image…** offers three kinds of file:
@@ -109,10 +158,81 @@ The **Rendered** shading mode shows a capture too, laid over the traced picture 
 
 The file's kind goes by its extension. A name typed without one gets the extension of the kind chosen in the dialog; a name whose extension is no kind of image PoseStudio can write is refused, with a message saying which extensions to use.
 
+## AI Enhance
+
+**AI Enhance** makes a photorealistic version of a Cycles render: the same scene and the same character, with true-to-life skin, eyes, hair and light. It is meant to add nothing — no objects, clothing, hair or features — and to keep the framing, the pose and the light where the render has them. Bring the Render window's **AI Enhance** tab to the front: the **Render** button at the bottom of the window reads **Render AI**. Click it (or press `F12`, or `Ctrl+Enter` in the prompt box):
+
+- With a finished **Cycles** render of the scene as it is in the window — nothing changed since it was made, and the Cycles tab's settings the same — AI Enhance works on that render, without rendering again.
+- With anything else in the window — nothing yet, a Cartoon render, a render you stopped, a render of the scene before you changed it — a Cycles render is made first, with the Cycles tab's settings, and AI Enhance works on it when it has finished.
+
+The picture AI Enhance makes takes the render's place in the window. The status line says what it is doing — *loading the model…* the first time, then its steps — and how long it took. `Esc` stops it; the window then shows what it showed before.
+
+AI Enhance runs only when you click **Render AI**. Changing the tab's settings, rendering from the Cycles tab, or choosing another prompt runs nothing; click **Render AI** again to see a change. With nothing changed since its last picture, **Render AI** is greyed.
+
+- **Strength** sets how far the picture may change: lower keeps closer to the render, higher makes more of it photographic (50 is the default).
+- **Close-ups of hands and feet** (on by default): after the whole picture, each hand and foot in view is enlarged and given a pass of its own, which adds knuckles, skin creases and nails that the whole picture is too small for, and is then laid back in over that hand's or foot's own skin — nothing around it changes. It costs about a second a hand or foot, and the status line counts them (*close-up 2 of 4*). A hand or foot that already fills much of the picture gets none, and nor does one hidden behind something. Untick it for the whole-picture pass alone.
+- **Compare**, in the footer under the tabs, shows the render as it was for as long as you hold the button.
+- **Save Image…** saves the picture you are looking at: once AI Enhance has run, the enhanced one. An OpenEXR file then holds the enhanced picture's values taken back through the display transform, since the AI model works on the displayed picture, not on the renderer's linear values.
+- Over a [picture backdrop](#a-picture-behind-the-figure), the tab's **Enhance backdrop** checkbox keeps the picture as it is (unticked, the default) or enhances it too (ticked). Changing it shows the difference at once, with no new run.
+
+The pass keeps the render's own **tone**: the AI model's picture is given the render's brightness and color back, region by region, so the exposure and the white balance you set in the viewport hold. What the model adds is the detail.
+
+**It runs on this computer.** Nothing of your scene or your pictures is sent anywhere. It runs on the graphics card, separately from the rest of PoseStudio, and takes several seconds a picture on a fast card (more the first time, while the model loads). A Cycles render needs the card too: starting a render ends an AI Enhance pass that is still running, and frees the memory the model held, so the next pass loads it again. The **Rendered** shading mode pauses while a pass runs.
+
+### The model
+
+Every AI Enhance model is in one folder, the **AI models folder**: PoseStudio's standard model is downloaded into it, and a model file of your own goes into it too. **Open Models Folder**, under the **Model** list, opens it. It is `AppData\Local\PoseStudio\AI Models` in your user profile unless you choose another under **Edit → Preferences → Assets → AI models folder** — on a drive with more room, for example. It is not in your library in Documents on purpose: models are gigabytes, and a Documents folder is often one a cloud service copies.
+
+The first time you click **Render AI** AI Enhance needs its model: about 5 GB, downloaded once. A window says what the files are, how big, under which licenses and from where, and downloads them when you click **Download**; once they are here, Render AI goes on. **Download Model…**, beside the models folder's link, is there while the chosen model is not downloaded. A download that is stopped — **Cancel**, or a dropped connection — keeps what has arrived, and the next one goes on from there. Every file is checked when it has arrived.
+
+**The Model list** has every model in the folder. It is looked through again each time you open the list, so a file you have just put in the folder is there. PoseStudio reads what a new file is in the background, and for a moment the list says *Reading 1 new file…*; then the file is in the list if it is a model the pass can run. A model that cannot run yet says why when you point at it (*not downloaded*, or a part it needs that is missing). A file that is no model the pass can run — a LoRA, a text encoder or a VAE on its own, a video model — is counted on a greyed line at the end, and pointing at that line lists each one with the reason.
+
+**A model of your own**: put the model file (`.gguf` or `.safetensors`) in the AI models folder, or in a folder of your own inside it. A model whose file holds only the diffusion part borrows the standard model's other parts for its family; a settings file beside it, `<model file name>.json`, can give it a name, its own parts and its own prompt, and set how it runs. Keep the standard model's own files at the top of the folder under the names they were downloaded with: that is how PoseStudio knows them.
+
+The settings file is a small JSON file. Every key in it is optional:
+
+```
+{
+  "name": "My model",
+  "textEncoder": "parts/clip.safetensors",
+  "vae": "parts/vae.safetensors",
+  "prompt": "A photograph of a real person …",
+  "negative": "3d render, cgi, plastic skin",
+  "steps": 30,
+  "cfg": 4.0,
+  "sampler": "euler",
+  "denoise": [0.1, 0.3],
+  "strength": 50,
+  "closeups": { "hand": "A photograph of a real hand …", "foot": "A photograph of a real foot …",
+                "denoise": [0.1, 0.25], "size": 512 }
+}
+```
+
+`textEncoder` and `vae` are paths relative to the model file. `cfg` is the guidance: 1 runs without it (a negative prompt then has no effect), more steers between the prompt and the negative prompt; `negativeCfg` is the guidance to use only when a negative prompt is given to a model whose `cfg` is 1. `denoise` is how much of the picture may change at Strength 0 and at 100. `closeups` gives the model the hand and foot close-ups, with their own prompts, `denoise` and enlarged `size` (a multiple of 16, from 256 to 1536); without it a model of your own makes none. A key the file does not name keeps the value PoseStudio uses for that model's family, and with a mistake in the file the model is listed but cannot run: pointing at it in the Model list names the mistake.
+
+A model of your own is usually an **image model** rather than an editing model like the standard one: it makes its picture by redrawing the render. A whole checkpoint, with its text encoder and VAE inside it, works as it is. Such a model keeps the pose, the framing and the light, but draws a face and a body of its own kind. At a high Strength it adds what is not in the render, such as hair on a bald figure. Keep its Strength low (the default, 50, is a light pass), and use the standard model when the character must stay exactly as it is.
+
+### The prompt
+
+The **Prompt** group of the AI Enhance tab shows what the AI model is asked to do. To begin with it is the chosen model's own prompt, which is written to keep the scene and the character as they are and make them photographic.
+
+**Each model has its own prompt**, which is why the box changes when you choose another model while it holds the model's own. The two kinds of model are asked in different ways: the standard model is an *editing* model and is given an instruction (*Make this 3D render look like a real photograph of the same person…*), while an ordinary image model of your own is given a description of the picture it should make (*A photograph of a real person…*) and a negative prompt. One model's prompt makes a poor picture with the other kind. A prompt of your own is never replaced.
+
+- **Change it, or add instructions** of your own, in the box, then click **Render AI** (or press `Ctrl+Enter`): AI Enhance runs with what the box holds. While the new picture is made, the last one stays on screen. Typing in the box runs nothing.
+- **Reset** brings back the chosen model's own prompt and negative prompt.
+- **Saved prompts**: the **Saved** list above the box has **Model's Own** — the chosen model's prompts — and the prompts you have saved. **Save Prompt As…** at the end of the list keeps the prompt and the negative prompt in the boxes under a name; choosing a saved prompt puts them back; **Delete Saved Prompt…** forgets the saved prompt that is in the box. The list's caption says what is in the boxes: *Model's Own*, a saved prompt's name, or *Edited*.
+- A prompt of your own stays when you choose another model. When the box holds the model's own prompt, it follows the model: another model's own prompt takes its place.
+- **What is remembered**: the boxes are kept for the next time PoseStudio starts. An edited prompt you have not saved stays until you choose **Model's Own** or click **Reset**, which forget it for good.
+- **Negative prompt**: the second box says what the picture should *not* have — for example *blemishes, spots, wrinkles*, which keeps the small marks the pass can add off a face. The standard model's own negative prompt is empty. A negative prompt makes the pass take about twice as long, since the model then makes its picture twice over, once with each prompt, and steers between them. With a model that cannot be steered that way the box is greyed and its tooltip says so. It is kept, saved and reset with the prompt, and it follows the model the same way.
+
+The pass's line in the status bar says *with your prompt* when the picture was made with a prompt that is not the model's own. A prompt is no guarantee: the model takes it as a request, and wording that asks for something the render does not have — a change of pose, of body or of clothing — is followed loosely or not at all.
+
 ## If this copy has no render engine
 
 The Cycles render engine is a separate part of PoseStudio: a plugin in the `engines` folder beside the application, loaded the first time you make a Cycles render or choose the **Rendered** shading mode — a Cartoon render never loads it. The installer and the portable zip include it; a copy built from the source code has it only if it was built with the engine turned on (the repository's README says how).
 
-Without it everything else works as usual. The Render window opens all the same; its **Engine** picker reads *Cycles (not installed)* and starts on **Cartoon**, which is part of the application itself and renders in every copy. With **Cycles** chosen there, the window's Render button is greyed, and `F12` or **Render → Render Image** brings the message *This copy of PoseStudio has no Cycles render engine*. Choosing the Rendered shading mode brings a message that it is not available, and the viewport stays in PBR Shaded.
+Without it everything else works as usual. The Render window opens all the same, on its **Cartoon** tab: the cartoon renderer is part of the application itself and renders in every copy. On the **Cycles** tab the Render button is greyed, and the status line says the engine is not installed; `F12` and **Render → Render Image** make a Cartoon render instead. Choosing the Rendered shading mode brings a message that it is not available, and the viewport stays in PBR Shaded.
+
+A copy built from the source code has AI Enhance only if it was built with it turned on (the README says how); without it the **AI Enhance** tab is greyed, and so is **Render AI**, which says why when you point at it. AI Enhance also needs the Cycles engine, since it works on a Cycles render.
 
 An engine that is installed but will not load — a file missing beside it, an engine built for another version of PoseStudio — says so too, with the reason: in the Render window's status line (*The Cycles render engine could not be loaded: …*) and when a Cycles render is asked for.

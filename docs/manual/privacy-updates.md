@@ -2,6 +2,8 @@
 
 PoseStudio makes two small network requests, both optional, and nothing else ever leaves your computer. Your content, your poses and your settings are never uploaded.
 
+The one download besides them is one you ask for: the model of the Render window's [AI Enhance](rendering.md#ai-enhance), fetched from Hugging Face (`huggingface.co`, and the file-storage servers it hands the download on to) when you click **Download** — the download window names each file and where it comes from first. Those servers see your computer's address and the files asked for, as any website does; nothing else is sent. AI Enhance itself runs entirely on your computer and sends nothing: not your scene, not your renders, not your prompts.
+
 ## The anonymous install ping
 
 Two seconds after it starts, an official PoseStudio build sends one signed message to `posestudio.io` saying that this installation exists. It carries:

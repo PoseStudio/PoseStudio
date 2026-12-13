@@ -83,4 +83,4 @@ uishot 10_rendering
 wait 2400
 uishot 11_done
 expect uienabled.render.save.0 == 1
-expect uienabled.render.stop.0 == 0
+expect renderactive == 0

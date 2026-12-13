@@ -40,13 +40,21 @@ TracedView::TracedView(VulkanContext& context, VkRenderPass sceneRenderPass,
     nearest.filter = VK_FILTER_NEAREST;
     m_sampler = m_context.samplers().get(nearest);
 
-    // A fullscreen triangle in the HDR scene pass, as the HDRI backdrop is: no depth, no blend,
-    // the specular attachment present but masked off. It writes alpha 0 — the HDR target's alpha
-    // is the subsurface mask, and a path-traced picture has done its own scattering.
+    // A fullscreen triangle in the HDR scene pass, as the HDRI backdrop is: no depth, the
+    // specular attachment present but masked off. Blended PREMULTIPLIED (one, one minus its
+    // alpha) — over an image backdrop the picture is laid by its coverage; otherwise its alpha
+    // is 1 (traced.frag) and the blend writes it as it is. The alpha is left alone: the HDR
+    // target's alpha is the subsurface mask (a path-traced picture has done its own scattering,
+    // and nothing after reads it in this mode).
     PipelineConfig config;
     config.depthTestEnable = false;
     config.depthWriteEnable = false;
-    config.blendEnable = false;
+    config.blendEnable = true;
+    config.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    config.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    config.colorWriteAlpha = false;
+    config.pushConstantSize = sizeof(float) * 4;
+    config.pushConstantStages = VK_SHADER_STAGE_FRAGMENT_BIT;
     config.colorAttachmentCount = 2;
     config.descriptorSetLayouts = {m_setLayout.get()};
     m_pipeline = std::make_unique<VulkanPipeline>(m_context, sceneRenderPass, fullscreenVertSpirv, tracedFragSpirv, config);
@@ -154,12 +162,14 @@ void TracedView::prepare(VkCommandBuffer cmd, uint32_t frameIndex) {
     m_imageWritten = true;
 }
 
-void TracedView::record(VkCommandBuffer cmd) {
+void TracedView::record(VkCommandBuffer cmd, bool overBackdrop) {
     if (!m_hasImage || !m_imageWritten) {
         return;
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->handle());
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->layout(), 0, 1, &m_set, 0, nullptr);
+    const float push[4] = {overBackdrop ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
+    vkCmdPushConstants(cmd, m_pipeline->layout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }
 

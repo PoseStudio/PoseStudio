@@ -22,6 +22,14 @@
  *                                                         light does)
  *         picture = FRONT over display(under)            (what stands in front of the figure)
  *
+ * OVER AN IMAGE BACKDROP (RenderSplatLayers::pictureBackdrop) the middle line is made in the
+ * PICTURE'S own light instead — the display values decoded, a photograph's linear light: what the
+ * frame shows of the render's own color, by its coverage, and the plate by the rest. A shadow
+ * (no color, the shadow's coverage) then takes its share of the picture's light, as a shadow
+ * pass is laid on a plate; laid in the render's light, a picture's near-whites — 4 to 7 once
+ * taken back through the ACES fit — kept no shadow at all. The viewport lays its floor shadow on
+ * a picture the same way (backdropimage.frag).
+ *
  * The capture's colors are DISPLAY-referred and the render's are linear, so the plate is taken
  * through the inverse of the picture's display transform — exact where the capture covers the
  * pixel: display(inverse(c)) = c, the capture comes out of the render as it went into training —
@@ -63,6 +71,8 @@ public:
 
     int width() const { return m_width; }
     int height() const { return m_height; }
+    /// The render is laid over an IMAGE BACKDROP's picture (RenderSplatLayers::pictureBackdrop).
+    bool overPicture() const { return m_shownMerge; }
 
     /// Composites one state of the render. @p render: the engine's picture — @p width() ×
     /// height() RGBA floats, top row first, linear with the exposure applied, PREMULTIPLIED,
@@ -77,7 +87,9 @@ private:
     int                m_height = 0;
     bool               m_tonemap = true;
     bool               m_transparent = false;
-    std::vector<float> m_plate; ///< RGBA: linear (exposed), premultiplied by its coverage (1 over a backdrop)
+    bool               m_shownMerge = false; ///< over an image backdrop: m_plate is SHOWN light (see the file comment)
+    std::vector<float> m_plate; ///< RGBA: linear (exposed), premultiplied by its coverage (1 over a backdrop);
+                                ///< with m_shownMerge the display values decoded (what is shown, in its light)
     std::vector<float> m_front; ///< RGBA: display-referred, premultiplied
 };
 

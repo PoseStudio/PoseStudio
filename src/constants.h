@@ -51,6 +51,13 @@ namespace Constants {
     inline constexpr const char* LIBRARY_HDRI_DIRNAME = "HDRIs";
     inline constexpr const char* LIBRARY_HDRI_LEGACY_DIRNAME = "HDRI";
     inline constexpr const char* LIBRARY_MATERIALS_DIRNAME = "Materials";
+    // The IMAGE BACKDROPS (2026-12-11): photographs the viewport and a render can show behind the
+    // scene (the Environment tab's Backdrop group, Mode = Image). In both libraries; in the
+    // built-in one its first level says where the pictures come from ("Backdrops/Pexels/
+    // Bedrooms/..."), as "HDRIs/Poly Haven" does. A picture anywhere in a folder of this name is
+    // a backdrop to the library browsers (assets/assetpaths.h): listed as an asset with itself as
+    // its thumbnail, and set as the backdrop by a double-click.
+    inline constexpr const char* LIBRARY_BACKDROPS_DIRNAME = "Backdrops";
 
     // THE BUILT-IN ASSET LIBRARY — the one that ships with the application and holds its stock
     // content, one folder per kind of asset: Reflex/ (the base figures, named after PoseStudio's
@@ -91,6 +98,9 @@ namespace Constants {
     // Folder of the most recently saved or opened .pss project — File → Save / Save As / Open
     // start here next time (a project's figures live somewhere specific, same as its pose files).
     inline constexpr const char* PREF_LAST_PROJECT_DIR = "LastProjectDir";
+    /// File → Open Recent's list (core/recentprojects.h, 2026-12-13): the projects last opened or
+    /// saved, most recent first, as a JSON array of paths.
+    inline constexpr const char* PREF_RECENT_PROJECTS = "RecentProjects";
     /// Where the Materials tab's Choose-a-texture dialog opened last (2026-11-09).
     inline constexpr const char* PREF_LAST_TEXTURE_DIR = "LastTextureDir";
     /// The folder of the Materials library the Materials tab's Save last wrote into (2026-11-13):
@@ -117,10 +127,33 @@ namespace Constants {
     inline constexpr const char* PREF_RENDER_DEVICE = "RenderDevice";
     inline constexpr const char* PREF_RENDER_DENOISE = "RenderDenoise";
     inline constexpr const char* PREF_RENDER_TRANSPARENT = "RenderTransparent";
-    // The Render window's Engine: "cycles" (the path tracer, a plugin) or "cartoon" (the
-    // viewport's own cartoon renderer, always there).
-    inline constexpr const char* PREF_RENDER_ENGINE = "RenderEngine";
     inline constexpr const char* PREF_LAST_RENDER_DIR = "LastRenderDir";
+    /// The Render window's AI Enhance pass (src/render/enhance, 2026-12-11): its Strength (0-100,
+    /// absent = the model's default) and the model chosen last (an EnhanceModelChoice key:
+    /// "standard:<id>" or a model file's path; absent = the standard one). (Its on / off switch,
+    /// "RenderEnhance", went on 2026-12-12: the pass runs when Render AI is pressed.)
+    inline constexpr const char* PREF_RENDER_ENHANCE_STRENGTH = "RenderEnhanceStrength";
+    inline constexpr const char* PREF_RENDER_ENHANCE_MODEL = "RenderEnhanceModel";
+    /// With an IMAGE BACKDROP behind the render (2026-12-11): "keep" lays the pass's picture back
+    /// over the render as it was outside the figure and its shadow (the backdrop as it is),
+    /// "enhance" lets the pass change the backdrop too. Absent = "keep".
+    inline constexpr const char* PREF_RENDER_ENHANCE_BACKDROP = "RenderEnhanceBackdrop";
+    /// The AI Enhance pass's PROMPT (2026-12-12): the text the pass runs with when it is not the
+    /// chosen model's own (absent or empty = the model's default), and the prompts the user has
+    /// saved — a JSON array of {"name", "prompt"} (absent = none).
+    inline constexpr const char* PREF_RENDER_ENHANCE_PROMPT = "RenderEnhancePrompt";
+    inline constexpr const char* PREF_RENDER_ENHANCE_SAVED_PROMPTS = "RenderEnhanceSavedPrompts";
+    /// The pass's NEGATIVE PROMPT (2026-12-13): "1" (absent) = the chosen model's own; "0" = the
+    /// text in RenderEnhanceNegative, which may be empty (no negative prompt). A saved prompt
+    /// carries its negative as "negative" beside "prompt".
+    inline constexpr const char* PREF_RENDER_ENHANCE_NEGATIVE_OWN = "RenderEnhanceNegativeOwn";
+    inline constexpr const char* PREF_RENDER_ENHANCE_NEGATIVE = "RenderEnhanceNegative";
+    /// The pass's CLOSE-UPS of the hands and feet (2026-12-13): "1" (absent) on, "0" off.
+    inline constexpr const char* PREF_RENDER_ENHANCE_CLOSEUPS = "RenderEnhanceCloseups";
+    /// The Render window's settings tab shown last (0 Render, 1 AI Enhance, 2 Cartoon).
+    inline constexpr const char* PREF_RENDER_TAB = "RenderWindowTab";
+    /// Where the Environment tab's backdrop picker opened a picture last (its "Choose Image…").
+    inline constexpr const char* PREF_LAST_BACKDROP_DIR = "LastBackdropDir";
     /// Where the Materials tab's Add Overlay dialog opened last (2026-11-11): overlays — tattoos,
     /// makeup — live in a library of their own, apart from a figure's texture maps.
     inline constexpr const char* PREF_LAST_OVERLAY_DIR = "LastOverlayDir";
@@ -131,6 +164,11 @@ namespace Constants {
     // location. This is what lets a figure browsed from a presets-only folder (no co-located "data/")
     // still find its geometry. Populated by the on-import "locate content folder" recovery prompt.
     inline constexpr const char* PREF_FIGURE_CONTENT_ROOTS = "FigureContentRoots";
+
+    // THE AI ENHANCE MODELS FOLDER (2026-12-12): the one folder every AI Enhance model is in —
+    // the standard one, downloaded there, and the user's own files (EnhanceModelStore). Absent or
+    // empty = the default, "<local application data>/AI Models". Preferences > Assets.
+    inline constexpr const char* PREF_ENHANCE_MODELS_FOLDER = "EnhanceModelsFolder";
 
     // "1"/"0" — whether camera moves (orbit/pan/dolly, the view hotkeys, Home) count as unsaved
     // changes for the close/New prompt. Absent = off: the framing is still saved into the .pss
@@ -157,6 +195,7 @@ namespace Constants {
     inline constexpr const char* PREF_SOFTBODY_ENABLED = "SoftBodyEnabled";                 // the Soft Body Physics tab's master switch (absent = on)
     inline constexpr const char* PREF_SOFTBODY_BREAST_BOUNCE = "SoftBodyBreastBouncinessV3"; // the breasts' Bounce dial, 0-200 (absent = 100). "SoftBodyBreastBounce" until 2026-12-08, when the dial's 100 became what 50 had been (kBreastBounceUnit), and "SoftBodyBreastBounciness" until 2026-12-09, when it became what 90 was then
     inline constexpr const char* PREF_SOFTBODY_BREAST_SQUISH = "SoftBodyBreastSquishiness"; // the breasts' Squish dial, 0-200 (absent = 100): how far a breast gives and changes shape under a limb. "SoftBodyBreastSquish" until 2026-12-08, when the dial's 100 became what 90 had been (kBreastSquishUnit)
+    inline constexpr const char* PREF_SOFTBODY_BREAST_WEIGHT = "SoftBodyBreastWeight"; // the breasts' Weight dial, 0-200 (absent = 100): how far they settle under gravity beyond the sculpt (2026-12-13)
     inline constexpr const char* PREF_SOFTBODY_BUTTOCK_STRENGTH = "SoftBodyButtockStrength"; // the buttocks' own Softness dial, 0-200 (absent = 100)
     inline constexpr const char* PREF_SOFTBODY_THIGHS = "SoftBodyThighs";                    // SOFT THIGHS: the thighs jiggle with the legs' movement (absent = on)
     inline constexpr const char* PREF_SOFTBODY_THIGH_STRENGTH = "SoftBodyThighSoftness";     // ... and their own Softness dial, 0-200 (absent = 100). The key was "SoftBodyThighStrength" for the one day the dial's 100 was 1.67 times this one's (2026-12-01: the 60 found right then is the 100 of now — a value stored under the old key is in the old unit and is not read)

@@ -10,13 +10,17 @@
 
 #include "dragnumberbox.h"
 #include "hdriselector.h"
+#include "librarypaths.h"
 #include "menupickerbutton.h"
 #include "propertyrows.h"
+#include "runmode.h"
 #include "viewportwidget.h"
 
 #include <QCheckBox>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
@@ -39,6 +43,7 @@ EnvironmentPanel::EnvironmentPanel(ViewportWidget* viewport, QWidget* parent)
     setObjectName(QStringLiteral("EnvironmentPanel"));
     buildUi();
     if (m_viewport) {
+        applyRestoredBackdrop(m_viewport->backdropImage()); // (a picture the window already has)
         // Undo/redo of a lighting edit applies renderer-side in the viewport; mirror it here so
         // the dials and checkboxes track the restored state.
         connect(m_viewport, &ViewportWidget::lightingRestored, this,
@@ -47,6 +52,19 @@ EnvironmentPanel::EnvironmentPanel(ViewportWidget* viewport, QWidget* parent)
         // pick, so the selector does not ask the viewport to bake what it just baked.
         connect(m_viewport, &ViewportWidget::environmentRestored, this,
                 [this](const QString& path) { m_hdri->setCurrentPath(path); });
+        // The image backdrop's picture as the window has it (an undo, File → New, a loaded
+        // project, a scripted `backdrop`): mirrored, never re-pushed.
+        connect(m_viewport, &ViewportWidget::backdropImageRestored, this, &EnvironmentPanel::applyRestoredBackdrop);
+        // A picture that cannot be read: said once, where the user chose it. (A scripted or
+        // probing run says it in the log alone — a modal box would hold the script.)
+        connect(m_viewport, &ViewportWidget::backdropImageFailed, this, [this](const QString& path, const QString& why) {
+            if (RunMode::isolated()) {
+                return;
+            }
+            QMessageBox::warning(this, tr("Backdrop Not Shown"),
+                                 tr("The picture %1 could not be read as a backdrop (%2).")
+                                     .arg(QFileInfo(path).fileName(), why.isEmpty() ? tr("unknown format") : why));
+        });
     }
 }
 
@@ -65,8 +83,18 @@ DragNumberBox* EnvironmentPanel::addValueRow(QFormLayout* form, const QString& l
     connect(box, &DragNumberBox::editingFinished, this, &EnvironmentPanel::commitSettingsEdit);
     // Live push: every value the box lands on updates the member and goes to the viewport.
     connect(box, &DragNumberBox::valueChanged, this, [this, member](double d) {
+        // (A value set outside the box's own bracket — the scripted test's `ui set` — is a whole
+        // gesture of its own, as on the Cartoon tab. Every setValue of the tab's own is inside a
+        // bracket or behind a signal blocker.)
+        const bool bracketed = m_edit.open();
+        if (!bracketed) {
+            beginSettingsEdit();
+        }
         m_settings.*member = static_cast<float>(d);
         pushSettings();
+        if (!bracketed) {
+            commitSettingsEdit();
+        }
     });
 
     // Per-row restore: snaps just this dial back to its LightingSettings default. setValue on a
@@ -114,8 +142,10 @@ void EnvironmentPanel::buildUi() {
                    "stays where the backdrop shows it."),
                 0.0, 360.0, 1.0, &LightingSettings::environmentRotationDeg);
 
-    // --- Backdrop (the visible environment behind the figure; PBR mode only) ---
+    // --- Backdrop (what is drawn behind the figure: the environment in the PBR modes, or a
+    // picture in every mode). The rows of the mode that is not chosen are hidden (syncRowStates).
     QFormLayout* backdrop = addGroup(col, tr("Backdrop"));
+    m_backdropForm = backdrop;
     buildBackdropModeRow(backdrop);
     addValueRow(backdrop, tr("Blur"), tr("Defocuses the backdrop, in steps; 0 is sharp."), 0.0, 4.0, 0.05,
                 &LightingSettings::backdropBlur);
@@ -125,6 +155,33 @@ void EnvironmentPanel::buildUi() {
     addValueRow(backdrop, tr("Dome radius"),
                 tr("The size of the dome in metres. Smaller domes bring the floor's features closer."), 2.0, 100.0, 0.5,
                 &LightingSettings::domeRadius);
+    // The Image mode's rows (scene/backdropimage.h says what each does to the picture).
+    buildBackdropImageRows(backdrop);
+    addValueRow(backdrop, tr("Zoom (%)"),
+                tr("Enlarges the picture about the middle of the frame; 100 is the size the fit gives it."), 10.0, 400.0,
+                1.0, &LightingSettings::backdropImageZoom)
+        ->setOrigin(100.0);
+    addValueRow(backdrop, tr("Offset X (%)"),
+                tr("Moves the picture right (positive) or left, as a share of the frame's width."), -100.0, 100.0, 1.0,
+                &LightingSettings::backdropImageOffsetX)
+        ->setScrubSpan(50.0);
+    addValueRow(backdrop, tr("Offset Y (%)"),
+                tr("Moves the picture up (positive) or down, as a share of the frame's height."), -100.0, 100.0, 1.0,
+                &LightingSettings::backdropImageOffsetY)
+        ->setScrubSpan(50.0);
+    addValueRow(backdrop, tr("Brightness (%)"),
+                tr("The picture's light: 50 is a stop darker, 200 a stop brighter. The figure's lighting is unaffected."),
+                0.0, 200.0, 1.0, &LightingSettings::backdropImageBrightness)
+        ->setOrigin(100.0);
+    addValueRow(backdrop, tr("Contrast (%)"), tr("The picture's contrast about mid grey; 0 is flat grey."), 0.0, 200.0,
+                1.0, &LightingSettings::backdropImageContrast)
+        ->setOrigin(100.0);
+    addValueRow(backdrop, tr("Saturation (%)"), tr("The picture's color: 0 is black and white, 200 twice the color."),
+                0.0, 200.0, 1.0, &LightingSettings::backdropImageSaturation)
+        ->setOrigin(100.0);
+    addValueRow(backdrop, tr("Blur (%)"),
+                tr("Puts the picture out of focus behind the figure, as a long lens does; 0 is sharp."), 0.0, 100.0, 1.0,
+                &LightingSettings::backdropImageBlur);
 
     // --- Exposure & Tone ---
     QFormLayout* tone = addGroup(col, tr("Exposure && Tone")); // && — a lone & becomes an accelerator underline
@@ -135,9 +192,11 @@ void EnvironmentPanel::buildUi() {
 
     // --- Image-Based Lighting ---
     QFormLayout* ibl = addGroup(col, tr("Image-Based Lighting"));
-    addValueRow(ibl, tr("Diffuse"), tr("How much the environment's soft light fills the figure."), 0.0, 3.0, 0.01,
+    addValueRow(ibl, tr("Diffuse"), tr("How strongly the environment lights the scene: the soft light that fills the figure, and what shiny "
+                   "surfaces reflect of it."), 0.0, 3.0, 0.01,
                 &LightingSettings::diffuseIntensity);
-    addValueRow(ibl, tr("Specular"), tr("How strongly the environment reflects in the surfaces."), 0.0, 2.0, 0.01,
+    addValueRow(ibl, tr("Specular"), tr("How strongly the environment reflects in the surfaces, on top of the Diffuse setting: at 1 as a render "
+                   "reflects it. A render does not read this setting."), 0.0, 2.0, 0.01,
                 &LightingSettings::specularIntensity);
     addValueRow(ibl, tr("Ambient fill"), tr("A flat lift of the shadows."), 0.0, 1.0, 0.01, &LightingSettings::ambientFill);
 
@@ -197,7 +256,7 @@ void EnvironmentPanel::buildEnvironmentRow(QFormLayout* form) {
     m_hdri->setToolTip(hdriTip);
     // A pick (or a restore to the default) loads the panorama: an IBL re-bake in the viewport,
     // off the GUI thread. Deliberately NOT on the undo stack, like any HDRI switch.
-    connect(m_hdri, &HdriSelector::environmentChosen, this, [this](const QString& path) {
+    connect(m_hdri, &HdriSelector::chosen, this, [this](const QString& path) {
         if (m_viewport) {
             m_viewport->setEnvironment(path);
         }
@@ -223,18 +282,20 @@ void EnvironmentPanel::buildBackdropModeRow(QFormLayout* form) {
     // that object name identically (nothing looks widgets up by it), so the mode picker and the
     // HDRI field above it are one kind of field.
     propertyrows::stylePickerField(m_backdropMode);
-    m_backdropMode->setProperty("testId", QStringLiteral("environment.backdrop")); // (the scripted `ui pick`: 0 Off, 1 Environment, 2 Dome)
-    // Entries in LightingSettings::backdropMode order (0 = Off, 1 = Environment, 2 = Dome); the
-    // picker shows the one tooltip (Dome's) because an item carries it.
+    m_backdropMode->setProperty("testId", QStringLiteral("environment.backdrop")); // (the scripted `ui pick`: 0 Off, 1 Environment, 2 Dome, 3 Image)
+    // Entries in LightingSettings::backdropMode order (0 = Off, 1 = Environment, 2 = Dome,
+    // 3 = Image); the items that need a word of their own carry a tooltip.
     m_backdropMode->setItems({
         {tr("Off")},
         {tr("Environment")},
         {tr("Dome"), false, tr("Ground-projected dome: the figure stands on the environment's floor")},
+        {tr("Image"), false, tr("A picture behind the figure, in every shading mode and in a render")},
     });
-    const QString modeTip = tr("What is drawn behind the figure in the PBR mode; the lighting is unaffected. Off keeps the "
-                               "plain viewport grey. Environment shows the panorama all around, as an infinite sphere. Dome "
-                               "projects the panorama's ground onto the floor, so the figure stands on the environment's "
-                               "floor and its shadow falls on it.");
+    const QString modeTip = tr("What is drawn behind the figure; the lighting is unaffected. Off keeps the plain viewport "
+                               "grey. Environment shows the panorama all around, as an infinite sphere, and Dome projects its "
+                               "ground onto the floor, so the figure stands on the environment's floor (both in the PBR "
+                               "modes). Image puts a picture behind the figure in every shading mode and in a render, with "
+                               "the figure's shadow on it.");
     m_backdropMode->setToolTip(modeTip);
     connect(m_backdropMode, &MenuPickerButton::currentChanged, this,
             &EnvironmentPanel::setBackdropMode);
@@ -252,6 +313,83 @@ void EnvironmentPanel::buildBackdropModeRow(QFormLayout* form) {
     }
 }
 
+void EnvironmentPanel::buildBackdropImageRows(QFormLayout* form) {
+    // --- The picture: the HDRI menu's machinery over the Backdrops folders (hdriselector.h).
+    m_backdropPicture = new HdriSelector(nullptr, HdriSelector::Kind::Backdrops);
+    m_backdropPicture->setProperty("testId", QStringLiteral("environment.backdropimage"));
+    const QString pictureTip = tr("The picture behind the figure, from the Backdrops folders of the built-in library and "
+                                  "your own library, or any picture on disk (Choose Image…). Choosing one turns the Image "
+                                  "mode on.");
+    m_backdropPicture->setToolTip(pictureTip);
+    connect(m_backdropPicture, &HdriSelector::chosen, this, &EnvironmentPanel::chooseBackdropImage);
+    auto* pictureRestore = makeRestoreButton();
+    connect(pictureRestore, &QToolButton::clicked, this,
+            [this]() { chooseBackdropImage(LibraryPaths::defaultBackdrop()); });
+    QWidget* pictureField = rowWithRestore(m_backdropPicture, pictureRestore);
+    form->addRow(tr("Picture"), pictureField);
+    if (auto* label = qobject_cast<QLabel*>(form->labelForField(pictureField))) {
+        label->setToolTip(pictureTip);
+        m_labelColumn.add(label);
+    }
+
+    // --- The fit: Fill / Fit / Stretch (LightingSettings::backdropImageFit's order).
+    m_backdropFit = new MenuPickerButton;
+    propertyrows::stylePickerField(m_backdropFit);
+    m_backdropFit->setProperty("testId", QStringLiteral("environment.backdropfit")); // (the scripted `ui pick`: 0 Fill, 1 Fit, 2 Stretch)
+    m_backdropFit->setItems({
+        {tr("Fill"), false, tr("The picture covers the whole frame; what does not fit is cropped")},
+        {tr("Fit"), false, tr("The whole picture is shown; the frame's grey shows beside it")},
+        {tr("Stretch"), false, tr("The picture is stretched to the frame's shape")},
+    });
+    const QString fitTip = tr("How the picture meets the frame's shape. Fill covers the frame and crops what is over, Fit "
+                              "shows the whole picture with grey beside it, Stretch distorts it to the frame.");
+    m_backdropFit->setToolTip(fitTip);
+    connect(m_backdropFit, &MenuPickerButton::currentChanged, this, &EnvironmentPanel::setBackdropFit);
+    auto* fitRestore = makeRestoreButton();
+    connect(fitRestore, &QToolButton::clicked, this, [this]() { setBackdropFit(LightingSettings().backdropImageFit); });
+    QWidget* fitField = rowWithRestore(m_backdropFit, fitRestore);
+    form->addRow(tr("Fit"), fitField);
+    if (auto* label = qobject_cast<QLabel*>(form->labelForField(fitField))) {
+        label->setToolTip(fitTip);
+        m_labelColumn.add(label);
+    }
+}
+
+void EnvironmentPanel::chooseBackdropImage(const QString& path) {
+    // A picture chosen is a picture SHOWN: the Image mode comes on with it, one undo step.
+    beginSettingsEdit();
+    m_backdropImage = path;
+    if (m_backdropPicture != nullptr) {
+        m_backdropPicture->setCurrentPath(path); // (the caption: a restore button's pick goes through here too)
+    }
+    if (!path.isEmpty()) {
+        m_settings.backdropMode = kBackdropImage;
+    }
+    if (m_viewport) {
+        m_viewport->setBackdropImage(path); // (the picture before the mode: the mode's push then shows it at once)
+    }
+    syncBackdropModeUi();
+    pushSettings();
+    commitSettingsEdit();
+    syncRowStates();
+}
+
+void EnvironmentPanel::setBackdropImageFile(const QString& path) {
+    if (path.isEmpty()) {
+        return;
+    }
+    chooseBackdropImage(path);
+}
+
+void EnvironmentPanel::setBackdropFit(int fit) {
+    fit = std::clamp(fit, 0, kBackdropFitCount - 1);
+    beginSettingsEdit();
+    m_settings.backdropImageFit = fit;
+    syncBackdropModeUi();
+    pushSettings();
+    commitSettingsEdit();
+}
+
 void EnvironmentPanel::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     // The tab's seven groups are seven forms: one label column for all of them, so the fields
@@ -260,21 +398,64 @@ void EnvironmentPanel::showEvent(QShowEvent* event) {
 }
 
 void EnvironmentPanel::setBackdropMode(int mode) {
-    mode = std::clamp(mode, 0, 2);
+    mode = std::clamp(mode, 0, kBackdropModeCount - 1);
     beginSettingsEdit(); // one undo entry per change (no-op entry when already at this mode)
     m_settings.backdropMode = mode;
+    // The Image mode with no picture yet takes the library's first (the default), in the same
+    // gesture: a mode that shows nothing would read as broken.
+    if (mode == kBackdropImage && m_backdropImage.isEmpty()) {
+        const QString first = LibraryPaths::defaultBackdrop();
+        if (!first.isEmpty()) {
+            m_backdropImage = first;
+            if (m_backdropPicture != nullptr) {
+                m_backdropPicture->setCurrentPath(first);
+            }
+            if (m_viewport) {
+                m_viewport->setBackdropImage(first);
+            }
+        }
+    }
     syncBackdropModeUi();
     pushSettings();
     commitSettingsEdit();
-    syncRowStates(); // (the backdrop's rows grey with its mode)
+    syncRowStates(); // (the backdrop's rows grey or hide with its mode)
 }
 
 void EnvironmentPanel::syncRowStates() {
     // A row that does NOTHING in the state shown is greyed, its value kept and shown — as the
     // other tabs grey a strength without its map: scrubbing Blur with the backdrop Off, or the
     // shadow's Softness with the shadows off, moved a number and nothing on screen.
-    const bool backdrop = m_settings.backdropMode != 0;
-    const bool dome = m_settings.backdropMode == 2;
+    const bool backdrop = m_settings.backdropMode != kBackdropOff;
+    const bool dome = m_settings.backdropMode == kBackdropDome;
+    const bool image = m_settings.backdropMode == kBackdropImage;
+    const auto isImageRow = [](float LightingSettings::*m) {
+        return m == &LightingSettings::backdropImageZoom || m == &LightingSettings::backdropImageOffsetX ||
+               m == &LightingSettings::backdropImageOffsetY || m == &LightingSettings::backdropImageBrightness ||
+               m == &LightingSettings::backdropImageContrast || m == &LightingSettings::backdropImageSaturation ||
+               m == &LightingSettings::backdropImageBlur;
+    };
+    const auto isEnvironmentBackdropRow = [](float LightingSettings::*m) {
+        return m == &LightingSettings::backdropBlur || m == &LightingSettings::backdropBrightness ||
+               m == &LightingSettings::domeRadius;
+    };
+    // The Backdrop group shows ONE kind of rows: the picture's in the Image mode, the
+    // environment's in the others (two Blur rows and two Brightness rows side by side would ask
+    // which is which).
+    if (m_backdropForm != nullptr) {
+        for (const DialRow& row : m_dials) {
+            if (isImageRow(row.member)) {
+                m_backdropForm->setRowVisible(row.ui.field, image);
+            } else if (isEnvironmentBackdropRow(row.member)) {
+                m_backdropForm->setRowVisible(row.ui.field, !image);
+            }
+        }
+        if (m_backdropPicture != nullptr) {
+            m_backdropForm->setRowVisible(m_backdropPicture->parentWidget(), image);
+        }
+        if (m_backdropFit != nullptr) {
+            m_backdropForm->setRowVisible(m_backdropFit->parentWidget(), image);
+        }
+    }
     for (const DialRow& row : m_dials) {
         bool live = true;
         if (row.member == &LightingSettings::backdropBlur || row.member == &LightingSettings::backdropBrightness) {
@@ -292,7 +473,10 @@ void EnvironmentPanel::syncRowStates() {
 void EnvironmentPanel::syncBackdropModeUi() {
     if (m_backdropMode != nullptr) {
         // setCurrentIndex is silent (never re-fires currentChanged), so this can't loop.
-        m_backdropMode->setCurrentIndex(std::clamp(m_settings.backdropMode, 0, 2));
+        m_backdropMode->setCurrentIndex(std::clamp(m_settings.backdropMode, 0, kBackdropModeCount - 1));
+    }
+    if (m_backdropFit != nullptr) {
+        m_backdropFit->setCurrentIndex(std::clamp(m_settings.backdropImageFit, 0, kBackdropFitCount - 1));
     }
 }
 
@@ -326,20 +510,21 @@ void EnvironmentPanel::resetToDefaults() {
         row.box->setChecked(defaults.*row.member);
     }
     setBackdropMode(defaults.backdropMode); // nested begin/commit — folds into this one gesture
+    setBackdropFit(defaults.backdropImageFit); // (the picture itself stays chosen, as the HDRI does)
     pushSettings(); // covers the case where every widget was already at its default (no signals fired)
     commitSettingsEdit();
     syncRowStates();
 }
 
 void EnvironmentPanel::beginSettingsEdit() {
-    m_edit.begin(m_settings);
+    m_edit.begin(current());
 }
 
 void EnvironmentPanel::commitSettingsEdit() {
     // (An unbalanced commit — which should not happen — never underflows the depth: EditBracket.)
-    m_edit.commit(m_settings, [this](const LightingSettings& preEdit) {
+    m_edit.commit(current(), [this](const EnvironmentEdit& preEdit) {
         if (m_viewport) {
-            m_viewport->registerLightingUndo(preEdit);
+            m_viewport->registerLightingUndo(preEdit.lighting, preEdit.backdropImage);
         }
     });
 }
@@ -353,7 +538,8 @@ void EnvironmentPanel::applyRestoredSettings(const LightingSettings& settings) {
     // So what the restore changed is carried into the open gesture's snapshot, dial by dial (the
     // tables below hold every member of LightingSettings): the entry then takes back the
     // gesture's own change and nothing else.
-    if (LightingSettings* preEdit = m_edit.openSnapshot()) {
+    if (EnvironmentEdit* open = m_edit.openSnapshot()) {
+        LightingSettings* preEdit = &open->lighting;
         for (const DialRow& row : m_dials) {
             if (settings.*row.member != m_settings.*row.member) {
                 preEdit->*row.member = settings.*row.member;
@@ -366,6 +552,9 @@ void EnvironmentPanel::applyRestoredSettings(const LightingSettings& settings) {
         }
         if (settings.backdropMode != m_settings.backdropMode) {
             preEdit->backdropMode = settings.backdropMode;
+        }
+        if (settings.backdropImageFit != m_settings.backdropImageFit) {
+            preEdit->backdropImageFit = settings.backdropImageFit;
         }
     }
     m_settings = settings;
@@ -381,6 +570,18 @@ void EnvironmentPanel::applyRestoredSettings(const LightingSettings& settings) {
     }
     syncBackdropModeUi(); // caption + check mark (never re-fires currentChanged)
     syncRowStates();
+}
+
+void EnvironmentPanel::applyRestoredBackdrop(const QString& path) {
+    // The open-gesture rule of applyRestoredSettings, for the picture: a change made under an
+    // open gesture by something else is no part of it.
+    if (EnvironmentEdit* open = m_edit.openSnapshot(); open != nullptr && path != m_backdropImage) {
+        open->backdropImage = path;
+    }
+    m_backdropImage = path;
+    if (m_backdropPicture != nullptr) {
+        m_backdropPicture->setCurrentPath(path); // the caption alone (never re-fires chosen)
+    }
 }
 
 } // namespace pose

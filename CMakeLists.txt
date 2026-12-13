@@ -345,6 +345,8 @@ add_executable(
     src/shell/menumanager.h
     src/shell/documentactions.cpp         # the document's life: New / Open / Save, the close gate, the title, the scene-keeping restart
     src/shell/documentactions.h
+    src/shell/recentprojectsmenu.cpp      # File → Open Recent: the recent projects, listed afresh each time the submenu opens
+    src/shell/recentprojectsmenu.h
     src/shell/splashoverlay.cpp
     src/shell/splashoverlay.h
     src/shell/apptheme.cpp                # AppTheme::install: icon, Fusion proxy style, QSS modules, menu shadows
@@ -441,6 +443,8 @@ add_executable(
     # --- Production rendering (the Render window; the engine itself is a plugin: engines/cycles) ---
     src/render/renderengineapi.h          # THE ENGINE INTERFACE: the plain-data contract with an engine library
     src/render/renderscene.h              # a scene description with what it points at, held for a render
+    src/render/renderparts.cpp            # where a render shows each hand and foot (AI Enhance's close-ups)
+    src/render/renderparts.h
     src/render/renderenginelibrary.cpp    # finds and loads the engine library (QLibrary)
     src/render/renderenginelibrary.h
     src/render/rendersession.cpp          # one render: start, poll, the image, save
@@ -449,6 +453,29 @@ add_executable(
     src/render/splatcomposite.h
     src/render/renderwindow.cpp           # Render -> Render Image (F12): the window
     src/render/renderwindow.h
+    src/render/enhancedownloaddialog.cpp  # an AI Enhance model's first-use download (what, how big, licenses, from where)
+    src/render/enhancedownloaddialog.h
+    src/render/enhance/enhanceprotocol.h  # THE AI ENHANCE PROTOCOL: what the application and the enhance helper say
+    src/render/enhance/enhancebackend.h   # the AI Enhance pass's interface, and the job it is given
+    src/render/enhance/enhancehelperprocess.cpp # one running helper: its process, its lines, its log
+    src/render/enhance/enhancehelperprocess.h
+    src/render/enhance/localenhancebackend.cpp # ... made by the helper process engines/enhance (started, kept, killed)
+    src/render/enhance/localenhancebackend.h
+    src/render/enhance/enhancemodels.cpp  # the models as data: a manifest, the families' settings, a model's override
+    src/render/enhance/enhancemodels.h
+    src/render/enhance/enhancemodelstore.cpp # which models this machine has, and which can run (folders, probe cache)
+    src/render/enhance/enhancemodelstore.h
+    src/render/enhance/enhanceprober.cpp  # asks a helper of its own what the user's model files are
+    src/render/enhance/enhanceprober.h
+    src/render/enhance/enhancedownloader.cpp # a standard model's files: resumable, checked by SHA-256 (Qt Network)
+    src/render/enhance/enhancedownloader.h
+    src/render/enhance/exposurekeep.cpp   # the enhanced picture given the render's tone back (a guided filter)
+    src/render/enhance/exposurekeep.h
+    src/render/enhance/enhanceservice.cpp # the process's store, shared helper (whose job it runs) and downloader
+    src/render/enhance/enhanceservice.h
+    src/render/enhance/enhanceservice_app.cpp # ... and the application's model folders (library, Preferences)
+    src/render/enhance/enhancestage.cpp   # one render's pass: the run, its close-ups, compare, what is shown
+    src/render/enhance/enhancestage.h
 
     # --- 3D Viewport (Vulkan) ---
     # Qt-facing layer (the only viewport files that touch Qt):
@@ -478,6 +505,7 @@ add_executable(
     src/viewport/vulkanwindow_lights.cpp  # the light objects: the list as an undoable edit, a marker's drag
     src/viewport/vulkanwindow_traced.cpp  # the Rendered mode: the render engine's picture kept in step with the scene
     src/viewport/vulkanwindow_toon.cpp    # the cartoon renderer: its settings as an undoable edit, a Cartoon render
+    src/viewport/vulkanwindow_backdrop.cpp # the image backdrop: its picture, decoded off the GUI thread, its undo entry
     src/viewport/rendersnapshot.h         # that capture: the description and the storage behind it
     src/viewport/vulkanwindow_bench.cpp   # POSESTUDIO_IK_PERF / _BENCH diagnostics
     src/viewport/vulkanwindow_vr.cpp      # VR Mode: the OpenXR session's lifecycle, wait thread, stereo frame
@@ -659,6 +687,8 @@ add_executable(
     src/viewport/scene/toonmaptone.cpp   # ... the local tone (a map's upper envelope) and Bold Features
     src/viewport/scene/toonmapeye.cpp    # ... an eye's map: its paper made white, a few flat colors, the irises with pupil, rim and catchlight
     src/viewport/scene/grid.cpp
+    src/viewport/scene/backdropimage.cpp # THE IMAGE BACKDROP: placement, adjustments, blur, a render's plate (Qt-free)
+    src/viewport/scene/backdroplayer.cpp # … and its texture and draw, first in the HDR scene pass
     src/viewport/scene/grid.h
     src/viewport/scene/textureuploadcache.cpp # per-model dedup of texture uploads (shared atlases)
     src/viewport/scene/textureuploadcache.h
@@ -773,6 +803,8 @@ add_executable(
     src/core/preferencesmanager.h
     src/core/filedialogs.cpp              # the File menu's open / save dialogs: remembered folder, extension, no silent overwrite
     src/core/filedialogs.h
+    src/core/recentprojects.cpp           # File → Open Recent's list: the one reader / writer of that preference
+    src/core/recentprojects.h
     src/core/installping.cpp              # per-launch anonymous install ping (signed; official builds only)
     src/core/installping.h
     src/core/updatecheck.cpp              # startup "newer release on GitHub?" check + Help → Check for Updates
@@ -857,6 +889,7 @@ target_include_directories(PoseStudio PRIVATE
     src/widgets
     src/properties
     src/render
+    src/render/enhance
     src/preferences
     src/viewport
     src/viewport/util
@@ -1026,3 +1059,10 @@ if(POSESTUDIO_WITH_CYCLES)
     # (The check renders with the engine as built, wherever the tool's own folder is.)
     set_tests_properties(render-engine-check PROPERTIES ENVIRONMENT "POSESTUDIO_CYCLES_DIR=${POSESTUDIO_CYCLES_ENGINE_DIR}")
 endif()
+
+# THE AI ENHANCE ENGINE, opt-in (-DPOSESTUDIO_WITH_AI_ENHANCE=ON; cmake/EnhanceEngine.cmake): the
+# helper process PoseStudioEnhance over stable-diffusion.cpp, fetched, built in a tree of its own
+# and mirrored to <app folder>/engines/enhance. Off, nothing is fetched, and an enhance job says
+# that this copy has no AI Enhance engine. (The helper's protocol is tested either way, against
+# the stand-in helper: enhance-protocol-check, cmake/Tools.cmake.)
+include(cmake/EnhanceEngine.cmake)

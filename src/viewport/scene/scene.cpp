@@ -109,6 +109,10 @@ VkDescriptorSetLayout Scene::iblSetLayout() const { return m_pipelines->iblSetLa
 
 VkDescriptorSet Scene::iblSet() const { return m_pipelines->iblSet(); }
 
+VkDescriptorSetLayout Scene::cameraSetLayout() const { return m_pipelines->cameraSetLayout(); }
+
+VkDescriptorSet Scene::cameraSet(uint32_t frameIndex) const { return m_pipelines->cameraSet(frameIndex); }
+
 const glm::mat4& Scene::lightViewProj() const { return m_shadowPass->lightViewProj(); }
 
 void Scene::setShowSkeleton(bool on) { m_lineOverlay->setShowSkeleton(on); }
@@ -453,8 +457,9 @@ void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameInde
     // environment that lights the figure, visible behind it. Depth test/write are off in its
     // pipeline, so everything after simply draws over it. Runs even with no models — an empty
     // PBR viewport still shows the environment. Backdrop mode 0 ("Off", an Environment-panel
-    // dial) skips it, leaving the flat viewport grey.
-    if (isPbr() && m_lighting.backdropMode != 0) {
+    // dial) skips it, leaving the flat viewport grey — and so does the IMAGE mode, whose picture
+    // the renderer has drawn already (BackdropLayer: in every shade mode).
+    if (isPbr() && (m_lighting.backdropMode == kBackdropEnvironment || m_lighting.backdropMode == kBackdropDome)) {
         const VulkanPipeline& background = m_pipelines->background();
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, background.handle());
         const VkDescriptorSet bgSets[2] = {cameraSet, iblSet};

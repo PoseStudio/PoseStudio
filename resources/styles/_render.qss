@@ -1,61 +1,51 @@
 /**
  * @file _render.qss
- * @brief Styling for the Render window (src/render/renderwindow.cpp): the toolbar with its
- *        Render / Stop / Save buttons and settings, the picture's field, the status line.
+ * @brief Styling for the Render window (src/render/renderwindow.cpp): the footer under the
+ *        tab column with its Render / Stop / Compare / Save buttons, the picture's field, the
+ *        status line, and what the AI Enhance tab has of its own (the models folder's link, the
+ *        prompt's box).
  *
- * The Engine, Size and Device pickers are MenuPickerButtons whose field style is set in code
- * (the viewport strip's, so the two read as one family); the scrub field paints itself.
+ * THE SETTINGS TABS (Render, AI Enhance, Cartoon) are properties tabs built from the main
+ * window's builders (properties/propertyrows.h): their pane, groups, labels, checkboxes, scrub
+ * rows, picker fields and buttons are styled where the main window's tabs are — global.qss (the
+ * tab column) and _environment.qss (the propertyTab rules, #PropertyGroup, #EnvironmentHdriButton,
+ * #PropertyResetButton) — and nowhere here.
  */
 
 /* =========================================================================
-   [ WINDOW + TOOLBAR ]
+   [ WINDOW + FOOTER ]
    ========================================================================= */
 
 #RenderWindow {
     background-color: #191a1b;
 }
 
-#RenderToolbar {
-    background-color: #191a1b;
-    border-bottom: 1px solid #121212;
+/* The footer under the tab column: a band a shade darker than the tabs' pane, with a line over it. */
+#RenderFooter {
+    background-color: #1e1f21;
+    border-top: 1px solid #121212;
 }
 
-#RenderCaption {
-    color: #9a9b9e;
-    font-size: 12px;
-    padding-left: 6px;
-}
-
-#RenderToolbar QCheckBox {
-    color: #d8d8da;
-    font-size: 12px;
-    spacing: 6px;
-    padding-left: 6px;
-}
-/* (A control the chosen engine has no use for — Denoise with the Cartoon engine — reads as off.) */
-#RenderToolbar QCheckBox:disabled {
-    color: #6f7073;
-}
-
-#RenderStartButton, #RenderStopButton, #RenderSaveButton {
+#RenderStartButton, #RenderSaveButton, #RenderEnhanceButton {
     background-color: #2a2d30;
     color: #e8e8ea;
     border: 1px solid #3a3b3c;
     border-radius: 4px;
-    padding: 5px 16px;
+    padding: 6px 10px;
     min-width: 56px;
     font-size: 12px;
 }
 
-/* (The widest label: without a floor of its own the toolbar's layout squeezes it first.) */
+/* (The widest label: without a floor of its own the footer's layout squeezes it first.) */
 #RenderSaveButton {
     min-width: 84px;
 }
 
 #RenderStartButton {
-    /* (Wide enough for "Render Again", its caption while a render runs: a style sheet's
-     * min-width is the widget's whole minimum, and at 56 the layout cut the caption at both ends.) */
-    min-width: 96px;
+    /* (Wide enough for "Render Cartoon", its caption on the Cartoon tab, and "Render Again": a
+     * style sheet's min-width is the widget's whole minimum, and at 56 the layout cut the caption
+     * at both ends.) */
+    min-width: 112px;
     background-color: #314d7a;
     border-color: #5b87cc;
     color: #ffffff;
@@ -66,18 +56,57 @@
     background-color: #3d5f96;
 }
 
-#RenderStopButton:hover, #RenderSaveButton:hover {
+#RenderSaveButton:hover, #RenderEnhanceButton:hover {
     background-color: #3a3b3c;
 }
 
-#RenderStartButton:pressed, #RenderStopButton:pressed, #RenderSaveButton:pressed {
+#RenderStartButton:pressed, #RenderSaveButton:pressed, #RenderEnhanceButton:pressed {
     background-color: #5b87cc;
 }
 
-#RenderStartButton:disabled, #RenderStopButton:disabled, #RenderSaveButton:disabled {
+#RenderStartButton:disabled, #RenderSaveButton:disabled, #RenderEnhanceButton:disabled {
     color: #666666;
     border-color: #2a2b2d;
     background-color: #202224;
+}
+
+/* THE AI ENHANCE TAB'S OWN (2026-12-12): the models folder's link under the Model picker, and the
+   Prompt group's box — the fields' colors, the accent on focus. */
+#RenderLinkButton {
+    background-color: transparent;
+    color: #5b87cc;
+    border: none;
+    padding: 5px 2px;
+    font-size: 12px;
+}
+
+#RenderLinkButton:hover {
+    color: #8fb0e3;
+    text-decoration: underline;
+}
+
+#RenderLinkButton:disabled {
+    color: #555658;
+}
+
+#RenderPromptEdit {
+    background-color: #202224;
+    color: #e8e8ea;
+    border: 1px solid #3a3b3c;
+    border-radius: 4px;
+    padding: 2px 4px;
+    font-size: 12px;
+    selection-background-color: #314d7a;
+    selection-color: #ffffff;
+}
+
+#RenderPromptEdit:focus {
+    border-color: #5b87cc;
+}
+
+#RenderPromptEdit:disabled {
+    color: #6f7073;
+    border-color: #2a2b2d;
 }
 
 /* =========================================================================
@@ -108,4 +137,16 @@
 #RenderProgress::chunk {
     background-color: #5b87cc;
     border-radius: 4px;
+}
+
+/* THE AI ENHANCE MODEL'S DOWNLOAD (src/render/enhancedownloaddialog.cpp): the dialog's text at the
+   Render window's size — a bare label would wear the application's 18 px — its heading a step up. */
+#EnhanceDownloadDialog QLabel {
+    color: #c8c8ca;
+    font-size: 13px;
+}
+
+#EnhanceDownloadDialog QLabel#EnhanceDownloadHeading {
+    color: #e8e8ea;
+    font-size: 15px;
 }

@@ -142,6 +142,23 @@ QString LibraryPaths::ensureHdriDirectory(Create when) {
     return dir;
 }
 
+QString LibraryPaths::backdropDirectory() {
+    const QDir        root(userLibraryRoot());
+    const QStringList folders = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    if (const QString folder = folderNamed(root, folders, Constants::LIBRARY_BACKDROPS_DIRNAME); !folder.isEmpty()) {
+        return folder;
+    }
+    return root.filePath(QLatin1String(Constants::LIBRARY_BACKDROPS_DIRNAME));
+}
+
+QString LibraryPaths::ensureBackdropDirectory(Create when) {
+    const QString dir = backdropDirectory();
+    if (mayCreate(when)) {
+        QDir().mkpath(dir);
+    }
+    return dir;
+}
+
 QString LibraryPaths::materialsDirectory() {
     if (const QString lever = qEnvironmentVariable("POSESTUDIO_MATERIALS_DIR"); !lever.isEmpty()) {
         return cleanedPath(lever);
@@ -216,7 +233,67 @@ QString LibraryPaths::libraryRootOf(const QString& folder) {
     return best;
 }
 
+namespace {
+
+// THE ONE SCAN of the two image menus (the HDRI menu's panoramas, the backdrop menu's pictures):
+// every file matching @p patterns under @p folders, as LibraryPaths::hdriEntriesIn says.
+QList<LibraryPaths::HdriEntry> imageEntriesIn(const QStringList& imageFolders, const QStringList& patterns,
+                                              bool skipOtherFilesPictures = false);
+
+} // namespace
+
 QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hdriFolders) {
+    return imageEntriesIn(hdriFolders, pose::ImportFormats::namePatterns(pose::ImportFormats::panoramaExtensions()));
+}
+
+QList<LibraryPaths::HdriEntry> LibraryPaths::backdropEntries() {
+    // (A picture that is another file's thumbnail — a link's "Pexels.png" beside its "Pexels.html",
+    // a material's icon — is no backdrop: skipOtherFilesPictures.)
+    return imageEntriesIn(QStringList{BuiltInLibrary::backdropDirectory(), backdropDirectory()},
+                          pose::ImportFormats::namePatterns(pose::ImportFormats::backdropImageExtensions()), true);
+}
+
+QString LibraryPaths::backdropNamed(const QString& fileName) {
+    if (fileName.isEmpty()) {
+        return {};
+    }
+    const QList<HdriEntry> entries = backdropEntries();
+    for (const HdriEntry& entry : entries) {
+        if (QFileInfo(entry.path).fileName().compare(fileName, Qt::CaseInsensitive) == 0) {
+            return entry.path;
+        }
+    }
+    return {};
+}
+
+QString LibraryPaths::defaultBackdrop() {
+    const QList<HdriEntry> entries = backdropEntries();
+    return entries.isEmpty() ? QString() : entries.first().path;
+}
+
+namespace {
+
+/// Whether @p file is ANOTHER FILE'S PICTURE — the Asset Manager's thumbnail rule (assetscan.h):
+/// a file of another kind beside it under its name ("Pexels.html" for "Pexels.png"), or the file
+/// its name names ("Chrome.psm" for "Chrome.psm.png").
+bool isAnotherFilesPicture(const QFileInfo& file, const QStringList& patterns) {
+    const QDir    dir = file.dir();
+    const QString base = file.completeBaseName();
+    if (base.contains(QLatin1Char('.')) && QFileInfo::exists(dir.filePath(base))) {
+        return true;
+    }
+    const QStringList peers = dir.entryList(QStringList{base + QStringLiteral(".*")}, QDir::Files);
+    for (const QString& peer : peers) {
+        if (peer.compare(file.fileName(), Qt::CaseInsensitive) != 0 && !QDir::match(patterns, peer)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QList<LibraryPaths::HdriEntry> imageEntriesIn(const QStringList& hdriFolders, const QStringList& patterns,
+                                              bool skipOtherFilesPictures) {
+    using LibraryPaths::HdriEntry;
     // The sort key is the file name WITH its extension (how the flat folder listed before
     // categorization existed), which the entry doesn't otherwise carry — so keep it beside the
     // entry for the sort instead of re-deriving it per comparison.
@@ -248,13 +325,15 @@ QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hd
         folders.append(root.path());
 
         QSet<QString> own; // joins `listed` after the folder: it holds no copy of itself
-        QDirIterator  it(root.path(), pose::ImportFormats::namePatterns(pose::ImportFormats::panoramaExtensions()), QDir::Files,
-                         QDirIterator::Subdirectories);
+        QDirIterator  it(root.path(), patterns, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString path = it.next();
             const QString relative = root.relativeFilePath(path);
             if (HiddenNames::inHiddenPath(path, root.path())) {
                 continue; // a dot name, or inside a folder with one: hidden (hiddennames.h)
+            }
+            if (skipOtherFilesPictures && isAnotherFilesPicture(it.fileInfo(), patterns)) {
+                continue;
             }
             const qint64  size = it.fileInfo().size();
             const QString place = relative.toLower();
@@ -295,6 +374,8 @@ QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hd
     }
     return entries;
 }
+
+} // namespace
 
 QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntries() {
     return hdriEntriesIn(QStringList{BuiltInLibrary::hdriDirectory()} + hdriDirectories());

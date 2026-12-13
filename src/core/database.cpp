@@ -305,7 +305,7 @@ void createDefaultUserLibraryOnce(QSqlDatabase& db) {
             const QString root =
                 QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
                     .filePath(QLatin1String(Constants::USER_LIBRARY_DIRNAME));
-            // The library's two folders (Constants). A folder that is there already under the
+            // The library's folders (Constants). A folder that is there already under the
             // same name in another case is the one the library keeps, and so is a panorama
             // folder under its earlier name — "hdri" as it was created up to 0.4.4, "HDRI"
             // after it (LibraryPaths::hdriDirectory): no second one is made beside it.
@@ -319,6 +319,9 @@ void createDefaultUserLibraryOnce(QSqlDatabase& db) {
             }
             if (!has(Constants::LIBRARY_MATERIALS_DIRNAME)) {
                 QDir().mkpath(QDir(root).filePath(QLatin1String(Constants::LIBRARY_MATERIALS_DIRNAME)));
+            }
+            if (!has(Constants::LIBRARY_BACKDROPS_DIRNAME)) {
+                QDir().mkpath(QDir(root).filePath(QLatin1String(Constants::LIBRARY_BACKDROPS_DIRNAME)));
             }
             QSqlQuery insert(db);
             insert.prepare(QStringLiteral(

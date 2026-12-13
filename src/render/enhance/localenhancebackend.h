@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+/**
+ * @file localenhancebackend.h
+ * @brief The AI Enhance pass made on this machine, by the helper process PoseStudioEnhance.
+ *
+ * The helper (engines/enhance/) is started on the first job and KEPT between jobs, so that its
+ * model stays loaded: a second pass with the same model only runs. It speaks the protocol of
+ * enhanceprotocol.h over its standard input and output; its standard error is log text, of which
+ * the last lines are kept for a failure's message and passed on to the application's log
+ * (`[enhance]`).
+ *
+ * WHAT ENDS IT: cancel() kills it (the runtime has no cancel the helper could act on between two
+ * of a model's operations, and a killed process gives its graphics memory back at once); so does
+ * a job started while one runs. shutDown() asks it to quit — the application does that when a
+ * Cycles render starts (Milestone 3), at exit, and by itself after `idleQuitMs` with nothing to
+ * do. A helper that dies on its own — a crash, an abort in the runtime — fails the job in flight
+ * with a message that says so and quotes its last log lines; the next job starts a new one.
+ *
+ * WHICH HELPER: POSESTUDIO_ENHANCE_HELPER names a program to run instead (the tests' stand-in,
+ * tools/enhance/fakehelper.cpp; a developer's own build); else
+ * `<application folder>/engines/enhance/PoseStudioEnhance[.exe]`. Absent — a build made without
+ * the engine — a job fails with "This copy of PoseStudio has no AI Enhance engine."
+ *
+ * QtCore only. GUI thread.
+ */
+
+#ifndef POSESTUDIO_LOCALENHANCEBACKEND_H
+#define POSESTUDIO_LOCALENHANCEBACKEND_H
+
+#include "enhancebackend.h"
+#include "enhancehelperprocess.h"
+
+#include <QString>
+#include <QStringList>
+#include <QTimer>
+
+namespace pose {
+
+class LocalEnhanceBackend final : public EnhanceBackend {
+    Q_OBJECT
+
+public:
+    explicit LocalEnhanceBackend(QObject* parent = nullptr);
+    ~LocalEnhanceBackend() override;
+
+    void start(const EnhanceJob& job) override;
+    void cancel() override;
+    bool busy() const override;
+
+    /// The helper program jobs are run by (see the file comment).
+    static QString helperPath();
+    /// Whether the helper program is there.
+    static bool present();
+
+    /// Asks an idle helper to quit, and waits a moment for it; a busy one is killed (its job
+    /// says nothing more). The next job starts a new one.
+    void shutDown();
+
+    /// How long an idle helper is kept before it is asked to quit (default five minutes).
+    void setIdleQuitMs(int ms);
+    /// How long a starting helper may take to say `ready` before it is given up (default 60 s).
+    void setStartTimeoutMs(int ms);
+
+    // What the tests read.
+    /// How many helper processes have been started.
+    int helperStarts() const { return m_starts; }
+    /// How many models have been loaded (a job with the model already loaded loads none).
+    int modelLoads() const { return m_loads; }
+    /// The running helper's process id, 0 when none runs.
+    qint64 helperProcessId() const;
+    /// The helper's last log lines.
+    QStringList logTail() const { return m_helper.logTail(); }
+
+private:
+    enum class State { Stopped, Starting, Idle, Loading, Running };
+
+    void launch();
+    void proceed();
+    void sendLoad();
+    void sendRun();
+    void handleEvent(const nlohmann::json& event);
+    void helperEnded(const QString& why);
+    void fail(const QString& message);
+    void failLater(const QString& message);
+    void killHelper();
+
+    EnhanceHelperProcess m_helper;
+    State m_state = State::Stopped;
+    bool m_hasJob = false;
+    EnhanceJob m_job;
+    bool m_modelLoaded = false;
+    EnhanceModel m_loaded;
+    qint64 m_waitingId = 0;
+    qint64 m_nextId = 1;
+    QTimer m_idleTimer;
+    QTimer m_startTimer;
+    int m_starts = 0;
+    int m_loads = 0;
+};
+
+} // namespace pose
+
+#endif // POSESTUDIO_LOCALENHANCEBACKEND_H

@@ -140,6 +140,13 @@ private:
     void warnNotWritten(const QString &path, const QString &reason);
 
     void updateWindowTitle();
+    /// File → Open Recent follows the document: a project that becomes it — opened or saved — goes
+    /// to the top of the list (core/recentprojects.h). Not the temporary project a restart
+    /// carries the scene in. Run on the document's every change (RecentProjects::add writes
+    /// nothing when the project is at the top already).
+    void noteRecentProject();
+    /// The temporary project relaunchApplication() saves the scene to.
+    static QString restartScenePath();
 
     QMainWindow *m_window;
     pose::ViewportWidget *m_viewport = nullptr;

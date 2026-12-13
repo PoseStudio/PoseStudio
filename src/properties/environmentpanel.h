@@ -7,7 +7,9 @@
  *
  * A self-contained docker panel (its own module, like AssetManagerWidget and the Preferences
  * panels) that drives the viewport's lighting: the HDRI environment (through HdriSelector), the
- * backdrop drawn behind the figure (mode / blur / brightness / dome radius), exposure and the
+ * backdrop drawn behind the figure (mode / blur / brightness / dome radius — and, in the IMAGE
+ * mode, a picture with its fit, zoom, offset, brightness, contrast, saturation and blur:
+ * scene/backdropimage.h), exposure and the
  * tonemap toggle, the IBL diffuse/specular levels, an ambient fill, the key light (intensity +
  * aim) and its shadows (enable / intensity / softness / reach), the skin and rim accents, and the
  * environment rotation. Every control except the HDRI selector is a live shader dial (no IBL
@@ -15,9 +17,10 @@
  * defaults. It talks to the viewport through the ViewportWidget facade; it owns no Vulkan state.
  *
  * Undo: every completed edit gesture (a scrub or type-in, a per-row restore button, a toggle, the
- * backdrop-mode pick, restore-all) is ONE entry on the viewport's unified undo stack. The panel
- * brackets each gesture with beginSettingsEdit/commitSettingsEdit — depth-counted, so composite
- * gestures fold into one entry — and registers the pre-edit LightingSettings; an undo/redo that
+ * backdrop-mode pick, a backdrop picture's pick, restore-all) is ONE entry on the viewport's
+ * unified undo stack. The panel brackets each gesture with beginSettingsEdit/commitSettingsEdit —
+ * depth-counted, so composite gestures fold into one entry — and registers the pre-edit
+ * LightingSettings with the backdrop's picture as it was (EnvironmentEdit); an undo/redo that
  * lands renderer-side comes back through ViewportWidget::lightingRestored and is mirrored into
  * the widgets with their signals blocked. HDRI switches are deliberately NOT on the stack (a
  * switch is a re-bake, not a cheap state re-apply).
@@ -61,6 +64,11 @@ public:
     /// and a panorama named on the command line.
     void setEnvironmentFile(const QString& path);
 
+    /// Makes the picture at @p path the IMAGE BACKDROP, as a pick in the backdrop menu does — the
+    /// picture and the Image mode, one undo step. What a library tab asks for a picture opened
+    /// in a Backdrops folder (AssetManagerWidget::backdropRequested).
+    void setBackdropImageFile(const QString& path);
+
 protected:
     /// The first show: one label column over the tab's groups (propertyrows::LabelColumn).
     void showEvent(QShowEvent* event) override;
@@ -77,10 +85,18 @@ private:
     void buildBackdropModeRow(QFormLayout* form);
     void setBackdropMode(int mode);
     void syncBackdropModeUi();
+    // The Image mode's own rows: the picture (an HdriSelector of Kind::Backdrops) and the fit
+    // (Fill / Fit / Stretch: a MenuPickerButton). chooseBackdropImage is the picture's one
+    // mutation path (undo-bracketed, the Image mode with it); setBackdropFit the fit's.
+    void buildBackdropImageRows(QFormLayout* form);
+    void chooseBackdropImage(const QString& path);
+    void setBackdropFit(int fit);
     /// GREYS THE ROWS THAT DO NOTHING in the state shown, their values kept and shown: the
     /// backdrop's Blur and Brightness with the backdrop Off, the Dome radius in any mode but Dome,
     /// the shadow's Intensity, Softness and Reach with the shadows off. Called wherever a mode or
-    /// a switch may have changed.
+    /// a switch may have changed. The backdrop's rows of the OTHER kind are hidden, not greyed:
+    /// the environment's Blur, Brightness and Dome radius in the Image mode, the picture's rows
+    /// in every other.
     void syncRowStates();
 
     // Undo bracketing: every committed edit gesture (a dial scrub or type-in, a restore button,
@@ -94,6 +110,8 @@ private:
     // Undo/redo landed a lighting state (already applied renderer-side): mirror it into
     // m_settings + the widgets, signals blocked so nothing re-pushes or re-registers.
     void applyRestoredSettings(const LightingSettings& settings);
+    // ... and the backdrop's picture (the viewport's backdropImageRestored).
+    void applyRestoredBackdrop(const QString& path);
 
     // Builds a labelled DragNumberBox row (the app-standard scrub field — drag to change, click to
     // type) into @p form, bound to @p member: its valueChanged writes the member and pushes live,
@@ -110,11 +128,22 @@ private:
 
     ViewportWidget*  m_viewport = nullptr;
     LightingSettings m_settings;   // current values; the source of truth pushed to the viewport
+    QString          m_backdropImage; // the image backdrop's picture ("" = none), pushed with them
 
-    EditBracket<LightingSettings> m_edit; // the open gesture: its depth and the dial state it began from
+    /// What one gesture edits: the dials and the backdrop's picture (a pick is a lighting edit).
+    struct EnvironmentEdit {
+        LightingSettings lighting;
+        QString          backdropImage;
+        bool operator!=(const EnvironmentEdit& o) const { return lighting != o.lighting || backdropImage != o.backdropImage; }
+    };
+    EnvironmentEdit current() const { return {m_settings, m_backdropImage}; }
+    EditBracket<EnvironmentEdit> m_edit; // the open gesture: its depth and the state it began from
 
     HdriSelector*     m_hdri = nullptr;         // the HDRI row's picker (see hdriselector.h)
-    MenuPickerButton* m_backdropMode = nullptr; // Off / Environment / Dome
+    MenuPickerButton* m_backdropMode = nullptr; // Off / Environment / Dome / Image
+    HdriSelector*     m_backdropPicture = nullptr; // the Image mode's picture (Kind::Backdrops)
+    MenuPickerButton* m_backdropFit = nullptr;     // Fill / Fit / Stretch
+    QFormLayout*      m_backdropForm = nullptr;    // the Backdrop group's form (its rows shown by mode)
 
     /// A dial bound to one float member of LightingSettings: its row's widgets (propertyrows.h)
     /// and the member.

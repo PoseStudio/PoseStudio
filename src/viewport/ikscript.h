@@ -78,6 +78,17 @@ struct IkScript {
     double      renderMean = 0.0;
     double      renderCovered = 0.0;
     double      renderSplats = 0.0;  ///< 1 if the last render had the scene's Gaussian splats composited into it
+    // … and its AI Enhance pass (`render … enhance <strength>`): whether the picture saved is the
+    // pass's, the pass's own seconds, the render's own picture's mean, and how far the two differ
+    // (the mean absolute difference per channel, in levels).
+    double      renderEnhanced = 0.0;
+    double      renderEnhanceSeconds = 0.0;
+    double      renderPlainMean = 0.0;
+    double      renderEnhanceDiff = 0.0;
+    double      renderEnhanceParts = 0.0;    ///< the hands and feet the last render showed (AI Enhance's close-ups)
+    double      renderEnhanceCloseups = 0.0; ///< … and how many close-ups the pass's result was made with
+    double      renderEnhanceBackdropDiff = -1.0; ///< the same over the backdrop alone (render coverage 0); -1: no image backdrop
+    double      renderBackdropCovered = 0.0;      ///< the share of the picture the render covers over an image backdrop
     QImage      renderImage;         ///< The last render's picture (the `probe`'s reading)
     ToonSettings toonBefore;         ///< The cartoon settings before the last `toon` line (`toon undo` registers them)
     QImage      shotImage;           ///< The last `shot`'s picture (`shot.darkest`, `shot.below.<n>`)

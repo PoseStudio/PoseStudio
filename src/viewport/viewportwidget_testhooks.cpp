@@ -32,6 +32,8 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QTabWidget>
 #include <QWindow>
 
 #include <algorithm>
@@ -178,23 +180,41 @@ void ViewportWidget::scriptUiAction(const QString& verb, const QString& id, int 
             box->setChecked(value >= 0.5);
         }
     } else if (verb == QLatin1String("call") || verb == QLatin1String("post")) {
-        // One of the widget's own slots / invokables taking an int — what a context menu's
-        // entry runs (a menu's exec() cannot be driven from here): "<method> [int]". `post`
-        // runs it from the event loop instead of here and now: for a slot that opens a MODAL
-        // dialog, whose exec() would otherwise hold the script that is to look at it.
+        // One of the widget's own slots / invokables — what a context menu's entry runs (a
+        // menu's exec() cannot be driven from here): "<method> [int]", or "<method> <text…>"
+        // for a slot taking a QString (what is not a whole number is text: the rest of the line,
+        // a saved prompt's name); "<method>" alone is a slot taking nothing, else one taking 0. `post` runs it from the event loop instead of here and now:
+        // for a slot that opens a MODAL dialog, whose exec() would otherwise hold the script that
+        // is to look at it.
         const QStringList part = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
         const auto        how = verb == QLatin1String("post") ? Qt::QueuedConnection : Qt::DirectConnection;
+        bool              whole = part.size() <= 1;
+        const int         number = part.size() > 1 ? part[1].toInt(&whole) : 0;
         if (part.isEmpty()) {
             failed(QStringLiteral("%1: no slot was named").arg(verb));
-        } else if (!QMetaObject::invokeMethod(target, part[0].toLatin1().constData(), how,
-                                              Q_ARG(int, part.size() > 1 ? part[1].toInt() : 0))) {
-            failed(QStringLiteral("%1 has no slot %2(int)").arg(which, part[0]));
+        } else if (part.size() == 1 && QMetaObject::invokeMethod(target, part[0].toLatin1().constData(), how)) {
+            // (a slot taking nothing: done)
+        } else if (whole) {
+            if (!QMetaObject::invokeMethod(target, part[0].toLatin1().constData(), how, Q_ARG(int, number))) {
+                failed(QStringLiteral("%1 has no slot %2(int)").arg(which, part[0]));
+            }
+        } else {
+            const QString argument = text.section(QLatin1Char(' '), 1, -1, QString::SectionSkipEmpty);
+            if (!QMetaObject::invokeMethod(target, part[0].toLatin1().constData(), how, Q_ARG(QString, argument))) {
+                failed(QStringLiteral("%1 has no slot %2(QString)").arg(which, part[0]));
+            }
         }
     } else if (verb == QLatin1String("type")) {
-        if (auto* edit = qobject_cast<QLineEdit*>(target); edit == nullptr) {
-            wrongKind("line edit");
-        } else if (usable()) {
-            edit->setText(text);
+        if (auto* edit = qobject_cast<QLineEdit*>(target)) {
+            if (usable()) {
+                edit->setText(text);
+            }
+        } else if (auto* box = qobject_cast<QPlainTextEdit*>(target)) {
+            if (usable()) {
+                box->setPlainText(text); // (a text box: the Render window's prompt)
+            }
+        } else {
+            wrongKind("line edit or text box");
         }
     } else if (verb == QLatin1String("key")) {
         // Enter or Esc to the widget itself, through its event filters: an inline editor's commit and cancel.
@@ -237,7 +257,15 @@ void ViewportWidget::scriptUiAction(const QString& verb, const QString& id, int 
             send(QEvent::MouseButtonRelease, at + QPointF(back ? 0.0 : dx, 0.0), Qt::LeftButton, Qt::NoButton);
         }
     } else if (verb == QLatin1String("pick")) {
-        if (auto* picker = qobject_cast<MenuPickerButton*>(target); picker == nullptr) {
+        if (auto* tabs = qobject_cast<QTabWidget*>(target)) {
+            // (A tab widget: its tab <k> brought to the front, as a click on the tab does — the
+            // Render window's Render / AI Enhance / Cartoon.)
+            if (static_cast<int>(value) < 0 || static_cast<int>(value) >= tabs->count()) {
+                failed(QStringLiteral("%1 has no tab %2").arg(which).arg(static_cast<int>(value)));
+            } else {
+                tabs->setCurrentIndex(static_cast<int>(value));
+            }
+        } else if (auto* picker = qobject_cast<MenuPickerButton*>(target); picker == nullptr) {
             wrongKind("picker");
         } else if (usable()) {
             int  entry = 0;
@@ -284,14 +312,26 @@ void ViewportWidget::scriptUiQuery(const QString& what, const QString& id, int i
         *value = target->isVisibleTo(window()) ? 1.0 : 0.0;
     } else if (auto* label = qobject_cast<QLabel*>(target)) {
         *value = label->text().toDouble(ok); // (a label that is a number: a count)
+    } else if (auto* text = qobject_cast<QPlainTextEdit*>(target)) {
+        *value = static_cast<double>(text->toPlainText().trimmed().size()); // (a text box: its length)
     } else if (auto* box = qobject_cast<DragNumberBox*>(target)) {
         *value = box->value();
     } else if (auto* check = qobject_cast<QCheckBox*>(target)) {
         *value = check->isChecked() ? 1.0 : 0.0;
     } else if (auto* picker = qobject_cast<MenuPickerButton*>(target)) {
         *value = picker->currentIndex();
+    } else if (auto* tabs = qobject_cast<QTabWidget*>(target)) {
+        *value = tabs->currentIndex(); // (a tab widget: the tab in front)
     } else if (auto* button = qobject_cast<QAbstractButton*>(target)) {
         *value = button->isChecked() ? 1.0 : 0.0;
+    } else if (auto* menu = qobject_cast<QMenu*>(target)) {
+        // (a menu: how many of its entries can be chosen — filled first, as opening it fills it)
+        emit menu->aboutToShow();
+        int choosable = 0;
+        for (QAction* action : menu->actions()) {
+            choosable += (action->isEnabled() && !action->isSeparator() && action->menu() == nullptr) ? 1 : 0;
+        }
+        *value = choosable;
     } else {
         *ok = false;
     }

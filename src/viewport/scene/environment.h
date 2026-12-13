@@ -76,7 +76,13 @@ EnvironmentSH projectIrradianceSH(const EnvironmentImage& env);
 
 /// Prefilters @p env into a specular cubemap (PrefilteredSpecular — see rendering/ibldata.h, the
 /// GPU layer's upload contract). @p baseSize is the mip-0 face resolution; @p mipCount the
-/// roughness levels. @p samples is the GGX importance-sample count for the rough mips.
+/// roughness levels. @p samples is the GGX importance-sample count for the rough mips. Mip 0 is
+/// the panorama itself (a mirror); each rough mip is the panorama averaged over a GGX lobe: its
+/// bright lights (a sun, a window: what is over twice the average) summed exactly, the rest by
+/// filtered importance sampling from a cube map of the panorama with its mip chain — within a
+/// few percent of the exact average, where point samples of the full-resolution panorama made a
+/// sun a scatter of hot dots (tools/environment holds it so). POSESTUDIO_ENV_PREFILTER_POINT=1
+/// is the old point-sampled bake.
 PrefilteredSpecular prefilterSpecular(const EnvironmentImage& env, int baseSize = 128, int mipCount = 5,
                                       int samples = 128);
 

@@ -27,7 +27,7 @@ line, and the MIT license of the icons Lucide inherited from the Feather project
 [packaging/licenses/Lucide-LICENSE.txt](packaging/licenses/Lucide-LICENSE.txt), and ships with
 every release in the package's `licenses/` folder: the icons are built into the executable.
 
-## Stock Content — Poly Haven and Physically Based
+## Stock Content — Poly Haven, Physically Based and Pexels
 
 The stock content ships in the application's built-in asset library (`resources/assets` in this
 repository, installed as the application's `Built-In` folder).
@@ -41,6 +41,13 @@ attribution is legally required by CC0 — this credit is given with gratitude. 
 The values of the stock materials in `Materials/Physically Based` are taken from the
 [Physically Based](https://physicallybased.info/) database of material reference values,
 which its authors publish under **CC0** — likewise credited with thanks.
+
+The stock backdrop pictures (`Backdrops/Pexels`: photographs of rooms, corridors, dungeons and
+warehouses, each file named after its photographer) are photographs from
+[Pexels](https://www.pexels.com/), used under the [Pexels License](https://www.pexels.com/license/):
+free to use and to modify, attribution not required, and not to be sold unaltered or redistributed
+as stock photographs. They are **not** CC0, and not under PoseStudio's own license. Thanks to the
+photographers.
 
 The materials themselves (the `.psm` files and their rendered preview icons) were made with
 PoseStudio for PoseStudio.
@@ -87,6 +94,21 @@ Software Developer Kits, Samples and Tools License Agreement, whose text is in t
 for exactly this combination ([LICENSE-ADDITIONAL-TERMS.txt](LICENSE-ADDITIONAL-TERMS.txt), part A); what NVIDIA's terms
 ask of a release is in [docs/RELEASING.md](docs/RELEASING.md).
 
+The **AI Enhance helper** is another separate part — a program of its own in the
+`engines\enhance` folder, which the Render window's AI Enhance pass runs in. The installer and the
+portable zip include it; a build from source has it when configured with
+`-DPOSESTUDIO_WITH_AI_ENHANCE=ON`:
+
+| Library | Used for | License |
+| --- | --- | --- |
+| [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | Running the image model of the AI Enhance pass | MIT |
+| [ggml](https://github.com/ggml-org/ggml) | The tensor library under it, with its Vulkan backend (compiled against the Khronos Vulkan headers, Apache 2.0) | MIT |
+| [Darts-clone](https://github.com/s-yata/darts-clone), [Oniguruma](https://github.com/kkos/oniguruma), [utf8proc](https://github.com/JuliaStrings/utf8proc), [zip](https://github.com/kuba--/zip) | Text tokenizing and model file reading, as stable-diffusion.cpp carries them | BSD 2-Clause, BSD 2-Clause, MIT (with the Unicode data license), MIT |
+
+No model ships with PoseStudio. The standard model (FLUX.2 klein 4B, its text encoder and its
+image decoder, all three under the Apache License 2.0) is downloaded only when the user asks for
+it, from the sites the download window names.
+
 LightUSD carries third-party code of its own (among them LZ4, Zstandard, pugixml, fast_float,
 Dragonbox, nanoflann, xxHash and MikkTSpace), each under its own permissive license; its
 [LICENSE.3rdparty](https://github.com/lighttransport/tinyusdz/blob/main/LICENSE.3rdparty)
@@ -98,5 +120,5 @@ shader-compiler libraries Qt's deployment tool puts beside it), the Microsoft Vi
 and the Khronos Vulkan loader next to the executable. Their license texts, those of every library
 compiled into the executable (LightUSD's bundled code and the OpenXR loader's JsonCpp included)
 and the icons' are in the package's `licenses/` folder, indexed by `NOTICES.txt`; in the
-repository they live in [packaging/licenses/](packaging/licenses/). (The release package does not
-carry the render engine yet — docs/RELEASING.md lists what shipping it will add.)
+repository they live in [packaging/licenses/](packaging/licenses/), with those of the render
+engine and the AI Enhance helper.

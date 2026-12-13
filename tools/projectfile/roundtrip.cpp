@@ -79,6 +79,7 @@ std::string path(const char* name) { return (g_dir / name).u8string(); }
 constexpr const char* kFigureSource = "C:/figures/hero.duf";
 constexpr const char* kModelSource = "C:/props/model.obj";
 constexpr const char* kHdriSource = "C:/hdri/studio.hdr";
+constexpr const char* kBackdropSource = "C:/Backdrops/Bedrooms/Room 001.jpg";
 
 bool vec3Equal(const glm::vec3& a, const glm::vec3& b) { return glm::all(glm::equal(a, b)); }
 bool vec4Equal(const glm::vec4& a, const glm::vec4& b) { return glm::all(glm::equal(a, b)); }
@@ -234,6 +235,17 @@ ProjectDocument makeDoc() {
     ls.shadowIntensity = 0.5625f;
     ls.shadowSoftness = 0.6875f;
     ls.shadowReach = 7.25f;
+    // … and the IMAGE BACKDROP's (the mode above is Dome: a document may keep a picture's dials
+    // while showing another backdrop, and the picture is written with them).
+    doc.environment.backdropImage = kBackdropSource;
+    ls.backdropImageFit = 2;
+    ls.backdropImageZoom = 137.5f;
+    ls.backdropImageOffsetX = -12.25f;
+    ls.backdropImageOffsetY = 8.5f;
+    ls.backdropImageBrightness = 62.5f;
+    ls.backdropImageContrast = 118.75f;
+    ls.backdropImageSaturation = 43.25f;
+    ls.backdropImageBlur = 27.5f;
 
     // Four light objects: a spotlight with every field off its default, an area light switched
     // off that casts no shadow, a sun, and one left as it is made.
@@ -381,6 +393,10 @@ void checkRoundTrip() {
           "f2 defaults");
 
     check(out.environment.hdri == kHdriSource, "environment hdri");
+    check(out.environment.backdropImage == kBackdropSource, "the image backdrop's picture");
+    check(out.environment.settings.backdropImageFit == 2 && out.environment.settings.backdropImageZoom == 137.5f &&
+              out.environment.settings.backdropImageBlur == 27.5f,
+          "the image backdrop's fit and dials");
     const pose::LightingSettings& ls = out.environment.settings;
     check(ls.exposure == 0.9f && ls.keyIntensity == 1.4f && !ls.tonemap && !ls.shadowsEnabled && ls.backdropMode == 2,
           "environment settings (incl. the bool dials and the backdrop's mode)");
@@ -390,7 +406,8 @@ void checkRoundTrip() {
         // (… which compares a dial only if the document moved it: every one of the settings' own
         // tables must be off its default there.)
         const pose::LightingSettings fresh;
-        bool                         allMoved = in.environment.settings.backdropMode != fresh.backdropMode;
+        bool                         allMoved = in.environment.settings.backdropMode != fresh.backdropMode &&
+                           in.environment.settings.backdropImageFit != fresh.backdropImageFit;
         for (const pose::LightingFloat& dial : pose::kLightingFloats) {
             allMoved = allMoved && in.environment.settings.*dial.member != fresh.*dial.member;
         }
@@ -522,6 +539,11 @@ void checkErrorsSayWhere() {
           "error: a bad lighting dial is named");
     check(rejected("where7.json", R"("environment":{"settings":{"tonemap":1}})") && has("\"tonemap\""),
           "error: ... a switch that is no true or false too");
+    check(rejected("where7b.json", R"("environment":{"backdropImage":7,"settings":{}})") && has("environment") &&
+              has("\"backdropImage\""),
+          "error: a backdrop picture that is no path is named");
+    check(rejected("where7c.json", R"("environment":{"settings":{"backdropImageFit":"wide"}})") && has("\"backdropImageFit\""),
+          "error: ... and a fit that is no number");
     check(rejected("where8.json", R"("camera":{"distance":"far"})") && has("camera") && has("\"distance\""),
           "error: a bad camera value is named");
     check(rejected("where9.json", R"("cartoon":{"lineWidth":"thick"})") && has("cartoon") && has("\"lineWidth\""),
@@ -644,6 +666,11 @@ void checkForwardCompatibility() {
               vec3Equal(d.figures[0].pose[0].second, glm::vec3(1.0f, 2.0f, 3.0f)) &&
               d.environment.settings.exposure == 0.5f && d.camera.distance == 3.0f,
           "known values survive");
+    // (An older project names no image backdrop: none, its dials at their defaults — it opens with
+    // the backdrop as it was saved, never an Image mode it did not have.)
+    check(d.environment.backdropImage.empty() && d.environment.settings.backdropImageFit == 0 &&
+              d.environment.settings.backdropImageZoom == 100.0f && d.environment.settings.backdropMode == 0,
+          "a project from before image backdrops has none, its dials at their defaults");
     // (Joined pins: a file from before there were any names none; one that is no pair of names
     // rejects the file, as a pin that is no name does.)
     check(d.figures.size() == 1 && d.figures[0].joinedPins.empty(), "a figure that names no joined pins has none");

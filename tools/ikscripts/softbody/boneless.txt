@@ -11,8 +11,12 @@ expect breastfields == 2
 view front
 closeup chest 0.30
 shot 01_standing_front
-expect breastfieldl < 0.01
-expect breastfieldr < 0.01
+# (2026-12-13: standing, the field shows the Weight dial's settle — the breast a little down the chest
+# from the sculpt, 8 mm at its apex on the base figure at the dial's 100 — and the mass is at its rest.)
+expect breastfromrestl < 0.5
+expect breastfieldl > 3
+expect breastfieldl < 15
+expect breastfieldr > 3
 
 # BOWED LEVEL (the hips pitched forward, in the air): the breasts hang out toward the floor and
 # lift toward the head, a teardrop off the chest wall — from the side and from three-quarters.
@@ -27,7 +31,7 @@ shot 02_bow_side
 orbit 40 -12
 shot 03_bow_threeq
 reset
-expect breastfieldl < 0.01
+expect breastfromrestl < 0.5
 
 # ON HER BACK: pressed toward the chest wall and spread outward — a field flattens the dome.
 view home
@@ -64,10 +68,9 @@ view right
 cpress hip
 dragv 0 0.10 4 0
 dragv 0 0 1 9
-expect breastupl > 2
-expect breastfieldl > 2
+expect breastupfromrestl > 2
 release
-expect breastfieldl < 0.01
+expect breastfromrestl < 0.5
 reset
 
 # THE LANDING: dropped half a metre, shot through the bounce, at rest after it.
@@ -77,5 +80,5 @@ ground
 wait 24
 shot 07_landing
 wait 90
-expect breastfieldl < 0.01
+expect breastfromrestl < 0.5
 quit

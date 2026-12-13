@@ -212,6 +212,8 @@ void VulkanWindow::initializeVulkan() {
         m_renderer = std::make_unique<VulkanRenderer>(*m_context, toExtent(pixelExtent()),
                                                       m_shaderDir.toStdString());
         m_deferred.applyTo(*m_renderer);
+        m_backdrop.shownOnRenderer = false; // (a fresh renderer holds no picture)
+        syncBackdropImage();              // … the image backdrop chosen before it existed (or after a device loss)
         syncTracedMode(); // (a Rendered mode chosen before the renderer existed)
         m_renderer->setSelectionStyle(m_selectionStyle); // Preferences → Selection, as handed over so far
         m_renderer->setUiScale(static_cast<float>(devicePixelRatio())); // outline width in logical px

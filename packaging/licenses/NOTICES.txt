@@ -122,6 +122,42 @@ LICENSE-ADDITIONAL-TERMS.txt, one folder up.
 Without an NVIDIA graphics card the engine renders on the processor.
 
 
+The AI Enhance helper (engines\enhance)
+---------------------------------------
+engines\enhance\PoseStudioEnhance.exe is the program the Render window's AI
+Enhance pass runs in, a process of its own beside the application. It is
+PoseStudio's own code (AGPL v3, as above) built on these libraries, compiled
+into it:
+  stable-diffusion.cpp, Copyright (c) 2023 leejet,
+    https://github.com/leejet/stable-diffusion.cpp - MIT:
+    stable-diffusion-cpp-LICENSE.txt
+  ggml, Copyright (c) 2023-2026 The ggml authors, https://github.com/ggml-org/ggml
+    - MIT: ggml-LICENSE.txt. Its Vulkan backend is compiled against the Khronos
+    Vulkan headers, Copyright (c) The Khronos Group Inc. - Apache License 2.0:
+    Apache-2.0.txt
+  Darts-clone, Copyright (c) 2008-2011 Susumu Yata - BSD 2-Clause:
+    darts-clone-LICENSE.txt
+  Oniguruma, Copyright (c) 2002-2021 K.Kosako - BSD 2-Clause:
+    Oniguruma-LICENSE.txt
+  utf8proc, Copyright (c) 2014-2021 Steven G. Johnson, Jiahao Chen and
+    contributors, and Public Software Group e. V. - MIT, with the Unicode data
+    license for its Unicode tables: utf8proc-LICENSE.txt
+  zip, by Kuba Podgórski and contributors, https://github.com/kuba--/zip - MIT:
+    zip-LICENSE.txt
+  nlohmann/json, miniz and stb (stb_image, stb_image_write and
+    stb_image_resize2) - as listed under "Libraries compiled into
+    PoseStudio.exe" above.
+Beside it are the Vulkan loader and the Visual C++ runtime it uses (their
+notices are above) and, in engines\enhance\models, the descriptions of the
+models it can run: text files that say where a model is downloaded from.
+
+NO MODEL IS IN THIS PACKAGE. The standard model (FLUX.2 klein 4B, its text
+encoder and its image decoder) is downloaded only when you ask for it, from
+the sites the download window names, under the license each file is
+published with - the Apache License 2.0 for all three: Apache-2.0.txt. A model
+of your own is used under its own license.
+
+
 User-interface icons (in PoseStudio.exe)
 ----------------------------------------
 PoseStudio's user-interface icons, which are built into the executable, are
@@ -129,3 +165,20 @@ based on the Lucide icon set, Copyright (c) 2026 Lucide Icons and
 Contributors, https://lucide.dev - used under the ISC License. Some Lucide
 icons derive from the Feather project, Copyright (c) 2013-present Cole Bemis,
 and are under the MIT License. Both texts: Lucide-LICENSE.txt.
+
+
+The built-in library (Built-In)
+-------------------------------
+The Built-In folder is PoseStudio's stock content. Its pictures and data
+come from three sources, none of them under PoseStudio's own license:
+  HDRIs\Poly Haven and Materials\Poly Haven - lighting environments and
+    texture maps from Poly Haven, https://polyhaven.com - CC0 (public domain).
+  Materials\Physically Based - material values from the Physically Based
+    database, https://physicallybased.info - CC0 (public domain).
+  Backdrops\Pexels - photographs from Pexels, https://www.pexels.com, each
+    file named after its photographer - under the Pexels License,
+    https://www.pexels.com/license/ (free to use and to change, no
+    attribution required; the photographs may not be sold unaltered or
+    redistributed as stock photographs). They are not CC0.
+The materials themselves (the .psm files and their icons) were made with
+PoseStudio for PoseStudio.

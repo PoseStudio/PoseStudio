@@ -1,0 +1,114 @@
+# THE IMAGE BACKDROP IN A RENDER (2026-12-11): the picture behind the figure in a Cycles render
+# (rendered over nothing, the floor's shadow kept as coverage, laid over the picture in linear
+# light), the Rendered viewport mode, a Cartoon render (the picture in place of the paper) and a
+# transparent render (the picture left out) — and the AI Enhance choice "Keep the backdrop as it
+# is" / "Enhance the backdrop too", here through the TEST helper (tools/enhance/fakehelper.cpp,
+# which alters every pixel: what is checked is that the kept backdrop is the render's own). Then
+# the Environment tab's rows in the Image mode, and two projects whose picture is not where they
+# say: one found again by its file name, one turned off.
+# Needs a build with the render engine. run_extra.sh starts it on the figure with
+#   POSESTUDIO_IK_SCRIPT_ASSETS=<out>/assets  (backdrop_moved.pss, backdrop_missing.pss:
+#                                              tools/projectfile/make_backdrop_projects.py)
+#   POSESTUDIO_TAB=Environment
+#   POSESTUDIO_ENHANCE_HELPER / _MANIFESTS / _MODELS_DIR  (the stand-ins, as render/enhance.txt)
+# The pictures are the built-in library's (resources/assets/Backdrops).
+wait 20
+view home
+light keyElevationDeg 20
+light keyAzimuthDeg 60
+light shadowIntensity 1
+backdrop Max Vakhtbovych 003.jpg
+shot 01_viewport
+expect backdrop.on == 1
+
+# A CYCLES RENDER: the whole frame is the picture with the figure in it, and the floor's shadow
+# falls on the picture. (-0.47, 0, -0.17) lies in the key light's shadow from her legs: 214 of
+# 255 in it, 234 with the shadows switched off, when this was written.
+render cycles 480 360 32
+expect render.ok == 1
+# (render.covered: the share of the picture unlike its top-left corner — the figure alone without
+# a backdrop, most of the frame with one; the bedroom's white walls match its corner in places.)
+expect render.covered > 80
+expect render.backdropcovered > 0.05
+expect render.backdropcovered < 0.5
+probe -0.47 0 -0.171
+expect render.probe.lum < 224
+light shadowsEnabled 0
+render cycles_no_shadow 480 360 32
+probe -0.47 0 -0.171
+expect render.probe.lum > 226
+light shadowsEnabled 1
+# A transparent render leaves the picture out: only the figure (and her shadow) is covered.
+render cycles_transparent 480 360 32 transparent
+expect render.ok == 1
+expect render.covered < 60
+expect render.backdropcovered == 0
+
+# A CARTOON RENDER: the picture stands where the paper would.
+render cartoon cartoon 480 360
+expect render.ok == 1
+expect render.covered > 80
+render cartoon_transparent cartoon 480 360 transparent
+expect render.covered < 60
+
+# THE RENDERED VIEWPORT MODE: the traced picture laid over the backdrop.
+shade 1
+tracedwait
+expect traced.done == 1
+expect backdrop.on == 1
+shot 02_rendered_mode
+shade 0
+
+# AI ENHANCE: kept, the backdrop is the render's own wherever the render covers nothing; enhanced
+# too, the helper's change reaches it.
+render keep 320 240 16 enhance 50 keepbackdrop
+expect render.ok == 1
+expect render.enhanced == 1
+expect render.enhancebackdropdiff >= 0
+expect render.enhancebackdropdiff < 0.5
+render enhance_all 320 240 16 enhance 50 enhancebackdrop
+expect render.enhanced == 1
+expect render.enhancebackdropdiff > 2
+# The Render window's choice: the AI Enhance tab's "Enhance backdrop" checkbox, always live,
+# unticked (the backdrop kept) by default; ticked and unticked again.
+renderwindow
+wait 10
+expect uicount.render.enhance.backdrop == 1
+expect uienabled.render.enhance.backdrop.0 == 1
+expect uivalue.render.enhance.backdrop.0 == 0
+ui pick render.tabs 0 1
+ui check render.enhance.backdrop 0 1
+expect uivalue.render.enhance.backdrop.0 == 1
+uishot 03_render_window
+ui check render.enhance.backdrop 0 0
+expect uivalue.render.enhance.backdrop.0 == 0
+ui pick render.tabs 0 0
+
+# THE ENVIRONMENT TAB in the Image mode: the picture, Fit and the image's dials shown, the
+# environment backdrop's Blur, Brightness and Dome radius hidden — and the other way round.
+expect uivisible.environment.backdropimage.0 == 1
+expect uivisible.environment.backdropfit.0 == 1
+expect uivisible.environment.dial.4 == 1
+expect uivisible.environment.dial.10 == 1
+expect uivisible.environment.dial.1 == 0
+expect uivisible.environment.dial.3 == 0
+uishot 04_environment_tab
+ui pick environment.backdrop 0 1
+expect uivisible.environment.backdropimage.0 == 0
+expect uivisible.environment.dial.4 == 0
+expect uivisible.environment.dial.1 == 1
+ui pick environment.backdrop 0 3
+
+# PROJECTS whose picture has gone (they name no figure: last, as they empty the scene).
+openproject backdrop_moved.pss
+expect figures == 0
+expect backdrop.mode == 3
+expect backdrop.image == 1
+shot 05_moved_picture_found
+expect backdrop.on == 1
+expect uivalue.environment.dial.4 == 120
+openproject backdrop_missing.pss
+expect backdrop.mode == 0
+expect backdrop.image == 0
+shot 06_missing_picture_off
+expect backdrop.on == 0

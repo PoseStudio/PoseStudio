@@ -14,6 +14,7 @@
 #include "materialparser.h"
 
 #include "colorcurves.h" // luminance709
+#include "envlever.h" // envSet: the A/B levers
 #include "figureutils.h" // channelScalar / channelBool / channelColor — the DIALED-value readers
 #include "materialparams.h" // kNitsPerEmissionUnit: the canonical material's emission unit
 
@@ -179,19 +180,37 @@ float foldSpecWeightRaw(float weight, float reflectivity) {
 // enabled + weighted, else the glossy lobe, else the struct defaults (the no-channels case:
 // minimal/legacy materials). Channels carried as maps use the dialed scalar (maps aren't sampled
 // here). The metallic weight, the anisotropy and the diffuse roughness are read with them.
+//
+// THE TWO SHADERS SAY THE LOBES' MIX THE OPPOSITE WAY ROUND. Both describe skin as a broad lobe
+// with a little of a tight one over it, and both call the tight one lobe 2: the older shader gives
+// lobe 2 a roughness of its own and its "Dual Lobe Specular Ratio" is LOBE 1's share (its skins
+// author 0.85-0.9 over a lobe 2 of 0.3-0.6), the newer skin shader gives lobe 2 as a multiplier on
+// lobe 1's roughness (0.4-0.55) and its ratio is LOBE 2's share (its own default, and its skins,
+// 0.15-0.2). Read the older way, a skin of the newer shader had four fifths of its specular on the
+// tight lobe: wet plastic, in the viewport and in a render alike. Our lobeRatio is lobe 1's share.
+// The newer shader also has one multiplier on both lobes' roughness ("Dual Lobe Specular Roughness
+// Mult"). POSESTUDIO_SKIN_LOBE_RATIO_AS_LOBE1=1 reads every ratio as lobe 1's share, as before.
 void readSpecular(const ChannelReader& ch, FigureMaterial& out) {
     bool        dualPresent = false;
     const float dualWeight =
         std::clamp(ch.scalar("Dual Lobe Specular Weight", 0.0f, &dualPresent), 0.0f, 1.0f);
     if (dualPresent && dualWeight > 0.0f && ch.flag("Dual Lobe Specular Enable", true)) {
-        const float lobe1 = ch.scalar("Specular Lobe 1 Roughness", 0.7f);
-        bool        lobe2Present = false;
-        float       lobe2 = ch.scalar("Specular Lobe 2 Roughness", 0.0f, &lobe2Present);
+        float lobe1 = ch.scalar("Specular Lobe 1 Roughness", 0.7f);
+        bool  lobe2Present = false;
+        float lobe2 = ch.scalar("Specular Lobe 2 Roughness", 0.0f, &lobe2Present);
+        float ratio = ch.clamped("Dual Lobe Specular Ratio", 0.85f, 0.0f, 1.0f);
         if (!lobe2Present) {
-            // The newer skin shader expresses lobe 2 as a multiplier on lobe 1's roughness.
-            lobe2 = lobe1 * ch.scalar("Specular Lobe 2 Roughness Mult", 1.0f);
+            // The newer skin shader: lobe 2 as a multiplier on lobe 1's roughness, one more
+            // multiplier on both, and the ratio as LOBE 2's share.
+            bool        multPresent = false;
+            const float lobe2Mult = ch.scalar("Specular Lobe 2 Roughness Mult", 1.0f, &multPresent);
+            lobe1 *= std::clamp(ch.scalar("Dual Lobe Specular Roughness Mult", 1.0f), 0.0f, 2.0f);
+            lobe2 = lobe1 * lobe2Mult;
+            static const bool ratioAsLobe1 = envSet("POSESTUDIO_SKIN_LOBE_RATIO_AS_LOBE1");
+            if (multPresent && !ratioAsLobe1) {
+                ratio = 1.0f - ratio;
+            }
         }
-        const float ratio = ch.clamped("Dual Lobe Specular Ratio", 0.85f, 0.0f, 1.0f);
         out.roughness = std::clamp(ratio * lobe1 + (1.0f - ratio) * lobe2, 0.0f, 1.0f);
         // Keep the two lobes for the PBR mode to render as real dual-lobe specular (the blended
         // roughness above still feeds the single-lobe shade modes + env mip).

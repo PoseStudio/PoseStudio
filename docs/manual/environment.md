@@ -4,7 +4,7 @@ The **Environment** tab on the side panel lights the scene. In the PBR shading m
 
 For lamps, spotlights and softboxes of your own, placed in the scene, see [Lights](lights.md): they add to everything on this page.
 
-Every dial is a **scrub field**: drag left or right across it to change the value, or click it once to type a number. Hold **Shift** while you drag for fine control — a tenth of the step, at a tenth of the speed (see [Fine control](interface.md#value-fields-and-fine-control)). Each row has a small **restore** button that returns that one setting to its default, and **Restore All Defaults** at the bottom resets everything. Rest the pointer on a row for a line about what it does. A row that has nothing to act on at the moment is greyed, with its value kept: the backdrop's Blur and Brightness while the backdrop is Off, Dome radius in any mode but Dome, and the shadow's Intensity, Softness and Reach while shadows are off. Changes show immediately, and each one is an undo step (`Ctrl+Z`) like a pose edit — except choosing an HDRI, which is not undoable.
+Every dial is a **scrub field**: drag left or right across it to change the value, or click it once to type a number. Hold **Shift** while you drag for fine control — a tenth of the step, at a tenth of the speed (see [Fine control](interface.md#value-fields-and-fine-control)). Each row has a small **restore** button that returns that one setting to its default, and **Restore All Defaults** at the bottom resets everything. Rest the pointer on a row for a line about what it does. A row that has nothing to act on at the moment is greyed, with its value kept: the backdrop's Blur and Brightness while the backdrop is Off, Dome radius in any mode but Dome, and the shadow's Intensity, Softness and Reach while shadows are off. The [backdrop picture](#a-picture-behind-the-figure)'s rows are shown only in the Image mode, and the panorama backdrop's only outside it. Changes show immediately, and each one is an undo step (`Ctrl+Z`) like a pose edit — except choosing an HDRI, which is not undoable. (Choosing a backdrop picture is.)
 
 ## Choosing an HDRI
 
@@ -19,7 +19,7 @@ A panorama that lies in both places — the same category, the same file name, t
 
 A thumbnail is any image with the same file name as the panorama in the same folder (`beach.hdr` + `beach.jpg`); PoseStudio prefers webp, then png, jpg, jpeg, bmp, gif and tif. The stock panoramas come with previews.
 
-Switching panoramas recomputes the lighting in the background; the viewport keeps showing the previous environment for a moment, then the new one lands. When it does, the **key light turns to face the environment's sun** — its azimuth and elevation are set to where the brightest light in the panorama comes from — so the shadow and the highlights agree with the backdrop. Overcast panoramas leave the key light where it was. You can always re-aim it by hand afterwards.
+Switching panoramas recomputes the lighting in the background; the viewport keeps showing the previous environment for a moment, then the new one lands. (That is where the panorama's reflections are made: blurred once for each level of roughness, so that a glossy surface mirrors it and skin shows a soft sheen. A sun or a small bright window in the panorama is reflected as one soft glow on a rough surface, as it is in a render.) When it does, the **key light turns to face the environment's sun** — its azimuth and elevation are set to where the brightest light in the panorama comes from — so the shadow and the highlights agree with the backdrop. Overcast panoramas leave the key light where it was. You can always re-aim it by hand afterwards.
 
 A panorama can also be chosen from a library: double-click an `.hdr` or `.exr` file in the [Asset Manager](asset-manager.md) and it becomes the environment, as if picked here.
 
@@ -36,14 +36,45 @@ With no panoramas at all, PoseStudio lights the scene with a built-in **Procedur
 
 ## Backdrop
 
-What is drawn *behind* the figure in the PBR mode. Lighting is unaffected by the backdrop mode.
+What is drawn *behind* the figure. Lighting is unaffected by the backdrop mode: the panorama lights the scene whatever is drawn behind it.
 
 | Setting | Range | Default | What it does |
 | --- | --- | --- | --- |
-| **Mode** | Off / Environment / Dome | Off | *Off* keeps the plain viewport grey. *Environment* shows the panorama all around, as an infinite sphere. *Dome* projects the panorama's ground onto the floor, so the figure stands on the environment's floor and its shadow falls on it. |
+| **Mode** | Off / Environment / Dome / Image | Off | *Off* keeps the plain viewport grey. *Environment* shows the panorama all around, as an infinite sphere. *Dome* projects the panorama's ground onto the floor, so the figure stands on the environment's floor and its shadow falls on it. *Image* puts a picture behind the figure, in every shading mode and in a render — see below. Environment and Dome show in the PBR mode only. |
 | **Blur** | 0 – 4 | 1 | Defocuses the backdrop, in steps; 0 is sharp. |
 | **Brightness** | 0 – 2 | 1 | The backdrop's own exposure — turn the background a stop down without darkening the figure. |
 | **Dome radius** | 2 – 100 | 12 | The size of the dome in metres. Smaller domes bring the floor's features closer. |
+
+### A picture behind the figure
+
+The **Image** mode puts a photograph — a room, a street, a studio wall — behind the figure, the way a photographer's backdrop stands behind a model. It shows in every shading mode (the Cartoon, Clay and wireframe modes too), in the [Rendered](shading.md#the-rendered-mode) mode and in a [render](rendering.md#a-picture-behind-the-figure), and it never turns or moves with the camera: it is the back of the frame, whatever the view. The figure's floor shadow falls on the picture as it would on the floor, and the grid's lines are hidden behind it. The picture does not light the figure — the HDRI does; for a figure that looks as if she stands in the room, choose a panorama whose light is like the picture's.
+
+| Setting | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Picture** | | the first picture of the menu | The picture, chosen from a menu with a thumbnail of each (see below). Choosing one turns the Image mode on. |
+| **Fit** | Fill / Fit / Stretch | Fill | How the picture meets the frame's shape. *Fill* covers the whole frame and crops what is over; *Fit* shows the whole picture with the viewport's grey beside it; *Stretch* distorts it to the frame. |
+| **Zoom (%)** | 10 – 400 | 100 | Enlarges the picture about the middle of the frame; 100 is the size the fit gives it. |
+| **Offset X (%)** | −100 – 100 | 0 | Moves the picture right (positive) or left, as a share of the frame's width. |
+| **Offset Y (%)** | −100 – 100 | 0 | Moves the picture up (positive) or down, as a share of the frame's height. |
+| **Brightness (%)** | 0 – 200 | 100 | The picture's light: 50 is a stop darker, 200 a stop brighter. The figure is unaffected. |
+| **Contrast (%)** | 0 – 200 | 100 | The picture's contrast about mid grey; 0 is flat grey. |
+| **Saturation (%)** | 0 – 200 | 100 | The picture's color: 0 is black and white, 200 twice the color. |
+| **Blur (%)** | 0 – 100 | 0 | Puts the picture out of focus behind the figure, as a long lens does; 0 is sharp. |
+
+There is no rotation: a backdrop is upright, as it was photographed.
+
+**Where the pictures come from.** The **Picture** button's menu lists, with a thumbnail each:
+
+- **The stock pictures** that ship with PoseStudio, in the `Backdrops` folder of the *Built-In* library: photographs of bedrooms, corridors, dungeons and warehouses from [Pexels](https://www.pexels.com/), in `Backdrops\Pexels`, each named after its photographer. They are used under the [Pexels License](https://www.pexels.com/license/), not under PoseStudio's own license (see the package's `licenses\NOTICES.txt`).
+- **Your own**, in the `Backdrops` folder of *My PoseStudio Library*. Put a picture there (`.jpg`, `.png`, `.webp`, `.bmp` or `.tif`) and it is in the menu; subfolders are categories, as for panoramas. **Open Backdrops Folder…** at the bottom of the menu opens the folder.
+
+**Choose Image…** at the bottom of the menu takes any picture on disk. A picture can also be set from a library: in the [Asset Manager](asset-manager.md), a picture inside a `Backdrops` folder is listed as an asset of its own, and double-clicking it makes it the backdrop. A large picture is read in the background, and the viewport shows it a moment later.
+
+**Restore All Defaults** turns the Image mode off and returns its settings to the table's, but keeps the picture chosen — choose the Image mode again and it is there. The Mode's restore button does the same. The Picture row's restore button goes back to the menu's first picture.
+
+**Saved with the project.** A [project](project-files.md) remembers the Image mode, the picture and every setting. If the picture is no longer where the project says — a project opened on another computer, or a library moved — PoseStudio looks for a picture of the same file name in the backdrop menu's folders and uses it; found nowhere, the backdrop is turned off and the log says so. A project saved before there were picture backdrops opens with the backdrop as it was saved.
+
+**In VR Mode** the headset shows no picture backdrop (a picture fixed to the eyes is no backdrop to a head that turns): it shows the viewport's grey behind the figure, and the desktop window does the same while VR Mode is on.
 
 ## Exposure and tone
 
@@ -56,8 +87,8 @@ What is drawn *behind* the figure in the PBR mode. Lighting is unaffected by the
 
 | Setting | Range | Default | What it does |
 | --- | --- | --- | --- |
-| **Diffuse** | 0 – 3 | 0.5 | How much the environment's soft light fills the figure. |
-| **Specular** | 0 – 2 | 1 | How strongly the environment reflects in the surfaces. |
+| **Diffuse** | 0 – 3 | 0.5 | How strongly the environment lights the scene: the soft light that fills the figure, and what shiny surfaces reflect of it. |
+| **Specular** | 0 – 2 | 1 | How strongly the environment reflects in the surfaces, on top of **Diffuse**: at 1 as a render reflects it. Lower it to tone down the shine in the viewport; a render does not read it. |
 | **Ambient fill** | 0 – 1 | 0.15 | A flat lift of the shadows. |
 
 ## Key light
@@ -94,4 +125,5 @@ The key light's shadow, both on the figure and on the floor. The floor shadow is
 
 - For a quick portrait: pick a studio panorama, set the backdrop to *Off* or a blurred *Environment*, and bring the key light's elevation up to 30–40°.
 - For an outdoor scene: choose an outdoor panorama with a visible sun, set the backdrop to *Dome* so she stands on its ground, and let the auto-aimed key light cast the shadow.
+- To put her in a photographed room: set the backdrop to *Image*, choose the picture, aim the key light from where the picture's window or lamp is, so her shadow falls the way the room's shadows do, and move the camera until her feet stand on the room's floor.
 - The lighting dials are on the same undo history as poses, so `Ctrl+Z` after a lighting change undoes the lighting change, not your last pose edit.

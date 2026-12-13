@@ -8,6 +8,7 @@
 
 #include "assetscan.h"
 
+#include <QDateTime>
 #include <QDirIterator>
 #include <QFileInfo>
 
@@ -76,6 +77,7 @@ AssetScan::HitState classifyInto(const QString& folderPath,
     // to the first dot, WHATEVER THE CASE of either: the module's case policy, assetpaths.h. Which
     // picture it then wears is thumbnailFor's and changes no state.)
     QSet<QString> images, nonImages;
+    const bool    backdrops = AssetScan::inBackdropsFolder(folderPath); // (a lone picture is an asset there)
     for (const QFileInfo& f : entries) {
         if (f.isDir() || HiddenNames::isHidden(f.fileName())) continue;
         const QString suffix = f.suffix().toLower();
@@ -83,7 +85,7 @@ AssetScan::HitState classifyInto(const QString& folderPath,
         const QString base = f.baseName().toLower();
         if (AssetScan::isImageSuffix(suffix)) {
             images.insert(base);
-            if (nonImages.contains(base)) { out.insert(folderPath, HitState::DirectHit); return HitState::DirectHit; }
+            if (backdrops || nonImages.contains(base)) { out.insert(folderPath, HitState::DirectHit); return HitState::DirectHit; }
         } else {
             nonImages.insert(base);
             if (images.contains(base)) { out.insert(folderPath, HitState::DirectHit); return HitState::DirectHit; }
@@ -195,8 +197,22 @@ QList<AssetHit> scanFolderAssets(const QString& folderPath) {
 
     QList<AssetHit> finalHits;
     finalHits.reserve(groups.size());
+    const bool backdrops = AssetScan::inBackdropsFolder(folderPath);
     for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
         const FileGroup& g = it.value();
+        if (backdrops && g.nonImages.isEmpty()) {
+            // A backdrop folder's lone pictures: each its own asset, wearing itself.
+            for (const ImageFile& image : g.images) {
+                AssetHit hit;
+                hit.folderPath = folderPath;
+                hit.assetFileName = image.fileName;
+                wear(hit, &image);
+                hit.sizeBytes = image.bytes;
+                hit.lastModified = QDateTime::fromMSecsSinceEpoch(image.modifiedMs);
+                finalHits.append(std::move(hit));
+            }
+            continue;
+        }
         if (!g.images.isEmpty() && !g.nonImages.isEmpty()) {
             for (const QFileInfo& nonImg : g.nonImages) {
                 AssetHit hit;
@@ -242,11 +258,22 @@ QList<AssetHit> resolveAssetHits(const QStringList& assetPaths) {
         QHash<QString, QList<ImageFile>> imagesByBase;
         QList<QPair<QString, AssetHit>> folderHits; // (stored full path, hit) found in this folder
         const QFileInfoList allFiles = QDir(folderPath).entryInfoList(kFileFilter);
+        const bool          backdrops = inBackdropsFolder(folderPath);
         for (const QFileInfo& fi : allFiles) {
             const QString base = fi.baseName().toLower();
             if (!relevantBases.contains(base)) continue;
             if (isImageSuffix(fi.suffix().toLower())) {
                 imagesByBase[base].append(imageFileOf(fi));
+                // A backdrop filed by itself (inBackdropsFolder): the picture is the asset.
+                if (const auto nameIt = relevantNames.constFind(fi.fileName().toLower()); backdrops && nameIt != relevantNames.cend()) {
+                    AssetHit hit;
+                    hit.folderPath = folderPath;
+                    hit.assetFileName = fi.fileName();
+                    hit.sizeBytes = fi.size();
+                    hit.lastModified = fi.lastModified();
+                    hit.sourcePath = nameIt.value();
+                    folderHits.append({nameIt.value(), std::move(hit)});
+                }
                 continue;
             }
             const auto nameIt = relevantNames.constFind(fi.fileName().toLower());
@@ -262,7 +289,12 @@ QList<AssetHit> resolveAssetHits(const QStringList& assetPaths) {
 
         for (auto& [storedPath, hit] : folderHits) {
             const auto igIt = imagesByBase.constFind(QFileInfo(hit.assetFileName).baseName().toLower());
-            if (igIt != imagesByBase.cend()) wear(hit, thumbnailFor(hit.assetFileName, *igIt));
+            if (isImageSuffix(QFileInfo(hit.assetFileName).suffix().toLower()) && igIt != imagesByBase.cend()) {
+                // A backdrop wears itself.
+                for (const ImageFile& image : *igIt) {
+                    if (image.fileName.compare(hit.assetFileName, Qt::CaseInsensitive) == 0) wear(hit, &image);
+                }
+            } else if (igIt != imagesByBase.cend()) wear(hit, thumbnailFor(hit.assetFileName, *igIt));
             hitByPath.insert(storedPath, std::move(hit));
         }
     }

@@ -10,6 +10,7 @@
 
 #include "camera.h"
 #include "environment.h"
+#include "envlever.h"
 #include "lightingsettings.h"
 #include "scenelight.h"
 #include "selectionstyle.h"
@@ -66,8 +67,19 @@ void fillCameraUbo(CameraUbo& ubo, const Camera& camera, const LightingSettings&
     ubo.ambient = glm::vec4(0.10f, 0.11f, 0.13f, 0.0f);
     // params.x is mesh.frag's mode for the SURFACE (the picker row's fragMode — the picker index
     // itself never reaches the shader); a row without a shaded surface pushes 0, unread.
+    // params.z, THE ENVIRONMENT'S REFLECTION: the Specular dial × the Diffuse dial. The Diffuse
+    // dial is how strongly the environment lights the scene — a render's environment strength
+    // (renderEnvironment) — and a surface reflects the environment it is lit by, so the reflection
+    // is scaled by it too; the Specular dial is a multiplier on top, 1 = as a render shows it.
+    // (Read as the Specular dial alone, the viewport reflected the environment twice as brightly
+    // as a render does at the default Diffuse of 0.5: a sheen over every glossy skin, which read
+    // wet on a character whose skin is authored glossy.) POSESTUDIO_ENV_SPECULAR_UNCOUPLED=1 reads
+    // the Specular dial alone, as before.
+    static const bool specularAlone = envSet("POSESTUDIO_ENV_SPECULAR_UNCOUPLED");
+    const float environmentReflection =
+        specularAlone ? lighting.specularIntensity : lighting.specularIntensity * lighting.diffuseIntensity;
     ubo.params = glm::vec4(static_cast<float>(std::max(spec.fragMode, 0)), lighting.exposure,
-                           lighting.specularIntensity, lighting.ambientFill);
+                           environmentReflection, lighting.ambientFill);
     // params2.w: the joint highlight color's own luminance — the tint is the color over this,
     // times the surface's luminance (mesh.frag), so the part keeps its light and shadow.
     ubo.params2 = glm::vec4(lighting.diffuseIntensity, lighting.keyIntensity,

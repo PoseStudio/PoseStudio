@@ -33,10 +33,14 @@ QString MenuPickerButton::fieldStyle(const QString& objectName, int minWidthPx) 
 
 void MenuPickerButton::setItems(const QList<Item>& items) {
     // Rebuild from scratch: the actions are owned by the menu, the group only references them.
+    // (The trailing actions are the caller's: taken out, never deleted.)
     const QList<QAction*> old = m_menu->actions();
     for (QAction* action : old) {
-        m_group->removeAction(action);
         m_menu->removeAction(action);
+        if (m_trailing.contains(action)) {
+            continue;
+        }
+        m_group->removeAction(action);
         action->deleteLater();
     }
     m_items = items;
@@ -46,6 +50,7 @@ void MenuPickerButton::setItems(const QList<Item>& items) {
         const Item& item = m_items.at(i);
         QAction* action = m_menu->addAction(item.label);
         action->setCheckable(true);
+        action->setEnabled(item.enabled);
         if (!item.toolTip.isEmpty()) {
             action->setToolTip(item.toolTip);
             anyToolTip = true;
@@ -60,11 +65,38 @@ void MenuPickerButton::setItems(const QList<Item>& items) {
         });
         if (item.separatorAfter) m_menu->addSeparator();
     }
+    appendTrailingActions();
+    for (const QAction* action : std::as_const(m_trailing)) {
+        anyToolTip = anyToolTip || !action->toolTip().isEmpty();
+    }
     // QMenu shows action tooltips only when opted in.
     m_menu->setToolTipsVisible(anyToolTip);
 
     m_currentIndex = m_items.isEmpty() ? -1 : 0;
     setCurrentIndex(m_currentIndex);
+}
+
+void MenuPickerButton::setTrailingActions(const QList<QAction*>& actions) {
+    for (QAction* action : std::as_const(m_trailing)) {
+        m_menu->removeAction(action);
+    }
+    m_trailing = actions;
+    // The menu built again around them, the choice kept (silently).
+    const int current = m_currentIndex;
+    setItems(m_items);
+    setCurrentIndex(current);
+}
+
+void MenuPickerButton::appendTrailingActions() {
+    if (m_trailing.isEmpty()) {
+        return;
+    }
+    if (!m_menu->actions().isEmpty() && !m_menu->actions().constLast()->isSeparator()) {
+        m_menu->addSeparator();
+    }
+    for (QAction* action : std::as_const(m_trailing)) {
+        m_menu->addAction(action);
+    }
 }
 
 void MenuPickerButton::setCaptionPrefix(const QString& prefix) {

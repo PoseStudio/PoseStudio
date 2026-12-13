@@ -33,6 +33,10 @@ inline float g_breastBounce = 1.0f;
 /// no further than its jiggle goes, 1 = the dial's 100 % — by its size — and above 1 more of it.
 /// Read through breastSquish().
 inline float g_breastSquish = 1.0f;
+/// The tab's Weight as a share (2026-12-13): how far the breasts SETTLE under gravity beyond the
+/// sculpt, in every pose (armaturebreasts.cpp's kBreastSettle) — 0 = as sculpted. Read through
+/// breastSettle().
+inline float g_breastSettle = 1.0f;
 /// The buttocks jiggle with the hips' movement (never a hang).
 inline bool  g_buttockMotion = false;
 /// A multiplier on the buttocks' jiggle (the tab's Softness of their own).
@@ -83,6 +87,8 @@ inline float breastStrength() { return g_breastStrength * kBreastSoftnessUnit; }
 inline float breastBounce() { return g_breastBounce * kBreastBounceUnit; }
 inline float breastSquish() { return g_breastSquish * kBreastSquishUnit; }
 inline void  setBreastSquish(float squish) { g_breastSquish = clampShare(squish); }
+inline float breastSettle() { return g_breastSettle; }
+inline void  setBreastSettle(float settle) { g_breastSettle = clampShare(settle); }
 inline float buttockStrength() { return g_buttockStrength; }
 inline float thighStrength() { return g_thighStrength; }
 inline void  setEnabled(bool on) { g_enabled = on; }

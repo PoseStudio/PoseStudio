@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+
+/**
+ * @file enhancestage.h
+ * @brief The AI Enhance pass as one render's last step: given the finished DISPLAY picture of a
+ *        render, it runs the pass (EnhanceService) when asked and keeps what the window should show.
+ *
+ * THE PASS RUNS ONLY WHEN ASKED (run(): the Render window's Render AI button, since 2026-12-12 —
+ * until then it ran by itself whenever a render finished with the pass on, and again at every
+ * change of its settings). A picture handed over (setPicture) and a setting changed
+ * (setSettings) run nothing.
+ *
+ * WHAT IS SHOWN (shown()): the ENHANCED picture once a run has made one — the pass's picture
+ * brought to the render's size and given the render's tone back by the exposure keep
+ * (exposurekeep.h; POSESTUDIO_ENHANCE_NO_KEEP=1 leaves it out), with the render's alpha — and the
+ * render's own picture (the PLAIN one) before that, and while compare is held. A run that is
+ * under way, fails or is stopped leaves the picture shown as it was.
+ *
+ * ONE RESULT IS KEPT: the last one, with the Strength, the model and the PROMPT it was made at.
+ * Asked again at those settings, the stage shows it without a run; asked at others, it runs (the
+ * result shown until the new one arrives); a new render (setPicture, clear()) lets it go.
+ *
+ * WHO RUNS IT. The process's EnhanceService, with this stage as the job's owner: another stage's
+ * job, or a final render starting (the card released: THE CARD in enhanceservice.h), ends this
+ * stage's job, which then says so (state Failed, its message). A stage running a job counts as a
+ * running render (running(): RenderSession counts it in RenderActivity, so the viewport's
+ * Rendered mode pauses and leaves the card to it).
+ *
+ * The picture handed to the pass is the render flattened onto the viewport's grey (a transparent
+ * render's empty parts are no picture to it), written as a PNG to a temporary folder of the
+ * stage's own, as the helper's result is read from one. Over an IMAGE BACKDROP the render is
+ * already laid on the picture, and the pass sees the scene on it.
+ *
+ * THE BACKDROP KEPT (EnhanceSettings::keepBackdrop, a render over an image backdrop only — the
+ * session hands the render's COVERAGE with its picture): the pass's picture is laid back over the
+ * render's own by that coverage, feathered by a few pixels, so the figure is the pass's and the
+ * backdrop — a photograph, and the floor's shadow on it — stays as it was rendered. Applied as
+ * what is shown is built (rebuildShown): switching it runs nothing, and shows at once.
+ *
+ * THE CLOSE-UPS (EnhanceSettings::closeups, a model whose recipe has them: enhancemodels.h). The
+ * session hands the render's HANDS AND FEET with its picture — masks of their own visible flesh
+ * (renderparts.h). Once the whole picture's pass has finished, each part the whole pass saw at
+ * less than two thirds of a close-up's size gets a pass of its own: a square 2.2 times its extent
+ * cropped from the RENDER (not from the whole pass's picture, whose own flaws it would carry),
+ * enlarged to the recipe's close-up size, run with the recipe's hand or foot prompt at its
+ * close-up denoise, brought back, given the render crop's tone by the exposure keep, and laid into
+ * the whole pass's picture over the part's mask, feathered — nothing but that part's flesh
+ * changes. One result with them; a run stopped or failed among them keeps the whole pass's.
+ *
+ * THE NEGATIVE PROMPT (EnhanceSettings::negative): the model's own unless the settings say
+ * another; a model run at cfg 1 is given its recipe's negativeCfg when there is one
+ * (EnhanceRecipe::cfgFor).
+ *
+ * GUI thread only. QtGui (QImage).
+ */
+
+#ifndef POSESTUDIO_ENHANCESTAGE_H
+#define POSESTUDIO_ENHANCESTAGE_H
+
+#include "enhancebackend.h"
+#include "enhancemodels.h"
+#include "renderparts.h"
+
+#include <QImage>
+#include <QObject>
+#include <QRect>
+#include <QString>
+
+#include <memory>
+#include <vector>
+
+class QTemporaryDir;
+
+namespace pose {
+
+struct EnhanceSettings {
+    int strength = 50;  ///< 0-100 (the model's own mapping to a denoise: EnhanceRecipe::denoiseFor)
+    QString modelKey;   ///< an EnhanceModelChoice::key; "" = the service's pick
+    /// THE PROMPT the pass runs with (2026-12-12: the Render window's Prompt row). "" = the model's
+    /// own, its recipe's (enhancemodels.h). A prompt equal to the model's own, but for the white
+    /// space at its ends, is the model's own.
+    QString prompt;
+    /// THE NEGATIVE PROMPT: the model's own (negativeIsOwn), or this one — an empty one is none.
+    QString negative;
+    bool negativeIsOwn = true;
+    /// Over an image backdrop: the pass's picture laid back over the render's own backdrop by
+    /// the render's coverage (feathered); false: the backdrop is enhanced with the scene.
+    bool keepBackdrop = true;
+    /// THE CLOSE-UPS of the hands and feet (the file comment), for a model that makes them.
+    bool closeups = true;
+};
+
+class EnhanceStage final : public QObject {
+    Q_OBJECT
+
+public:
+    enum class State {
+        Idle,        ///< nothing has been asked of this picture (or there is none)
+        Running,     ///< the pass is running
+        Done,        ///< the enhanced picture is the result of the last run asked for
+        Failed,      ///< the last run failed or was ended (message())
+        Stopped,     ///< the user stopped the run (stop()): the picture shown is as it was
+        Unavailable, ///< it cannot run: no engine, no model, the model not downloaded (message())
+    };
+
+    explicit EnhanceStage(QObject* parent = nullptr);
+    ~EnhanceStage() override;
+
+    /// The Strength, the model, the prompt and the backdrop the NEXT run is made with. Runs
+    /// nothing; the backdrop's choice is applied to the result shown at once.
+    void setSettings(const EnhanceSettings& settings);
+    const EnhanceSettings& settings() const { return m_settings; }
+
+    /// A finished render's display picture: 8-bit RGBA, straight alpha. A job in flight is ended
+    /// and the last result let go; nothing runs until run().
+    /// @p coverage: over an IMAGE BACKDROP, the render's coverage (8-bit grey, the picture's size:
+    /// the scene and its floor's shadow over the picture) — what the backdrop is kept by; null
+    /// for any other render.
+    /// @p parts: the render's hands and feet (renderparts.h), at the picture's size — what the
+    /// close-ups are made of.
+    void setPicture(const QImage& plain, const QImage& coverage = QImage(),
+                    const std::vector<RenderPart>& parts = {});
+    /// Whether the picture has a backdrop to keep (setPicture's coverage).
+    bool hasBackdropMatte() const { return !m_matte.isNull(); }
+    /// Whether there is a render to run the pass on (setPicture, and no clear() since).
+    bool hasPicture() const { return !m_plain.isNull(); }
+    /// Runs the pass on the picture with the settings (Render AI). A result of these settings
+    /// kept is shown with no run, a run of them in flight goes on; a run at other settings in
+    /// flight is ended first. False — nothing asked — when there is no picture.
+    bool run();
+    /// A new render begins: the job in flight ended, the picture and the result let go.
+    void clear();
+    /// Stops a run in flight (the Render window's Esc): the helper's job is ended and the picture
+    /// shown stays as it was (a result kept from an earlier run, else the render's own). Nothing
+    /// when no run is in flight.
+    void stop();
+    /// While held, the render's own picture is shown.
+    void setComparing(bool comparing);
+    bool comparing() const { return m_comparing; }
+
+    /// What the window shows (null: no picture).
+    const QImage& shown() const { return m_shown; }
+    /// Whether shown() is other than the render's own picture.
+    bool showsEnhanced() const { return m_showsEnhanced; }
+    const QImage& plain() const { return m_plain; }
+    /// The last result at the picture's size (null: none).
+    const QImage& enhanced() const { return m_enhanced; }
+    int enhancedStrength() const { return m_enhancedStrength; }
+    QString enhancedModel() const { return m_enhancedModel; }
+    /// The prompt the last result was made with, as the helper was given it.
+    QString enhancedPrompt() const { return m_enhancedPrompt; }
+    /// The prompt of the run in flight, or of the last run started ("" before any).
+    QString runPrompt() const { return m_runPrompt; }
+    /// The prompt @p settings would run @p recipe with: theirs, or the recipe's own when theirs is
+    /// empty — what the helper is given.
+    static QString effectivePrompt(const EnhanceSettings& settings, const EnhanceRecipe& recipe);
+    /// The negative prompt likewise: theirs, or the recipe's own while negativeIsOwn.
+    static QString effectiveNegative(const EnhanceSettings& settings, const EnhanceRecipe& recipe);
+    /// The negative prompt of the last result, as the helper was given it.
+    QString enhancedNegative() const { return m_enhancedNegative; }
+    /// The hands and feet the picture has (setPicture's parts).
+    int parts() const { return static_cast<int>(m_parts.size()); }
+    /// How many close-ups the last result was made with.
+    int closeupsMade() const { return m_enhancedCloseupCount; }
+    /// While a run is making its close-ups: which (1-based) and how many; 0 otherwise.
+    int closeupIndex() const { return m_phase == Phase::Closeup ? m_closeupIndex + 1 : 0; }
+    int closeupCount() const { return m_phase == Phase::Closeup ? static_cast<int>(m_closeupQueue.size()) : 0; }
+
+    State state() const { return m_state; }
+    bool running() const { return m_state == State::Running; }
+    /// Why it failed or cannot run; empty otherwise.
+    QString message() const { return m_message; }
+    /// The running pass's stage ("loading", "sampling", …) and steps (0 = unknown).
+    QString stage() const { return m_stage; }
+    int step() const { return m_step; }
+    int steps() const { return m_steps; }
+    /// How long the last finished run took, in seconds (the helper's own time).
+    double seconds() const { return m_seconds; }
+    /// The standard model a download would make runnable when the state is Unavailable for
+    /// want of its files ("" otherwise): the window offers that download.
+    QString wantsDownload() const { return m_wantsDownload; }
+
+signals:
+    void shownChanged();
+    void stateChanged();
+    void runningChanged(bool running);
+
+private:
+    enum class Phase { Whole, Closeup };
+    /// One close-up to make: the part, and the square it is cropped from (picture pixels).
+    struct Closeup {
+        int   part = 0;
+        QRect crop;
+    };
+
+    void start();
+    /// The close-ups the run makes, by the parts and the recipe (nothing for a model without them).
+    std::vector<Closeup> planCloseups(const EnhanceRecipe& recipe) const;
+    /// Starts the next close-up of the queue, or finishes the run with the picture made so far.
+    void startNextCloseup();
+    /// A close-up's picture laid into m_working over its part's mask.
+    bool layCloseup(const QString& output);
+    /// The run is over: @p result is the result, made with the run's settings.
+    void finishRun(QImage result, bool withCloseups);
+    /// The whole pass's picture brought to the render's size and tone (the keep).
+    QImage broughtBack(const QString& output) const;
+    void connectService();
+    void setState(State state, const QString& message = QString());
+    void rebuildShown();
+    void jobFinished(const QString& output, double seconds);
+    void jobEnded(const QString& message);
+
+    EnhanceSettings m_settings;
+    QImage m_plain;
+    QImage m_matte; ///< the render's coverage, feathered (Grayscale8): where the pass's picture is kept
+    QImage m_enhanced;
+    int m_enhancedStrength = -1;
+    QString m_enhancedModel;
+    QString m_enhancedPrompt;
+    QImage m_shown;
+    bool m_showsEnhanced = false;
+    bool m_comparing = false;
+
+    State m_state = State::Idle;
+    QString m_message;
+    QString m_stage;
+    int m_step = 0;
+    int m_steps = 0;
+    double m_seconds = 0.0;
+    QString m_wantsDownload;
+
+    int m_runStrength = 0;
+    QString m_runModel;
+    QString m_runPrompt;
+    QString m_runNegative;
+    bool m_runCloseups = false;
+    QString m_enhancedNegative;
+    bool m_enhancedCloseups = false;
+    int m_enhancedCloseupCount = 0;
+    std::vector<RenderPart> m_parts;
+    QImage m_input;   ///< the render as the pass sees it (flattened), for the close-ups' crops
+    QImage m_working; ///< the run's picture so far: the whole pass's, the close-ups laid in
+    Phase m_phase = Phase::Whole;
+    std::vector<Closeup> m_closeupQueue;
+    int m_closeupIndex = 0;
+    EnhanceJob m_closeupBase; ///< the whole pass's job, the close-ups' starting point
+    QString m_closeupHand;    ///< the run's recipe's close-up prompts and size
+    QString m_closeupFoot;
+    int m_closeupSize = 512;
+    int m_jobNumber = 0;
+    bool m_connected = false;
+    std::unique_ptr<QTemporaryDir> m_temp;
+};
+
+} // namespace pose
+
+#endif // POSESTUDIO_ENHANCESTAGE_H

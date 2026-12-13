@@ -563,6 +563,9 @@ bool AssetManagerWidget::openWithinApp(const QString& path) {
         emit openProjectRequested(path); // as File -> Open, behind its unsaved-changes question
     } else if (pose::ImportFormats::isPanoramaFile(path) && isSignalConnected(QMetaMethod::fromSignal(&AssetManagerWidget::environmentRequested))) {
         emit environmentRequested(path); // the scene's environment
+    } else if (pose::ImportFormats::isBackdropImageFile(path) && AssetScan::inBackdropsFolder(QFileInfo(path).absolutePath()) &&
+               isSignalConnected(QMetaMethod::fromSignal(&AssetManagerWidget::backdropRequested))) {
+        emit backdropRequested(path); // the picture behind the figure
     } else {
         // (Also a pose, a project or a panorama nobody is connected to take: no regression where
         // the application has not wired the three signals — the file goes where it always went.)

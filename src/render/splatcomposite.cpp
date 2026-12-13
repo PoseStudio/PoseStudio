@@ -42,7 +42,7 @@ float displayDecode(float display, bool tonemap) {
 
 SplatComposite::SplatComposite(RenderSplatLayers&& layers, const View& view)
     : m_width(layers.width), m_height(layers.height), m_tonemap(view.tonemap), m_transparent(view.transparent),
-      m_front(std::move(layers.front)) {
+      m_shownMerge(layers.pictureBackdrop && !view.transparent), m_front(std::move(layers.front)) {
     const std::size_t pixels = static_cast<std::size_t>(std::max(m_width, 0)) * static_cast<std::size_t>(std::max(m_height, 0));
     m_front.resize(pixels * 4u, 0.0f);
     std::vector<float> all = std::move(layers.all);
@@ -51,6 +51,7 @@ SplatComposite::SplatComposite(RenderSplatLayers&& layers, const View& view)
     const bool               perPixel = backdrop.size() == pixels * 3u;
     const bool               tonemap = m_tonemap;
     const bool               transparent = m_transparent;
+    const bool               shownMerge = m_shownMerge;
     const float              exposure = view.exposure;
     float                    flat[3];
     for (int c = 0; c < 3; ++c) {
@@ -78,7 +79,9 @@ SplatComposite::SplatComposite(RenderSplatLayers&& layers, const View& view)
                 for (int c = 0; c < 3; ++c) {
                     const float behind = perPixel ? displayEncode(backdrop[(row + static_cast<std::size_t>(x)) * 3u + c] * exposure, tonemap)
                                                   : flat[c];
-                    out[c] = displayDecode(all[i + c] + (1.0f - cover) * behind, tonemap);
+                    const float shown = all[i + c] + (1.0f - cover) * behind; // a display value
+                    out[c] = shownMerge ? colorcurves::srgbToLinear(std::clamp(shown, 0.0f, 1.0f))
+                                        : displayDecode(shown, tonemap);
                 }
                 out[3] = 1.0f;
             }
@@ -99,10 +102,23 @@ void SplatComposite::compose(const float* render, unsigned char* out8, std::size
             const float*      plate = &m_plate[i];
             const float*      front = &m_front[i];
 
-            // The render over the plate, in linear light (both premultiplied).
+            // The render over the plate, in linear light (both premultiplied) — over an image
+            // backdrop in the picture's own light: the render's color as it is SHOWN, by its
+            // coverage, the plate by the rest, taken back to the render's light after (so the
+            // rest of the way is the same: display(under) is then the merge, as shown).
             const float cover = std::clamp(in[3], 0.0f, 1.0f);
             const float through = 1.0f - cover;
-            const float under[3] = {in[0] + through * plate[0], in[1] + through * plate[1], in[2] + through * plate[2]};
+            float       under[3] = {in[0] + through * plate[0], in[1] + through * plate[1], in[2] + through * plate[2]};
+            if (m_shownMerge) {
+                const float invCover = cover > 1.0e-5f ? 1.0f / cover : 0.0f;
+                for (int c = 0; c < 3; ++c) {
+                    const float own = colorcurves::srgbToLinear(displayEncode(in[c] * invCover, tonemap)); // shown, in its light
+                    const float shown = cover * own + through * plate[c];
+                    // (Where the render covers the pixel wholly its own value is kept: highlights
+                    // above the display's white stay in a saved OpenEXR.)
+                    under[c] = cover >= 0.9999f ? in[c] : displayDecode(colorcurves::linearToSrgb(shown), tonemap);
+                }
+            }
             const float underCover = cover + through * plate[3];
 
             // … shown, and the front of the capture over it (display values, premultiplied).

@@ -246,6 +246,51 @@ void checkSceneOfSeveralFigures(const fs::path& library, const fs::path& presets
           "material base whose id has a space in it is found");
 }
 
+// --- A skin's two specular lobes, as each of the two skin shaders says them ----------------------
+// Both shaders describe skin as a broad lobe with a little of a tight one over it. The older one
+// gives lobe 2 a roughness of its own and its ratio is LOBE 1's share; the newer one gives lobe 2
+// as a multiplier on lobe 1's roughness, has one more multiplier on both, and its ratio is LOBE
+// 2's share. The same skin said either way must import alike: read the older way, a skin of the
+// newer shader had most of its specular on the tight lobe and looked wet.
+void checkSkinLobes(const fs::path& library, const fs::path& presets) {
+    const auto shaderChannels = [](std::initializer_list<std::pair<const char*, double>> values) {
+        json channels = json::array();
+        for (const auto& [id, value] : values) {
+            channels.push_back({{"channel", {{"id", id}, {"type", "float"}, {"current_value", value}}}});
+        }
+        return json::array({{{"type", "studio_material_channels"}, {"channels", channels}}});
+    };
+    json skins = preset(json::array({figureNode()}), json::array());
+    skins["scene"]["materials"] = json::array(
+        {{{"id", "Skin-1"}, {"geometry", "#geometry"}, {"groups", {"Skin"}},
+          {"extra", shaderChannels({{"Dual Lobe Specular Weight", 1.0},
+                                    {"Dual Lobe Specular Reflectivity", 0.5},
+                                    {"Specular Lobe 1 Roughness", 0.8},
+                                    {"Specular Lobe 2 Roughness", 0.4},
+                                    {"Dual Lobe Specular Ratio", 0.85}})}},
+         {{"id", "Eye-1"}, {"geometry", "#geometry"}, {"groups", {"Eye Moisture"}},
+          {"extra", shaderChannels({{"Dual Lobe Specular Weight", 1.0},
+                                    {"Dual Lobe Specular Reflectivity", 0.5},
+                                    {"Dual Lobe Specular Roughness Mult", 0.8},
+                                    {"Specular Lobe 1 Roughness", 1.0},
+                                    {"Specular Lobe 2 Roughness Mult", 0.5},
+                                    {"Dual Lobe Specular Ratio", 0.15}})}}});
+    writeJson(presets / "Two Skins.duf", skins);
+    const pose::FigureData   fig = load(library, presets / "Two Skins.duf");
+    const pose::FigureMesh*  older = zone(fig, "Skin");
+    const pose::FigureMesh*  newer = zone(fig, "Eye Moisture");
+    check(older && about(older->material.lobe1Roughness, 0.8) && about(older->material.lobe2Roughness, 0.4) &&
+              about(older->material.lobeRatio, 0.85) && about(older->material.roughness, 0.74),
+          "the older skin shader's lobes: lobe 2 by its own roughness, the ratio lobe 1's share");
+    check(newer && about(newer->material.lobe1Roughness, 0.8) && about(newer->material.lobe2Roughness, 0.4),
+          "the newer skin shader's lobes: lobe 2 as a multiplier on lobe 1, and the multiplier on both");
+    check(newer && about(newer->material.lobeRatio, 0.85) && about(newer->material.roughness, 0.74),
+          "… and its ratio is lobe 2's share: the same skin said either way imports alike, mostly the broad lobe" +
+              (newer ? " (lobe 1's share " + std::to_string(newer->material.lobeRatio) + ", roughness " +
+                           std::to_string(newer->material.roughness) + ")"
+                     : std::string()));
+}
+
 // --- 5. A control the preset carries in its own modifier_library ---------------------------------
 void checkControlInThePreset(const fs::path& library, const fs::path& presets) {
     json embedded = preset(json::array({figureNode()}),
@@ -1210,6 +1255,7 @@ int runChecks() {
     checkMapsThroughTheImageLibrary(library, presets);
     checkWalkRules(library, presets);
     checkSkinForms(library, presets);
+    checkSkinLobes(library, presets);
     checkModelStep(library, presets);
 
     return checktool::finish();

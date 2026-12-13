@@ -40,6 +40,14 @@ inline bool check(bool ok, const char* name, const QString& detail) {
     return check(ok, std::string_view(name), std::string_view(text.constData(), static_cast<std::size_t>(text.size())));
 }
 
+/// One check named by a QString, with what was measured.
+inline bool check(bool ok, const QString& name, const QString& detail) {
+    const QByteArray text = name.toUtf8();
+    const QByteArray measured = detail.toUtf8();
+    return check(ok, std::string_view(text.constData(), static_cast<std::size_t>(text.size())),
+                 std::string_view(measured.constData(), static_cast<std::size_t>(measured.size())));
+}
+
 /// Writes @p bytes as the file @p path, making its folders. Where it cannot, false WITH a FAIL
 /// line printed and counted (checktool.h's rule: a setup that failed is a failed run).
 inline bool writeFile(const QString& path, const QByteArray& bytes) {

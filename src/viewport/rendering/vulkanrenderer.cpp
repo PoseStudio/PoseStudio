@@ -23,6 +23,7 @@
 #include "vulkanbuffer.h"
 #include "vulkanswapchain.h"
 
+#include "backdroplayer.h"
 #include "grid.h"
 #include "scene.h"
 
@@ -139,6 +140,14 @@ VulkanRenderer::VulkanRenderer(VulkanContext& context, VkExtent2D initialExtent,
     m_traced = std::make_unique<TracedView>(m_context, m_hdrTarget->renderPass(), shaders.get("fullscreen.vert"),
                                             shaders.get("traced.frag"));
 
+    // The image backdrop is drawn first in the HDR scene pass. It reads the scene's camera block
+    // and shadow map (the floor's shadow on the picture), and in the Rendered mode lays the
+    // engine's picture over itself (the traced view's set).
+    m_backdrop = std::make_unique<BackdropLayer>(m_context, m_hdrTarget->renderPass(), shaders.get("backdropimage.vert"),
+                                                 shaders.get("backdropimage.frag"), m_scene->cameraSetLayout(),
+                                                 m_scene->iblSetLayout(), shaders.get("backdroptraced.frag"),
+                                                 m_traced->setLayout());
+
     // The post chain over the two, and the cartoon mode's line passes beside it (they borrow its
     // scratch target): see vulkanrenderer_detail.h for what feeds what.
     m_postProcess = std::make_unique<PostProcess>(m_context, m_swapchain->renderPass(),
@@ -170,6 +179,7 @@ VulkanRenderer::~VulkanRenderer() {
     m_toonLines.reset(); // (it borrows the post chain's scratch target and pass)
     m_postProcess.reset();
     m_traced.reset();
+    m_backdrop.reset();
     m_grid.reset();
     m_scene.reset();
     m_outlineMask.reset();
@@ -458,17 +468,23 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
         clearColor = *clearOverride;
     }
     beginScenePass(cmd, hdr, extent, clearColor);
+    // THE IMAGE BACKDROP first of all (in place of the clear, the paper's included) — not in a
+    // transparent render's two draws (a clear named by the caller): the backdrop is left out of
+    // a picture whose background is to be nothing.
+    const bool backdropDrawn = clearOverride == nullptr && recordBackdrop(cmd, extent, clearColor, frameSlot, /*floorShadow=*/true);
 
     // Imported meshes first (opaque, depth test+write), then the grid — a transparent overlay
     // that depth-tests against scene geometry and blends; the scene's set 3 + light matrix +
     // shadow dials feed its PCSS ground shadow.
     m_scene->record(cmd, camera, frameSlot);
     const LightingSettings& lighting = m_scene->lightingSettings();
-    // (A picture's floor is its shadow alone: the grid's lines are the viewport's.)
-    // Not in an orthographic SIDE view (Camera::floorEdgeOn): the floor is seen exactly edge-on,
-    // every eye ray is level and meets the plane nowhere — the grid's full-screen quad would be
-    // rasterized to discard every fragment. The line overlay draws the floor as the one line it is.
-    if (!camera.floorEdgeOn()) {
+    // (A picture's floor is its shadow alone: the grid's lines are the viewport's.) Over an image
+    // backdrop no grid at all: the backdrop has laid the floor's shadow on its picture itself, in
+    // the picture's own light (backdropimage.frag says why). Not in an orthographic SIDE view
+    // (Camera::floorEdgeOn): the floor is seen exactly edge-on, every eye ray is level and meets
+    // the plane nowhere — the grid's full-screen quad would be rasterized to discard every
+    // fragment. The line overlay draws the floor as the one line it is.
+    if (!camera.floorEdgeOn() && !backdropDrawn) {
         m_grid->record(cmd, camera, m_scene->iblSet(), m_scene->lightViewProj(),
                        glm::vec4(lighting.shadowIntensity, lighting.shadowSoftness,
                                  lighting.shadowReach, picture ? 1.0f : 0.0f));
@@ -519,6 +535,36 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
     return outlined;
 }
 
+void VulkanRenderer::setBackdropImage(const DecodedImagePtr& image) {
+    if (!m_backdrop) {
+        return;
+    }
+    vkDeviceWaitIdle(m_context.device()); // (the texture it replaces may be in a frame in flight)
+    m_backdrop->setImage(image);
+}
+
+bool VulkanRenderer::imageBackdropShown() const {
+    return m_backdrop && m_backdrop->hasImage() && m_scene && m_scene->lightingSettings().backdropMode == kBackdropImage;
+}
+
+bool VulkanRenderer::recordBackdrop(VkCommandBuffer cmd, VkExtent2D extent, const glm::vec3& flat, uint32_t frameSlot,
+                                    bool floorShadow, VkDescriptorSet tracedSet) {
+    if (m_backdropHeld || !imageBackdropShown()) {
+        return false;
+    }
+    const LightingSettings& lighting = m_scene->lightingSettings();
+    const backdrop::Placement place = backdrop::placementOf(lighting, m_backdrop->imageWidth(), m_backdrop->imageHeight(),
+                                                            static_cast<float>(extent.width), static_cast<float>(extent.height));
+    // The cartoon renderer's Saturation below 100 greys the whole picture — its ink and paper, and
+    // the picture in place of the paper with them (above 100 it is the surfaces' alone).
+    const float frameSaturation = m_scene->isCartoon() ? std::min(m_scene->toonSettings().saturation, 1.0f) : 1.0f;
+    const bool  aces = m_scene->isPbr() && lighting.tonemap;
+    const glm::vec4 shadow(lighting.shadowIntensity, lighting.shadowSoftness, lighting.shadowReach, floorShadow ? 1.0f : 0.0f);
+    m_backdrop->record(cmd, place, backdrop::adjustOf(lighting, frameSaturation), aces, flat, m_scene->cameraSet(frameSlot),
+                       m_scene->iblSet(), shadow, tracedSet);
+    return true;
+}
+
 void VulkanRenderer::recordPhotoLayer(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot,
                                       HdrTarget& hdr, bool asyncSplatSort, bool timed) {
     // The splats are drawn single-sample over the resolved scene depth (hdrtarget.h) — far-first,
@@ -565,7 +611,18 @@ bool VulkanRenderer::recordTracedPasses(VkCommandBuffer cmd, const Camera& camer
                           m_scene->recordOutlinePass(cmd, camera, frameSlot, *m_outlineMask, /*asyncSort=*/false);
 
     beginScenePass(cmd, hdr, extent);
-    m_traced->record(cmd);                           // the path-traced picture, the pass's whole content
+    // The image backdrop under the picture: with one, the engine renders over NOTHING (its floor's
+    // shadow kept as coverage — vulkanwindow_traced.cpp) and its picture is laid over the
+    // backdrop by its coverage, in linear light, as a final render's composite lays it.
+    // (Its own floor shadow only while no picture of the engine's is there: the engine's shadow
+    // is in the picture's coverage.)
+    const glm::vec3 grey(kViewportGreyLinear[0], kViewportGreyLinear[1], kViewportGreyLinear[2]);
+    const bool overBackdrop = m_traced->ready()
+                                  ? recordBackdrop(cmd, extent, grey, frameSlot, /*floorShadow=*/false, m_traced->set())
+                                  : recordBackdrop(cmd, extent, grey, frameSlot, /*floorShadow=*/true);
+    if (!overBackdrop) {
+        m_traced->record(cmd, /*overBackdrop=*/false); // the path-traced picture, the pass's whole content
+    }
     m_scene->recordOverlays(cmd, camera, frameSlot); // … and the line overlays over it (this writes the camera block)
     // A Gaussian splat scene is not in a path-traced picture — the engine cannot trace against a
     // recorded one — so the viewport lays it over the picture as it lays it over its own shading:

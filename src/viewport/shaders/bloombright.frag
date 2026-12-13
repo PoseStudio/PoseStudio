@@ -23,9 +23,14 @@ layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec3 c = texture(uHdr, vUv).rgb;
+    vec4 hdr = texture(uHdr, vUv);
+    vec3 c = hdr.rgb;
     float lum = luminance(c);
     // Soft knee: nothing below threshold, ramping to full contribution one luminance unit above it.
     float k = smoothstep(pc.params.x, pc.params.x + 1.0, lum);
+    // An IMAGE BACKDROP (backdropimage.frag) marks itself with a negative alpha: a photograph
+    // behind the scene is shown as it is and never blooms (its whites are far above the
+    // threshold once taken back through the tonemap). Everything else's alpha is 0 or more.
+    k *= clamp(1.0 + min(hdr.a, 0.0), 0.0, 1.0);
     outColor = vec4(c * k, 1.0);
 }

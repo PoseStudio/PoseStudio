@@ -137,6 +137,13 @@ void VulkanRenderer::drawVrFrame(const VrEyeView views[2], const VkFramebuffer e
     bool outlined = false;
     // Right eye first, LEFT eye last: the eye targets are reused by both eyes in sequence, so
     // they end the frame holding the left eye — the one the desktop mirror composites.
+    // No image backdrop in a headset: a picture fixed to the eye is no backdrop to a head that
+    // turns (and the mirror shows the eye as the headset sees it).
+    struct BackdropHold {
+        bool& held;
+        explicit BackdropHold(bool& h) : held(h) { held = true; }
+        ~BackdropHold() { held = false; }
+    } backdropHold(m_backdropHeld);
     for (int eye = 1; eye >= 0; --eye) {
         Camera eyeCamera;
         // The eye's viewport size FIRST — the splats' focal lengths are read off the projection

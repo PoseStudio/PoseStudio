@@ -47,6 +47,8 @@
  *   - vulkanwindow_toon.cpp         the cartoon renderer: its settings (remembered, undoable), the
  *                                   cartoon maps made in the background, a Cartoon render, the
  *                                   scripts' `toon`.
+ *   - vulkanwindow_backdrop.cpp     the image backdrop: its picture (decoded and blurred off the
+ *                                   GUI thread), its undo entry, the scripts' `backdrop`.
  *   - vulkanwindow_vr.cpp           VR Mode: the OpenXR session (vr/) — its state machine, the
  *                                   frame-wait thread, and the per-frame stereo render + mirror.
  *   - vulkanwindow_bench.cpp        the POSESTUDIO_IK_PERF / POSESTUDIO_IK_BENCH diagnostics.
@@ -76,6 +78,7 @@
 
 #include "rendering/selectionstyle.h" // SelectionStyle (Preferences → Selection: the outline, the joint highlight)
 #include "scene/armaturetypes.h"    // PinPointRef (a joined pin's marker: its drag, its hover)
+#include "import/decodedimage.h"    // DecodedImagePtr (the image backdrop's decoded picture)
 #include "scene/camera.h"           // AxisView (the view hotkeys), Ray
 #include "scene/ik/cursorfilter.h"  // IkCursorFilter (the drag target low-pass)
 #include "scene/jointtransform.h"   // JointTransform (the Transform tab's view of the selected joint)
@@ -382,6 +385,15 @@ public:
     /// floor's shadows (and the camera) — with no geometry: what an interactive render is handed
     /// when only the lighting changed (renderapi::kUpdateLighting).
     std::shared_ptr<RenderSceneHolder> captureRenderLightingOnly();
+    /// WHAT A RENDER OF THE SCENE WOULD SHOW, AS A NUMBER (vulkanwindow_render.cpp): it changes
+    /// whenever anything a render reads changes — a model added, removed, posed, moved, or its
+    /// materials edited; the lighting dials, the light objects, the environment, the backdrop's
+    /// picture; the camera and the viewport's size — and, with @p cartoon, the cartoon
+    /// renderer's settings as well. While it is what it was when a render was captured, a render
+    /// made now would show the same picture: the Render window greys its Render button then.
+    /// Read off the live scene each time it is asked (a few dozen numbers); 0 before the
+    /// renderer exists. A change undone between two readings is no change.
+    std::uint64_t renderStamp(bool cartoon);
     /// THE OVERLAYS (materialoverlay.h; vulkanwindow_materials.cpp; the tab's Overlays section):
     /// the selected zone's overlay stack replaced by @p overlays — an overlay added, removed,
     /// moved, or one of its controls set — on EVERY zone painted on the zone's color map
@@ -469,6 +481,14 @@ public:
     /// via registerLightingUndo (live scrubbing pushes many intermediate states through here).
     void setLightingSettings(const LightingSettings& settings);
 
+    // --- THE IMAGE BACKDROP (vulkanwindow_backdrop.cpp; scene/backdropimage.h) -----------------
+    /// The picture shown behind the scene while the backdrop's mode is Image
+    /// (LightingSettings::backdropMode): decoded and blurred off the GUI thread, then handed to
+    /// the renderer. "" = none. Never registers undo itself (as setLightingSettings: the
+    /// Environment tab's bracket does, through registerLightingUndo with the path before).
+    void    setBackdropImage(const QString& path);
+    QString backdropImage() const;
+
     /// Undoes / redoes the most recent committed edit (vulkanwindow_undo.cpp). Pose changes, the
     /// Environment tab's lighting edits, material edits, the light objects' edits and the Cartoon
     /// tab's settings share ONE chronological stack, so Ctrl+Z steps back through all of them in
@@ -482,6 +502,10 @@ public:
     /// panel gesture (scrub, type-in, restore button, restore-all). The panel calls this once per
     /// gesture; undoing the entry emits lightingRestored so the panel's widgets follow.
     void registerLightingUndo(const LightingSettings& preEdit);
+    /// ... with the image backdrop's picture as it was before the gesture (@p preEditBackdrop):
+    /// choosing a picture is a lighting edit — one entry for the picture and the mode — and
+    /// undoing it puts both back (backdropImageRestored follows lightingRestored).
+    void registerLightingUndo(const LightingSettings& preEdit, const QString& preEditBackdrop);
 
     // --- THE CARTOON RENDERER (vulkanwindow_toon.cpp; scene/toonsettings.h; the Cartoon tab) -----
     /// Applies the cartoon renderer's settings — what the "Cartoon Shaded" mode shows and a
@@ -615,6 +639,13 @@ signals:
     /// document named none; "" = the procedural studio). The Environment tab's HDRI caption
     /// follows it — a caption, not a pick, so nothing re-bakes.
     void environmentRestored(const QString& path);
+    /// Emitted when the WINDOW changed the image backdrop's picture — an undo, a scene reset, a
+    /// loaded project, the scripted `backdrop`: @p path is the picture now ("" = none). The
+    /// Environment tab's backdrop caption follows it.
+    void backdropImageRestored(const QString& path);
+    /// Emitted when the picture chosen as the backdrop could not be read (@p why: the decoder's
+    /// word). Nothing is shown behind the scene but the flat backdrop until another is chosen.
+    void backdropImageFailed(const QString& path, const QString& why);
 
 protected:
     void exposeEvent(QExposeEvent* event) override;
@@ -686,6 +717,7 @@ private:
         ToonSettings     toon;            // the cartoon renderer's settings (scene/toonsettings.h)
         std::vector<SceneLight> lights;   // the light objects (scene/scenelight.h)
         QString          environmentPath; // chosen HDRI (empty = the default at init)
+        QString          backdropImagePath; // the image backdrop's picture ("" = none): vulkanwindow_backdrop.cpp
         std::vector<PendingImport> imports; // in request order
         QString          pendingPose;     // pose file to apply once the queued figure is loaded
         /// Applies shade mode, skeleton overlay, lighting dials, the cartoon settings and the
@@ -742,6 +774,33 @@ private:
     // must light by the same amount (captureRenderLighting).
     QString m_appliedEnvironmentPath;
     float   m_appliedEnvironmentScale = 1.0f;
+
+    // =========================================================================================
+    // The image backdrop (vulkanwindow_backdrop.cpp)
+    // =========================================================================================
+    /// What the window has of the backdrop's picture: its decoded SOURCE (kept, so a Blur scrub
+    /// only re-blurs) and the WORKING image the renderer is handed (backdrop::workingImage), each
+    /// with what it was made from; the one decode job a time; a file that could not be read.
+    struct BackdropState {
+        QString         sourcePath;
+        DecodedImagePtr source;
+        QString         workingPath;
+        float           workingBlur = -1.0f;
+        DecodedImagePtr working;
+        bool            jobRunning = false;
+        bool            shownOnRenderer = false; // the renderer holds the working image's texture
+        QString         failedPath;              // (not tried again until chosen again)
+    };
+    BackdropState m_backdrop;
+    /// Whether the scene shows a picture behind it now: the mode is Image and a readable picture is chosen.
+    bool backdropWanted() const;
+    /// Brings the renderer's picture in step with the path and the dials: hands it the working
+    /// image (or none), or starts the decode job that makes it. Called by every setter that may
+    /// change what is wanted, and when the renderer is (re)built.
+    void syncBackdropImage();
+    /// The working image a RENDER lays its picture over: the one the renderer has, or — the
+    /// worker not having caught up — made here at once. Null when no picture is wanted.
+    DecodedImagePtr backdropWorkingNow();
 
     // =========================================================================================
     // Input (vulkanwindow_input.cpp) — the handlers ROUTE; the gestures live in the sections
@@ -1146,6 +1205,7 @@ private:
         PoseSnapshot     pose;        // the pre-edit pose  (kind == Pose)
         int              figure = -1; // which model the pose / materials belong to (kind == Pose / Material)
         LightingSettings lighting;    // the pre-edit dials (kind == Lighting)
+        QString          backdropImage; // ... and the image backdrop's picture then (kind == Lighting)
         std::vector<MaterialParams> materials; // the pre-edit zone materials, in mesh order (kind == Material)
         std::vector<SceneLight>     lights;    // the pre-edit light objects (kind == Lights)
         ToonSettings                toon;      // the pre-edit cartoon settings (kind == Toon)
@@ -1422,6 +1482,36 @@ private:
     std::shared_ptr<RenderSceneHolder> captureRenderSceneWith(OverlayBake& bake);
     /// Fills @p snapshot's lighting half (captureRenderScene and captureRenderLightingOnly share it).
     void captureRenderLighting(RenderSnapshot& snapshot) const;
+    /// renderStamp's memory: what a render reads, as last read, and the two stamps given for it
+    /// (each moved on when its part was found changed).
+    struct RenderStampModel {
+        const Model*  model = nullptr;
+        std::uint64_t pose = 0;      // Armature::skinVersion
+        std::uint64_t materials = 0; // Model::materialRevision
+        glm::mat4     transform{1.0f};
+        bool operator==(const RenderStampModel& o) const {
+            return model == o.model && pose == o.pose && materials == o.materials && transform == o.transform;
+        }
+    };
+    struct RenderStampState {
+        std::vector<RenderStampModel> models;
+        std::uint64_t                 modelsRevision = 0; // Scene::modelsRevision: which models those addresses are
+        LightingSettings              lighting;
+        std::vector<SceneLight>       lights;
+        QString                       environment;
+        float                         environmentScale = 1.0f;
+        QString                       backdrop;
+        bool                          backdropShown = false;
+        glm::mat4                     view{1.0f};
+        glm::mat4                     projection{1.0f};
+        int                           width = 0;
+        int                           height = 0;
+        ToonSettings                  toon;
+        std::uint64_t                 sceneStamp = 0; // moved on when anything but the cartoon settings changed
+        std::uint64_t                 toonStamp = 0;  // … when the cartoon settings did
+        bool                          read = false;   // read at least once
+    };
+    RenderStampState m_renderStamp;
     /// DISPLACEMENT (scene/meshdisplace.h): whether zone @p meshIndex of model @p modelIndex
     /// displaces in a render — its Displacement layer on, a strength, and a height to read: its
     /// displacement map with (@p withOverlays) the overlays' displacement images painted in, or
@@ -1448,8 +1538,16 @@ private:
     /// The scene's Gaussian splats as a render's layers, drawn now at @p width × @p height
     /// (RenderSceneHolder::splatLayers; vulkanwindow_render.cpp). @p environment is the render's
     /// own description of the backdrop, @p floorShadows whether its floor catches shadows.
+    /// @p backdrop: the IMAGE BACKDROP as the capture found it (the working image and the dials;
+    /// a null image for none) — the layers' backdrop where @p withBackdrop, and with no splat
+    /// scene the layers' whole content.
+    struct BackdropCapture {
+        DecodedImagePtr  working;
+        LightingSettings lighting;
+        float            frameSaturation = 1.0f;
+    };
     std::shared_ptr<RenderSplatLayers> captureSplatLayers(int width, int height, const renderapi::Environment& environment,
-                                                          bool floorShadows);
+                                                          bool floorShadows, const BackdropCapture& backdrop, bool withBackdrop);
     // The procedural studio's pixels as a render engine is handed them, made on first need
     // (RenderSnapshot::environmentPixels says why they are shared) — by studioEnvironmentPixels(),
     // which every reader goes through.
@@ -1531,6 +1629,8 @@ private:
     void scriptApplyMaterial(const QStringList& words); ///< `applymaterial`: a saved material onto the selected zone.
     void scriptLamp(const QStringList& words);   ///< `lamp`: the light objects, driven as the Lights tab and the mouse drive them (vulkanwindow_lights.cpp).
     void scriptToon(const QStringList& words);   ///< `toon`: the cartoon renderer's settings, set as the Cartoon tab sets them (vulkanwindow_toon.cpp).
+    void scriptBackdrop(const QStringList& words, const QString& line); ///< `backdrop`: the image backdrop's picture (vulkanwindow_backdrop.cpp).
+    bool scriptBackdropMetric(const QString& name, double& value) const; ///< `backdrop.on`, `.image`, `.mode`, `.width`, `.height`, `.failed`.
     bool scriptToonMetric(const QString& name, double& value) const; ///< `toon.<key>`, `toon.<color>.<r|g|b>`, `toon.style` …
     void scriptRenderCartoon(const QStringList& words); ///< `render <name> cartoon …`: a Cartoon render, saved (vulkanwindow_toon.cpp).
     bool scriptLampMetric(const QString& name, double& value) const; ///< `lamps`, `lampselected`, `lamp.<n>.<field>`.

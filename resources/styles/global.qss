@@ -61,6 +61,12 @@ QTabWidget::pane {
     background-color: #252627; 
 }
 
+QTabWidget::tab-bar {
+    /* A little room above the first tab: pressed against the top of the column it read as cut
+       off (the main window's side panel and the Render window: both West-aligned) */
+    top: 6px;
+}
+
 QTabBar::tab { 
     background-color: #191a1b; 
     color: #929292; 
@@ -160,6 +166,14 @@ QDialog QPushButton:pressed {
 QDialog QPushButton:default {
     /* Highlights whichever button Enter/Return will trigger */
     border: 1px solid #5b87cc;
+}
+
+/* (A button that cannot be pressed reads so: Preferences' Remove Selected with nothing selected,
+ * Use Default with the default already in use.) */
+QDialog QPushButton:disabled {
+    color: #666666;
+    border-color: #2a2b2d;
+    background-color: #202224;
 }
 
 /* ========================================================================= */

@@ -13,7 +13,7 @@ This page takes you from a fresh install to your first posed figure.
 
 Releases come in two forms, both from the project's [GitHub releases page](https://github.com/PoseStudio/PoseStudio/releases):
 
-- **The installer** — a per-user install that needs no administrator rights. It installs the application with its stock content (the *Built-In* library: the base figures, materials and lighting environments), adds Start Menu entries and an uninstaller, and lets a later version upgrade in place. Nothing is written into your Documents folder.
+- **The installer** — a per-user install that needs no administrator rights. It installs the application with its stock content (the *Built-In* library: the base figures, materials, lighting environments and backdrop pictures), adds Start Menu entries and an uninstaller, and lets a later version upgrade in place. Nothing is written into your Documents folder.
 - **The portable zip** — unzip anywhere and run `PoseStudio.exe`. Nothing is written outside your user profile.
 
 Both bundle everything the application needs, including the Visual C++ runtime, the Vulkan loader and the Cycles render engine. The installer is not code-signed yet, so Windows SmartScreen may warn on first launch; choose *More info → Run anyway* if you downloaded it from the releases page.
@@ -23,7 +23,7 @@ Both bundle everything the application needs, including the Visual C++ runtime, 
 On its first start PoseStudio:
 
 - Creates its settings database in your user profile (`AppData\Roaming\PoseStudio` on Windows). Your asset folders, collections, favorites and preferences live there — not next to the executable.
-- Creates **My PoseStudio Library** in your Documents folder and registers it as an asset library. This is the home for your own content: HDR environments you add go into its `HDRIs` subfolder, materials you save into its `Materials` subfolder. It starts empty. The content PoseStudio ships with — the stock lighting environments and materials — is not copied there: it stays in the application's own library, *Built-In*, and is listed together with yours (see [Where things live](#where-things-live)).
+- Creates **My PoseStudio Library** in your Documents folder and registers it as an asset library. This is the home for your own content: HDR environments you add go into its `HDRIs` subfolder, pictures for the backdrop into its `Backdrops` subfolder, materials you save into its `Materials` subfolder. It starts empty. The content PoseStudio ships with — the stock lighting environments and materials — is not copied there: it stays in the application's own library, *Built-In*, and is listed together with yours (see [Where things live](#where-things-live)).
 - Shows the splash screen. Click anywhere to dismiss it — the same screen is **Help → About PoseStudio**.
 
 A few seconds after every launch the application sends an anonymous "this install exists" ping and checks GitHub for a newer release. Both can be turned off in **Edit → Preferences → General**; see [Privacy and Updates](privacy-updates.md) for exactly what is sent.
@@ -32,7 +32,7 @@ A few seconds after every launch the application sends an anonymous "this instal
 
 - The **menu bar** — File, Edit, View, Render and Help.
 - The **3D viewport** fills most of the window. In its top-right corner floats a strip of controls, from left to right: the Render button, the shading picker, the camera-view picker, and the VR, Home, Ground, Skeleton and Selection buttons.
-- The **side panel** on the right has eight tabs on its left edge: **Asset Manager** (your content), **Transform** (the figure's place and the selected joint's rotation), **Materials** (the selected object's surfaces), **Materials Library** (the stock materials and your own, on disk), **Soft Body Physics** (how the breasts, the buttocks and the thighs move, and how flesh presses together at folded knees and elbows), **Environment** (the scene's lighting), **Lights** (lamps and spotlights of your own) and **Cartoon** (the cartoon renderer's style). Drag the divider between the viewport and the panel to resize them.
+- The **side panel** on the right has seven tabs on its left edge: **Asset Manager** (your content), **Transform** (the figure's place and the selected joint's rotation), **Materials** (the selected object's surfaces), **Materials Library** (the stock materials and your own, on disk), **Soft Body Physics** (how the breasts, the buttocks and the thighs move, and how flesh presses together at folded knees and elbows), **Environment** (the scene's lighting) and **Lights** (lamps and spotlights of your own). The render settings — Cycles, AI Enhance and the cartoon renderer's style — are tabs of the **Render window** (**Render → Show Render Window**). Drag the divider between the viewport and the panel to resize them.
 
 [The Interface](interface.md) describes each part in detail.
 
@@ -54,10 +54,11 @@ PoseStudio does not come with a figure you can pose yet: the two *Reflex* entrie
 | Your content library (what you add and save) | `Documents\My PoseStudio Library` |
 | Your HDR environments | `Documents\My PoseStudio Library\HDRIs` (subfolders become categories; `hdri` in a library made by a version up to 0.4.4) |
 | Your saved materials | `Documents\My PoseStudio Library\Materials` (subfolders become categories) |
+| Your backdrop pictures | `Documents\My PoseStudio Library\Backdrops` (subfolders become categories) |
 | The *Built-In* library — the stock content | The `Built-In` folder, next to the executable |
-| The base figures (*Reflex*), the stock materials and the stock HDR environments | Its `Reflex`, `Materials` and `HDRIs` folders (the panoramas in `HDRIs\Poly Haven`, named for where they come from) |
+| The base figures (*Reflex*), the stock materials, the stock HDR environments and the stock backdrop pictures | Its `Reflex`, `Materials`, `HDRIs` and `Backdrops` folders (the panoramas in `HDRIs\Poly Haven` and the pictures in `Backdrops\Pexels`, named for where they come from) |
 | Poses and projects you save | Wherever you choose; the last folder of each is remembered |
 
-**Two libraries, by who owns them.** The *Built-In* library is PoseStudio's: it has a folder for each kind of content — `Reflex` for the base figures (Reflex is PoseStudio's base character), `Materials`, `HDRIs` — and it is installed with the application, replaced when you update, and removed when you uninstall, and PoseStudio does not let you rename, move or delete what is in it. *My PoseStudio Library* is yours: no installer writes into it and no update touches it. The Environment tab's HDRI menu and the Materials Library tab show both together, the stock content first. To change a stock material, put it on a surface, adjust it, and **Save** it under a name of your own — it goes into your library. Do not put your own files into the application's `Built-In` folder: an update may replace them.
+**Two libraries, by who owns them.** The *Built-In* library is PoseStudio's: it has a folder for each kind of content — `Reflex` for the base figures (Reflex is PoseStudio's base character), `Materials`, `HDRIs`, `Backdrops` — and it is installed with the application, replaced when you update, and removed when you uninstall, and PoseStudio does not let you rename, move or delete what is in it. *My PoseStudio Library* is yours: no installer writes into it and no update touches it. The Environment tab's HDRI and backdrop picture menus and the Materials Library tab show both together, the stock content first. To change a stock material, put it on a surface, adjust it, and **Save** it under a name of your own — it goes into your library. Do not put your own files into the application's `Built-In` folder: an update may replace them.
 
 Nothing you import is copied or modified: PoseStudio reads your files where they are.

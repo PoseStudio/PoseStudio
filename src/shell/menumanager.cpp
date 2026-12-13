@@ -12,7 +12,7 @@
  * (Show Skeleton, the axis views, Flip, Frame Selected and Home View — all with app-wide
  * shortcuts in Blender's numpad convention — and VR Mode); Render → Render Image / Show Render
  * Window; Help → the User Manual (F1), What's New, the release notes, the website link, Check
- * for Updates, About, License and About Qt. The remaining entries (Open Recent, Save Copy,
+ * for Updates, About, License and About Qt. The remaining entries (Save Copy,
  * Export, Undo History, Copy / Paste, Tutorials, Support) are disabled placeholders that
  * establish the menu structure and icon conventions those features will slot into — enabling one
  * means replacing its disabled entry with a real handler here.
@@ -35,7 +35,9 @@
 #include "helpwindow.h"
 #include "whatsnewdialog.h"
 #include "licensenotice.h"   // Help → License: the program's legal notices (see the header)
+#include "recentprojectsmenu.h" // File → Open Recent
 #include "renderwindow.h"    // Render → Render Image: the Render window and its session
+#include "toonpanel.h"       // the Render window's Cartoon tab: the cartoon renderer's settings
 #include "viewport/viewportwidget.h"
 #include "jointtransform.h" // pose::JointTransform: which of the joint-mode keys are live
 #include "vrsettings.h"      // VR Mode: can it start, and why not
@@ -93,7 +95,12 @@ void MenuManager::buildFileMenu() {
     openProjectAction->setShortcut(QKeySequence::Open);
     QObject::connect(openProjectAction, &QAction::triggered, mainWindow,
                      [this]() { m_documents->openProjectWithDialog(); });
-    fileMenu->addAction(tr("Open Recent..."))->setEnabled(false);
+    // File → Open Recent: the projects last opened or saved, listed afresh each time the submenu
+    // opens (shell/recentprojectsmenu.h); one chosen opens as File → Open opens one.
+    auto *recentMenu = new RecentProjectsMenu(tr("Open Recent"), fileMenu);
+    fileMenu->addMenu(recentMenu);
+    QObject::connect(recentMenu, &RecentProjectsMenu::openRequested, mainWindow,
+                     [this](const QString &path) { m_documents->openProjectFile(path); });
     fileMenu->addSeparator();
 
     QAction *saveProjectAction = fileMenu->addAction(loadDualStateIcon("save"), tr("Save"));
@@ -388,15 +395,25 @@ void MenuManager::buildViewMenu() {
 // RENDER MENU — the production render (src/render/: the Render window and its engines)
 // =========================================================================
 void MenuManager::buildRenderMenu() {
-    // Render Image opens the Render window and starts a render of the scene as the viewport
-    // shows it; F12 is app-wide, like the View keys (a render is asked for from wherever the
-    // user is). Show Render Window brings the window back without starting anything.
+    // Render Image opens the Render window on its Cycles tab and starts a Cycles render of the
+    // scene as it is now — every time; F12 is the main window's, like the View keys (a render is
+    // asked for from wherever the user is in it; in the Render window F12 is its own Render
+    // button's). Show Render Window brings the window back without starting anything, and
+    // Cartoon Settings… brings it up on its Cartoon tab — the cartoon renderer's settings, a tab
+    // of the Render window since 2026-12-12 (the viewport's Cartoon Shaded mode previews them).
     QMenu *renderMenu = mainWindow->menuBar()->addMenu(tr("Render"));
     QAction *renderImageAction = renderMenu->addAction(tr("Render Image"));
     renderImageAction->setShortcut(QKeySequence(Qt::Key_F12));
     QObject::connect(renderImageAction, &QAction::triggered, mainWindow, [this]() { renderImage(/*start=*/true); });
     QAction *renderWindowAction = renderMenu->addAction(tr("Show Render Window"));
     QObject::connect(renderWindowAction, &QAction::triggered, mainWindow, [this]() { renderImage(/*start=*/false); });
+    renderMenu->addSeparator();
+    QAction *cartoonAction = renderMenu->addAction(tr("Cartoon Settings..."));
+    QObject::connect(cartoonAction, &QAction::triggered, mainWindow, [this]() {
+        if (pose::RenderWindow *window = openRenderWindow()) {
+            window->showTab(pose::RenderWindow::Tab::Cartoon);
+        }
+    });
 }
 
 // =========================================================================
@@ -617,7 +634,7 @@ void MenuManager::explainVrUnavailable() {
     }
 }
 
-void MenuManager::renderImage(bool start, RenderWith with) {
+pose::RenderWindow *MenuManager::openRenderWindow() {
     pose::RenderWindow *window = pose::RenderWindow::open(mainWindow);
     window->setSceneSource([this]() -> std::shared_ptr<pose::RenderSceneHolder> {
         return viewportWidget ? viewportWidget->captureRenderScene() : nullptr;
@@ -627,31 +644,30 @@ void MenuManager::renderImage(bool start, RenderWith with) {
             return viewportWidget && viewportWidget->renderCartoon(width, height, transparent, out, error);
         },
         [this]() { return viewportWidget ? viewportWidget->viewportPixelSize() : QSize(); });
-    // WHICH ENGINE. A render "of what the viewport shows" is made with the engine that draws what
-    // the viewport shows: the Cartoon engine while it is in the Cartoon Shaded mode, Cycles while
-    // it is in a photoreal one (PBR Shaded, Rendered); in any other mode the window's own choice
-    // stands. The Cartoon tab's Render button asks for the Cartoon engine whatever the mode.
-    if (with == RenderWith::Cartoon || (with == RenderWith::ViewportMode && viewportWidget && viewportWidget->showsCartoon())) {
-        window->setEngine(pose::RenderWindow::Engine::Cartoon);
-    } else if (with == RenderWith::ViewportMode && viewportWidget && viewportWidget->showsPhotoreal() &&
-               pose::RenderSession::engineInstalled()) {
-        window->setEngine(pose::RenderWindow::Engine::Cycles);
+    window->setStampSource([this](bool cartoon) -> std::uint64_t {
+        return viewportWidget ? viewportWidget->renderStamp(cartoon) : 0;
+    });
+    if (viewportWidget && !m_cartoonPanelGiven) {
+        // The Cartoon tab: made with the viewport whose cartoon renderer it sets (it reads the
+        // scene's settings as they stand), handed to the window once, which owns it from then on.
+        // (It has no Render button of its own: the window's renders a cartoon while it is in front.)
+        m_cartoonPanelGiven = true;
+        window->setCartoonPanel(new pose::ToonPanel(viewportWidget));
     }
+    return window;
+}
+
+void MenuManager::renderImage(bool start) {
+    pose::RenderWindow *window = openRenderWindow();
     if (!start) {
-        return;
+        return; // (Render → Show Render Window: the window as it was left)
     }
-    // A copy without the Cycles engine says so where a Cycles render is asked for — and nowhere
-    // else: the application is whole without one, and its Cartoon engine renders all the same.
-    if (window->engine() == pose::RenderWindow::Engine::Cycles && !pose::RenderSession::engineInstalled()) {
-        QMessageBox::information(
-            window, tr("Render"),
-            tr("This copy of PoseStudio has no Cycles render engine, so a photoreal render cannot be made.\n\n"
-               "The Cycles engine is a separate part of the application — the engines folder beside it. A copy built "
-               "from the source code has it when it was built with POSESTUDIO_WITH_CYCLES turned on.\n\n"
-               "The Cartoon engine is always there: choose Cartoon in the Render window's Engine picker."));
-        return;
-    }
-    window->startRender();
+    // RENDER → RENDER IMAGE, F12 here, the viewport strip's Render button: a render of the scene
+    // AS IT IS NOW, every time — the window opens on its Cycles tab and renders (a copy without
+    // Cycles opens on its Cartoon tab and makes a Cartoon render: it is whole without one). The AI Enhance pass
+    // and a Cartoon render are made from the window's own tabs, of what it then shows (2026-12-13:
+    // until then the engine followed the viewport's shading mode, and the tab in front won).
+    window->renderScene();
 }
 
 void MenuManager::importWithDialog(const QString &title, const QString &filter, ImportRoute route) {

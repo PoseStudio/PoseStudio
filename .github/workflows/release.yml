@@ -183,6 +183,21 @@ jobs:
             build/_deps/cycles-options.cmake
           key: cycles-engine-msvc${{ steps.toolset.outputs.msvc }}-${{ hashFiles('cmake/CyclesEngine.cmake') }}
 
+      # THE AI ENHANCE ENGINE'S CACHE, by the same rules: -DPOSESTUDIO_WITH_AI_ENHANCE=ON fetches
+      # stable-diffusion.cpp with its ggml at a pinned commit (cmake/EnhanceEngine.cmake, about
+      # 140 MB) and builds the helper as a project of its own in build/_deps/enhance-build — its
+      # first build compiles ggml's Vulkan shaders, minutes. The key is the toolset and the two
+      # files that say what is fetched and how it is built; the helper's own sources are compiled
+      # again on every run (they are newer than the restored objects).
+      - name: Restore the AI Enhance engine's build (cache)
+        id: enhance-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/_deps/sdcpp-src
+            build/_deps/enhance-build
+          key: enhance-engine-msvc${{ steps.toolset.outputs.msvc }}-${{ hashFiles('cmake/EnhanceEngine.cmake', 'engines/enhance/CMakeLists.txt') }}
+
       - name: Configure and build (Release)
         shell: pwsh
         env:
@@ -204,7 +219,9 @@ jobs:
           $env:CMAKE_BUILD_PARALLEL_LEVEL = [Environment]::ProcessorCount
           git lfs version
           if ($LASTEXITCODE -ne 0) { throw 'git-lfs is not on this runner: the render engine cannot fetch its libraries.' }
-          cmake -B build "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DPOSESTUDIO_PING_KEY=$key" -DPOSESTUDIO_WITH_CYCLES=ON
+          # The AI Enhance helper too (cmake/EnhanceEngine.cmake): stable-diffusion.cpp over ggml's
+          # Vulkan backend, a process of its own beside the application (engines\enhance).
+          cmake -B build "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DPOSESTUDIO_PING_KEY=$key" -DPOSESTUDIO_WITH_CYCLES=ON -DPOSESTUDIO_WITH_AI_ENHANCE=ON
           if ($LASTEXITCODE -ne 0) {
             if (Test-Path build\_deps\cycles-configure.log) { Get-Content build\_deps\cycles-configure.log -Tail 60 }
             throw 'CMake configure failed.'
@@ -220,6 +237,14 @@ jobs:
           $optix = @(Get-ChildItem "$engine\lib" -Filter 'kernel_optix*.ptx.zst').Count
           if ($cubins -lt 4 -or $optix -lt 1) { throw "The render engine's GPU kernels are incomplete: $cubins CUDA kernels, $optix OptiX kernels." }
           Write-Host "Render engine built: $cubins CUDA kernels, $optix OptiX kernels."
+          # The AI Enhance helper, beside the application as the build mirrors it: the helper and
+          # the models' descriptions (the standard model's manifest and the families' recipes) —
+          # the model files themselves are downloaded by the user, never packaged.
+          $enhance = 'build\Release\engines\enhance'
+          foreach ($file in 'PoseStudioEnhance.exe', 'models\flux2-klein-4b.json', 'models\families.json') {
+            if (-not (Test-Path "$enhance\$file")) { throw "The AI Enhance engine was not built: no $enhance\$file." }
+          }
+          Write-Host 'AI Enhance helper built.'
 
       # Saved as soon as the engine is built, not at the end of the job: a later step that fails
       # (a check, the packaging) must not cost the next run the engine's build.
@@ -235,6 +260,15 @@ jobs:
             build/_deps/optix
             build/_deps/cycles-options.cmake
           key: ${{ steps.engine-cache.outputs.cache-primary-key }}
+
+      - name: Save the AI Enhance engine's build (cache)
+        if: steps.enhance-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/_deps/sdcpp-src
+            build/_deps/enhance-build
+          key: ${{ steps.enhance-cache.outputs.cache-primary-key }}
 
       # The build above made every test tool (cmake/Tools.cmake); here they run, and
       # a failed check packages nothing. None of them needs vendor data or a graphics
@@ -261,7 +295,7 @@ jobs:
           # Constants::BUILTIN_LIBRARY_DIRNAME ("Built-In": the name the application
           # shows it under), READ here from src\constants.h — the one place that says
           # it; CMake reads the same line. It is copied from the SOURCE tree, where it
-          # is resources\assets — Reflex, Materials and HDRIs inside, all committed. A
+          # is resources\assets — Reflex, Materials, HDRIs and Backdrops inside, all committed. A
           # build does not mirror it: it only writes "<name>.location" beside the exe,
           # which points a developer's build at resources\assets and must never be
           # packaged (it is not copied here).
@@ -272,18 +306,19 @@ jobs:
           Copy-Item build\Release\PoseStudio.exe dist\app\
           Copy-Item -Recurse build\Release\shaders dist\app\shaders
           Copy-Item -Recurse resources\assets "dist\app\$builtIn"
-          foreach ($folder in 'Reflex', 'Materials', 'HDRIs') {
+          foreach ($folder in 'Reflex', 'Materials', 'HDRIs', 'Backdrops') {
             if (-not (Test-Path "dist\app\$builtIn\$folder")) { throw "The stock content has no $folder folder." }
           }
           # A checkout that brought the folders and not what is in them (a filter, a
-          # broken clone) must not ship: the committed set has 178 materials and 35
-          # panoramas, and far fewer is not the stock content.
+          # broken clone) must not ship: the committed set has 178 materials, 35
+          # panoramas and 66 backdrop pictures, and far fewer is not the stock content.
           $materials = @(Get-ChildItem "dist\app\$builtIn\Materials" -Recurse -Filter *.psm).Count
           $panoramas = @(Get-ChildItem "dist\app\$builtIn\HDRIs" -Recurse -Include *.hdr, *.exr).Count
-          if ($materials -lt 100 -or $panoramas -lt 20) {
-            throw "The stock content is incomplete: $materials materials (.psm) and $panoramas panoramas (.hdr / .exr)."
+          $backdrops = @(Get-ChildItem "dist\app\$builtIn\Backdrops" -Recurse -Include *.jpg, *.jpeg, *.png).Count
+          if ($materials -lt 100 -or $panoramas -lt 20 -or $backdrops -lt 40) {
+            throw "The stock content is incomplete: $materials materials (.psm), $panoramas panoramas (.hdr / .exr) and $backdrops backdrop pictures."
           }
-          Write-Host "Stock content: $materials materials, $panoramas panoramas."
+          Write-Host "Stock content: $materials materials, $panoramas panoramas, $backdrops backdrop pictures."
           & "$env:QT_ROOT_DIR\bin\windeployqt.exe" `
             --release --no-translations --no-compiler-runtime dist\app\PoseStudio.exe
           if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed.' }
@@ -387,6 +422,22 @@ jobs:
             Copy-Item $src dist\app\
           }
           Write-Host "Bundled Visual C++ runtime $($crtDir.Parent.Parent.Name): $($crtNeeded -join ', ')"
+          # THE AI ENHANCE HELPER is a PROCESS of its own (engines\enhance\PoseStudioEnhance.exe,
+          # started with that folder as its working directory): the DLLs beside PoseStudio.exe are
+          # not on its search path, so the Visual C++ runtime it imports and the Vulkan loader are
+          # copied beside IT, where they beat System32 as they do for the exe.
+          $helper = Get-Item dist\app\engines\enhance\PoseStudioEnhance.exe
+          $helperCrt = & $dumpbin.FullName /nologo /dependents $helper.FullName | ForEach-Object {
+            if ($_ -match '^\s+((?:msvcp|vcruntime|concrt|vccorlib)\d+\w*\.dll)\s*$') { $Matches[1].ToLower() }
+          } | Sort-Object -Unique
+          if (-not $helperCrt) { throw 'The AI Enhance helper imports no Visual C++ runtime - the dumpbin scan is broken.' }
+          foreach ($dll in $helperCrt) {
+            $src = Join-Path $crtDir.FullName $dll
+            if (-not (Test-Path $src)) { throw "$dll is imported by the AI Enhance helper but is not in $($crtDir.FullName)." }
+            Copy-Item $src $helper.DirectoryName
+          }
+          Copy-Item dist\app\vulkan-1.dll $helper.DirectoryName
+          Write-Host "AI Enhance helper: beside it the Visual C++ runtime ($($helperCrt -join ', ')) and the Vulkan loader."
           # Every DLL the render engine's binaries import must be found when the engine is
           # loaded: beside it, beside the exe (the VC runtime above), in System32, or an API
           # set of Windows (api-ms-win-*, ext-ms-*). A library the pruning above took away
@@ -406,13 +457,19 @@ jobs:
               $dll = $Matches[1]
               if ($dll -like 'api-ms-win-*' -or $dll -like 'ext-ms-*') { continue }
               if (@($driverRuntimes | Where-Object { $dll -like $_ }).Count) { continue }
-              if ((Test-Path (Join-Path $binary.DirectoryName $dll)) -or (Test-Path (Join-Path 'dist\app' $dll)) -or
-                  (Test-Path (Join-Path $system32 $dll))) { continue }
+              if (Test-Path (Join-Path $binary.DirectoryName $dll)) { continue }
+              # (A DLL beside PoseStudio.exe serves a library the application loads, never an exe of
+              # its own: the AI Enhance helper is a process, and its Visual C++ runtime and Vulkan
+              # loader must stand beside it, not merely somewhere Windows has them.)
+              $ownProcess = $binary.Extension -eq '.exe'
+              if (-not $ownProcess -and (Test-Path (Join-Path 'dist\app' $dll))) { continue }
+              if ((Test-Path (Join-Path $system32 $dll)) -and
+                  -not ($ownProcess -and $dll -match '^(msvcp|vcruntime|concrt|vccorlib)\d|^vulkan-1\.dll$')) { continue }
               $unresolved += "$($binary.Name) -> $dll"
             }
           }
-          if ($unresolved) { throw "The render engine imports DLLs the package does not have: $($unresolved -join '; ')" }
-          Write-Host 'Every DLL the render engine imports is in the package or in Windows.'
+          if ($unresolved) { throw "The engines import DLLs the package does not have: $($unresolved -join '; ')" }
+          Write-Host 'Every DLL the render engine and the AI Enhance helper import is in the package or in Windows.'
           # PoseStudio.exe must be a WINDOWED program (the Windows GUI subsystem): built as a
           # console program it opened a console window beside the application when started
           # from the Start menu, and closing that window ended it without the unsaved-changes
@@ -456,6 +513,38 @@ jobs:
           $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
           & build\Release\PoseStudioRenderCheck.exe --engine "$PWD\dist\app\engines\cycles"
           if ($LASTEXITCODE -ne 0) { throw 'The staged render engine failed its check: nothing is packaged.' }
+
+      # Does the STAGED AI Enhance helper start? It is run once from its own folder with the
+      # runner's PATH left out (only Windows's own folders), the way the application starts it,
+      # and must answer `ready` (the protocol's first line, src/render/enhance/enhanceprotocol.h):
+      # a DLL it cannot find would stop it before main(). The runner has no graphics card, and the
+      # helper says so — a list of devices with the processor alone — which is no failure.
+      - name: Start the staged AI Enhance helper once
+        shell: pwsh
+        run: |
+          $info = New-Object System.Diagnostics.ProcessStartInfo
+          $info.FileName = "$PWD\dist\app\engines\enhance\PoseStudioEnhance.exe"
+          $info.WorkingDirectory = "$PWD\dist\app\engines\enhance"
+          $info.UseShellExecute = $false
+          $info.RedirectStandardInput = $true
+          $info.RedirectStandardOutput = $true
+          $info.RedirectStandardError = $true
+          $info.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+          $helper = [System.Diagnostics.Process]::Start($info)
+          $errors = $helper.StandardError.ReadToEndAsync()
+          $line = $helper.StandardOutput.ReadLineAsync()
+          if (-not $line.Wait(60000)) {
+            $helper.Kill()
+            throw 'The staged AI Enhance helper said nothing within 60 s.'
+          }
+          $helper.StandardInput.WriteLine('{"cmd":"quit"}')
+          $helper.StandardInput.Close()
+          if (-not $helper.WaitForExit(30000)) { $helper.Kill() }
+          if ($line.Result -notmatch '"event"\s*:\s*"ready"') {
+            Write-Host $errors.Result
+            throw "The staged AI Enhance helper did not answer ready: '$($line.Result)'"
+          }
+          Write-Host "AI Enhance helper: $($line.Result)"
 
       # Does the staged folder START? The application is run once from it with the
       # developer lever that opens the License window, saves a picture of it and exits

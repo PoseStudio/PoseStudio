@@ -227,12 +227,25 @@ LightingSettings renderLightingDials(const LightingSettings& lighting) {
     read.domeRadius = defaults.domeRadius;
     read.tonemap = defaults.tonemap;
     read.subsurface = defaults.subsurface;
-    // The backdrop is on or off to a render (the Dome is drawn as the Environment), and its
-    // Brightness is read only while it is on (renderEnvironment).
-    read.backdropMode = lighting.backdropMode != 0 ? 1 : 0;
-    if (read.backdropMode == 0) {
+    // The ENVIRONMENT backdrop is on or off to a render (the Dome is drawn as the Environment),
+    // and its Brightness is read only while it is on (renderEnvironment). An IMAGE backdrop is no
+    // engine's: the picture is laid behind the render by the viewport's side (a final render's
+    // composite, the Rendered mode's scene pass) — to the engine it says only that the film is
+    // transparent, so its own dials are nothing here.
+    const bool environmentBackdrop =
+        lighting.backdropMode == kBackdropEnvironment || lighting.backdropMode == kBackdropDome;
+    read.backdropMode = environmentBackdrop ? kBackdropEnvironment : (lighting.backdropMode == kBackdropImage ? kBackdropImage : kBackdropOff);
+    if (!environmentBackdrop) {
         read.backdropBrightness = defaults.backdropBrightness;
     }
+    read.backdropImageFit = defaults.backdropImageFit;
+    read.backdropImageZoom = defaults.backdropImageZoom;
+    read.backdropImageOffsetX = defaults.backdropImageOffsetX;
+    read.backdropImageOffsetY = defaults.backdropImageOffsetY;
+    read.backdropImageBrightness = defaults.backdropImageBrightness;
+    read.backdropImageContrast = defaults.backdropImageContrast;
+    read.backdropImageSaturation = defaults.backdropImageSaturation;
+    read.backdropImageBlur = defaults.backdropImageBlur;
     // No sun is handed over for a key light dialed out (renderKeyLight's strength 0): where it
     // stood and how soft it was say nothing then.
     if (!(lighting.keyIntensity > 0.0f)) {
@@ -249,7 +262,7 @@ void renderEnvironment(const LightingSettings& lighting, float luminanceScale, r
     environment.strength = diffuse * luminanceScale;
     environment.ambient = std::max(lighting.ambientFill, 0.0f);
     environment.rotation = glm::radians(lighting.environmentRotationDeg);
-    if (lighting.backdropMode != 0) {
+    if (lighting.backdropMode == kBackdropEnvironment || lighting.backdropMode == kBackdropDome) {
         // The viewport draws the backdrop at its Brightness, whatever the Diffuse dial says — and
         // the interface gives the backdrop as the environment's strength × backdropStrength. So
         // with the Diffuse dial at (or all but at) 0 — the panorama kept as the picture's
@@ -262,7 +275,8 @@ void renderEnvironment(const LightingSettings& lighting, float luminanceScale, r
         environment.backdrop = 1;
         environment.backdropStrength = lighting.backdropBrightness / lit;
     } else {
-        // No backdrop: the viewport's own grey, which its composite puts through the tonemap
+        // No backdrop (or an IMAGE one, which a render is laid over by the viewport's side: the
+        // grey is what shows beside the picture): the viewport's own grey, which its composite puts through the tonemap
         // like the rest of the frame — so it is given as the radiance that IS that grey under
         // the exposure the image will have, and the picture's display transform does the rest.
         environment.backdrop = 0;

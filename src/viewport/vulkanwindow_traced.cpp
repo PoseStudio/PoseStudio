@@ -92,8 +92,13 @@ struct SceneSignature {
     std::vector<ModelSignature> models;
     std::uint64_t               revision = 0;      // Scene::modelsRevision: which models those addresses are
     float                       subsurface = 0.0f; // (the Subsurface dial is a material's, to a renderer)
+    /// An IMAGE BACKDROP is shown (VulkanRenderer::imageBackdropShown): the engine then renders
+    /// over nothing, its floor's shadow kept as coverage, and the picture is laid over the
+    /// backdrop in the scene pass. The film's transparency is the engine's whole scene's
+    /// (scenebuilder.cpp sets it in a build), so a change of it is a scene update.
+    bool                        overBackdrop = false;
     bool operator==(const SceneSignature& o) const {
-        return models == o.models && revision == o.revision && subsurface == o.subsurface;
+        return models == o.models && revision == o.revision && subsurface == o.subsurface && overBackdrop == o.overBackdrop;
     }
 };
 struct LightingSignature {
@@ -183,8 +188,12 @@ void VulkanWindow::TracedStateDeleter::operator()(TracedState* state) const {
 
 namespace {
 
-renderapi::Settings tracedSettings(const QByteArray& deviceId, const QSize& pixels, float exposure) {
+renderapi::Settings tracedSettings(const QByteArray& deviceId, const QSize& pixels, float exposure, bool overBackdrop) {
     renderapi::Settings settings;
+    // (Over an image backdrop: rendered over nothing, the floor's shadow as coverage — a final
+    // render's composite asks the same: rendersession.cpp.)
+    settings.transparentBackground = overBackdrop ? 1 : 0;
+    settings.shadowAlpha = overBackdrop ? 1 : 0;
     settings.width = std::max(pixels.width(), 16);
     settings.height = std::max(pixels.height(), 16);
     bool      ok = false;
@@ -366,6 +375,7 @@ void VulkanWindow::tracedReadNow(const QSize& pixels, TracedNow& now) {
     }
     sceneNow.revision = live.modelsRevision();
     sceneNow.subsurface = live.lightingSettings().subsurface;
+    sceneNow.overBackdrop = m_renderer->imageBackdropShown();
     LightingSignature& lightingNow = now.lighting;
     // (Only the dials a render READS: Specular, Rim, the shadow's Intensity and Reach, the
     // backdrop's Blur, the tonemap — the composite's own — change nothing in a path-traced
@@ -410,7 +420,7 @@ void VulkanWindow::tracedStartFirst(const TracedNow& now, bool busy) {
     if (!captured) {
         return;
     }
-    const renderapi::Settings settings = tracedSettings(t.deviceId, now.pixels, now.exposure);
+    const renderapi::Settings settings = tracedSettings(t.deviceId, now.pixels, now.exposure, now.scene.overBackdrop);
     if (!engine->start(captured->scene(), settings)) {
         renderapi::Status status;
         engine->status(status);
@@ -499,7 +509,7 @@ void VulkanWindow::tracedSendScene(const TracedNow& now, bool busy) {
         return;
     }
     const std::uint64_t version =
-        engine->update(captured->scene(), tracedSettings(t.deviceId, now.pixels, now.exposure), renderapi::kUpdateScene);
+        engine->update(captured->scene(), tracedSettings(t.deviceId, now.pixels, now.exposure, now.scene.overBackdrop), renderapi::kUpdateScene);
     if (version == 0) {
         stopTraced(tr("The render engine stopped."));
         return;
@@ -525,7 +535,7 @@ void VulkanWindow::tracedSendLightingOrCamera(const TracedNow& now) {
     if (caughtUp && !(now.lighting == t.sentLighting)) {
         if (std::shared_ptr<RenderSceneHolder> captured = captureRenderLightingOnly()) {
             const std::uint64_t version =
-                engine->update(captured->scene(), tracedSettings(t.deviceId, now.pixels, now.exposure), renderapi::kUpdateLighting);
+                engine->update(captured->scene(), tracedSettings(t.deviceId, now.pixels, now.exposure, now.scene.overBackdrop), renderapi::kUpdateLighting);
             if (version != 0) {
                 ++t.updatesSent;
                 ++t.lightingsSent;
@@ -537,7 +547,7 @@ void VulkanWindow::tracedSendLightingOrCamera(const TracedNow& now) {
     } else if (caughtUp && !(now.camera == t.sentCamera)) {
         renderapi::Scene cameraOnly;
         cameraOnly.camera = renderCamera(m_renderer->camera());
-        if (engine->update(cameraOnly, tracedSettings(t.deviceId, now.pixels, now.exposure), renderapi::kUpdateCamera) != 0) {
+        if (engine->update(cameraOnly, tracedSettings(t.deviceId, now.pixels, now.exposure, now.scene.overBackdrop), renderapi::kUpdateCamera) != 0) {
             ++t.updatesSent;
             t.sentCamera = now.camera;
             t.mark("a camera update");

@@ -178,6 +178,8 @@ ViewportWidget::ViewportWidget(QWidget* parent) : QWidget(parent) {
     // ... and for the skeleton overlay when the window itself turns it off (a scene reset).
     connect(m_window, &VulkanWindow::showSkeletonChanged, this, &ViewportWidget::skeletonVisibilityChanged);
     connect(m_window, &VulkanWindow::environmentRestored, this, &ViewportWidget::environmentRestored);
+    connect(m_window, &VulkanWindow::backdropImageRestored, this, &ViewportWidget::backdropImageRestored);
+    connect(m_window, &VulkanWindow::backdropImageFailed, this, &ViewportWidget::backdropImageFailed);
     m_container = QWidget::createWindowContainer(m_window, this);
     m_container->setFocusPolicy(Qt::StrongFocus); // so the viewport can receive wheel/keys
     layout->addWidget(m_container);
@@ -497,8 +499,16 @@ void ViewportWidget::redo() {
     withWindow([](VulkanWindow& w) { w.redo(); });
 }
 
-void ViewportWidget::registerLightingUndo(const LightingSettings& preEdit) {
-    withWindow([&](VulkanWindow& w) { w.registerLightingUndo(preEdit); });
+void ViewportWidget::registerLightingUndo(const LightingSettings& preEdit, const QString& preEditBackdrop) {
+    withWindow([&](VulkanWindow& w) { w.registerLightingUndo(preEdit, preEditBackdrop); });
+}
+
+void ViewportWidget::setBackdropImage(const QString& path) {
+    withWindow([&](VulkanWindow& w) { w.setBackdropImage(path); });
+}
+
+QString ViewportWidget::backdropImage() const {
+    return m_window ? m_window->backdropImage() : QString();
 }
 
 ToonSettings ViewportWidget::toonSettings() const {
@@ -527,12 +537,8 @@ QSize ViewportWidget::viewportPixelSize() const {
     return m_window ? m_window->pixelExtent() : QSize();
 }
 
-bool ViewportWidget::showsCartoon() const {
-    return m_window && shadeModeAt(m_window->shadeMode()).fragMode == kFragModeToon;
-}
-
-bool ViewportWidget::showsPhotoreal() const {
-    return m_window && fragModeIsHdr(shadeModeAt(m_window->shadeMode()).fragMode);
+std::uint64_t ViewportWidget::renderStamp(bool cartoon) {
+    return m_window ? m_window->renderStamp(cartoon) : 0;
 }
 
 bool ViewportWidget::setVrMode(bool on) {

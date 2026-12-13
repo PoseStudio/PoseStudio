@@ -9,12 +9,15 @@
 #include "hdriselector.h"
 
 #include "constants.h"
+#include "importformats.h"
 #include "librarypaths.h"
+#include "preferencesmanager.h"
 #include "propertyrows.h"
 
 #include <QColor>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QImageReader>
@@ -47,6 +50,10 @@ constexpr const char* kIconExtensions[] = {"webp", "png", "jpg", "jpeg", "bmp", 
 constexpr int kHdriIconW = 178;
 constexpr int kHdriIconH = 89;
 constexpr int kHdriVisibleRows = 6;
+// A backdrop picture's thumbnail: the picture itself fitted in this box (a photograph is 3:2 or
+// thereabouts, either way up).
+constexpr int kBackdropIconW = 134;
+constexpr int kBackdropIconH = 89;
 
 // Category-heading geometry (see HdriHeadingDelegate): the gap above the text separating a section
 // from the previous rows, the gap between the text and the rule under it, breathing room between
@@ -105,15 +112,15 @@ public:
 };
 } // namespace
 
-HdriSelector::HdriSelector(QWidget* parent) : QPushButton(parent) {
+HdriSelector::HdriSelector(QWidget* parent, Kind kind) : QPushButton(parent), m_kind(kind) {
     // The side panel's picker field: the object name the style sheet styles, and the spacer icon
     // that insets the environment's name (propertyrows.h says why an icon and not QSS padding).
     propertyrows::stylePickerField(this);
     m_menu = new QMenu(this); // inherits the app-wide QMenu styling like every other menu
     setMenu(m_menu);
     // For the scripted test (tools/ikscripts): `uishot` fills the menu as opening it does and
-    // saves its picture as <name>_hdrimenu.png, without it ever popping up.
-    m_menu->setProperty("uishot", QStringLiteral("hdrimenu"));
+    // saves its picture as <name>_hdrimenu.png (<name>_backdropmenu.png), without it ever popping up.
+    m_menu->setProperty("uishot", kind == Kind::Backdrops ? QStringLiteral("backdropmenu") : QStringLiteral("hdrimenu"));
     // Rebuild on every open so .hdr files added/removed while the app runs show up immediately.
     connect(m_menu, &QMenu::aboutToShow, this, &HdriSelector::rebuildMenu);
 
@@ -122,6 +129,12 @@ HdriSelector::HdriSelector(QWidget* parent) : QPushButton(parent) {
     // A STARTUP COURTESY, so only inside a user library whose folder is there
     // (Create::IfLibraryExists): a library the user removed or renamed is not made again at every
     // launch — "Open HDRI Folder…", which the user asks for, creates it whatever is missing.
+    if (kind == Kind::Backdrops) {
+        // (The backdrop starts with no picture: the panel mirrors the viewport's as it changes.)
+        LibraryPaths::ensureBackdropDirectory(LibraryPaths::Create::IfLibraryExists);
+        setCurrentPath(QString());
+        return;
+    }
     LibraryPaths::ensureHdriDirectory(LibraryPaths::Create::IfLibraryExists);
 
     // Initial selection mirrors the viewport's startup default without firing a redundant re-load —
@@ -135,13 +148,15 @@ void HdriSelector::setCurrentPath(const QString& path) {
     m_currentPath = path;
     if (!path.isEmpty()) {
         setText(QFileInfo(path).completeBaseName());
+    } else if (m_kind == Kind::Backdrops) {
+        setText(tr("None")); // no picture chosen yet
     } else {
         setText(tr("Procedural Studio")); // no panoramas yet — the built-in fallback
     }
 }
 
 void HdriSelector::restoreDefault() {
-    const QString def = LibraryPaths::defaultHdri();
+    const QString def = m_kind == Kind::Backdrops ? LibraryPaths::defaultBackdrop() : LibraryPaths::defaultHdri();
     if (def.isEmpty() || def.compare(m_currentPath, Qt::CaseInsensitive) == 0) {
         return; // no panoramas at all, or already on the default
     }
@@ -151,7 +166,7 @@ void HdriSelector::restoreDefault() {
 void HdriSelector::choose(const QString& path, const QString& name) {
     m_currentPath = path;
     setText(name);
-    emit environmentChosen(path);
+    emit chosen(path);
 }
 
 // The menu thumbnail for @p baseName: the first same-basename image file found in @p dir, decoded
@@ -163,8 +178,19 @@ void HdriSelector::choose(const QString& path, const QString& name) {
 // synchronously on the GUI thread made each open visibly lag once a collection grew. A changed
 // mtime re-decodes; an unchanged file is a hash lookup.
 QIcon HdriSelector::thumbnailFor(const QDir& dir, const QString& baseName, IconCache& fresh) {
-    for (const char* ext : kIconExtensions) {
-        const QString candidate = dir.filePath(baseName + QLatin1Char('.') + QLatin1String(ext));
+    // (A backdrop picture is its own thumbnail: the caller hands its whole file name as the
+    // "base name", and the one candidate is the file.)
+    QStringList candidates;
+    if (m_kind == Kind::Backdrops) {
+        candidates.append(dir.filePath(baseName));
+    } else {
+        for (const char* ext : kIconExtensions) {
+            candidates.append(dir.filePath(baseName + QLatin1Char('.') + QLatin1String(ext)));
+        }
+    }
+    const int iconW = m_kind == Kind::Backdrops ? kBackdropIconW : kHdriIconW;
+    const int iconH = m_kind == Kind::Backdrops ? kBackdropIconH : kHdriIconH;
+    for (const QString& candidate : std::as_const(candidates)) {
         const QFileInfo info(candidate);
         if (!info.exists()) {
             continue;
@@ -182,9 +208,19 @@ QIcon HdriSelector::thumbnailFor(const QDir& dir, const QString& baseName, IconC
         reader.setAutoTransform(true);
         const QSize orig = reader.size();
         if (orig.isValid()) {
-            reader.setScaledSize(orig.scaled(kHdriIconW, kHdriIconH, Qt::KeepAspectRatio));
+            reader.setScaledSize(orig.scaled(iconW, iconH, Qt::KeepAspectRatio));
         }
-        const QImage img = reader.read();
+        QImage img = reader.read();
+        if (!img.isNull() && m_kind == Kind::Backdrops && img.size() != QSize(iconW, iconH)) {
+            // (A backdrop is either way up: centred in a cell of the one size, so the names
+            // beside portrait and landscape pictures start at one x.)
+            QImage cell(iconW, iconH, QImage::Format_ARGB32_Premultiplied);
+            cell.fill(Qt::transparent);
+            QPainter painter(&cell);
+            painter.drawImage((iconW - img.width()) / 2, (iconH - img.height()) / 2, img);
+            painter.end();
+            img = cell;
+        }
         if (!img.isNull()) {
             const QIcon icon(QPixmap::fromImage(img));
             fresh.insert(candidate, {mtime, icon});
@@ -203,7 +239,8 @@ void HdriSelector::rebuildMenu() {
     // Recursive and pre-sorted: uncategorized root files first, then each subfolder (= category)
     // alphabetically — the headings below rely on same-category files arriving contiguously. The
     // category and display name come precomputed with the path (LibraryPaths::hdriEntries).
-    const QList<LibraryPaths::HdriEntry> entries = LibraryPaths::hdriEntries();
+    const bool                           backdrops = m_kind == Kind::Backdrops;
+    const QList<LibraryPaths::HdriEntry> entries = backdrops ? LibraryPaths::backdropEntries() : LibraryPaths::hdriEntries();
 
     // The menu hosts one QWidgetAction whose widget is a scrollable thumbnail list plus a footer
     // link — a plain QMenu can't show a real scroll bar or cap itself at N rows, a QListWidget can.
@@ -215,7 +252,7 @@ void HdriSelector::rebuildMenu() {
     if (!entries.isEmpty()) {
         auto* list = new QListWidget(container);
         list->setObjectName(QStringLiteral("HdriList"));
-        list->setIconSize(QSize(kHdriIconW, kHdriIconH));
+        list->setIconSize(backdrops ? QSize(kBackdropIconW, kBackdropIconH) : QSize(kHdriIconW, kHdriIconH));
         list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         list->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -245,7 +282,8 @@ void HdriSelector::rebuildMenu() {
 
             // Thumbnails pair with the panorama in its own (sub)folder, same rule as before.
             const QDir folder(QFileInfo(entry.path).absolutePath());
-            auto* item = new QListWidgetItem(thumbnailFor(folder, entry.name, fresh), entry.name);
+            auto* item = new QListWidgetItem(
+                thumbnailFor(folder, backdrops ? QFileInfo(entry.path).fileName() : entry.name, fresh), entry.name);
             item->setData(Qt::UserRole, entry.path);
             list->addItem(item);
             if (entry.path.compare(m_currentPath, Qt::CaseInsensitive) == 0) {
@@ -294,20 +332,44 @@ void HdriSelector::rebuildMenu() {
         column->addWidget(list);
     } else {
         m_iconCache.clear(); // nothing listed: nothing worth remembering
-        auto* none = new QLabel(tr("No .hdr or .exr files found"), container);
+        auto* none = new QLabel(backdrops ? tr("No pictures found") : tr("No .hdr or .exr files found"), container);
         none->setContentsMargins(8, 4, 8, 4);
         column->addWidget(none);
     }
 
-    // Footer: take the user straight to where panoramas live, so adding one is a drop away.
-    auto* open = new QPushButton(tr("Open HDRI Folder…"), container);
+    // Footer: take the user straight to where the files live, so adding one is a drop away — and,
+    // for a backdrop, a picture from anywhere on disk.
+    if (backdrops) {
+        auto* pick = new QPushButton(tr("Choose Image…"), container);
+        pick->setObjectName(QStringLiteral("HdriFolderLink"));
+        pick->setCursor(Qt::PointingHandCursor);
+        pick->setFlat(true);
+        connect(pick, &QPushButton::clicked, this, [this]() {
+            m_menu->close();
+            PreferencesManager& prefs = PreferencesManager::instance();
+            const QString start = prefs.rememberedDirectory(Constants::PREF_LAST_BACKDROP_DIR, LibraryPaths::backdropDirectory());
+            const QString file = QFileDialog::getOpenFileName(
+                window(), tr("Choose a Backdrop Picture"), start,
+                tr("Pictures (%1)").arg(ImportFormats::namePatterns(ImportFormats::backdropImageExtensions()).join(QLatin1Char(' '))));
+            if (file.isEmpty()) {
+                return;
+            }
+            prefs.setValue(Constants::PREF_LAST_BACKDROP_DIR, QFileInfo(file).absolutePath());
+            if (file.compare(m_currentPath, Qt::CaseInsensitive) != 0) {
+                choose(file, QFileInfo(file).completeBaseName());
+            }
+        });
+        column->addWidget(pick);
+    }
+    auto* open = new QPushButton(backdrops ? tr("Open Backdrops Folder…") : tr("Open HDRI Folder…"), container);
     open->setObjectName(QStringLiteral("HdriFolderLink"));
     open->setCursor(Qt::PointingHandCursor);
     open->setFlat(true);
-    connect(open, &QPushButton::clicked, this, [this]() {
+    connect(open, &QPushButton::clicked, this, [this, backdrops]() {
         // Created on demand: the folder may have been deleted since startup, and a link to a
         // missing folder would just fail silently in the file manager.
-        QDesktopServices::openUrl(QUrl::fromLocalFile(LibraryPaths::ensureHdriDirectory()));
+        QDesktopServices::openUrl(
+            QUrl::fromLocalFile(backdrops ? LibraryPaths::ensureBackdropDirectory() : LibraryPaths::ensureHdriDirectory()));
         m_menu->close();
     });
     column->addWidget(open);

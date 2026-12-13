@@ -13,7 +13,8 @@ Welcome! This guide walks you through downloading, installing, and running PoseS
 | **Operating system** | 64-bit Windows 10 or 11 |
 | **Graphics card** | Any Vulkan-capable GPU — virtually every graphics card from 2016 onward (NVIDIA GTX 600+, AMD GCN+, Intel Skylake+) — with reasonably current drivers. Without one, PoseStudio still opens, but the 3D viewport shows an error instead of the scene |
 | **Rendering on the graphics card** (optional) | An NVIDIA GeForce GTX 16 or RTX 20 series card or newer, with a current driver — RTX cards render fastest. Without one, Cycles renders on the processor, which works on any computer |
-| **Disk space** | About 500 MB |
+| **AI Enhance** (optional) | A graphics card with a Vulkan driver and room for the model, which takes about 5 GB of the card's memory while it works; and about 5 GB of disk space for the model, downloaded the first time you use it |
+| **Disk space** | About 700 MB, and about 5 GB more for AI Enhance's model if you use it |
 | **Administrator rights** | **Not needed** — PoseStudio installs into your own user account |
 
 macOS and Linux versions are planned but not available yet — the code is built to be portable, and packaged builds will follow. [Watch the repository](https://github.com/PoseStudio/PoseStudio) to be notified.

@@ -7,6 +7,7 @@ A project file (`.pss`) saves the whole scene — every figure with its pose and
 - **File → Save** (`Ctrl+S`) writes the scene to the project's file. The first save (and every save after **Save As**) asks for a place; afterwards it reuses the remembered path. If no path has been set, Save behaves as Save As.
 - **File → Save As…** (`Ctrl+Shift+S`) picks a new `.pss` location and becomes the project's file from then on. The dialog opens in the folder you used last time; `.pss` is added to the name if you leave it off, and if a project of that name is already in the folder PoseStudio asks before it replaces it.
 - **File → Open** (`Ctrl+O`) loads a `.pss` project. Everything currently in the scene is replaced by the project's content.
+- **File → Open Recent** lists the projects you opened or saved last, the latest first — up to ten, each with its full path in its tooltip. Choosing one opens it as File → Open does, asking first about unsaved changes. A project that has been moved or deleted since is taken off the list, with a message. **Clear Recent Projects** at the bottom empties the list.
 - A `.pss` file given to PoseStudio on the command line — with *Open with*, or dropped onto `PoseStudio.exe` — is opened the same way once the window is up: if it cannot be read a message says why, and files that have moved are asked for as described below. So is a `.pss` file double-clicked in the [Asset Manager](asset-manager.md), after the question about unsaved changes.
 
 A save replaces the project's file in one step: the new file is written whole or the old one stays as it was. If a save fails, a message says which file could not be written — check that the folder is still there and that you may write to it — and the project you had on disk is untouched. Saving does not interrupt what you are doing: a pose that is still settling is landed first, and a drag or a scrub in progress carries on afterwards as one undo step.
@@ -64,7 +65,8 @@ The file is versioned JSON and can be read by hand:
   ],
   "environment": {
     "hdri": "C:/hdris/studio.hdr",
-    "settings": { "exposure": 0.65, "keyIntensity": 1.25 }
+    "backdropImage": "C:/pictures/bedroom.jpg",
+    "settings": { "exposure": 0.65, "keyIntensity": 1.25, "backdropMode": 3, "backdropImageZoom": 120.0 }
   },
   "lights": [
     {
@@ -97,12 +99,13 @@ The file is versioned JSON and can be read by hand:
 What the parts hold:
 
 - **`figures`** — one row for each figure, model and capture. Each carries its pose the same way a `.pose` file does (bone rotations, the root's `@trans:` offset, pins, and — where joints are [pinned together](posing.md#pinning-joints-together) — `joinedPins`, a list of pairs of bone names; a pair whose [pin points](posing.md#moving-a-pin-point) were moved is written as an object instead, with `joints` — the pair — and `pointA` / `pointB`, each the `bone` the point rides on and its `offset` from that bone's joint), plus its transform — translation, rotation as a quaternion `[x, y, z, w]`, scale.
+- **`environment`** — the panorama (`hdri`), the [picture behind the figure](environment.md#a-picture-behind-the-figure) (`backdropImage`, written only while one is chosen) and the Environment tab's settings by name: `backdropMode` 3 is the Image mode, `backdropImageFit` 0 / 1 / 2 is Fill / Fit / Stretch, and `backdropImageZoom`, `backdropImageOffsetX` / `Y`, `backdropImageBrightness`, `backdropImageContrast`, `backdropImageSaturation` and `backdropImageBlur` are in the tab's percent.
 - **`lights`** — a light's `kind` is `point`, `spot`, `area` or `sun`; its `position` and sizes are in metres, its angles in degrees, its `color` in linear values; an area light also has `width` and `height`, a sun `sunAngleDeg`.
 - **`cartoon`** — the [Cartoon tab](cartoon.md)'s settings by name; the example shows four of them.
 - **`view`** — the shading mode, by the name the picker shows it under (capitals do not matter); a name this version does not have, and a file with no `view`, open in PBR Shaded.
 - **`camera`** — its `yaw` and `pitch` are in radians.
 
-**Paths are absolute.** A project opened on another computer, or after the files were moved, asks where each figure, model or capture file is (above). A panorama that is not where the project says is looked for by its file name among the panoramas PoseStudio knows of — the stock ones and your library's — and only if none has that name is the default environment left in its place.
+**Paths are absolute.** A project opened on another computer, or after the files were moved, asks where each figure, model or capture file is (above). A panorama that is not where the project says is looked for by its file name among the panoramas PoseStudio knows of — the stock ones and your library's — and only if none has that name is the default environment left in its place. A backdrop picture is looked for the same way, among the pictures of the backdrop menu; if none has its name the backdrop is turned off, and the log says so.
 
 **What is absent keeps its default.** Every part but the `format` marker and the `version` may be left out, and so may any value inside one: a project with no `lights` has none, one with no `cartoon` or `view` — every project saved before those existed — opens with the Cartoon tab's defaults in PBR Shaded. Unknown fields are ignored, so a file written by a newer version opens in an older one; a file from a newer major version is rejected with an explanation rather than guessed at.
 

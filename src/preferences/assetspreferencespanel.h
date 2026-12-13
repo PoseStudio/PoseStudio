@@ -12,8 +12,10 @@
 
 #include "preferencespanel.h"
 
+class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QPushButton;
 
 /// Lists registered, user-manageable asset library folders and lets the user add or remove
 /// them. The built-in library ("Built-In", shipped with the app) is excluded here — it's not
@@ -37,8 +39,17 @@ private:
     void reloadLibraries();
     void promptAddLibrary();
     void removeSelectedLibrary();
+    /// THE AI ENHANCE MODELS FOLDER (PREF_ENHANCE_MODELS_FOLDER): the one shown, as stored or
+    /// the default.
+    void showEnhanceFolder();
+    /// Makes @p folder the models folder ("" = the default): stored, shown, the pass's models read
+    /// again (EnhanceService::refresh) when it has been used. The model files in the folder it
+    /// was are not moved: the user is told so.
+    void setEnhanceFolder(const QString& folder);
 
     QListWidget* m_libraryList = nullptr;
+    QLineEdit*   m_enhanceFolder = nullptr;
+    QPushButton* m_enhanceDefault = nullptr;
 };
 
 #endif // ASSETSPREFERENCESPANEL_H

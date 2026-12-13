@@ -29,6 +29,7 @@
 #include <QStringList>
 #include <QWidget>
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -258,8 +259,14 @@ public:
     void redo();
 
     /// Registers the pre-edit dial state of a committed Environment-panel gesture on the undo
-    /// stack (see VulkanWindow::registerLightingUndo). No-op if the viewport degraded.
-    void registerLightingUndo(const LightingSettings& preEdit);
+    /// stack (see VulkanWindow::registerLightingUndo) — with the image backdrop's picture as it
+    /// was before the gesture. No-op if the viewport degraded.
+    void registerLightingUndo(const LightingSettings& preEdit, const QString& preEditBackdrop);
+
+    /// THE IMAGE BACKDROP's picture (VulkanWindow::setBackdropImage): shown behind the scene
+    /// while the backdrop's mode is Image. "" = none. Registers no undo itself.
+    void    setBackdropImage(const QString& path);
+    QString backdropImage() const;
 
     /// THE CARTOON RENDERER (scene/toonsettings.h; the Cartoon tab): its settings as they stand,
     /// set live, and a committed gesture's undo entry (VulkanWindow::setToonSettings /
@@ -270,12 +277,12 @@ public:
     /// A Cartoon render of the scene (VulkanWindow::renderCartoon): the Render window's Cartoon
     /// engine. False with @p error when it cannot be made.
     bool renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error = nullptr);
-    /// The viewport's pixel size (a render's "Viewport Size"), and whether it shows the cartoon
-    /// renderer's mode or one of the photoreal ones (PBR Shaded, Rendered) — which engine a
-    /// render "of what the viewport shows" is made with.
+    /// The viewport's pixel size (a render's "Viewport Size").
     QSize viewportPixelSize() const;
-    bool  showsCartoon() const;
-    bool  showsPhotoreal() const;
+    /// What a render of the scene would show, as a number (VulkanWindow::renderStamp): the Render
+    /// window greys its Render button while it is what it was when the picture shown was rendered.
+    /// 0 while the viewport has no renderer.
+    std::uint64_t renderStamp(bool cartoon);
 
     /// VR Mode (View → VR Mode): the scene in the headset found at startup, live, with the window
     /// mirroring the headset's left eye. Returns whether VR is on afterwards; a start that fails
@@ -338,6 +345,11 @@ signals:
     /// (File → New) or a loaded project (File → Open): the environment now in use ("" = the
     /// procedural studio), for the Environment tab's HDRI caption (VulkanWindow::environmentRestored).
     void environmentRestored(const QString& path);
+    /// Re-emitted from the viewport when the window changed the image backdrop's picture — an
+    /// undo, a scene reset, a loaded project (VulkanWindow::backdropImageRestored).
+    void backdropImageRestored(const QString& path);
+    /// The backdrop's picture could not be read (VulkanWindow::backdropImageFailed).
+    void backdropImageFailed(const QString& path, const QString& why);
 
 protected:
     // The control strip is a *top-level* window floating over the native viewport (a child widget

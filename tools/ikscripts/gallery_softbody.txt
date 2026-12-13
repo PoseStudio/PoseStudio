@@ -1,9 +1,10 @@
 # SOFT BREASTS (armaturebreasts.cpp): the breasts hang with the chest's orientation against
 # gravity and bounce on a landing. The Soft Body Physics tab's switches are on by default, so the app runs this
 # with it on; `breastl` / `breastr` read the swing in degrees, `breasthangl` / `breasthangr` the
-# hang along the tether in mm. Standing they rest as sculpted; a bow swings them (the sag toward
+# hang along the tether in mm. Standing they rest a little below the sculpt (the Weight dial: the next
+# section); a bow swings them (the sag toward
 # the belly relieved) and draws them out toward the floor, the nipple leading; Reset Pose rests
-# them again; the Ground button's landing bounces them and the arms, then rests. The amounts are
+# them again (`breastfromrestl`: 0 at rest); the Ground button's landing bounces them and the arms, then rests. The amounts are
 # the BASE FIGURE'S (fullness 1: a large-busted character hangs twice as far, a modest one a
 # quarter, a flat chest not at all), and so are the gates: run on another body, read the numbers.
 view right
@@ -12,9 +13,23 @@ closeup chest 0.30
 shot 01b_standing_closeup
 view home
 view right
-expect breastl < 0.5
-expect breastr < 0.5
+expect breastfromrestl < 0.5
+expect breastfromrestr < 0.5
 expect breasthangl < 0.5
+# THE WEIGHT (2026-12-13, the Soft Body tab's Weight, armaturebreasts.cpp's kBreastSettle; the user: "add
+# a little weight to the breasts"): at the dial's 100 a standing breast rests a little DOWN the chest from
+# the sculpt — 8.7 mm and 9 degrees on the base female — at 0 as sculpted, at 200 twice as far.
+expect breastupl < -5
+expect breastupl > -13
+expect breastupr < -5
+ui set softbody.breastweight 0 0
+expect breastl < 0.5
+expect breastupl > -0.5
+ui set softbody.breastweight 0 200
+expect breastupl < -12
+shot 01c_weight_200
+ui set softbody.breastweight 0 100
+expect breastfromrestl < 0.5
 # (Her breasts ride her pectoral bones: neither is a boneless breast's field — softbody/boneless.txt.)
 expect breastfields == 0
 
@@ -37,7 +52,7 @@ shot 02e_level_bow_below
 reset
 view home
 view right
-expect breastl < 0.5
+expect breastfromrestl < 0.5
 expect breasthangl < 0.5
 
 # A deep bow by the chest: a static hang, there at the end of the settle as during the drag.
@@ -56,7 +71,7 @@ shot 03b_bow_closeup
 reset
 view home
 view right
-expect breastl < 0.5
+expect breastfromrestl < 0.5
 
 # Lying back: the hips down onto the floor, then the chest reclined — the breasts lift toward the
 # chin (a swing; no hang into the chest: lying down gravity presses them, which is a morph's job).
@@ -91,7 +106,9 @@ expect breastsider > 5
 # ... and the UPPER breast (the left here, falling inward) drapes across the chest further than the
 # lower one falls outward: 54 mm against 32 on the base female, more on a fuller bust.
 expect breastsidel < -45
-expect breastsider < 40
+# (52, was 40 — 2026-12-13: the Weight's settle adds to the lower breast's fall outward on her side,
+# 35 → 44 mm on the base female at the dial's 100; POSESTUDIO_BREAST_SETTLE=0 reads 35 again.)
+expect breastsider < 52
 view top
 closeup chest 0.34
 shot 08_on_her_side_from_above
@@ -103,7 +120,8 @@ view home
 # but can swing side to side and can go upward"). A breast at rest hangs at the end of its stretch,
 # so the mass meets a FLOOR below the sculpt: the figure lifted quickly by the hips with Ctrl (the
 # chest carried at the cursor's speed, the mass left behind) sinks a couple of millimetres
-# (`breastupl` / `breastupr`, mm along the chest, + toward the head) and rises a few as the lift
+# (`breastupfromrestl`, mm along the chest from the rest the Weight settles it to, + toward the head)
+# and rises a few as the lift
 # stops; a quick crouch by the chest the same; a quick sideways carry sways them (`breastsidel`),
 # never past the jiggle's cap; and the settle after a Ctrl move rests them (the move's own tail).
 view right
@@ -113,24 +131,24 @@ dragv 0 0.10 4 0
 # the user: "there should be some downward movement, but not much". The lift's start now dips the
 # base female's breast about 2 mm where it sank 0.2; it never goes past the stretch's 5 mm, and
 # POSESTUDIO_BREAST_STRETCH=0 — the floor as it was — fails the second line.)
-expect breastupl > -6
-expect breastupl < -0.5
+expect breastupfromrestl > -6
+expect breastupfromrestl < -0.5
 dragv 0 0 1 9
-expect breastupl > 2
-expect breastupl < 20
+expect breastupfromrestl > 2
+expect breastupfromrestl < 20
 release
-expect breastupl < 0.5
+expect breastupfromrestl < 0.5
 reset
 press chest@0.6
 dragv 0 -0.10 4 0
 dragv 0 0 1 8
-expect breastupl > -1
+expect breastupfromrestl > -1
 # (5, was 3 — 2026-12-07: a move's STARTING jolt is felt now (the reader starts a sequence from
 # rest; POSESTUDIO_SOFTBODY_READER_COLD_START=1 is the reader as it was), and in a crouch this
 # quick — ten centimetres in four ticks — the start's and the stop's impulses fall within one swing
 # of the spring: the breast floats 13 mm up where it floated 8.5, dips half a millimetre under its
 # rest and reads 3.0 here on its way back, 1.7 before. A longer move overshoots as it did.)
-expect breastupl < 5
+expect breastupfromrestl < 5
 release
 reset
 view front
@@ -154,11 +172,11 @@ lift 0.5
 ground
 wait 24
 shot 05_landing
-expect breastupl > -12
-expect breastupl < 45
+expect breastupfromrestl > -12
+expect breastupfromrestl < 45
 wait 90
 shot 06_landed
-expect breastl < 0.5
+expect breastfromrestl < 0.5
 expect lowest >= -5
 
 # SOFT BUTTOCKS (armaturebuttocks.cpp): the glutes' skin jiggles with the hips' movement at half

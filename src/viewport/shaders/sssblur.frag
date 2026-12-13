@@ -49,8 +49,10 @@ void main() {
         // under which an implicit level of detail is undefined. The source has one level.)
         vec4 s1 = textureLod(uSrc, vUv + stepUv * t, 0.0);
         vec4 s2 = textureLod(uSrc, vUv - stepUv * t, 0.0);
-        vec3 w1 = w * s1.a; // taps weighted by THEIR mask: no pulling from non-skin
-        vec3 w2 = w * s2.a;
+        // (max: an IMAGE BACKDROP writes a NEGATIVE alpha, its mark against the bloom —
+        // backdropimage.frag — and is no skin either.)
+        vec3 w1 = w * max(s1.a, 0.0); // taps weighted by THEIR mask: no pulling from non-skin
+        vec3 w2 = w * max(s2.a, 0.0);
         sum += s1.rgb * w1 + s2.rgb * w2;
         wsum += w1 + w2;
     }

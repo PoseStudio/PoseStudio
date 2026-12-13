@@ -176,12 +176,18 @@ void VulkanWindow::setEnvironmentFile(const QString& hdrPath) {
 void VulkanWindow::setLightingSettings(const LightingSettings& settings) {
     m_deferred.lighting = settings; // remembered so it applies before first expose / after a device loss
     withRenderer([&settings](VulkanRenderer& r) { r.scene().setLightingSettings(settings); });
+    syncBackdropImage(); // (the backdrop's mode or Blur may have changed: vulkanwindow_backdrop.cpp)
 }
 
 void VulkanWindow::registerLightingUndo(const LightingSettings& preEdit) {
+    registerLightingUndo(preEdit, m_deferred.backdropImagePath); // (a dial's gesture: the picture as it is)
+}
+
+void VulkanWindow::registerLightingUndo(const LightingSettings& preEdit, const QString& preEditBackdrop) {
     UndoEntry entry;
     entry.kind = UndoEntry::Kind::Lighting;
     entry.lighting = preEdit;
+    entry.backdropImage = preEditBackdrop;
     m_undoStack.push_back(std::move(entry));
     m_redoStack.clear(); // a fresh edit invalidates the redo branch, same as a pose edit
     markProjectDirty(); // the environment settings are part of the document

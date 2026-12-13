@@ -10,6 +10,10 @@
 # the magnet round of the same day, whose flow and contact read only real contact); the build before
 # the lift round read 0.5 / 11.6 / 9 (the lift line fails). POSESTUDIO_BREAST_NO_DENT=1 fails the dent
 # line (lifted 10 mm, squashed 7.6 %).
+# THE WEIGHT (2026-12-13, the Soft Body tab's Weight at 100): the breast now RESTS 21 mm further down
+# the chest before the arm comes (breastupl reads from the sculpt, so the lift is read from the rest,
+# breastupfromrestl): the same hand lifts it 12.3 mm from there, an impression of 4.6 mm, squashed 12.8 %
+# — it meets the arm lower and presses on it more. POSESTUDIO_BREAST_SETTLE=0 reads as before.
 view front
 press lHand
 dragw 0.0 -0.05 0.20 30 5
@@ -20,9 +24,10 @@ dragbreast l 0.0 -0.035 0.0 40 60
 release
 report forearm_under_a_large_breast
 expect breasttouchl > 0
-expect breastupl > 2
+expect breastupfromrestl > 2
 expect breastdentl > 3
-expect breastsquashl < 13
+# (16, was 13 — 2026-12-13: the Weight's settle; above.)
+expect breastsquashl < 16
 expect breastthroughl < 3
 view front
 closeupbreast l 0.24

@@ -105,8 +105,9 @@ void VulkanWindow::resetScene(const QString& environment) {
         beginEnvironmentBake(startup, /*autoAimKey=*/false);
     }
     // 6. Push the deferred defaults into the scene (shade mode / skeleton / lighting dials /
-    //    cartoon settings / an empty list of lights).
+    //    cartoon settings / an empty list of lights) — and no image backdrop.
     m_deferred.applyTo(*m_renderer);
+    syncBackdropImage();
     //    … and say so where the shade mode was another (the strip's picker mirrors the signal;
     //    the Rendered mode's engine stops with its row).
     if (m_announcedShadeMode != m_deferred.shadeMode) {
@@ -126,6 +127,7 @@ void VulkanWindow::resetScene(const QString& environment) {
     //    previous scene's dials, which its next scrub then pushed over the new scene's).
     emit lightingRestored(m_deferred.lighting);
     emit environmentRestored(startup);
+    emit backdropImageRestored(QString());
     syncTracedMode();
     // 7. History cleared LAST — nothing inside New registers an entry (the pre-edit bracket is
     //    closed at step 1), and Ctrl+Z must not undo a New.
@@ -222,6 +224,7 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
     }
 
     out.environment.hdri = m_deferred.environmentPath.toStdString();
+    out.environment.backdropImage = m_deferred.backdropImagePath.toStdString(); // ("" = none: not written)
     out.environment.settings = m_deferred.lighting;
     out.lights = m_deferred.lights;
     out.toon = m_deferred.toon;
@@ -438,12 +441,35 @@ int VulkanWindow::loadProjectFile(const QString& path,
     if (hdriFound) {
         m_deferred.environmentPath = savedHdri;
     }
+    //    THE IMAGE BACKDROP's picture: where the file says, else found again by its file name in
+    //    the backdrop menu's folders (a library moved, a built-in picture that came with another
+    //    install); found nowhere, the backdrop is turned OFF and the log says so — the scene is
+    //    not shown in front of a flat grey that the file never meant. (Its dials are the
+    //    lighting's, restored above; a project saved before there were image backdrops names
+    //    none, and its mode is never Image.)
+    QString backdropPicture = QString::fromStdString(doc.environment.backdropImage);
+    if (!backdropPicture.isEmpty() && !QFileInfo::exists(backdropPicture)) {
+        const QString found = LibraryPaths::backdropNamed(QFileInfo(backdropPicture).fileName());
+        if (!found.isEmpty()) {
+            qInfo() << "[project] the saved backdrop picture" << backdropPicture << "is not there; using" << found;
+            backdropPicture = found;
+        } else {
+            qWarning() << "[project] the saved backdrop picture is missing; the backdrop is turned off:" << backdropPicture;
+            backdropPicture.clear();
+        }
+    }
+    if (backdropPicture.isEmpty() && m_deferred.lighting.backdropMode == kBackdropImage) {
+        m_deferred.lighting.backdropMode = kBackdropOff;
+    }
+    m_deferred.backdropImagePath = backdropPicture;
     m_deferred.applyTo(*m_renderer);
+    syncBackdropImage();
     applyLights(doc.lights); // the light objects (the frame's notify tells the Lights tab)
     emit lightingRestored(m_deferred.lighting);
     emit toonRestored(m_deferred.toon);
     emit environmentRestored(m_deferred.environmentPath.isEmpty() ? defaultEnvironmentPath()
                                                                    : m_deferred.environmentPath);
+    emit backdropImageRestored(m_deferred.backdropImagePath);
 
     // 6. CAMERA — the saved framing (target + orbit angles + distance + projection).
     m_renderer->camera().restoreFraming(doc.camera.target, doc.camera.yaw, doc.camera.pitch,

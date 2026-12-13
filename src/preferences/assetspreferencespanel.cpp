@@ -11,9 +11,18 @@
 #include "assetlibraries.h"
 #include "assetlibraryprompt.h"
 #include "constants.h"
+#include "enhanceservice.h"
+#include "pathrules.h"
 #include "preferencesmanager.h"
 
 #include <QCheckBox>
+#include <QDesktopServices>
+#include <QDir>
+#include <QDirIterator>
+#include <QFileDialog>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QListWidget>
@@ -77,7 +86,79 @@ AssetsPreferencesPanel::AssetsPreferencesPanel(QWidget* parent)
         PreferencesManager::instance().setValue(Constants::PREF_MATERIAL_COPY_TEXTURES, enabled ? "1" : "0");
     });
 
+    // THE AI ENHANCE MODELS FOLDER (render/enhance/enhancemodelstore.h): the one folder every AI
+    // Enhance model is in — the standard one, downloaded into it, and model files of the user's own.
+    contentLayout()->addSpacing(12);
+    addDescription(
+        tr("AI models folder: the Render window's AI Enhance pass finds its models here. The standard model is "
+           "downloaded into it, and a model file of your own put in it, or in a folder inside it, is in the pass's "
+           "Model list."));
+    m_enhanceFolder = new QLineEdit(this);
+    m_enhanceFolder->setObjectName(QStringLiteral("PreferencesPathField"));
+    m_enhanceFolder->setReadOnly(true);
+    m_enhanceFolder->setProperty("testId", QStringLiteral("assets.enhancefolder"));
+    contentLayout()->addWidget(m_enhanceFolder);
+    auto* enhanceRow = new QHBoxLayout();
+    auto* changeModels = new QPushButton(tr("Change Folder..."), this);
+    changeModels->setProperty("testId", QStringLiteral("assets.enhancefolder.change"));
+    auto* openModels = new QPushButton(tr("Open Folder"), this);
+    openModels->setProperty("testId", QStringLiteral("assets.enhancefolder.open"));
+    m_enhanceDefault = new QPushButton(tr("Use Default"), this);
+    m_enhanceDefault->setProperty("testId", QStringLiteral("assets.enhancefolder.default"));
+    m_enhanceDefault->setToolTip(tr("The default AI models folder: %1")
+                                     .arg(QDir::toNativeSeparators(pose::EnhanceModelStore::defaultModelsFolder())));
+    enhanceRow->addWidget(changeModels);
+    enhanceRow->addWidget(openModels);
+    enhanceRow->addWidget(m_enhanceDefault);
+    enhanceRow->addStretch(1);
+    contentLayout()->addLayout(enhanceRow);
+    showEnhanceFolder();
+    connect(changeModels, &QPushButton::clicked, this, [this]() {
+        const QString folder =
+            QFileDialog::getExistingDirectory(this, tr("AI Models Folder"), QDir::fromNativeSeparators(m_enhanceFolder->text()));
+        if (!folder.isEmpty()) {
+            setEnhanceFolder(folder);
+        }
+    });
+    connect(openModels, &QPushButton::clicked, this, [this]() {
+        const QString folder = QDir::fromNativeSeparators(m_enhanceFolder->text());
+        QDir().mkpath(folder);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+    });
+    connect(m_enhanceDefault, &QPushButton::clicked, this, [this]() { setEnhanceFolder(QString()); });
+
     reloadLibraries();
+}
+
+void AssetsPreferencesPanel::showEnhanceFolder() {
+    const QString configured = pose::EnhanceService::configuredModelsFolder();
+    const QString shown = configured.isEmpty() ? pose::EnhanceModelStore::defaultModelsFolder() : configured;
+    m_enhanceFolder->setText(QDir::toNativeSeparators(shown));
+    m_enhanceDefault->setEnabled(!configured.isEmpty());
+}
+
+void AssetsPreferencesPanel::setEnhanceFolder(const QString& folder) {
+    const QString before = QDir::fromNativeSeparators(m_enhanceFolder->text());
+    const QString after = folder.isEmpty() ? pose::EnhanceModelStore::defaultModelsFolder() : folder;
+    PreferencesManager::instance().setValue(Constants::PREF_ENHANCE_MODELS_FOLDER,
+                                            folder.isEmpty() ? QString() : PathRules::cleanedPath(folder));
+    showEnhanceFolder();
+    if (PathRules::samePath(before, after)) {
+        return;
+    }
+    // The models already in the old folder are not moved (gigabytes, and the user's): said, once.
+    if (QDirIterator(before, {QStringLiteral("*.gguf"), QStringLiteral("*.safetensors")}, QDir::Files,
+                     QDirIterator::Subdirectories)
+            .hasNext()) {
+        QMessageBox::information(
+            this, tr("AI Models Folder"),
+            tr("The model files in %1 stay where they are. Move them into the new folder to keep using them; "
+               "PoseStudio's standard model is otherwise downloaded again the next time AI Enhance needs it.")
+                .arg(QDir::toNativeSeparators(before)));
+    }
+    if (pose::EnhanceService* service = pose::EnhanceService::existing()) {
+        service->refresh();
+    }
 }
 
 void AssetsPreferencesPanel::reloadLibraries() {

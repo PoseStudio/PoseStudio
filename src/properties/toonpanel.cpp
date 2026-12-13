@@ -11,13 +11,11 @@
 #include "dragnumberbox.h"
 #include "menupickerbutton.h"
 #include "propertyrows.h"
-#include "shademode.h"
 #include "viewportwidget.h"
 
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QFormLayout>
-#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QShowEvent>
@@ -195,8 +193,8 @@ void ToonPanel::buildUi() {
 }
 
 void ToonPanel::buildStyleGroup(QVBoxLayout* col) {
-    // --- Style: a starting point for everything below, and the two things one does with it ---
-    QFormLayout* style = propertyrows::addGroup(col, tr("Cartoon"));
+    // --- Style: a starting point for everything below ---
+    QFormLayout* style = propertyrows::addGroup(col, tr("Style"));
     m_style = new MenuPickerButton;
     propertyrows::stylePickerField(m_style);
     m_style->setToolTip(tr("A style sets the values of this tab at once: a starting point. Change one of them and "
@@ -218,29 +216,6 @@ void ToonPanel::buildStyleGroup(QVBoxLayout* col) {
     QWidget* styleField = propertyrows::rowWithRestore(m_style, styleRestore);
     style->addRow(tr("Style"), styleField);
     m_labelColumn.add(qobject_cast<QLabel*>(style->labelForField(styleField)));
-
-    auto* actions = new QWidget;
-    auto* actionRow = new QHBoxLayout(actions);
-    actionRow->setContentsMargins(0, 0, 0, 0);
-    actionRow->setSpacing(8);
-    auto* show = new QPushButton(tr("Show in Viewport"));
-    show->setObjectName(QStringLiteral("PropertyResetButton"));
-    show->setToolTip(tr("Switches the viewport to the Cartoon Shaded mode: the live preview of everything on this tab"));
-    show->setProperty("testId", QStringLiteral("toon.show"));
-    connect(show, &QPushButton::clicked, this, [this]() {
-        if (m_viewport) {
-            m_viewport->setShadeMode(cartoonShadeMode());
-        }
-    });
-    auto* render = new QPushButton(tr("Render"));
-    render->setObjectName(QStringLiteral("PropertyResetButton"));
-    render->setToolTip(tr("Renders the scene as a cartoon picture: the Render window, with its Cartoon engine"));
-    render->setProperty("testId", QStringLiteral("toon.render"));
-    connect(render, &QPushButton::clicked, this, &ToonPanel::renderRequested);
-    actionRow->addWidget(show);
-    actionRow->addWidget(render);
-    actionRow->addStretch(1);
-    style->addRow(actions);
 }
 
 void ToonPanel::buildShadingGroup(QVBoxLayout* col) {
@@ -358,13 +333,6 @@ void ToonPanel::buildFooter(QVBoxLayout* col) {
     reset->setProperty("testId", QStringLiteral("toon.reset"));
     connect(reset, &QPushButton::clicked, this, [this]() { edit([](ToonSettings& s) { s = ToonSettings(); }); });
     col->addWidget(reset, 0, Qt::AlignLeft);
-
-    auto* hint = new QLabel(tr("The viewport's Cartoon Shaded mode shows these settings live, and a Cartoon render "
-                               "draws the same picture at any size. The light is the Environment tab's key light "
-                               "and the Lights tab's lights."));
-    propertyrows::styleHint(hint);
-    hint->setWordWrap(true);
-    col->addWidget(hint);
 }
 
 void ToonPanel::showEvent(QShowEvent* event) {

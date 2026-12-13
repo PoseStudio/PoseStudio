@@ -8,8 +8,8 @@ expect uicount.render.start == 0
 uishot 01_strip
 ui click viewport.render 0
 wait 10
-# The window is open and rendering: Stop is live.
+# The window is open and rendering.
 expect uicount.render.start == 1
-expect uienabled.render.stop.0 == 1
+expect renderactive == 1
 wait 60
 uishot 02_rendering

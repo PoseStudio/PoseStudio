@@ -14,7 +14,9 @@
 #include "database.h"
 #include "filedialogs.h"
 #include "importformats.h"
+#include "pathrules.h"
 #include "preferencesmanager.h"
+#include "recentprojects.h"
 #include "runmode.h"
 #include "viewport/viewportwidget.h"
 
@@ -149,6 +151,22 @@ void DocumentActions::setViewportWidget(pose::ViewportWidget *viewport) {
     // Document state changes (save/open/new, dirty transitions) re-title the window — the
     // facade's signal is the only wiring point, per its contract.
     connect(m_viewport, &pose::ViewportWidget::documentChanged, this, &DocumentActions::updateWindowTitle);
+    connect(m_viewport, &pose::ViewportWidget::documentChanged, this, &DocumentActions::noteRecentProject);
+}
+
+QString DocumentActions::restartScenePath() {
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/restart-scene.pss");
+}
+
+void DocumentActions::noteRecentProject() {
+    if (!m_viewport) return;
+    const QString path = m_viewport->projectPath();
+    // (The restart's temporary scene is the document for a moment, before it is re-attached to
+    // the project it came from: never listed.)
+    if (path.isEmpty() || PathRules::samePath(path, m_restoreScene) || PathRules::samePath(path, restartScenePath())) {
+        return;
+    }
+    RecentProjects::add(path);
 }
 
 void DocumentActions::updateWindowTitle() {
@@ -197,6 +215,7 @@ void DocumentActions::saveProjectAs() {
     }
     m_viewport->setProjectPath(path); // Save As adopts the document path: plain Save now writes here
     m_viewport->setProjectClean(); // a successful save is what clears the dirty flag
+    RecentProjects::add(path); // (also when the document was this file, clean, already: no change to note)
 }
 
 void DocumentActions::saveProject() {
@@ -214,6 +233,7 @@ void DocumentActions::saveProject() {
         return;
     }
     m_viewport->setProjectClean();
+    RecentProjects::add(path);
 }
 
 bool DocumentActions::confirmDiscardChanges() {
@@ -260,7 +280,9 @@ void DocumentActions::openProjectFile(const QString &path) {
     // (The dialog has remembered the folder already; a project opened from a library tab is
     // remembered here, so the next Open / Save starts beside it.)
     PreferencesManager::instance().setValue(Constants::PREF_LAST_PROJECT_DIR, QFileInfo(path).absolutePath());
-    openProject(path);
+    if (openProject(path) != Opened::No) {
+        RecentProjects::add(path);
+    }
 }
 
 DocumentActions::Opened DocumentActions::openProject(const QString &path) {
@@ -346,7 +368,7 @@ void DocumentActions::relaunchApplication() {
     bool preserved = false;
     if (m_viewport) {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        const QString temp = dir + QStringLiteral("/restart-scene.pss");
+        const QString temp = restartScenePath();
         if (QDir().mkpath(dir) && m_viewport->saveProjectFile(temp)) {
             preserved = true;
             args << kRestoreSceneFlag << temp;

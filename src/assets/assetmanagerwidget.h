@@ -114,7 +114,8 @@ public:
     /// MaterialX document, a content library's shader preset (a `.duf` that is one: the file is
     /// asked) — is applied (applyMaterialRequested); a pose is applied (applyPoseRequested), a
     /// project opened (openProjectRequested), a panorama made the environment
-    /// (environmentRequested) — each of those three only while something is connected to its
+    /// (environmentRequested), a picture in a Backdrops folder made the backdrop
+    /// (backdropRequested) — each of those four only while something is connected to its
     /// signal; a content-library script is followed as the link it is (openScriptLink).
     /// Public for the command line ("open with"), whose files take this same path and must
     /// never be handed to the operating system; what a script link leads to goes through here
@@ -164,7 +165,11 @@ signals:
     /// Emitted when the user opens a panorama (`.hdr` / `.exr`): the owner makes it the scene's
     /// environment, as a pick in the Environment tab does.
     void environmentRequested(const QString& path);
-    // (The three above are emitted only while a receiver is connected — isSignalConnected: a
+
+    /// Emitted when the user opens a picture in a Backdrops folder (AssetScan::inBackdropsFolder):
+    /// the owner makes it the image backdrop, as a pick in the Environment tab does.
+    void backdropRequested(const QString& path);
+    // (The four above are emitted only while a receiver is connected — isSignalConnected: a
     // browser nobody listens to hands such a file to the operating system, as it always did.)
 
     /// Emitted after this browser renamed, duplicated, moved or deleted an asset's files, or

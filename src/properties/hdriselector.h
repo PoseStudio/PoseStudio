@@ -3,8 +3,10 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file hdriselector.h
- * @brief The Environment tab's HDRI picker: a button that drops a scrollable thumbnail menu of
- *        every panorama of the built-in library's and the user library's HDRIs/ trees.
+ * @brief The Environment tab's two image pickers: a button that drops a scrollable thumbnail menu
+ *        of every PANORAMA of the built-in library's and the user library's HDRIs/ trees (the
+ *        HDRI row) — or, built as Kind::Backdrops, of every PICTURE of their Backdrops/ trees
+ *        (the image backdrop's row, 2026-12-11: the same menu, the picture its own thumbnail).
  *
  * Split out of EnvironmentPanel so the panel stays a list of lighting dials and this widget owns
  * everything about choosing an environment file: the menu that is rebuilt on every open (files
@@ -46,21 +48,26 @@ class HdriSelector : public QPushButton {
     Q_OBJECT
 
 public:
-    explicit HdriSelector(QWidget* parent = nullptr);
+    /// What the menu lists: the lighting panoramas (the HDRI row) or the backdrop pictures.
+    enum class Kind { Panoramas, Backdrops };
 
-    /// Mirrors an environment chosen elsewhere in the caption (basename of @p path, or the
-    /// "Procedural Studio" label for an empty path). Emits nothing — this reflects state, it does
-    /// not request a load.
+    explicit HdriSelector(QWidget* parent = nullptr, Kind kind = Kind::Panoramas);
+
+    /// Mirrors a file chosen elsewhere in the caption (basename of @p path, or — for an empty
+    /// path — "Procedural Studio" / "None"). Emits nothing — this reflects state, it does not
+    /// request a load.
     void setCurrentPath(const QString& path);
+    QString currentPath() const { return m_currentPath; }
 
-    /// Back to the stock/first panorama (LibraryPaths::defaultHdri(), the same resolution the
-    /// viewport uses at startup). Skipped when already there or when the library holds no
-    /// panoramas: switching HDRIs re-bakes the IBL, so a no-op click must not cost a bake.
+    /// Back to the stock/first file (LibraryPaths::defaultHdri() — the same resolution the
+    /// viewport uses at startup — or defaultBackdrop()). Skipped when already there or when the
+    /// libraries hold none: switching HDRIs re-bakes the IBL, so a no-op click must not cost a
+    /// bake.
     void restoreDefault();
 
 signals:
-    /// The user picked (or restored to) a panorama that differs from the current one.
-    void environmentChosen(const QString& path);
+    /// The user picked (or restored to) a file that differs from the current one.
+    void chosen(const QString& path);
 
 private:
     /// (Re)fills the menu from the libraries' HDRIs/ trees, one heading per subfolder.
@@ -81,6 +88,7 @@ private:
     QIcon thumbnailFor(const QDir& dir, const QString& baseName, IconCache& fresh);
 
     QMenu*    m_menu = nullptr;
+    Kind      m_kind = Kind::Panoramas;
     QString   m_currentPath; // the panorama shown as selected ("": the procedural studio, no panoramas in the library)
     IconCache m_iconCache; // a member, not a function static: QIcon pixmaps must not outlive
                            // the QApplication (static destruction runs after the platform

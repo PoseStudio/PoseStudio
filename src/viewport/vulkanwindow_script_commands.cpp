@@ -24,6 +24,7 @@
 #include "vulkanwindow.h"
 
 #include "ikscript.h"
+#include "builtinlibrary.h" // the scripted `asset openfile`'s built-in files
 #include "importformats.h" // the scripted `import`'s route by extension
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
@@ -932,11 +933,12 @@ ScriptFlow VulkanWindow::scriptDocumentCommand(const QString& cmd, const QString
         say("[ikscript]   project %s: %s%s%s%s\n", saved ? "saved" : "NOT saved", qPrintable(path), reason.isEmpty() ? "" : " (",
             qPrintable(reason), reason.isEmpty() ? "" : ")");
     } else if (command.is("openproject", 2)) {
-        // openproject <name.pss>: File -> Open from the run's folder — the scene reset and every
-        // figure re-imported and restored (the recovery dialog's re-pointing is not driven here).
+        // openproject <name.pss>: File -> Open from the run's folder (else a test asset of that
+        // name: a project made for the test) — the scene reset and every figure re-imported and
+        // restored (the recovery dialog's re-pointing is not driven here).
         std::vector<std::string> missing;
         std::string              error;
-        const int status = loadProjectFile(s.runPath(w[1]), {}, missing, error);
+        const int status = loadProjectFile(s.runOrAssetPath(w[1]), {}, missing, error);
         say("[ikscript]   project %s%s%s\n", status == 0 ? "opened" : status == 1 ? "has missing sources" : "NOT opened: ",
             status < 0 ? error.c_str() : "", status == 1 ? (" " + missing.front()).c_str() : "");
     } else if (command.is("new")) {
@@ -1016,7 +1018,7 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
     } else if (command.is("renderwindow")) {
         // renderwindow [start]: the Render window, as Render → Show Render Window opens it —
         // with `start`, as Render → Render Image does (from the event loop: `wait` before
-        // driving it with `ui`; `uienabled.render.stop.0` reads 1 while its render runs).
+        // driving it with `ui`; `renderactive` reads 1 while its render runs).
         emit renderWindowRequested(w.size() > 1 && w[1].compare(QLatin1String("start"), Qt::CaseInsensitive) == 0);
     } else if (command.is("windowsize", 3)) {
         // windowsize <width> <height>: the main window resized, as the user resizes it (logical
@@ -1047,11 +1049,17 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
         // name has a space in it). Read the outcome with `exists.<path>` / `count.<glob>`.
         QStringList words = w.mid(1);
         const QString op = words[0].toLower();
-        if (op == QLatin1String("duplicate") || op == QLatin1String("delete")) {
+        if (op == QLatin1String("duplicate") || op == QLatin1String("delete") || op == QLatin1String("openfile")) {
             words = QStringList{op, words.mid(1).join(QLatin1Char(' '))};
         }
         const auto inRun = [&s](const QString& path) { return QDir::cleanPath(s.absoluteRunPath(path)); };
-        words[1] = inRun(words[1]);
+        // (`openfile <file>`: the file opened as a double-click in the library opens it — a path
+        // in the run's folder, else in the BUILT-IN library: `asset openfile Backdrops/…`.)
+        if (op == QLatin1String("openfile") && !QFileInfo::exists(inRun(words[1])) && QFileInfo(words[1]).isRelative()) {
+            words[1] = QDir::cleanPath(BuiltInLibrary::root() + QLatin1Char('/') + words[1]);
+        } else {
+            words[1] = inRun(words[1]);
+        }
         if (words.size() > 2 && op != QLatin1String("rename")) {
             words[2] = inRun(words[2]);
         }
@@ -1190,6 +1198,10 @@ ScriptFlow VulkanWindow::scriptLightingCommand(const QString& cmd, const QString
             lighting.backdropMode = static_cast<int>(value);
             known = true;
         }
+        if (named(kLightingBackdropFitKey)) {
+            lighting.backdropImageFit = static_cast<int>(value);
+            known = true;
+        }
         if (!known) {
             say("[ikscript]   unknown light dial '%s'\n", qPrintable(w[1]));
         }
@@ -1204,6 +1216,10 @@ ScriptFlow VulkanWindow::scriptLightingCommand(const QString& cmd, const QString
         // paper <0|1> | pattern <0|1|2> | undo: THE CARTOON RENDERER's settings (the Cartoon
         // tab), as the tab sets them — see scriptToon.
         scriptToon(w);
+    } else if (command.is("backdrop", 2)) {
+        // backdrop <picture> | none: THE IMAGE BACKDROP's picture, picked as the Environment tab
+        // picks it (and the Image mode with it) — see scriptBackdrop.
+        scriptBackdrop(w, line);
     } else if (command.is("environment", 2)) {
         // environment <file.hdr|.exr>: the Environment tab's panorama pick (a relative path
         // resolves like `texture`'s). The bake runs off-thread: a `shot`, `uishot`, `render` or

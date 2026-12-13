@@ -17,6 +17,7 @@
 #define RENDERSCENE_H
 
 #include "renderengineapi.h"
+#include "renderparts.h"
 
 #include <memory>
 #include <vector>
@@ -32,8 +33,15 @@ struct RenderSplatLayers {
     std::vector<float> all;   ///< RGBA, premultiplied, DISPLAY-referred: every splat — the plate
     std::vector<float> front; ///< RGBA likewise: only the splats in front of the scene's surfaces and of the floor
     /// The backdrop a render draws behind everything, as RGB radiance a pixel (before the
-    /// exposure) — for an ENVIRONMENT backdrop; empty for the scene's flat backdropColor.
+    /// exposure) — for an ENVIRONMENT backdrop, or an IMAGE backdrop (the picture placed and
+    /// adjusted for this render, taken back through the display transform: it comes out of the
+    /// composite as it was shown); empty for the scene's flat backdropColor.
     std::vector<float> backdrop;
+    /// The backdrop is an IMAGE BACKDROP's picture: the render is laid over the plate in the
+    /// picture's OWN light (its display values decoded) — a photograph is a display picture, and
+    /// laid on it in the render's light, the near-whites of a picture taken back through the ACES
+    /// fit hid the floor's shadow (SplatComposite::compose).
+    bool pictureBackdrop = false;
 };
 
 /// A CARTOON RENDER's picture (VulkanWindow::renderCartoon): made by the viewport's own cartoon
@@ -76,10 +84,23 @@ public:
     /// the viewport that made this holder, so it is asked right after the capture and on the
     /// same thread. Null when the scene has none, or when they could not be drawn (the render
     /// then goes without them, as it did before there were layers).
-    virtual std::shared_ptr<RenderSplatLayers> splatLayers(int width, int height) {
+    /// A scene with an IMAGE BACKDROP has layers too, with @p withBackdrop: no splat in them,
+    /// the picture as their backdrop — the render is laid over it as over a capture (a
+    /// transparent render asks without: the backdrop is left out of it).
+    virtual std::shared_ptr<RenderSplatLayers> splatLayers(int width, int height, bool withBackdrop) {
         (void)width;
         (void)height;
+        (void)withBackdrop;
         return nullptr;
+    }
+
+    /// The figures' HANDS and FEET as a render of @p width × @p height pixels shows them —
+    /// masks of their own visible flesh (renderparts.h), what AI Enhance's close-ups are laid in
+    /// by. Read from the scene as it was captured; empty for a scene with no figure.
+    virtual std::vector<RenderPart> renderParts(int width, int height) const {
+        (void)width;
+        (void)height;
+        return {};
     }
 };
 

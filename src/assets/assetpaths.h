@@ -28,6 +28,8 @@
 #ifndef ASSETPATHS_H
 #define ASSETPATHS_H
 
+#include "constants.h"
+
 #include <QDir>
 #include <QSet>
 #include <QString>
@@ -74,6 +76,18 @@ inline bool isImageSuffix(const QString& suffix) {
                                                    QStringLiteral("bmp"),  QStringLiteral("webp"), QStringLiteral("gif"),
                                                    QStringLiteral("tif"),  QStringLiteral("tiff")};
     return kImageExtensions.contains(suffix);
+}
+
+/// True for a folder in or under a folder named "Backdrops", in any case (a library's backdrop
+/// folder, Constants::LIBRARY_BACKDROPS_DIRNAME). THE ONE EXCEPTION TO THE ASSET RULE: there a
+/// PICTURE with no file of another kind beside it under its name is an asset of its own — a
+/// backdrop, which a double-click sets behind the figure — and wears itself as its thumbnail.
+inline bool inBackdropsFolder(const QString& folderPath) {
+    const QStringList parts = QDir::fromNativeSeparators(folderPath).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (const QString& part : parts) {
+        if (part.compare(QLatin1String(Constants::LIBRARY_BACKDROPS_DIRNAME), Qt::CaseInsensitive) == 0) return true;
+    }
+    return false;
 }
 
 } // namespace AssetScan

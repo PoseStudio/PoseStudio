@@ -8,6 +8,9 @@
 
 #include "rendersession.h"
 
+#include "enhanceservice.h"
+#include "enhancestage.h"
+
 #include "parallelfor.h"
 
 #include <QCoreApplication>
@@ -118,6 +121,12 @@ RenderSession::RenderSession(QObject* parent) : QObject(parent) {
 
 RenderSession::~RenderSession() {
     liveSessions().removeOne(this);
+    if (m_stageCounted) {
+        // (Its run ends with the stage, below: the count is given back now, unannounced — the
+        // listeners are told by the next change, as the render's own count below is.)
+        m_stageCounted = false;
+        g_activeRenders = std::max(g_activeRenders - 1, 0);
+    }
     // A render still running is ended WITHOUT a word to the session's listeners: they are its
     // owner's slots, and an owner that holds the session by value is half destroyed by now (its
     // later members are gone, its QObject base and so the connections are not). Nobody is left
@@ -252,10 +261,12 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
 
     // GAUSSIAN SPLATS: the engine cannot draw them, so the scene is rendered over nothing — its
     // floor's shadows kept as coverage — and composited into the capture's own layers, which the
-    // viewport draws now at this render's size (splatcomposite.h).
+    // viewport draws now at this render's size (splatcomposite.h). An IMAGE BACKDROP the same
+    // way: the picture is the layers' backdrop (and a transparent render asks for none).
     m_composite.reset();
     m_composited = false;
-    if (std::shared_ptr<RenderSplatLayers> layers = m_scene->splatLayers(m_options.width, m_options.height)) {
+    m_coverage = QImage();
+    if (std::shared_ptr<RenderSplatLayers> layers = m_scene->splatLayers(m_options.width, m_options.height, !m_options.transparent)) {
         if (layers->width == m_options.width && layers->height == m_options.height) {
             SplatComposite::View compositeView;
             compositeView.tonemap = m_tonemap;
@@ -272,6 +283,15 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
         }
     }
 
+    // THE CARD: the AI Enhance pass's helper holds gigabytes of it, and is told to quit
+    // (enhanceservice.h) whichever session's render this is. This session's own pass lets its
+    // result go.
+    if (m_stage) {
+        m_stage->clear();
+    }
+    if (EnhanceService* service = EnhanceService::existing()) {
+        service->releaseCard(tr("A render started."));
+    }
     m_linear.assign(static_cast<std::size_t>(m_options.width) * static_cast<std::size_t>(m_options.height) * 4u, 0.0f);
     m_image = QImage();
     m_shownVersion = 0;
@@ -312,6 +332,10 @@ bool RenderSession::showPicture(CartoonPicture picture) {
     }
     m_composite.reset();
     m_composited = false;
+    m_coverage = QImage();
+    if (m_stage) {
+        m_stage->clear(); // (the pass is for an engine's render: Render AI renders one first)
+    }
     m_cartoon = true;
     m_options.width = picture.width;
     m_options.height = picture.height;
@@ -366,13 +390,52 @@ void RenderSession::finishRun() {
     }
     g_activeRenders = std::max(g_activeRenders - 1, 0);
     emit activity()->changed(g_activeRenders);
+    // THE HANDS AND FEET the picture shows (renderparts.h): AI Enhance's close-ups are laid in by
+    // them — read from the scene as it was captured, while it is still held, and only where the
+    // pass can run.
+    m_parts.clear();
+    if (m_scene && m_status.state == renderapi::State::Finished && !m_image.isNull() && EnhanceService::helperPresent()) {
+        m_parts = m_scene->renderParts(m_image.width(), m_image.height());
+    }
     m_scene.reset(); // the engine is done with it
     // (… and so is the composite: the last image has been made — stop() and poll() refresh it
     // before they come here — and its plate and front layers are two float pictures of the
     // render's size, 266 MB at 4K, that nothing reads again. compositesSplats() remembers.)
     m_composite.reset();
+    // A finished render's picture is the AI Enhance pass's to run on, when it is asked to — handed
+    // over BEFORE the end is announced, so that a listener of ended() can run the pass on it (the
+    // Render window's Render AI, which renders first when no Cycles render is shown). (Not from
+    // the destructor: its signals are blocked, and its stage goes with it.)
+    const bool finished = m_status.state == renderapi::State::Finished && !m_image.isNull();
+    if (finished && m_stage && !signalsBlocked()) {
+        m_stage->setPicture(m_image, m_coverage, m_parts);
+    }
     emit statusChanged();
     emit ended();
+}
+
+const QImage& RenderSession::image() const {
+    return (m_stage && m_stage->showsEnhanced()) ? m_stage->shown() : m_image;
+}
+
+EnhanceStage* RenderSession::enhanceStage() {
+    if (!m_stage) {
+        m_stage = std::make_unique<EnhanceStage>();
+        connect(m_stage.get(), &EnhanceStage::shownChanged, this, &RenderSession::imageChanged);
+        connect(m_stage.get(), &EnhanceStage::stateChanged, this, &RenderSession::statusChanged);
+        connect(m_stage.get(), &EnhanceStage::runningChanged, this, [this](bool running) {
+            if (running == m_stageCounted) {
+                return;
+            }
+            m_stageCounted = running;
+            g_activeRenders = running ? g_activeRenders + 1 : std::max(g_activeRenders - 1, 0);
+            emit activity()->changed(g_activeRenders);
+        });
+        if (!m_cartoon && !m_running && m_status.state == renderapi::State::Finished && !m_image.isNull()) {
+            m_stage->setPicture(m_image, m_coverage, m_parts); // (a render that finished before the pass was asked for)
+        }
+    }
+    return m_stage.get();
 }
 
 void RenderSession::poll() {
@@ -414,8 +477,28 @@ void RenderSession::refreshImage() {
         return; // (no memory for the 8-bit picture: the render goes on unshown; save() says there is none)
     }
     if (m_composite) {
-        // The scene laid into its Gaussian splats: the display picture, and the same picture in
-        // linear light in place of the engine's (what an OpenEXR file is saved from).
+        // Over an image backdrop the engine's coverage is the AI Enhance pass's matte (the
+        // backdrop kept: enhancestage.h) — read before the composite writes over the pixels.
+        if (m_composite->overPicture()) {
+            if (m_coverage.size() != QSize(w, h)) {
+                m_coverage = QImage(w, h, QImage::Format_Grayscale8);
+            }
+            if (!m_coverage.isNull()) {
+                const float*    linear = m_linear.data();
+                uchar*          bits = m_coverage.bits();
+                const qsizetype stride = m_coverage.bytesPerLine();
+                parallelFor(h, [&](int y) {
+                    const float* in = linear + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u;
+                    uchar*       out = bits + static_cast<qsizetype>(y) * stride;
+                    for (int x = 0; x < w; ++x) {
+                        out[x] = displayToByte(in[4 * x + 3]);
+                    }
+                });
+            }
+        }
+        // The scene laid into its Gaussian splats or over an image backdrop: the display picture,
+        // and the same picture in linear light in place of the engine's (what an OpenEXR file is
+        // saved from).
         m_composite->compose(m_linear.data(), m_image.bits(), static_cast<std::size_t>(m_image.bytesPerLine()), m_linear.data());
         emit imageChanged();
         return;
@@ -458,12 +541,37 @@ bool RenderSession::save(const QString& path, QString* error) const {
     if (m_image.isNull() || m_linear.empty()) {
         return fail(tr("There is no image to save yet."));
     }
+    // WHAT IS SHOWN IS SAVED: the AI Enhance pass's picture, when it is the one shown (image()).
+    const QImage& shown = image();
+    const bool enhanced = (&shown != &m_image);
     if (QFileInfo(path).suffix().compare(QStringLiteral("exr"), Qt::CaseInsensitive) == 0) {
         // The engine's linear pixels, 32-bit float. Encoded in memory and written through QFile,
-        // so a path with characters outside the system code page is written like any other.
+        // so a path with characters outside the system code page is written like any other. An
+        // enhanced picture has no linear pixels of its own: its display values are taken back
+        // through the display transform (displayDecode), premultiplied by its alpha as the
+        // engine's colors are.
+        std::vector<float> decoded;
+        const float* pixels = m_linear.data();
+        if (enhanced) {
+            const QImage rgba = shown.convertToFormat(QImage::Format_RGBA8888);
+            decoded.resize(static_cast<std::size_t>(rgba.width()) * static_cast<std::size_t>(rgba.height()) * 4u);
+            const bool tonemap = m_tonemap && !m_cartoon;
+            for (int y = 0; y < rgba.height(); ++y) {
+                const uchar* in = rgba.constScanLine(y);
+                float* out = decoded.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rgba.width()) * 4u;
+                for (int x = 0; x < rgba.width(); ++x, in += 4, out += 4) {
+                    const float alpha = static_cast<float>(in[3]) / 255.0f;
+                    for (int c = 0; c < 3; ++c) {
+                        out[c] = displayDecode(static_cast<float>(in[c]) / 255.0f, tonemap) * alpha;
+                    }
+                    out[3] = alpha;
+                }
+            }
+            pixels = decoded.data();
+        }
         unsigned char* buffer = nullptr;
         const char*    exrError = nullptr;
-        const int      bytes = SaveEXRToMemory(m_linear.data(), m_options.width, m_options.height, 4, /*fp16=*/0, &buffer, &exrError);
+        const int      bytes = SaveEXRToMemory(pixels, shown.width(), shown.height(), 4, /*fp16=*/0, &buffer, &exrError);
         if (bytes <= 0 || buffer == nullptr) {
             const QString why = exrError != nullptr ? QString::fromUtf8(exrError) : tr("The image could not be encoded.");
             if (exrError != nullptr) {
@@ -487,7 +595,7 @@ bool RenderSession::save(const QString& path, QString* error) const {
                                      : tr("\"%1\" is not a kind of image that can be written: end the file name in .png, .jpg or .exr.")
                                            .arg(QString::fromLatin1(format)));
     }
-    if (!m_image.save(path)) {
+    if (!shown.save(path)) {
         return fail(tr("The image could not be written to %1.").arg(path));
     }
     return true;

@@ -70,7 +70,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | `Ctrl+S` | File → Save — save the scene to its `.pss` file (asks for a place first if it has none) |
 | `Ctrl+Shift+S` | File → Save As… — save the scene under a new `.pss` name |
 | `Ctrl+Q` | Quit |
-| `F12` | Render → Render Image — render the scene as the viewport shows it (a [Cartoon render](cartoon.md) while the viewport is in the Cartoon Shaded mode) |
+| `F12` | Render → Render Image — a Cycles render of the scene as it is now, in the Render window on its Cycles tab; in the Render window itself, what its Render button does |
 
 ## Asset Manager
 
@@ -153,13 +153,12 @@ The [Asset Manager](#asset-manager)'s keys and gestures all work here. In additi
 | The small button beside a dial | Return it to 100, the calibrated amount |
 | **Restore Defaults** | Everything on, every dial at 100 |
 
-## Cartoon tab
+## Cartoon tab (Render window)
 
 | Gesture | Action |
 | --- | --- |
 | The **Style** picker | Set every value of the tab at once, except the Eyes group; reads *Custom* once a value is changed |
-| **Show in Viewport** | Switch the viewport to the Cartoon Shaded mode |
-| **Render** | Open the Render window and make a Cartoon render |
+| **Render Cartoon**, in the window's footer | Make a Cartoon render with the tab's settings (the footer's Render button, while this tab is in front) |
 | Drag across a value | Scrub it; `Shift` + drag for fine steps; click to type |
 | Click a color swatch | Open the color picker; `Cancel` changes nothing |
 | The small button beside a row | Restore that setting's default |
@@ -169,10 +168,13 @@ The [Asset Manager](#asset-manager)'s keys and gestures all work here. In additi
 
 | Key or gesture | Action |
 | --- | --- |
-| `F12` (in the main window or the Render window) | Open the window and start a render |
-| `Esc` | Stop the render; with nothing rendering, close the window |
+| `F12` in the main window | Open the window on its Cycles tab and make a Cycles render of the scene as it is now |
+| `F12` in the Render window | What its Render button does: a render, **Render AI** while the AI Enhance tab is in front, a Cartoon render while the Cartoon tab is (nothing while the button is greyed) |
+| `Esc` | Stop the render, or AI Enhance while it works; with nothing running, close the window |
+| `Ctrl+Enter` in the AI Enhance prompt box | **Render AI** |
 | `Ctrl+S` | Save Image… |
 | Drag across **Samples** | Change it in steps of 8; `Shift` + drag in single steps; click to type |
+| Click a tab at the window's right | Show the Render, AI Enhance or Cartoon settings |
 
 ## This manual
 

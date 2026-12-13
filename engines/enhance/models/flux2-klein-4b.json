@@ -1,0 +1,62 @@
+{
+  "format": "posestudio.enhance-model",
+  "version": 1,
+  "id": "flux2-klein-4b",
+  "name": "FLUX.2 klein 4B",
+  "family": "Flux.2 klein",
+  "about": "The standard AI Enhance model: Black Forest Labs' FLUX.2 klein 4B image editing model (4-bit GGUF), with the Qwen3 4B text encoder and the FLUX.2 VAE.",
+  "files": [
+    {
+      "role": "diffusion",
+      "name": "flux-2-klein-4b-Q4_0.gguf",
+      "url": "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF/resolve/3b1f5a9dc3abb32238b053aeb3d823c30afdacbd/flux-2-klein-4b-Q4_0.gguf",
+      "sha256": "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4",
+      "bytes": 2460378560,
+      "license": "Apache-2.0",
+      "source": "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF"
+    },
+    {
+      "role": "textEncoder",
+      "name": "Qwen3-4B-Q4_K_M.gguf",
+      "url": "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/22c9fc8a8c7700b76a1789366280a6a5a1ad1120/Qwen3-4B-Q4_K_M.gguf",
+      "sha256": "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a",
+      "bytes": 2497281312,
+      "license": "Apache-2.0",
+      "source": "https://huggingface.co/unsloth/Qwen3-4B-GGUF"
+    },
+    {
+      "role": "vae",
+      "name": "flux2-vae.safetensors",
+      "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294/vae/diffusion_pytorch_model.safetensors",
+      "sha256": "ca70d2202afe6415bdbcb8793ba8cd99fd159cfe6192381504d6c4d3036e0f04",
+      "bytes": 168120878,
+      "license": "Apache-2.0",
+      "source": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B"
+    }
+  ],
+  "defaults": {
+    "recipe": "edit",
+    "steps": 8,
+    "cfg": 1.0,
+    "sampler": "euler",
+    "prompt": "Make this 3D render look like a real photograph of the same person. Realistic, healthy skin with subtle natural texture, realistic eyes and lips. Keep everything else exactly the same: the face, identity, hair, the body and its anatomy, anything worn or not worn, pose, hands, framing, lighting and background.",
+    "negative": "",
+    "negativeCfg": 1.5,
+    "denoise": [
+      0.4,
+      0.8
+    ],
+    "strength": 50,
+    "maxPixels": 1048576,
+    "flashAttention": true,
+    "closeups": {
+      "hand": "Make this 3D render look like a real photograph of the same hand. Realistic skin with subtle natural texture, natural knuckles, fine skin creases and natural fingernails. Keep its shape, size and pose, the number of fingers and everything else in the picture exactly the same.",
+      "foot": "Make this 3D render look like a real photograph of the same foot. Realistic skin with subtle natural texture, natural toes, fine skin creases and natural toenails. Keep its shape, size and pose, the number of toes and everything else in the picture exactly the same.",
+      "denoise": [
+        0.4,
+        0.6
+      ],
+      "size": 512
+    }
+  }
+}

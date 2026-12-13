@@ -1,0 +1,155 @@
+# THE IMAGE BACKDROP (2026-12-11): a picture behind the figure — the Environment tab's Backdrop
+# Mode `Image`, its picture menu (the built-in library's Backdrops folder and the user's), Fit,
+# Zoom, Offset X / Y, Brightness, Contrast, Saturation and Blur — in every shading mode, through
+# undo, a project's save and open, and a double-click on a picture in the library.
+# `backdrop <file> | none` is the tab's pick (a file name alone is looked up in the backdrop
+# menu's folders); the dials are driven through the tab's own controls with `ui`, the dials'
+# order the tab's: environment.dial 4 Zoom, 5 Offset X, 6 Offset Y, 7 Brightness, 8 Contrast,
+# 9 Saturation, 10 Blur. The pictures come with PoseStudio (resources/assets/Backdrops: no
+# vendor content). Shots LOOKED AT on the sheet; the renders are render/backdrop.txt's.
+view home
+light keyElevationDeg 30
+light keyAzimuthDeg 40
+shot 00_no_backdrop
+shotref
+expect backdrop.mode == 0
+expect backdrop.on == 0
+expect uivalue.environment.backdrop.0 == 0
+# The Image mode chosen in the tab with no picture yet takes the menu's first picture. (The
+# picture is read on a worker: a shot waits for it, so `backdrop.on` and the size are read after
+# one.)
+ui pick environment.backdrop 0 3
+expect backdrop.mode == 3
+expect backdrop.image == 1
+shot 01_first_picture
+expect backdrop.on == 1
+expect backdrop.failed == 0
+expect backdrop.width > 1000
+expect shot.fromref > 20
+# A picture picked by name (the menu's pick), in Image mode already.
+backdrop Engin Akyurt 001.jpg
+expect backdrop.mode == 3
+expect uivalue.environment.backdrop.0 == 3
+shot 02_pbr
+shotref
+# It shows in every shading mode, the grid's lines hidden behind it.
+shade 2
+expect backdrop.on == 1
+shot 03_texture
+shade 4
+expect backdrop.on == 1
+shot 04_cartoon
+shade 6
+shot 05_clay
+shade 9
+expect backdrop.on == 1
+shot 06_wireframe
+shade 13
+shot 07_albedo
+shade 14
+shot 08_ao
+shade 0
+shot 09_pbr_again
+expect shot.fromref < 1
+# Fit: Fill (0) covers the frame, Fit (1) shows the whole picture with the flat grey beside it,
+# Stretch (2) fills the frame out of proportion.
+ui pick environment.backdropfit 0 1
+expect uivalue.environment.backdropfit.0 == 1
+shot 10_fit
+expect shot.fromref > 2
+ui pick environment.backdropfit 0 2
+shot 11_stretch
+ui pick environment.backdropfit 0 0
+shot 12_fill
+expect shot.fromref < 1
+# The dials, each with its restore button.
+expect uivalue.environment.dial.4 == 100
+ui set environment.dial 4 160
+ui set environment.dial 5 25
+ui set environment.dial 6 -10
+shot 13_zoom_offset
+expect shot.fromref > 5
+ui click environment.restore 4
+ui click environment.restore 5
+ui click environment.restore 6
+expect uivalue.environment.dial.4 == 100
+expect uivalue.environment.dial.5 == 0
+expect uivalue.environment.dial.6 == 0
+shot 14_placed_back
+expect shot.fromref < 1
+ui set environment.dial 7 45
+ui set environment.dial 9 0
+shot 15_dark_grey
+expect shot.fromref > 5
+ui set environment.dial 8 170
+shot 16_contrast
+ui click environment.restore 7
+ui click environment.restore 8
+ui click environment.restore 9
+ui set environment.dial 10 70
+shot 17_blur
+ui click environment.restore 10
+shot 18_restored
+expect shot.fromref < 1
+# Each dial change was ONE undo step (a scrub or a type-in is a bracket of its own): the blur's
+# restore undone brings the blur back, and undone again the blur goes.
+undo
+expect uivalue.environment.dial.10 == 70
+undo
+expect uivalue.environment.dial.10 == 0
+redo
+expect uivalue.environment.dial.10 == 70
+ui click environment.restore 10
+# Off and back: none leaves the Image mode and forgets the picture; undone, both come back.
+backdrop none
+expect backdrop.mode == 0
+expect backdrop.image == 0
+expect backdrop.on == 0
+shot 19_none
+undo
+expect backdrop.mode == 3
+expect backdrop.image == 1
+shot 20_undone
+expect shot.fromref < 1
+# The Environment and Dome modes do not show the picture, and the picture is kept for when the
+# Image mode is chosen again.
+ui pick environment.backdrop 0 1
+expect backdrop.on == 0
+expect backdrop.image == 1
+ui pick environment.backdrop 0 3
+expect backdrop.on == 1
+shot 21_back_to_image
+expect shot.fromref < 1
+# An orthographic view: the picture still fills the frame.
+view front
+shot 22_front_ortho
+view home
+# THE PROJECT carries the picture and every option.
+ui set environment.dial 4 130
+ui set environment.dial 9 40
+ui pick environment.backdropfit 0 1
+saveproject backdrop.pss
+expect dirty == 0
+new
+expect backdrop.mode == 0
+expect backdrop.image == 0
+openproject backdrop.pss
+expect backdrop.mode == 3
+expect backdrop.image == 1
+expect backdrop.on == 1
+expect dirty == 0
+expect uivalue.environment.dial.4 == 130
+expect uivalue.environment.dial.9 == 40
+expect uivalue.environment.backdropfit.0 == 1
+shot 23_project_reopened
+# An edit after the open marks the project changed.
+ui set environment.dial 4 100
+expect dirty == 1
+# A DOUBLE-CLICK on a picture in a library's Backdrops folder sets it as the backdrop (a picture
+# anywhere else opens with the operating system, as before).
+backdrop none
+asset openfile Backdrops/Pexels/Corridors/Adrien Olichon 001.jpg
+expect backdrop.mode == 3
+expect backdrop.image == 1
+shot 24_from_the_library
+expect backdrop.on == 1

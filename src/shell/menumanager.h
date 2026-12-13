@@ -28,6 +28,7 @@ class DocumentActions;
 class QAction;
 
 namespace pose {
+class RenderWindow;
 class ViewportWidget;
 }
 
@@ -71,15 +72,12 @@ public:
     /// Asset Manager's "Manage Asset Folders" context menu action).
     void openPreferencesDialog(const QString &initialTab = QString());
 
-    /// Which engine a render is asked with: the one that draws what the viewport shows (the
-    /// Cartoon engine in the Cartoon Shaded mode, Cycles in a photoreal one, else the Render
-    /// window's own choice), or the Cartoon engine whatever the viewport shows.
-    enum class RenderWith { ViewportMode, Cartoon };
-    /// Render → Render Image / Show Render Window, F12, the strip's Render button and the Cartoon
-    /// tab's: opens the Render window (src/render/) on the viewport's scene and, with @p start,
-    /// begins a render. Explains itself where a Cycles render is asked of a copy without the
-    /// Cycles engine.
-    void renderImage(bool start, RenderWith with = RenderWith::ViewportMode);
+    /// Render → Render Image / Show Render Window, F12 and the strip's Render button: opens the
+    /// Render window (src/render/) on the viewport's scene and, with @p start, renders the scene
+    /// as it is now (RenderWindow::renderScene: the Cycles tab in front — the Cartoon tab in a
+    /// copy without Cycles — whatever the window showed). Without @p start the
+    /// window is shown as it was left.
+    void renderImage(bool start);
 
     /// Applies the pose file at @p path onto the figure being posed — what File → Load Pose does
     /// with the file its dialog returns, and what a library tab asks for a `.pose` opened in it
@@ -105,6 +103,13 @@ private:
     using ImportRoute = void (pose::ViewportWidget::*)(const QString &);
     void importWithDialog(const QString &title, const QString &filter, ImportRoute route);
 
+    /// The process's Render window, opened, shown and given what it needs of the viewport: the
+    /// scene's and the Cartoon picture's sources, and — the first time — its CARTOON TAB, the
+    /// cartoon renderer's settings panel (properties/toonpanel.h), made here with the viewport it
+    /// controls (the window knows nothing of the viewport). Shared by renderImage and Render →
+    /// Cartoon Settings….
+    pose::RenderWindow *openRenderWindow();
+
     /// Saves / loads the current figure's pose to/from a `.pose` file via a file dialog.
     void savePoseFile();
     void loadPoseFile();
@@ -115,6 +120,7 @@ private:
     QList<QPointer<AssetManagerWidget>> m_libraryBrowsers; ///< See addLibraryBrowser.
     pose::ViewportWidget *viewportWidget = nullptr;
     QAction *m_showSkeletonAction = nullptr; // View → Show Skeleton; wired in setViewportWidget
+    bool m_cartoonPanelGiven = false; // the Render window has its Cartoon tab (openRenderWindow)
     // Edit → Turn Joint with Mouse → Bend / Side-Side / Twist (B / S / T); wired and kept
     // enabled-with-the-selection in setViewportWidget.
     QAction *m_turnJointActions[3] = {nullptr, nullptr, nullptr};

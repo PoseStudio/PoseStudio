@@ -8,7 +8,7 @@ The panel has two parts, with a draggable divider between them: the **tree** abo
 
 An asset library is simply a folder. PoseStudio starts with two:
 
-- **Built-In** — the library that ships with the application. It holds the stock content, one folder for each kind: the base figures (`Reflex`, named after PoseStudio's base character — its two entries are placeholders in this version, and cannot be imported), the materials (`Materials`) and the lighting environments (`HDRIs`). Content that comes from somewhere else stands in a folder that says so — `HDRIs\Poly Haven`, `Materials\Poly Haven` — with a *Poly Haven* entry in it that opens their site. It lies in the application's own folder and belongs to it — an update replaces it — so PoseStudio reads it and never changes it: its saved materials have no Rename, Move or Delete, and nothing can be moved or installed into it.
+- **Built-In** — the library that ships with the application. It holds the stock content, one folder for each kind: the base figures (`Reflex`, named after PoseStudio's base character — its two entries are placeholders in this version, and cannot be imported), the materials (`Materials`), the lighting environments (`HDRIs`) and the backdrop pictures (`Backdrops`). Content that comes from somewhere else stands in a folder that says so — `HDRIs\Poly Haven`, `Materials\Poly Haven` — with a *Poly Haven* entry in it that opens their site. It lies in the application's own folder and belongs to it — an update replaces it — so PoseStudio reads it and never changes it: its saved materials have no Rename, Move or Delete, and nothing can be moved or installed into it.
 - **My PoseStudio Library** — created in your Documents folder on first launch, for your own content. It starts empty, and no installer or update ever writes into it.
 
 Add your own with **Edit → Preferences → Assets → Add Asset Folder…** — **Manage Asset Folders** in the tree's context menus is a shortcut to that page. Pick the *root* folder of a content library; everything beneath it is browsed. A folder is registered once, however its path is spelled: adding it again in another spelling or case says it is a library already. Remove a library from the same page — that only unregisters the folder, nothing on disk is touched. The tree lists the built-in library first, then yours by folder name, and skips a library whose folder has gone missing. (Should no library folder exist at all, the tree shows an **Add Asset Folder** link in their place.)
@@ -26,6 +26,8 @@ The picture can be named after the file in three ways:
 Where several pictures are named after one asset, the largest file is its thumbnail. The grid lists an asset under its whole name without the extension, so `Material.001.psm` and `Material.002.psm` are *Material.001* and *Material.002*, each with its own picture. Whether a file is an asset at all is decided by its name up to the first dot: a `Material.003.psm` with no picture of its own is still listed while one of its neighbours' pictures is there, and wears the largest of them.
 
 Most character content is delivered this way — every preset comes with its own preview — so a content folder added as a library is browsable at once.
+
+**One exception: a `Backdrops` folder.** In a folder named `Backdrops` (in any case), and the folders inside it, a picture is an asset of its own — a backdrop — shown with itself as its thumbnail. Double-click one and it becomes the [picture behind the figure](environment.md#a-picture-behind-the-figure). A picture that is some other file's thumbnail (the *Pexels* link's picture beside its link) is still that file's. A lone picture anywhere else is not listed, as above.
 
 ## Hiding files and folders
 
@@ -50,6 +52,7 @@ Dot names are the convention macOS and Linux use for hidden files, so their file
   - a pose (`.pose`) is applied to the figure you are posing, as **File → Load Pose…** does;
   - a project (`.pss`) is opened, as **File → Open** does — it asks about unsaved changes first;
   - a lighting panorama (`.hdr`, `.exr`) becomes the scene's environment;
+  - a picture in a `Backdrops` folder becomes the [picture behind the figure](environment.md#a-picture-behind-the-figure);
   - a script link (`.dsa`) is followed — see [Script links](#script-links);
   - anything else opens in whatever application your system uses for that file type.
 - Double-click a folder shortcut to enter the folder.

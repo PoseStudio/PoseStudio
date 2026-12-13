@@ -102,6 +102,10 @@ struct ProjectFigure {
 struct ProjectEnvironment {
     std::string       hdri;  ///< The chosen panorama's path (empty = the procedural studio).
     LightingSettings  settings;
+    /// The IMAGE BACKDROP's picture (`backdropImage`; scene/backdropimage.h): empty = none (and
+    /// every project saved before 2026-12-11). Its mode and dials are `settings`' own
+    /// (backdropMode 3, backdropImage*). Written only where there is one.
+    std::string       backdropImage;
 };
 
 /// The saved camera framing (scene/camera.h's orbit state).

@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
+/**
+ * @file fakehelper.cpp
+ * @brief PoseStudioEnhanceFake: the AI Enhance helper with its generation replaced by a
+ *        stand-in, for the tests.
+ *
+ * It is the REAL helper's command loop (engines/enhance/helperloop.cpp) over an engine that
+ * loads nothing and only alters the picture: each pixel value v becomes
+ *     v * (1 - denoise) + (255 - v) * denoise
+ * (rounded), so a test can say exactly what a run must give. It takes
+ * `min(steps, floor(steps * denoise) + 1)` sampling steps and reports them as the runtime does
+ * (measured on the real helper with stable-diffusion.cpp: 5 steps for 8 at a denoise of 0.6) —
+ * a `progress` event at step 0, then one for each step done.
+ *
+ * The application uses it in place of the real helper when POSESTUDIO_ENHANCE_HELPER names it
+ * (LocalEnhanceBackend::helperPath); tools/enhance/check_enhance.cpp drives it. Its levers,
+ * read at start:
+ *
+ *   POSESTUDIO_ENHANCE_FAKE_STEP_MS=<ms>   how long each step takes (default 15)
+ *   POSESTUDIO_ENHANCE_FAKE_CRASH_AT=<n>   the process aborts when step n is reached — a helper
+ *                                          that dies mid-run, as the runtime does on an assert
+ *   POSESTUDIO_ENHANCE_FAKE_PROTOCOL=<n>   announces protocol version n in `ready`
+ *   POSESTUDIO_ENHANCE_FAKE_MUTE=1         never says `ready` (reads its input and ignores it)
+ *   POSESTUDIO_ENHANCE_FAKE_PROBE_CRASH=<s> aborts while probing a file whose path contains s
+ *   POSESTUDIO_ENHANCE_FAKE_PROBE_HANG=<s>  never answers a probe of a file whose path contains s
+ *
+ * A `load` needs its diffusion file to exist (any file: the tests write one), so a missing
+ * model fails as with the real helper.
+ */
+
+#include "helperloop.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <thread>
+
+namespace {
+
+using namespace pose::enhance;
+
+int envInt(const char* name, int fallback) {
+    const char* value = std::getenv(name);
+    if (value == nullptr || *value == '\0') {
+        return fallback;
+    }
+    return std::atoi(value);
+}
+
+bool fileExists(const std::string& path) {
+    std::error_code code;
+    return std::filesystem::is_regular_file(std::filesystem::u8path(path), code);
+}
+
+class FakeEngine final : public HelperEngine {
+public:
+    FakeEngine() : m_stepMs(envInt("POSESTUDIO_ENHANCE_FAKE_STEP_MS", 15)),
+                   m_crashAt(envInt("POSESTUDIO_ENHANCE_FAKE_CRASH_AT", 0)) {}
+
+    std::string name() const override { return "PoseStudioEnhanceFake 1"; }
+
+    bool probe(const std::string& file, const ModelFileInfo& info, std::string& family, std::string& error) override {
+        // (The runtime tells the family by the tensors; the stand-in knows one: a file with a
+        // diffusion model in it.)
+        const char* crash = std::getenv("POSESTUDIO_ENHANCE_FAKE_PROBE_CRASH");
+        if (crash != nullptr && *crash != 0 && file.find(crash) != std::string::npos)
+            std::abort();
+        const char* hang = std::getenv("POSESTUDIO_ENHANCE_FAKE_PROBE_HANG");
+        if (hang != nullptr && *hang != 0 && file.find(hang) != std::string::npos) {
+            for (;;)
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+        if (!info.diffusion) {
+            error = "no diffusion model in " + file;
+            return false;
+        }
+        family = "fake";
+        return true;
+    }
+
+    bool load(const LoadRequest& request, std::string& family, std::string& error) override {
+        if (!fileExists(request.diffusion)) {
+            error = "no such file: " + request.diffusion;
+            return false;
+        }
+        // The runtime's rule: a file handed over as a diffusion model alone needs a text encoder
+        // beside it (it is read lazily, so the runtime's own refusal comes at the first run; the
+        // stand-in says it at the load). A file with no text encoder is a whole checkpoint, read
+        // as one (modelFileOption).
+        if (request.textEncoder.empty() && std::string(modelFileOption(request)) != "model_path") {
+            error = "a checkpoint or text encoder path is required";
+            return false;
+        }
+        family = "fake";
+        return true;
+    }
+
+    bool run(const RunRequest& request, const Picture& input, Picture& output, const Progress& progress,
+             std::string& /*error*/) override {
+        logLine("fake: run " + std::to_string(input.width) + "x" + std::to_string(input.height) + " at denoise "
+                + std::to_string(request.denoise));
+        const int steps = std::min(request.steps, static_cast<int>(std::floor(request.steps * request.denoise)) + 1);
+        progress("sampling", 0, steps);
+        for (int step = 1; step <= steps; ++step) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(m_stepMs));
+            if (step == m_crashAt) {
+                logLine("fake: aborting at step " + std::to_string(step) + ", as POSESTUDIO_ENHANCE_FAKE_CRASH_AT asks");
+                std::abort();
+            }
+            progress("sampling", step, steps);
+        }
+        output = input;
+        const double keep = 1.0 - request.denoise;
+        for (std::uint8_t& value : output.rgb) {
+            const double mixed = value * keep + (255 - value) * request.denoise;
+            value = static_cast<std::uint8_t>(std::lround(mixed));
+        }
+        return true;
+    }
+
+private:
+    int m_stepMs = 15;
+    int m_crashAt = 0;
+};
+
+} // namespace
+
+int main() {
+    prepareHelperProcess();
+    if (envInt("POSESTUDIO_ENHANCE_FAKE_MUTE", 0) != 0) {
+        std::string line;
+        while (std::getline(std::cin, line)) {
+        }
+        return 0;
+    }
+    FakeEngine engine;
+    return runHelperLoop(engine, envInt("POSESTUDIO_ENHANCE_FAKE_PROTOCOL", kProtocolVersion));
+}

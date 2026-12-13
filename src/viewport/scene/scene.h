@@ -281,6 +281,11 @@ public:
     // binds this set at record time, with the matching light matrix from lightViewProj().
     VkDescriptorSetLayout iblSetLayout() const;
     VkDescriptorSet       iblSet() const;
+    /// The camera block's layout and this frame slot's set (the image backdrop reads the eye ray
+    /// and the key light's matrix through it: backdroplayer.h). The block itself is written when
+    /// the scene records the frame (record / recordOverlays), before the frame is submitted.
+    VkDescriptorSetLayout cameraSetLayout() const;
+    VkDescriptorSet       cameraSet(uint32_t frameIndex) const;
     const glm::mat4&      lightViewProj() const;
 
     // --- Posing UI ---

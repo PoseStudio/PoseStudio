@@ -18,12 +18,12 @@
 #include "database.h"
 #include "devlevers.h"
 #include "documentactions.h"
+#include "enhanceservice.h"
 #include "importformats.h"
 #include "menumanager.h"
 #include "materialpanel.h"
 #include "softbodypanel.h"
 #include "lightspanel.h"
-#include "toonpanel.h"
 #include "splashoverlay.h"
 #include "whatsnewdialog.h"
 #include "preferencesmanager.h"
@@ -102,6 +102,9 @@ int main(int argc, char *argv[]) {
     // isolatedRun — so everything from here on starts at its default in one: its gates and
     // pictures are calibrated on the defaults, whatever the user has dialed in.)
     pose::SoftBodyPanel::applyStoredSettings(); // (the soft body's switches and dials, before any figure is imported)
+    // The AI Enhance pass's model folders: the user's library and Preferences > Assets' list (read
+    // when the pass is first used; enhanceservice.h).
+    pose::EnhanceService::setFoldersProvider(&pose::EnhanceService::applicationFolders);
 
     // --- 3. Main window layout ---
     QMainWindow mainWindow;
@@ -160,10 +163,8 @@ int main(int argc, char *argv[]) {
     sidePanel->addTab(environmentTab, QObject::tr("Environment"));
     // The Lights tab: the scene's light objects — point, spot, area and sun lights (see LightsPanel).
     sidePanel->addTab(new pose::LightsPanel(viewport), QObject::tr("Lights"));
-    // The Cartoon tab: the cartoon renderer's style, shading, lines and paper — what the viewport's
-    // Cartoon Shaded mode shows and a Cartoon render draws (see ToonPanel).
-    pose::ToonPanel *cartoonTab = new pose::ToonPanel(viewport);
-    sidePanel->addTab(cartoonTab, QObject::tr("Cartoon"));
+    // (The Cartoon tab — the cartoon renderer's settings — is the Render window's since
+    // 2026-12-12: MenuManager::openRenderWindow hands it over.)
     // Developer lever: POSESTUDIO_TAB=<title> starts on that side tab (the scripted test's
     // `uishot` then pictures it — tools/ikscripts/README.md).
     if (const QString startTab = qEnvironmentVariable("POSESTUDIO_TAB"); !startTab.isEmpty()) {
@@ -177,11 +178,6 @@ int main(int argc, char *argv[]) {
     menuManager->setAssetManagerWidget(assetsTab);
     menuManager->addLibraryBrowser(materialsLibraryTab);
     menuManager->setViewportWidget(viewport);
-    // The Cartoon tab's Render button: the Render window on its Cartoon engine. (Queued: the
-    // render is made from the event loop, not from inside the button's click.)
-    QObject::connect(cartoonTab, &pose::ToonPanel::renderRequested, menuManager,
-                     [menuManager]() { menuManager->renderImage(/*start=*/true, MenuManager::RenderWith::Cartoon); },
-                     Qt::QueuedConnection);
 
     // Double-clicking an asset in the grid imports it into the viewport — the same entry points the
     // menu and command-line "open with" use: an .obj as a static model, a character figure (.duf/.dsf)
@@ -205,6 +201,9 @@ int main(int argc, char *argv[]) {
         QObject::connect(browser, &AssetManagerWidget::openProjectRequested, documents, &DocumentActions::openProjectFile);
         QObject::connect(browser, &AssetManagerWidget::environmentRequested,
                          environmentTab, &pose::EnvironmentPanel::setEnvironmentFile);
+        // … and a picture in a Backdrops folder made the image backdrop.
+        QObject::connect(browser, &AssetManagerWidget::backdropRequested,
+                         environmentTab, &pose::EnvironmentPanel::setBackdropImageFile);
     }
     // The Materials folder lies inside a library the Asset Manager browses too: files one browser
     // renamed, moved, deleted or installed are read again by the other — at once while that one

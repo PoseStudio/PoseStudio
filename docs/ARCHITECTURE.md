@@ -46,17 +46,22 @@ src/main.cpp                 wiring only: the startup order, the tabs, the signa
       import/                the file readers
       util/  vr/  shaders/   small shared helpers; OpenXR; GLSL
 engines/cycles/              the render engine plugin (built apart, loaded at run time)
+engines/enhance/             the AI Enhance helper process (built apart, started at run time)
 ```
 
 ### The main window
 
 `main.cpp` builds a `QMainWindow` holding a horizontal splitter: the viewport on one side, a
-`QTabWidget` of eight tabs on the other — *Asset Manager*, *Transform*, *Materials*, *Materials
-Library*, *Soft Body Physics*, *Environment*, *Lights*, *Cartoon*. The two library tabs are the
-same class built twice (`AssetManagerWidget`, told apart by an `AssetManagerScope`); the other six
-are one panel class each in `src/properties/`. The menu bar (`MenuManager`) opens the three
-separate windows: Preferences (`PreferencesDialog`), the User Manual (`HelpWindow`) and the Render
-window (`RenderWindow`).
+`QTabWidget` of seven tabs on the other — *Asset Manager*, *Transform*, *Materials*, *Materials
+Library*, *Soft Body Physics*, *Environment*, *Lights*. The two library tabs are the same class
+built twice (`AssetManagerWidget`, told apart by an `AssetManagerScope`); the other five are one
+panel class each in `src/properties/`. The menu bar (`MenuManager`) opens the three separate
+windows: Preferences (`PreferencesDialog`), the User Manual (`HelpWindow`) and the Render window
+(`RenderWindow`). The Render window is laid out as the main window is — the picture, and a tab
+column on the right (*Render*, *AI Enhance*, *Cartoon*) built from the same `propertyrows`
+builders; its *Cartoon* tab is `ToonPanel` (`src/properties/toonpanel`), which `MenuManager::
+openRenderWindow` makes with the viewport and hands over (`RenderWindow::setCartoonPanel`), since
+the Render window knows nothing of the viewport.
 
 The viewport is a *native* child window, so the operating system composites it above ordinary
 sibling widgets. Anything that must appear over it — the control strip in its corner
@@ -103,8 +108,51 @@ Three consequences:
 - **Any change to a struct in that header is an ABI change**: bump
   `POSESTUDIO_RENDER_API_VERSION` and rebuild the engine, the application and
   `PoseStudioRenderCheck` together.
-- `engines/cycles/` is the one folder of the repository that is **not part of PoseStudio's own
-  CMake project**: it is compiled inside Cycles's build tree, with Cycles's flags.
+- `engines/cycles/` is **not part of PoseStudio's own CMake project**: it is compiled inside
+  Cycles's build tree, with Cycles's flags.
+
+### The AI Enhance pass runs in a helper process
+
+The AI Enhance pass (in the making: `docs/AI_ENHANCE_PLAN.md`) makes a render's picture more
+realistic with an image model, through stable-diffusion.cpp. That runtime ends its process on an
+assert or a failed allocation, so it runs in a **separate program**, `PoseStudioEnhance`, built
+from `engines/enhance/` and started from the folder `engines/enhance` beside the executable. The
+application talks to it in JSON lines over its standard input and output; the protocol is one
+header, `src/render/enhance/enhanceprotocol.h`, read by both sides. Pictures travel as PNG files.
+A run is cancelled by killing the helper, which also gives its graphics memory back.
+
+- Like the render engine it is **opt-in at build time** (`-DPOSESTUDIO_WITH_AI_ENHANCE=ON`,
+  `cmake/EnhanceEngine.cmake`), and `engines/enhance/` is a CMake project of its own, configured
+  and built in a tree of its own.
+- The application's side is `src/render/enhance/`: `EnhanceBackend` (the interface: a job in, a
+  picture or a failure out) and `LocalEnhanceBackend` (starts the helper, keeps it and its model
+  between jobs, kills it on cancel, reports a helper that dies).
+- **The models are data**, not code: `engines/enhance/models/` holds a manifest per standard
+  model (its files, each with a pinned URL, a SHA-256, a size and a license, and the settings it
+  is run with) and the settings of each family of model a user may bring. The store
+  (`enhancemodelstore`) says what this machine has — every model in ONE folder, the AI models
+  folder (the application's local data folder's `AI Models` unless Preferences names another):
+  the standard models downloaded to its top, and the user's own model files put in it — and which
+  of them can run; the helper's `probe` says what a file is. The downloader
+  resumes a partial file and checks the SHA-256 before a file takes its name; it downloads nothing
+  in a scripted run, and nothing but on the person's click.
+- **The pass is a render's last step**: `EnhanceStage` (`enhancestage`) is owned by the
+  `RenderSession`, which hands it every finished Cycles render; it runs the pass through the
+  process's `EnhanceService` (`enhanceservice`: one store, one helper, one downloader; a job has an
+  owner, and a render that starts releases the card by ending the job and the helper), brings the
+  result to the render's size and gives it the render's tone back (`exposurekeep`, a guided
+  filter), and says what the window shows — the result, a crossfade while the Strength moves, the
+  render while Compare is held. Save writes what is shown. The Render window's AI Enhance tab
+  (the pass, its Strength and Backdrop; the Model list over the models folder, its link; the
+  prompt: the model's own until it is changed, saved prompts, Apply, Reset) and the footer's
+  Compare are its interface; `src/render/enhancedownloaddialog` is the first-use download.
+- The protocol is tested in **every** build: `tools/enhance/` has a stand-in helper — the real
+  helper's command loop, `engines/enhance/helperloop.cpp`, with a generation that only alters the
+  picture — and three checks: `enhance-protocol-check` (the protocol and the backend),
+  `enhance-model-check` (the descriptions, the store, the prober, and the downloader against an
+  HTTP server of its own) and `enhance-stage-check` (the exposure keep, and the stage through the
+  service with the stand-in helper). `tools/ikscripts/render/enhance.txt` runs it in the
+  application over stand-in models.
 
 ### What runs on which thread
 
@@ -119,6 +167,7 @@ The exceptions are few and each is fenced:
 | --- | --- | --- |
 | The environment (image-based lighting) bake | a `QtConcurrent` worker (`vulkanwindow_environment.cpp`) | applied on the GUI thread; a request id discards a bake that was overtaken |
 | The cartoon maps | `QtConcurrent` workers (`vulkanwindow_toon.cpp`) | bound on the GUI thread as each lands |
+| The backdrop picture's decode and blur | a `QtConcurrent` worker (`vulkanwindow_backdrop.cpp`) | uploaded on the GUI thread; one job at a time, a scrub's steps coalesced |
 | Thumbnail decoding, folder classification | `QtConcurrent` workers (`AssetThumbnailLoader`, `AssetFolderProxyModel`) | a generation counter discards stale results |
 | Waiting for the headset's next frame (VR Mode) | a `std::thread` (`vulkanwindow_vr.cpp`) | posts a call to the GUI thread, one frame at a time |
 | The splat draw order in VR Mode | a `std::thread` (`scene/splatcloud_sort.cpp`) | the frame draws the last order that landed |
@@ -156,7 +205,7 @@ preferences while they are constructed:
 3. `initializeDatabase()` and `PreferencesManager::instance().loadFromDatabase()`. **A new
    service that a widget reads in its constructor is initialized here**, not lazily.
 4. The main window, `DocumentActions`, `MenuManager::setupMenus()`, the `ViewportWidget`, the
-   eight tabs, and the signal connections between them.
+   seven tabs, and the signal connections between them.
 5. `show()`; the files named on the command line (each opened as a double-click in a library tab
    would open it, through `AssetManagerWidget::openWithinApp`); the install ping and the update
    check, a few seconds in.
@@ -188,6 +237,7 @@ the preference keys, `Constants::PREF_*`) sit at the root.
 | `importformats.h` | `ImportFormats`: which file extension takes which route (`routeOf`). A format is added here once. |
 | `runmode.h` | `RunMode`: whether a person or a script drives this run (`scripted()`, `probing()`, `isolated()`). |
 | `pathrules.h`, `filedialogs.{h,cpp}`, `hiddennames.h` | One definition each of "the same path", the open and save dialogs, and which names a library browser hides. |
+| `recentprojects.{h,cpp}` | `RecentProjects`: the projects saved and opened lately, most recent first (`PREF_RECENT_PROJECTS`), read by File → Open Recent. |
 | `installping.{h,cpp}`, `updatecheck.{h,cpp}` | The two users of the network. |
 | `selectionsettings.{h,cpp}`, `vrsettings.{h,cpp}` | The stored half of two preference pages. |
 
@@ -197,6 +247,7 @@ the preference keys, `Constants::PREF_*`) sit at the root.
 | --- | --- |
 | `menumanager.{h,cpp}` | `MenuManager`: the menu bar, one `build…Menu` function a menu; opens the Preferences dialog and the Render window. |
 | `documentactions.{h,cpp}` | `DocumentActions`: the scene as a document — File → New / Open / Save, the unsaved-changes question, the window title, the relaunch that keeps the scene. |
+| `recentprojectsmenu.{h,cpp}` | `RecentProjectsMenu`: File → Open Recent, rebuilt from `RecentProjects` each time it opens. |
 | `apptheme.{h,cpp}`, `appproxystyle.h` | `AppTheme::install`: the Fusion style, the stylesheet cascade (`resources/styles/*.qss`), the menus' shadows. All theming is here, none in widget constructors. |
 | `splashoverlay.{h,cpp}`, `consoleattach.{h,cpp}`, `devlevers.{h,cpp}` | The boot splash; a windowed program's console output on Windows; the developer levers that picture a window and exit. |
 
@@ -226,7 +277,13 @@ dropdown: a button that opens a real `QMenu`).
 `RenderEngineLibrary` (finds and loads the plugin), `RenderSession` (one render: starts the
 engine on a captured scene, polls it, keeps and saves the picture), `RenderWindow`,
 `SplatComposite` (a render laid into a Gaussian splat capture), and `renderscene.h` (the scene
-description a session holds alive for the engine).
+description a session holds alive for the engine). `src/render/enhance/` is the AI Enhance pass's
+application side: the protocol header shared with the helper, the backend interface and the local
+backend that runs the helper, and the models — their descriptions (`enhancemodels`), the store of
+what this machine has (`enhancemodelstore`), the prober that asks a helper what a model file is,
+and the downloader of the standard model — and the pass as a render's last step: the process's
+service (`enhanceservice`), one render's stage (`enhancestage`) and the exposure keep
+(`exposurekeep`). The first-use download's dialog is `src/render/enhancedownloaddialog`.
 
 ### `src/viewport/` — the Qt-facing layer
 
@@ -262,6 +319,7 @@ description a session holds alive for the engine).
 | The skeleton | `armature.h`, `armature*.cpp`, `armaturetypes.h`, `armaturesoftbody.h` | `Armature`: the pose, forward kinematics, dials, pins, the whole IK drag, the soft body. Standard library and GLM only. |
 | Materials | `materialparams`, `materialoverlay`, `overlaycompositor`, `materialjson`, `materialfile`, `materialxfile`, `shaderpresetfile`, `materialball`, `meshdisplace` | The one canonical material (`MaterialParams`) and everything that reads, writes, layers or pictures it. |
 | Lighting | `lightingsettings.h`, `scenelight.h`, `environment` | The environment dials, the light objects, the CPU bake of a panorama into lighting maps. |
+| The picture backdrop | `backdropimage`, `backdroplayer` | A photograph behind the figure (the Backdrop Mode `Image`): where it lies in the frame, its adjustments and blur — one arithmetic for the viewport and a render's plate — and the pipeline that draws it first in the scene pass, the floor shadow on it (`shaders/backdropimage.*`, `shaders/include/ground_shadow.glsl`, shared with the grid). |
 | The cartoon renderer | `toonsettings`, `toonmap*`, `zoneclass` | Its settings, the cartoon map (a texture redrawn in flat areas), what each material zone is to it. |
 | Soft body at import | `softbodyfields`, `foldcontact*`, `cpuskinning.h` | The per-vertex delta fields baked when a figure is imported. |
 | Documents | `projectfile`, `posefile`, `textfile.h` | The `.pss` project and the `.pose` file: Qt-free text codecs, saved atomically. |
@@ -307,7 +365,8 @@ one definition.
 | Folder | What it holds |
 | --- | --- |
 | `engines/cycles/` | The render plugin's bridge: `cyclesengine.cpp` (the `Engine` implementation), `scenebuilder` (the scene description → Cycles's scene), `memoryimage`. Compiled inside Cycles's build tree. |
-| `cmake/` | The build in modules: `CompilerSettings.cmake` (how own code is compiled), `Dependencies.cmake` (everything fetched, pinned), `Shaders.cmake` (the shader list and rules), `Tools.cmake` (the test tools and CTest), `CyclesEngine.cmake` (the opt-in engine). |
+| `engines/enhance/` | The AI Enhance helper: `enhancehelper.cpp` (its `main`, over stable-diffusion.cpp), `helperloop` (the protocol's command loop and picture files, shared with the stand-in helper of `tools/enhance/`), `modelfile` (what a model file holds, read from its header), its own `CMakeLists.txt` — a project of its own — and `models/`, the models as data: a manifest per standard model and the settings of each family, mirrored beside the helper. |
+| `cmake/` | The build in modules: `CompilerSettings.cmake` (how own code is compiled), `Dependencies.cmake` (everything fetched, pinned), `Shaders.cmake` (the shader list and rules), `Tools.cmake` (the test tools and CTest), `CyclesEngine.cmake` (the opt-in engine), `EnhanceEngine.cmake` (the opt-in AI Enhance helper). |
 | `tools/` | The tests and their generators — nothing here ships. Check tools, the IK harness, the in-app scripts, the manual's checker. `tools/README.md` is the guide. |
 | `resources/` | `styles/*.qss` (the theme, one module a part of the UI), `icons/`, `database/initialize.sql` (the schema), and `assets/` — the stock content, installed as the built-in library. |
 | `docs/` | This file, `docs/manual/` (the user manual's pages and `manual.json`, its contents), `RIG_STANDARD.md`, `RELEASING.md`, `INSTALL.md`. |
@@ -634,6 +693,10 @@ configure time. The prerequisites and the two commands are in
 - **The render engine is opt-in** (`-DPOSESTUDIO_WITH_CYCLES=ON`, `cmake/CyclesEngine.cmake`). It
   needs git-lfs, fetches a good deal more and builds a plugin beside the executable; nothing
   else depends on it. [docs/RELEASING.md](RELEASING.md) has its build in detail.
+- **The AI Enhance helper is opt-in too** (`-DPOSESTUDIO_WITH_AI_ENHANCE=ON`,
+  `cmake/EnhanceEngine.cmake`). It fetches stable-diffusion.cpp and ggml at a pinned commit and
+  builds the helper beside the executable (the first build compiles ggml's Vulkan shaders, a
+  matter of minutes).
 - **Shaders are compiled by the build** and copied beside the executable, where the renderer
   loads them by name at run time. An edit to a shared `.glsl` file recompiles the shaders.
 

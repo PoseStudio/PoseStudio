@@ -124,6 +124,49 @@ with the Cartoon engine, its Render window's Engine picker reads *Cycles (not in
 asking for a Cycles render or the Rendered shading mode says that this copy has no Cycles render
 engine.
 
+## The AI Enhance helper
+
+The Render window's AI Enhance pass runs in a program of its own, `engines\enhance\PoseStudioEnhance.exe`
+(`cmake/EnhanceEngine.cmake`, `engines/enhance/`; `docs/AI_ENHANCE_PLAN.md` is its design record).
+Like the render engine it is an opt-in part of a build from source and is in every download from
+the first release that has AI Enhance:
+
+- **The build**: the workflow configures with `-DPOSESTUDIO_WITH_AI_ENHANCE=ON`, which fetches
+  stable-diffusion.cpp at the pinned commit with its ggml submodule (about 140 MB into
+  `build/_deps/sdcpp-src`) and builds the helper as a CMake project of its own in
+  `build/_deps/enhance-build` — ggml's Vulkan backend, its shaders compiled by the SDK's `glslc`,
+  no OpenMP, no tuning to the build machine's processor — then mirrors it beside the exe as
+  `engines\enhance`, with the models' descriptions in `engines\enhance\models`. The build step
+  fails unless the helper and the standard model's manifest and the families' recipes are there.
+- **Its cache**: `build/_deps/sdcpp-src` and `build/_deps/enhance-build` are cached like the render
+  engine's folders, keyed on the C++ toolset and on `cmake/EnhanceEngine.cmake` with
+  `engines/enhance/CMakeLists.txt` (what is fetched and how it is built). The helper's own sources
+  are compiled again on every run. A manual run on `main` fills the cache; bumping the
+  stable-diffusion.cpp commit is a fresh fetch and build.
+- **Staging it**: the helper is a PROCESS, started with its own folder as its working directory,
+  so the DLLs beside `PoseStudio.exe` are not on its search path: the Visual C++ runtime DLLs it
+  imports (`dumpbin /dependents`, among them `msvcp140_codecvt_ids.dll`) and the Vulkan loader are
+  copied beside it, and the import check requires them there (for an `.exe` under `engines`, a copy
+  in System32 or beside the application does not count). A step of its own then starts the staged
+  helper from its folder with only Windows's folders on `PATH` and requires its `ready` line; the
+  runner has no graphics card, so the helper lists the processor alone, which is no failure. The
+  installer's `[InstallDelete]` already empties `{app}\engines`.
+- **No model is packaged.** The standard model (FLUX.2 klein 4B, its text encoder and its image
+  decoder — Apache 2.0, about 4.8 GiB) is downloaded by the user from the Render window's first-use
+  dialog, from the URLs pinned in `engines/enhance/models/flux2-klein-4b.json`, each checked
+  against its SHA-256. A new model or a new revision of one is a change to that file, its sizes and
+  checksums measured from the files themselves.
+- **Its licenses**: stable-diffusion.cpp and ggml (MIT), and what stable-diffusion.cpp compiles in —
+  Darts-clone and Oniguruma (BSD 2-Clause), utf8proc (MIT with the Unicode data license), the
+  kuba--/zip library (MIT) — each have a file in `packaging/licenses/` and a line in the
+  `NOTICES.txt` section *The AI Enhance helper*; nlohmann/json, miniz and stb are the application's
+  own entries. When the pinned commit moves, read the helper build's objects
+  (`build/_deps/enhance-build/**/*.lib`) and stable-diffusion.cpp's `thirdparty/README.md` for a
+  library that is new or gone.
+
+A copy built WITHOUT the helper still works: the AI Enhance tab is greyed with the line *This copy of
+PoseStudio was built without the AI Enhance engine.*, and everything else is as it was.
+
 ## The install-ping signing key
 
 The app sends an anonymous install ping on every launch (`src/core/installping.h`), signed with an HMAC key that must never be committed. It reaches the build as the repository secret **`POSESTUDIO_PING_KEY`** (Settings → Secrets and variables → Actions), which the workflow passes to CMake as `-DPOSESTUDIO_PING_KEY=…`. Generate it once with `openssl rand -hex 32` (keep it to hex — it travels through a CMake compile definition) and use the same value as the server's verification key. If the secret is missing the workflow warns and the build ships with the ping disabled (an empty key never sends), so forks never ping. Rotating the key means updating the secret and the server together, then cutting a release — older builds keep signing with the old key and are rejected, which is the intended way to retire them from the count.

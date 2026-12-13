@@ -176,6 +176,19 @@ inline bool isPanoramaFile(const QString& path) {
     return hasExtension(path, panoramaExtensions());
 }
 
+/// A picture the Environment tab can show as the IMAGE BACKDROP behind the scene (2026-12-11):
+/// what the backdrop menu lists and the decode reads (QImageReader — WebP and TIFF through Qt's
+/// image-format plugins, which a package ships beside the application).
+inline const QStringList& backdropImageExtensions() {
+    static const QStringList kExtensions = {QStringLiteral(".jpg"),  QStringLiteral(".jpeg"), QStringLiteral(".png"),
+                                            QStringLiteral(".webp"), QStringLiteral(".bmp"),  QStringLiteral(".tif"),
+                                            QStringLiteral(".tiff")};
+    return kExtensions;
+}
+inline bool isBackdropImageFile(const QString& path) {
+    return hasExtension(path, backdropImageExtensions());
+}
+
 /// @p path as an import works with it: ABSOLUTE. A path given relative to the working directory
 /// (`PoseStudio.exe hero.fbx`, run from the file's own folder) is made absolute against it; one
 /// that is absolute already comes back exactly as it was written. Three things depend on it: the

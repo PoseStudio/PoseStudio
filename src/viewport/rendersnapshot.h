@@ -39,8 +39,30 @@ public:
     const renderapi::Scene& scene() const override { return description; }
     View                    view() const override { return viewSettings; }
     int                     skippedSplatScenes() const override { return splatScenes; }
-    std::shared_ptr<RenderSplatLayers> splatLayers(int width, int height) override {
-        return splatSource ? splatSource(width, height) : nullptr;
+    std::shared_ptr<RenderSplatLayers> splatLayers(int width, int height, bool withBackdrop) override {
+        return splatSource ? splatSource(width, height, withBackdrop) : nullptr;
+    }
+    std::vector<RenderPart> renderParts(int width, int height) const override {
+        std::vector<RenderPartMesh> parts;
+        parts.reserve(meshes.size());
+        bool anyLabel = false;
+        for (std::size_t i = 0; i < meshes.size() && i < geometry.size(); ++i) {
+            const Model::PosedMesh& g = geometry[i];
+            RenderPartMesh m;
+            m.positions = g.positions.empty() ? nullptr : &g.positions[0].x;
+            m.vertexCount = g.positions.size();
+            m.indices = g.indices.data();
+            m.indexCount = g.indices.size();
+            // (A zone the displacement subdivided has vertices of its own: no labels fit it, and it
+            // only hides what is behind it.)
+            if (i < partLabels.size() && !partLabels[i].empty() && partLabels[i].size() == g.positions.size()) {
+                m.labels = partLabels[i].data();
+                anyLabel = true;
+            }
+            m.hides = i < hides.size() ? hides[i] != 0 : true;
+            parts.push_back(m);
+        }
+        return anyLabel ? findRenderParts(parts, description.camera, width, height) : std::vector<RenderPart>();
     }
 
     /// THE IMAGE IDS an engine tells images apart by (renderapi::Image::id: the same id and pixel
@@ -139,12 +161,16 @@ public:
     std::vector<renderapi::Material> materials;
     std::vector<renderapi::Mesh>     meshes;
     std::vector<renderapi::Light>    lights; // the key light (a sun), then the scene's light objects
+    /// What each mesh's vertices are to AI Enhance's close-ups (a RenderPartLabel each, one list
+    /// per mesh: empty for none) and whether the mesh hides what is behind it — renderParts().
+    std::deque<std::vector<std::uint8_t>> partLabels;
+    std::vector<char>                     hides;
     renderapi::Scene                 description;
     View                             viewSettings;
     int                              splatScenes = 0;
     /// Draws the scene's splats as a render's layers (the window's: captureSplatLayers) — set
-    /// when the scene has a splat scene.
-    std::function<std::shared_ptr<RenderSplatLayers>(int, int)> splatSource;
+    /// when the scene has a splat scene, or an image backdrop.
+    std::function<std::shared_ptr<RenderSplatLayers>(int, int, bool)> splatSource;
 };
 
 } // namespace pose

@@ -41,6 +41,10 @@
  * - THE PATH RULES (core/pathrules.h) and what follows from them: an asset folder is registered
  *   once whatever spelling it is given in; nothing is made at startup for a user library that is
  *   not there; the Materials folder is the one the library has, in its own case.
+ * - A SETTING SET TO NOTHING IS STORED AS NOTHING (core/preferencesmanager.cpp): a value of
+ *   QString() — the Render window's prompt put back to the model's own — is written as an empty
+ *   text, where Qt binds it as SQL NULL, which the NOT NULL column refused: the write failed and
+ *   the old value came back at the next start.
  * - AN ISOLATED SCRIPTED RUN (core/database.cpp, RunMode::isolated): the application's own
  *   initializeDatabase() on a "user database" file the check writes into a test folder of its
  *   own — the run's database is a copy in memory, row for row, and the file is not touched.
@@ -56,6 +60,7 @@
 #include "database.h"
 #include "librarypaths.h"
 #include "pathrules.h"
+#include "preferencesmanager.h"
 #include "runmode.h"
 
 #include "checktool.h"
@@ -186,6 +191,44 @@ void checkFreshSchema(const QString& schemaPath) {
     check(AssetDb::createCollection(QStringLiteral("Props"), 0) > 0
               && names(AssetDb::allCollections()) == QStringList{QStringLiteral("Props")},
           "a collection is created and listed on it after the schema steps");
+}
+
+/// The Preferences row stored under `key`, read off the database itself (not the cache).
+/// `*exists` says whether there is a row; a SQL NULL reads as a null QString.
+QString storedPreference(const QString& key, bool* exists) {
+    QSqlQuery q(appDatabase());
+    q.prepare(QStringLiteral("SELECT PreferenceValue FROM Preferences WHERE PreferenceName = :key"));
+    q.bindValue(QStringLiteral(":key"), key);
+    *exists = q.exec() && q.next();
+    return *exists ? q.value(0).toString() : QString();
+}
+
+void checkPreferenceWrites() {
+    checktool::section("a setting set to nothing is stored as nothing (the fresh database's Preferences)");
+    PreferencesManager& prefs = PreferencesManager::instance();
+    const QString prompt = QStringLiteral("CheckPrompt");
+    bool exists = false;
+    prefs.setValue(prompt, QStringLiteral("an edited prompt"));
+    check(storedPreference(prompt, &exists) == QStringLiteral("an edited prompt") && exists,
+          "a text is written to the database");
+    // The Render window's prompt put back to the model's own is QString(): null as well as empty.
+    prefs.setValue(prompt, QString());
+    const QString after = storedPreference(prompt, &exists);
+    check(exists && after.isEmpty(), "QString() replaces it with an empty text: the edited value is gone");
+    check(prefs.getValue(prompt).toString().isEmpty(), "and the cache says the same");
+    const QString negative = QStringLiteral("CheckNegative");
+    prefs.setValue(negative, QString());
+    storedPreference(negative, &exists);
+    check(exists, "a setting first written as QString() gets its row (an empty one)");
+    prefs.setValue(prompt, QStringLiteral("edited again"));
+    prefs.setValue(prompt, QVariant());
+    check(storedPreference(prompt, &exists).isEmpty() && exists, "an invalid QVariant is stored as an empty text too");
+    // What the next start reads: the table loaded into the cache afresh.
+    prefs.setValue(prompt, QStringLiteral("edited a third time"));
+    prefs.setValue(prompt, QString());
+    prefs.loadFromDatabase();
+    check(prefs.getValue(prompt, QStringLiteral("absent")).toString().isEmpty(),
+          "loaded again, as at the next start, the setting is empty: the edited value is not back");
 }
 
 void checkCollections() {
@@ -685,6 +728,57 @@ void checkTwoLibraries(const QString& base, const QString& stock, const QString&
               && LibraryPaths::hdriNamed("Elsewhere.hdr").isEmpty() && LibraryPaths::hdriNamed({}).isEmpty(),
           "a panorama is found again by its file name, the stock one before a user's of the same name");
 
+    // --- THE BACKDROPS: the built-in library's and the user's pictures, one list -------------------
+    bool pictures = true;
+    pictures = sized(stock + "/Backdrops/Pexels/Rooms/Room 001.jpg", 10) && pictures;
+    pictures = sized(stock + "/Backdrops/Pexels/Rooms/Room 002.png", 11) && pictures;
+    pictures = sized(stock + "/Backdrops/Pexels/Pexels.png", 4) && pictures;  // a link's picture …
+    pictures = sized(stock + "/Backdrops/Pexels/Pexels.html", 5) && pictures; // … beside its link: no backdrop
+    pictures = sized(stock + "/Backdrops/Pexels/.drafts/Hidden.jpg", 5) && pictures;
+    pictures = sized(stock + "/Backdrops/Pexels/Rooms/notes.txt", 3) && pictures; // (no picture at all)
+    pictures = sized(user + "/Backdrops/Studio/Mine.jpg", 7) && pictures;
+    pictures = sized(stock + "/Pictures/Lone.jpg", 6) && pictures; // a lone picture outside a Backdrops folder
+    check(pictures, "the test's backdrop pictures could be written");
+    check(BuiltInLibrary::backdropDirectory() == stock + "/Backdrops" && LibraryPaths::backdropDirectory() == user + "/Backdrops",
+          "the backdrop pictures are in each library's Backdrops folder");
+    check(listed(LibraryPaths::backdropEntries(), stock) ==
+              QStringList({"Pexels/Rooms|Room 001|S", "Pexels/Rooms|Room 002|S", "Studio|Mine|U"}),
+          "the backdrop menu lists both libraries' pictures by category — never a link's picture, a hidden one or a file "
+          "that is no picture");
+    check(LibraryPaths::defaultBackdrop() == stock + "/Backdrops/Pexels/Rooms/Room 001.jpg",
+          "the default picture (the Image mode chosen with none) is the menu's first");
+    check(LibraryPaths::backdropNamed("room 002.PNG") == stock + "/Backdrops/Pexels/Rooms/Room 002.png" &&
+              LibraryPaths::backdropNamed("Mine.jpg") == user + "/Backdrops/Studio/Mine.jpg" &&
+              LibraryPaths::backdropNamed("Elsewhere.jpg").isEmpty(),
+          "a project's backdrop picture is found again by its file name");
+    // … and in the library browsers a picture in a Backdrops folder is an asset of its own, wearing
+    // itself (AssetScan::inBackdropsFolder) — and only there.
+    check(AssetScan::inBackdropsFolder(stock + "/Backdrops/Pexels/Rooms") && AssetScan::inBackdropsFolder(QDir::toNativeSeparators(user + "/BACKDROPS")) &&
+              !AssetScan::inBackdropsFolder(stock + "/Pictures") && !AssetScan::inBackdropsFolder(stock + "/Backdrops Old"),
+          "a folder in or under one named Backdrops (any case) is a backdrop folder; one beside it under a longer name is not");
+    {
+        const QList<AssetScan::AssetHit> rooms = AssetScan::scanFolderAssets(stock + "/Backdrops/Pexels/Rooms");
+        QStringList                      names;
+        for (const AssetScan::AssetHit& hit : rooms) {
+            names << hit.assetFileName + "=" + hit.bestImage;
+        }
+        names.sort();
+        check(names == QStringList({"Room 001.jpg=Room 001.jpg", "Room 002.png=Room 002.png"}),
+              "in a Backdrops folder each lone picture is an asset that wears itself");
+        const QList<AssetScan::AssetHit> pexels = AssetScan::scanFolderAssets(stock + "/Backdrops/Pexels");
+        check(pexels.size() == 1 && pexels.first().assetFileName == "Pexels.html" && pexels.first().bestImage == "Pexels.png",
+              "… and a picture beside a file of its name is still that file's thumbnail (the link)");
+        check(AssetScan::scanFolderAssets(stock + "/Pictures").isEmpty(),
+              "outside a Backdrops folder a lone picture is no asset, as ever");
+        check(AssetScan::classifyFolder(stock + "/Backdrops/Pexels/Rooms", {}).value(stock + "/Backdrops/Pexels/Rooms") ==
+                      AssetScan::HitState::DirectHit &&
+                  AssetScan::classifyFolder(stock + "/Pictures", {}).value(stock + "/Pictures") == AssetScan::HitState::NoHit,
+              "the tree marks a Backdrops folder of pictures as holding assets, and a folder of pictures elsewhere as not");
+        const QList<AssetScan::AssetHit> filed = AssetScan::resolveAssetHits({stock + "/Backdrops/Pexels/Rooms/Room 001.jpg"});
+        check(filed.size() == 1 && filed.first().bestImage == "Room 001.jpg",
+              "a backdrop filed in Favorites or a collection is listed, wearing itself");
+    }
+
     check(LibraryPaths::materialsLibraryRoots() == QStringList{user + "/Materials"} && QDir(user + "/Materials").exists(),
           "without stock materials the Materials Library has the user's folder alone, created if missing");
     QDir().mkpath(stock + "/Materials/Metal");
@@ -1151,6 +1245,7 @@ int main(int argc, char** argv) {
 
     checkMigration();
     checkFreshSchema(QLatin1String(kSchemaResource));
+    checkPreferenceWrites();
     checkCollections();
     checkFavorites();
     checkHiddenNames();

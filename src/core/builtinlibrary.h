@@ -86,6 +86,11 @@ QString hdriDirectory();
 /// The stock materials: <root>/Materials. A pure path, which may not exist.
 QString materialsDirectory();
 
+/// The stock image backdrops: <root>/Backdrops (Constants::LIBRARY_BACKDROPS_DIRNAME). A pure
+/// path, which may not exist. Its first level names where the pictures come from
+/// (Backdrops/Pexels/<Category>/...), which the backdrop menu shows in each heading.
+QString backdropDirectory();
+
 /// True if @p path is the built-in library's folder itself (any case, either separator).
 bool isRoot(const QString& path);
 

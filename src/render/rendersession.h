@@ -47,6 +47,8 @@
 
 namespace pose {
 
+class EnhanceStage;
+
 /// What the user chooses for a render.
 struct RenderOptions {
     int     width = 1920;
@@ -134,9 +136,25 @@ public:
 
     /// The picture: the image as displayed (8-bit sRGB; alpha kept for a transparent render).
     /// Null before the first pixels.
-    const QImage& image() const { return m_image; }
+    /// … or — once the AI Enhance pass has made one (enhanceStage()) — the pass's picture (the
+    /// render's own while compare is held). What Save writes.
+    const QImage& image() const;
+    /// The render's own picture, whatever the AI Enhance pass shows.
+    const QImage& plainImage() const { return m_image; }
+    /// The AI Enhance pass of this session's renders (enhancestage.h), made on first use; it runs
+    /// when it is asked to (EnhanceStage::run). A Cycles render that FINISHES is handed to it —
+    /// before ended() is emitted — and a render that
+    /// starts, or a cartoon picture shown, clears it. While it runs it counts as a running render
+    /// (activeRenders(), activity()), so the viewport's Rendered mode pauses for it.
+    EnhanceStage* enhanceStage();
+    /// The pass if it has been made, else null.
+    EnhanceStage* existingEnhanceStage() const { return m_stage.get(); }
     /// Whether this render's picture has the scene's Gaussian splats composited into it.
     bool compositesSplats() const { return m_composited; }
+    /// Over an IMAGE BACKDROP: the render's coverage, 8-bit grey at its size (the scene and its
+    /// floor's shadow over the picture) — the AI Enhance pass keeps the backdrop by it. Null for
+    /// any other render.
+    const QImage& backdropCoverage() const { return m_coverage; }
     bool          hasImage() const { return !m_image.isNull(); }
 
     /// Saves the image: `.exr` the engine's LINEAR pixels (32-bit float, before the tonemap —
@@ -177,6 +195,10 @@ private:
     QImage                             m_image;
     std::unique_ptr<SplatComposite>    m_composite; // a scene with Gaussian splats, while its render runs (splatcomposite.h)
     bool                               m_composited = false; // … and whether the picture has them composited in (kept after it)
+    QImage                             m_coverage;           // backdropCoverage()
+    std::vector<RenderPart>            m_parts;              // the hands and feet the picture shows (AI Enhance's close-ups)
+    std::unique_ptr<EnhanceStage>      m_stage; // the AI Enhance pass (made on first use)
+    bool                               m_stageCounted = false; // its run counted in the running renders
 };
 
 } // namespace pose

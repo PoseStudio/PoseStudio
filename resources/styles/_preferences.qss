@@ -120,6 +120,17 @@
    [ FACTORY RESET CONFIRM INPUT — plain input, no native focus glow/hover ]
    ========================================================================= */
 
+/* (Preferences > Assets' AI models folder: a path shown, read-only, in the same plain field.) */
+#PreferencesPathField {
+    background-color: #1e1f20;
+    border: 1px solid #3a3b3c;
+    border-radius: 4px;
+    color: #e0e0e0;
+    padding: 4px 6px;
+    font-size: 12px;
+    selection-background-color: #314d7a;
+}
+
 #FactoryResetConfirmInput {
     background-color: #1e1f20;
     border: 1px solid #3a3b3c;

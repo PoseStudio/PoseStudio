@@ -48,6 +48,11 @@ out="$(cd "$out" && pwd)"
 assets="$out/assets"
 smoothing="$out/assets_smoothing"
 library="$out/assets_library"
+enhance="$out/assets_enhance"
+# The AI Enhance pass's TEST helper, beside the application the runs start (render/enhance.txt).
+exe="${POSESTUDIO_EXE:-$(ik_default_exe "$here")}"
+fake="$(dirname "$exe")/PoseStudioEnhanceFake"
+[ -e "$fake.exe" ] && fake="$fake.exe"
 
 # --- the assets, made once per output folder ---------------------------------------------------
 # generate <marker file> <generator.py> <its argument>: runs one generator unless its marker is
@@ -69,6 +74,8 @@ make_assets() {
     generate "$assets/.made-test-scene"       splat/make_test_scene.py           "$assets/test_scene.ply"
     generate "$smoothing/.made-smoothing"     materials/make_smoothing_assets.py "$smoothing"
     generate "$library/.made-test-library"    assets/make_test_library.py        "$library"
+    generate "$enhance/.made-standin-models"  enhance/make_standin_models.py     "$enhance"
+    generate "$assets/.made-backdrop-projects" projectfile/make_backdrop_projects.py "$assets"
 }
 
 # --- the table: what each script starts on -----------------------------------------------------
@@ -117,6 +124,16 @@ scene_of() {
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
         render/normal_convention)    scene="$assets/wall.obj"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
+        render/enhance)              scene="$figure"
+                                     extra=("POSESTUDIO_ENHANCE_HELPER=$fake"
+                                            "POSESTUDIO_ENHANCE_MANIFESTS=$enhance/manifests"
+                                            "POSESTUDIO_ENHANCE_MODELS_DIR=$enhance/standard") ;;
+        render/backdrop)             scene="$figure"
+                                     extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets"
+                                            "POSESTUDIO_TAB=Environment"
+                                            "POSESTUDIO_ENHANCE_HELPER=$fake"
+                                            "POSESTUDIO_ENHANCE_MANIFESTS=$enhance/manifests"
+                                            "POSESTUDIO_ENHANCE_MODELS_DIR=$enhance/standard") ;;
         *) return 1 ;;
     esac
     return 0

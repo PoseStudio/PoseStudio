@@ -9,15 +9,15 @@ Nothing has to be prepared. The renderer works on what is in the scene — figur
 
 ## Seeing it in the viewport
 
-Choose **Cartoon Shaded** in the shading picker of the viewport's control strip, or click **Show in Viewport** on the **Cartoon** tab of the side panel. Everything works as in any other mode: posing, the camera, selection, undo. A [project](project-files.md) saved in this mode opens in it.
+Choose **Cartoon Shaded** in the shading picker of the viewport's control strip. The settings are on the **Cartoon** tab of the [Render window](rendering.md#the-render-window) (**Render → Cartoon Settings…** opens the window on it), and the viewport shows every change as you make it. Everything works as in any other mode: posing, the camera, selection, undo. A [project](project-files.md) saved in this mode opens in it.
 
 The light is the scene's own. The **key light** of the [Environment tab](environment.md) decides where the shadows fall — turn its Azimuth and Elevation to move them — and any [lights](lights.md) you added shine as stepped lights of their own color.
 
 ## Making a Cartoon render
 
-Click **Render** on the Cartoon tab. The **Render window** opens with its **Engine** on **Cartoon** and the picture is there in a moment. **Save Image…** (`Ctrl+S`) saves it.
+With the Render window's **Cartoon** tab in front, the **Render** button at the bottom of the window reads **Render Cartoon**: click it and the picture is there in a moment. **Save Image…** (`Ctrl+S`) saves it.
 
-`F12`, **Render → Render Image** and the strip's Render button do the same whenever the viewport is in the Cartoon Shaded mode: a render is made with the engine that draws what the viewport shows. In the Render window you can also choose the engine yourself — see [The Render window](rendering.md#the-render-window).
+`F12` in the Render window does the same while the Cartoon tab is in front. **Render → Render Image**, `F12` in the main window and the strip's Render button always start with a Cycles render, whatever the viewport shows; bring the Cartoon tab to the front then for a Cartoon render. See [The Render window](rendering.md#the-render-window). The picture's size and transparency are the Cycles tab's **Size** and **Transparent background**. Once a Cartoon render is shown, **Render Cartoon** is greyed until you change the scene or a setting.
 
 A Cartoon render
 
@@ -31,6 +31,8 @@ The lines are as wide in a render as in the viewport, in proportion: their width
 A Cartoon render needs no render engine installed. It is made by the viewport's own renderer, on the graphics card.
 
 ## The Cartoon tab
+
+The Cartoon tab is a tab of the **Render window** (in earlier versions it was a tab of the main window's side panel): open it with **Render → Cartoon Settings…**, or from the tab column at the Render window's right. The window can stay open beside the main one while you work: the viewport's Cartoon Shaded mode shows every change as you make it.
 
 The tab's settings are what both the viewport mode and a render draw. They belong to the scene: they are saved in a [project](project-files.md), return to their defaults with **File → New**, and every change can be undone. Each row has a small button that puts it back to its default; **Restore Defaults** does so for the whole tab.
 

@@ -41,6 +41,7 @@ set(SHADER_INCLUDES
     "${SHADER_INCLUDE_DIR}/correctives.glsl"  # pose-corrective buffers + per-vertex blend
     "${SHADER_INCLUDE_DIR}/color.glsl"        # the ACES tonemap
     "${SHADER_INCLUDE_DIR}/fullscreen.glsl"   # the fullscreen triangle
+    "${SHADER_INCLUDE_DIR}/ground_shadow.glsl" # the floor's PCSS shadow (the grid's, the image backdrop's)
     # mesh.frag's helpers, by concern (each file's own comment says what it needs of its includer):
     "${SHADER_INCLUDE_DIR}/tangent_frame.glsl" # the detail maps' tangent frame + the bump slope
     "${SHADER_INCLUDE_DIR}/ibl.glsl"           # the environment's diffuse irradiance (SH)
@@ -84,6 +85,8 @@ set(SHADER_SOURCES
     toonline.frag
     toonfeature.frag
     toonthin.frag
+    backdropimage.vert
+    backdropimage.frag
 )
 
 set(COMPILED_SPV_FILES "")
@@ -109,6 +112,7 @@ endforeach()
 set(SHADER_VARIANTS
     "meshcutout.frag|mesh.frag|MESH_CUTOUT"
     "toonedgems.frag|toonedge.frag|TOON_EDGE_MS"
+    "backdroptraced.frag|backdropimage.frag|BACKDROP_OVER_TRACED"
 )
 foreach(variant ${SHADER_VARIANTS})
     string(REPLACE "|" ";" parts "${variant}")

@@ -89,8 +89,11 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
         emit toonRestored(m_deferred.toon); // the Cartoon tab syncs its widgets
     } else {
         counter.lighting = m_deferred.lighting; // the current dials
+        counter.backdropImage = m_deferred.backdropImagePath; // … and the backdrop's picture
+        setBackdropImage(entry.backdropImage);   // (first: the dials' sync below then decodes the right picture)
         setLightingSettings(entry.lighting);
         emit lightingRestored(entry.lighting); // the Environment panel syncs its widgets
+        emit backdropImageRestored(entry.backdropImage);
     }
     to.push_back(std::move(counter));
     requestUpdate();

@@ -57,6 +57,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -502,7 +503,8 @@ void bakeFoldContactFields(const ModelData& data, Armature& armature, uint32_t m
         BreastsStill(const BreastsStill&) = delete;
         BreastsStill& operator=(const BreastsStill&) = delete;
     };
-    const BreastsStill still;
+    std::optional<BreastsStill> still;
+    still.emplace();
 
     for (int fi = 0; fi < armature.foldCount(); ++fi) {
         const auto                     foldStarted = std::chrono::steady_clock::now();
@@ -555,6 +557,11 @@ void bakeFoldContactFields(const ModelData& data, Armature& armature, uint32_t m
         }
         regions.push_back(std::move(region));
     }
+    // The breasts move again BEFORE the pose is put back: resetPose writes the skin the figure is
+    // first drawn with, and written with the breasts held still it was the sculpt's — standing, THE
+    // WEIGHT rests a breast a little below the sculpt, and a figure fresh from the import showed
+    // the sculpt until the first pose change dropped it there (2026-12-13).
+    still.reset();
     if (posed) {
         armature.resetPose();
     }

@@ -23,6 +23,8 @@
  * ALSO HERE, each beside the capture it belongs to:
  *   - captureRenderLightingOnly(): the lighting half alone (the lights, the environment, the
  *     floor) — what the Rendered viewport mode sends when only a light or a dial moved;
+ *   - renderStamp(): what a render would read, as a number that moves when any of it changes —
+ *     what the Render window greys its Render button by;
  *   - captureSplatLayers(): a scene's Gaussian splats drawn as a render's two layers at the
  *     render's size, with the environment backdrop a render draws behind them
  *     (render/splatcomposite.h says what a render does with them);
@@ -34,9 +36,13 @@
 
 #include "vulkanwindow.h"
 
+#include "backdropimage.h" // the image backdrop as a render's plate
 #include "constants.h" // PREF_RENDER_DEVICE
 #include "environment.h"
 #include "environmentsource.h" // loadEnvironmentImage (a render's backdrop behind a splat scene)
+#include "enhanceservice.h" // the scripted `render … enhance … model=`: the models listed
+#include "enhancestage.h" // the scripted `render … enhance`
+#include "ikrig.h" // the rig's roles: which bones are a hand's, a foot's
 #include "importformats.h"
 #include "lightingsettings.h"
 #include "materialparams.h"
@@ -45,10 +51,12 @@
 #include "ikscript.h" // the scripted test's `render`
 #include "preferencesmanager.h"
 #include "renderexport.h"
+#include "renderparts.h" // the close-ups' hands and feet
 #include "renderscene.h"
 #include "rendersession.h"
 #include "rendersnapshot.h"
 #include "scene.h"
+#include "splatcomposite.h" // displayEncode / displayDecode: the picture's display transform
 #include "vulkanrenderer.h"
 #include "vulkanwindow_script_detail.h" // say: the scripted test's log line
 
@@ -56,11 +64,14 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QImage>
 #include <QPointer>
 #include <QStringList>
+#include <QTimer>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cmath>
@@ -73,6 +84,79 @@
 namespace pose {
 
 namespace {
+
+/// What each bone of @p model is to AI Enhance's close-ups (a RenderPartLabel a bone): the hand
+/// with its carpals and fingers, the foot with its heel, mid-foot, ball and toes, by side — read
+/// off the rig's roles (rigroles.h). A bone with no such role takes its parent's (a helper or a
+/// prop anchor under a hand); every other bone is none. Empty for a model with no rig.
+std::vector<std::uint8_t> renderPartOfBones(const Model& model) {
+    const Armature& armature = model.armature();
+    const IkRig*    rig = armature.ikRig();
+    const std::size_t bones = armature.boneCount();
+    if (rig == nullptr || bones == 0) {
+        return {};
+    }
+    const RigRoles& roles = rig->roles();
+    std::vector<std::uint8_t> part(bones, kRenderPartNone);
+    bool any = false;
+    for (std::size_t b = 0; b < bones; ++b) { // (parents precede children: a parent's label is known)
+        const RigRoleTag& tag = roles.tag(static_cast<int>(b));
+        const bool left = tag.side == RigSide::Left;
+        const bool right = tag.side == RigSide::Right;
+        switch (tag.role) {
+        case RigRole::Hand:
+        case RigRole::Carpal:
+        case RigRole::Finger:
+            part[b] = left ? kRenderPartLeftHand : right ? kRenderPartRightHand : kRenderPartNone;
+            break;
+        case RigRole::Foot:
+        case RigRole::Heel:
+        case RigRole::Metatarsal:
+        case RigRole::Ball:
+        case RigRole::Toe:
+            part[b] = left ? kRenderPartLeftFoot : right ? kRenderPartRightFoot : kRenderPartNone;
+            break;
+        case RigRole::Helper:
+        case RigRole::Other: {
+            const int parent = armature.boneParent(b);
+            part[b] = parent >= 0 ? part[static_cast<std::size_t>(parent)] : kRenderPartNone;
+            break;
+        }
+        default:
+            break;
+        }
+        any = any || part[b] != kRenderPartNone;
+    }
+    return any ? part : std::vector<std::uint8_t>();
+}
+
+/// A mesh's vertices labelled by the bone that weighs most on each (@p boneParts:
+/// renderPartOfBones). Empty when none of them is a hand's or a foot's.
+std::vector<std::uint8_t> renderPartLabels(const Mesh& mesh, const std::vector<std::uint8_t>& boneParts) {
+    if (boneParts.empty()) {
+        return {};
+    }
+    const std::vector<Vertex>& vertices = mesh.cpuVertices();
+    std::vector<std::uint8_t> labels(vertices.size(), kRenderPartNone);
+    bool any = false;
+    for (std::size_t v = 0; v < vertices.size(); ++v) {
+        const Vertex& in = vertices[v];
+        int   best = 0;
+        float weight = in.weights[0];
+        for (int k = 1; k < 4; ++k) {
+            if (in.weights[k] > weight) {
+                weight = in.weights[k];
+                best = k;
+            }
+        }
+        const std::size_t joint = in.joints[best];
+        if (joint < boneParts.size()) {
+            labels[v] = boneParts[joint];
+            any = any || labels[v] != kRenderPartNone;
+        }
+    }
+    return any ? labels : std::vector<std::uint8_t>();
+}
 
 /// POSESTUDIO_RENDER_TRACE=1: what a render engine is handed — every zone's material in the
 /// interface's own terms, the lights, the environment. The first thing to read when a render
@@ -191,9 +275,40 @@ void VulkanWindow::captureRenderLighting(RenderSnapshot& snapshotRef) const {
 }
 
 std::shared_ptr<RenderSplatLayers> VulkanWindow::captureSplatLayers(int width, int height,
-                                                                    const renderapi::Environment& environment, bool floorShadows) {
-    if (!m_renderer || width < 1 || height < 1 || !scene().hasSplats()) {
+                                                                    const renderapi::Environment& environment, bool floorShadows,
+                                                                    const BackdropCapture& backdrop, bool withBackdrop) {
+    const bool picture = withBackdrop && backdrop.working != nullptr;
+    if (!m_renderer || width < 1 || height < 1 || (!scene().hasSplats() && !picture)) {
         return nullptr;
+    }
+    // THE IMAGE BACKDROP: the picture placed and adjusted for this render (scene/backdropimage.h),
+    // as display colors, taken back to the radiance (before the exposure) that the composite
+    // shows as them — and beside it the render's flat backdrop, as the viewport shows its grey.
+    std::vector<float> plate;
+    if (picture) {
+        const bool  tonemap = backdrop.lighting.tonemap;
+        const float exposure = std::max(backdrop.lighting.exposure, 1.0e-4f);
+        float       flat[3];
+        for (int c = 0; c < 3; ++c) {
+            flat[c] = displayEncode(environment.backdropColor[c] * exposure, tonemap);
+        }
+        const std::vector<float> display =
+            backdrop::composeBackdropPlate(*backdrop.working, backdrop.lighting, width, height, flat, backdrop.frameSaturation);
+        plate.resize(display.size());
+        parallelFor(height, [&](int y) {
+            const std::size_t row = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 3u;
+            for (std::size_t i = row; i < row + static_cast<std::size_t>(width) * 3u; ++i) {
+                plate[i] = displayDecode(display[i], tonemap) / exposure;
+            }
+        });
+    }
+    if (!scene().hasSplats()) {
+        auto layers = std::make_shared<RenderSplatLayers>();
+        layers->width = width;
+        layers->height = height;
+        layers->backdrop = std::move(plate); // (no splat: the composite lays the render over the picture)
+        layers->pictureBackdrop = picture;
+        return layers;
     }
     // What lies within this of the floor's plane is the capture's FLOOR: it stays in the plate,
     // where the render's shadows fall on it, and out of the layer laid back over the picture.
@@ -216,6 +331,11 @@ std::shared_ptr<RenderSplatLayers> VulkanWindow::captureSplatLayers(int width, i
     layers->height = height;
     layers->all = std::move(drawn.all);
     layers->front = std::move(drawn.front);
+    if (!plate.empty()) {
+        layers->backdrop = std::move(plate); // the picture behind the capture
+        layers->pictureBackdrop = true;
+        return layers;
+    }
 
     // An ENVIRONMENT backdrop: the panorama as a render draws it behind the scene — along each
     // pixel's own ray, turned as the lighting is, at the backdrop's brightness — so that the
@@ -279,6 +399,56 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderLightingOnly() {
     snapshot->description.camera = renderCamera(m_renderer->camera());
     snapshot->link();
     return snapshot;
+}
+
+// THE RENDER STAMP: the live scene read as a render would read it, compared with what it was at the
+// last reading; a part found changed moves its stamp on. Everything a render reads is here, and a
+// little that it does not (the Specular and Rim dials, a Gaussian splat scene's place in a Cartoon
+// render): a stamp that moves for nothing costs a render made again, one that does not move when
+// it should would grey a button over a picture of another scene.
+std::uint64_t VulkanWindow::renderStamp(bool cartoon) {
+    if (!m_renderer) {
+        return 0;
+    }
+    RenderStampState& s = m_renderStamp;
+    Scene&            live = scene();
+    std::vector<RenderStampModel> models;
+    models.reserve(live.modelCount());
+    for (std::size_t i = 0; i < live.modelCount(); ++i) {
+        const Model* model = live.modelAt(i);
+        if (model != nullptr) {
+            models.push_back({model, model->armature().skinVersion(), model->materialRevision(), model->transform()});
+        }
+    }
+    const QSize pixels = pixelExtent();
+    const bool  sceneSame = s.read && models == s.models && live.modelsRevision() == s.modelsRevision &&
+                           live.lightingSettings() == s.lighting && live.lights() == s.lights &&
+                           m_appliedEnvironmentPath == s.environment && m_appliedEnvironmentScale == s.environmentScale &&
+                           m_deferred.backdropImagePath == s.backdrop && m_renderer->imageBackdropShown() == s.backdropShown &&
+                           m_renderer->camera().view() == s.view && m_renderer->camera().projection() == s.projection &&
+                           pixels.width() == s.width && pixels.height() == s.height;
+    if (!sceneSame) {
+        s.models = std::move(models);
+        s.modelsRevision = live.modelsRevision();
+        s.lighting = live.lightingSettings();
+        s.lights = live.lights();
+        s.environment = m_appliedEnvironmentPath;
+        s.environmentScale = m_appliedEnvironmentScale;
+        s.backdrop = m_deferred.backdropImagePath;
+        s.backdropShown = m_renderer->imageBackdropShown();
+        s.view = m_renderer->camera().view();
+        s.projection = m_renderer->camera().projection();
+        s.width = pixels.width();
+        s.height = pixels.height();
+        ++s.sceneStamp;
+    }
+    if (!s.read || !(m_deferred.toon == s.toon)) {
+        s.toon = m_deferred.toon;
+        ++s.toonStamp;
+    }
+    s.read = true;
+    // (Two counters in one number: the cartoon settings' in the low bits, the rest's above them.)
+    return cartoon ? ((s.sceneStamp << 24) ^ s.toonStamp) : (s.sceneStamp << 24);
 }
 
 RenderMaterialContext VulkanWindow::renderMaterialContext(const Model& model, float subsurfaceDial) {
@@ -496,6 +666,7 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
         }
         const RenderMaterialContext context = renderMaterialContext(*model, lighting.subsurface);
         const int modelIndex = static_cast<int>(mi);
+        const std::vector<std::uint8_t> boneParts = renderPartOfBones(*model); // (AI Enhance's close-ups)
         std::vector<std::pair<std::size_t, int>> captured; // (its place in snapshot->geometry, the mesh): this model's zones
 
         for (std::size_t k = 0; k < model->meshCount(); ++k) {
@@ -518,6 +689,11 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
             out.material = static_cast<int32_t>(snapshot->materials.size());
             snapshot->materials.push_back(material);
             snapshot->meshes.push_back(out);
+            // AI Enhance's close-ups: what each vertex is (a hand's, a foot's), and whether the zone
+            // hides what is behind it — not a clear one, not a cut-out card (hair, lashes).
+            snapshot->partLabels.push_back(renderPartLabels(mesh, boneParts));
+            const bool cutout = material.maps[static_cast<int>(renderapi::MapSlot::Opacity)].image >= 0;
+            snapshot->hides.push_back(material.opacity >= 0.5f && material.transmission < 0.5f && !cutout ? 1 : 0);
         }
         // DISPLACEMENT: the zones with a displacement map, subdivided and moved by it — the
         // surface a render traces (the rasterized viewport modes do not displace).
@@ -540,13 +716,21 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
     snapshot->link();
 
     // The scene's Gaussian splats: a render composites them from layers this window draws when
-    // the render's size is known (captureSplatLayers).
-    if (snapshot->splatScenes > 0) {
+    // the render's size is known (captureSplatLayers) — and the IMAGE BACKDROP the same way, the
+    // picture as the capture found it (its working image and dials, held by the source).
+    BackdropCapture backdrop;
+    if (m_renderer->imageBackdropShown() || backdropWanted()) {
+        backdrop.working = backdropWorkingNow();
+        backdrop.lighting = lighting;
+        backdrop.frameSaturation = scene().isCartoon() ? std::min(m_deferred.toon.saturation, 1.0f) : 1.0f;
+    }
+    if (snapshot->splatScenes > 0 || backdrop.working) {
         const QPointer<VulkanWindow>  self(this);
         const renderapi::Environment  environment = snapshot->description.environment; // (file: the snapshot's string, which the session holds)
         const bool                    floorShadows = snapshot->description.floorShadows != 0;
-        snapshot->splatSource = [self, environment, floorShadows](int width, int height) -> std::shared_ptr<RenderSplatLayers> {
-            return self ? self->captureSplatLayers(width, height, environment, floorShadows) : nullptr;
+        snapshot->splatSource = [self, environment, floorShadows, backdrop](int width, int height,
+                                                                            bool withBackdrop) -> std::shared_ptr<RenderSplatLayers> {
+            return self ? self->captureSplatLayers(width, height, environment, floorShadows, backdrop, withBackdrop) : nullptr;
         };
     }
 
@@ -569,6 +753,14 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     s.renderMean = 0.0;
     s.renderCovered = 0.0;
     s.renderSplats = 0.0;
+    s.renderEnhanced = 0.0;
+    s.renderEnhanceSeconds = 0.0;
+    s.renderEnhanceParts = 0.0;
+    s.renderEnhanceCloseups = 0.0;
+    s.renderPlainMean = 0.0;
+    s.renderEnhanceDiff = 0.0;
+    s.renderEnhanceBackdropDiff = -1.0;
+    s.renderBackdropCovered = 0.0;
     s.renderImage = QImage();
     // `render <name> cartoon …`: the CARTOON renderer — the viewport's own, no engine
     // (vulkanwindow_toon.cpp).
@@ -592,7 +784,14 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     }
 
     // <name> [<width> <height>] [<samples>] [<device text>|cpu] [nodenoise] [transparent]
+    //        [enhance <strength>] [model=<part of its name or path>] [keepbackdrop|enhancebackdrop]
     RenderOptions options;
+    int enhanceStrength = -1; // (the AI Enhance pass: -1 = none)
+    QString enhanceModel;     // (model=: the model the pass runs with; "" = the service's pick)
+    bool keepBackdrop = true; // (over an image backdrop: EnhanceSettings::keepBackdrop)
+    bool closeups = true;     // (nocloseups: EnhanceSettings::closeups off)
+    QString negative;         // (negative=: the negative prompt; underscores read as spaces)
+    bool negativeGiven = false;
     options.width = captured->view().width & ~1;
     options.height = captured->view().height & ~1;
     options.samples = 64;
@@ -603,6 +802,26 @@ void VulkanWindow::scriptRender(const QStringList& words) {
         const int value = words[i].toInt(&isNumber);
         if (isNumber) {
             numbers.push_back(value);
+        } else if (words[i].compare(QLatin1String("enhance"), Qt::CaseInsensitive) == 0) {
+            // (Its Strength is the next word: no size and no samples.)
+            bool strengthOk = false;
+            const int strength = i + 1 < words.size() ? words[i + 1].toInt(&strengthOk) : 0;
+            enhanceStrength = strengthOk ? std::clamp(strength, 0, 100) : 50;
+            if (strengthOk) {
+                ++i;
+            }
+        } else if (words[i].startsWith(QLatin1String("model="), Qt::CaseInsensitive)) {
+            enhanceModel = words[i].mid(6);
+        } else if (words[i].compare(QLatin1String("nocloseups"), Qt::CaseInsensitive) == 0) {
+            closeups = false;
+        } else if (words[i].startsWith(QLatin1String("negative="), Qt::CaseInsensitive)) {
+            // (The negative prompt: the word after "=", underscores for spaces.)
+            negative = words[i].mid(9).replace(QLatin1Char('_'), QLatin1Char(' '));
+            negativeGiven = true;
+        } else if (words[i].compare(QLatin1String("keepbackdrop"), Qt::CaseInsensitive) == 0) {
+            keepBackdrop = true;
+        } else if (words[i].compare(QLatin1String("enhancebackdrop"), Qt::CaseInsensitive) == 0) {
+            keepBackdrop = false;
         } else if (words[i].compare(QLatin1String("cpu"), Qt::CaseInsensitive) == 0) {
             options.deviceId.clear();
         } else if (words[i].compare(QLatin1String("nodenoise"), Qt::CaseInsensitive) == 0) {
@@ -628,6 +847,57 @@ void VulkanWindow::scriptRender(const QStringList& words) {
 
     RenderSession session;
     QString       error;
+    if (enhanceStrength >= 0) {
+        // The AI Enhance pass, as the Render window's Render AI makes it: its settings given before
+        // the render, the pass asked for once the render has finished (RenderSession::finishRun
+        // hands the picture over).
+        EnhanceSettings settings;
+        settings.strength = enhanceStrength;
+        settings.keepBackdrop = keepBackdrop;
+        settings.closeups = closeups;
+        if (negativeGiven) {
+            settings.negativeIsOwn = false;
+            settings.negative = negative;
+        }
+        if (!enhanceModel.isEmpty()) {
+            // The first model whose name or file holds the word, as the Render window's Model list
+            // has them — read again, and waited for while a file of the folder is still being read
+            // (a model's file is probed the first time it is seen: seconds for a real one).
+            EnhanceService* service = EnhanceService::instance();
+            const auto find = [&]() -> const EnhanceModelChoice* {
+                for (const EnhanceModelChoice& choice : service->choices()) {
+                    if (choice.name.contains(enhanceModel, Qt::CaseInsensitive)
+                        || choice.key.contains(enhanceModel, Qt::CaseInsensitive)) {
+                        return &choice;
+                    }
+                }
+                return nullptr;
+            };
+            service->refresh();
+            QElapsedTimer waited;
+            waited.start();
+            while (find() == nullptr && waited.elapsed() < 120000) {
+                QEventLoop loop;
+                QTimer tick;
+                tick.setSingleShot(true);
+                connect(service, &EnhanceService::choicesChanged, &loop, &QEventLoop::quit);
+                connect(&tick, &QTimer::timeout, &loop, &QEventLoop::quit);
+                tick.start(500);
+                loop.exec();
+            }
+            const EnhanceModelChoice* choice = find();
+            if (choice == nullptr) {
+                note(QStringLiteral("no AI model's name or file holds \"%1\"").arg(enhanceModel));
+                return;
+            }
+            note(QStringLiteral("AI model %1 (%2, %3)%4")
+                     .arg(choice->name, choice->family.isEmpty() ? QStringLiteral("?") : choice->family,
+                          choice->ready ? QStringLiteral("ready") : QStringLiteral("not ready"),
+                          choice->note.isEmpty() ? QString() : QStringLiteral(": ") + choice->note));
+            settings.modelKey = choice->key;
+        }
+        session.enhanceStage()->setSettings(settings);
+    }
     if (!session.start(captured, options, &error)) {
         note(QStringLiteral("could not start (%1)").arg(error));
         return;
@@ -640,11 +910,96 @@ void VulkanWindow::scriptRender(const QStringList& words) {
         note(QStringLiteral("did not finish (state %1) %2").arg(static_cast<int>(status.state)).arg(QString::fromUtf8(status.error)));
         return;
     }
+    if (EnhanceStage* stage = enhanceStrength >= 0 ? session.existingEnhanceStage() : nullptr) {
+        // The pass runs on from the event loop; the script waits for it (the first run of a
+        // helper loads its model: seconds; the stand-in helper's, a moment).
+        stage->run();
+        if (stage->running()) {
+            QEventLoop loop;
+            QTimer giveUp;
+            giveUp.setSingleShot(true);
+            connect(stage, &EnhanceStage::stateChanged, &loop, [&loop, stage] {
+                if (!stage->running()) {
+                    loop.quit();
+                }
+            });
+            connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
+            giveUp.start(600000);
+            loop.exec();
+        }
+        s.renderEnhanced = stage->showsEnhanced() ? 1.0 : 0.0;
+        s.renderEnhanceSeconds = stage->seconds();
+        s.renderEnhanceParts = stage->parts();
+        s.renderEnhanceCloseups = stage->closeupsMade();
+        note(QStringLiteral("AI Enhance: %1 hands and feet in view, %2 close-ups").arg(stage->parts()).arg(stage->closeupsMade()));
+        note(QStringLiteral("AI Enhance at %1: state %2, %3 s%4")
+                 .arg(stage->settings().strength)
+                 .arg(static_cast<int>(stage->state()))
+                 .arg(stage->seconds(), 0, 'f', 2)
+                 .arg(stage->message().isEmpty() ? QString() : QStringLiteral(" (") + stage->message() + QStringLiteral(")")));
+    }
     QDir(s.outDir).mkpath(QStringLiteral("render"));
     const QString path = s.runPath(QStringLiteral("render/") + words[1] + QStringLiteral(".png"));
     if (!session.save(path, &error)) {
         note(QStringLiteral("could not save %1 (%2)").arg(path, error));
         return;
+    }
+    if (s.renderEnhanced > 0.0) {
+        // The render's own picture beside the pass's, and how far apart they are.
+        const QImage& plain = session.plainImage();
+        plain.save(s.runPath(QStringLiteral("render/") + words[1] + QStringLiteral("_plain.png")));
+        const QImage shown = session.image().convertToFormat(QImage::Format_RGBA8888);
+        const QImage own = plain.convertToFormat(QImage::Format_RGBA8888);
+        double plainSum = 0.0;
+        double diffSum = 0.0;
+        for (int y = 0; y < own.height(); ++y) {
+            const uchar* a = own.constScanLine(y);
+            const uchar* b = shown.constScanLine(y);
+            for (int x = 0; x < own.width() * 4; x += 4) {
+                for (int c = 0; c < 3; ++c) {
+                    plainSum += a[x + c];
+                    diffSum += std::abs(static_cast<int>(a[x + c]) - static_cast<int>(b[x + c]));
+                }
+            }
+        }
+        const double samples = 3.0 * static_cast<double>(own.width()) * own.height();
+        s.renderPlainMean = plainSum / samples;
+        s.renderEnhanceDiff = diffSum / samples;
+        // Over an image backdrop: the same, over the backdrop alone (where the render covers
+        // nothing) — 0 when the pass kept it as it was.
+        const QImage& coverage = session.backdropCoverage();
+        if (coverage.size() == own.size()) {
+            double  backdropDiff = 0.0;
+            qint64  backdropPixels = 0;
+            for (int y = 0; y < own.height(); ++y) {
+                const uchar* a = own.constScanLine(y);
+                const uchar* b = shown.constScanLine(y);
+                const uchar* m = coverage.constScanLine(y);
+                for (int x = 0; x < own.width(); ++x) {
+                    if (m[x] != 0) {
+                        continue;
+                    }
+                    ++backdropPixels;
+                    for (int c = 0; c < 3; ++c) {
+                        backdropDiff += std::abs(static_cast<int>(a[4 * x + c]) - static_cast<int>(b[4 * x + c]));
+                    }
+                }
+            }
+            s.renderEnhanceBackdropDiff = backdropPixels > 0 ? backdropDiff / (3.0 * static_cast<double>(backdropPixels)) : 0.0;
+        }
+    }
+    {
+        const QImage& coverage = session.backdropCoverage();
+        if (!coverage.isNull()) {
+            qint64 covered = 0;
+            for (int y = 0; y < coverage.height(); ++y) {
+                const uchar* m = coverage.constScanLine(y);
+                for (int x = 0; x < coverage.width(); ++x) {
+                    covered += m[x] > 127 ? 1 : 0;
+                }
+            }
+            s.renderBackdropCovered = static_cast<double>(covered) / (static_cast<double>(coverage.width()) * coverage.height());
+        }
     }
     // The picture in two numbers: its mean display value, and how much of it is not the backdrop
     // (the top-left corner's color, within a few levels).

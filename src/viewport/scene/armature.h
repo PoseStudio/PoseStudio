@@ -747,6 +747,9 @@ public:
     /// How far that breast's FREE mass stands from the rest the pose gives it (mm): a bounce's lag
     /// and swing; 0 between ticks and at rest.
     float breastFromRestMm(int side) const;
+    /// ... and how far the breast as SHOWN stands up the chest from where the pose rests it, mm (+ toward the head):
+    /// the bounce read from the rest the Weight settles it to (breastUpMm reads from the sculpt).
+    float breastUpFromRestMm(int side) const;
     /// How far that breast has moved sideways as rendered (mm, + outward toward the armpit): on her back the spread, on her side the fall.
     float breastSideMm(int side) const;
     /// How far that breast has moved along the chest (mm, + up toward the head): a bow's lift, a jolt's or a landing's bounce; below 0 only by the floor's give.
@@ -1424,6 +1427,8 @@ private:
     float     breastCapOf(const Breast& b) const;       ///< The jiggle's ceiling for that breast (m): how far its mass may stand from the pose's rest across the tether.
     float     breastPressMostOf(const Breast& b) const; ///< How far it may be pressed into the chest (m).
     float     breastStretchOf(const Breast& b) const;   ///< How far below the sculpt its floor gives before it is the floor (m: the stretch).
+    float     breastSettleOf(const Breast& b) const;    ///< THE WEIGHT: the extra share of the pose's gravity it answers beyond the sculpt, times the compliance's weight (the Soft Body tab's Weight, by its size).
+    float     breastFloorOf(const Breast& b) const;     ///< Where its floor is along the chest: the sculpt, less the Weight's standing settle (m; <= 0).
     // --- armaturebreastcontact.cpp: A LIMB PRESSES A BREAST — the breast gives, and the posing lets the limb that far in ---
     void      updateBreastGive();                        ///< Tells the rig how far each breast's skin gives (IkRig::setSkinGive), or that none does.
     void      setupBreastSkinShare(Breast& b, float scale) const; ///< A bone-carried breast's grid of the skin's share of its motion, across the edge of its patch (setupBreasts).

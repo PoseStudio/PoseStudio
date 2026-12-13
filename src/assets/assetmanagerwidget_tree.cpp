@@ -939,6 +939,8 @@ void AssetManagerWidget::navigateToCollectionAssetItem(int collectionId, const Q
 //   expand <folder>                    its row expanded and made current, the grid left as it is
 //                                      (a search result's row first, else the library's)
 //   refresh <x> | state <x>            a full refresh | nothing: just the log line
+//   openfile <file>                    the file opened as a double-click opens it (openWithinApp):
+//                                      logs whether PoseStudio took it
 //
 // The runner makes every argument a path in the run's folder (it knows only file operations);
 // <x> is anything.
@@ -973,6 +975,12 @@ bool AssetManagerWidget::runBrowserStep(const QStringList& words) {
         }
     } else if (op == QLatin1String("refresh")) {
         refreshAssetManager();
+    } else if (op == QLatin1String("openfile")) {
+        const bool taken = openWithinApp(path);
+        std::fprintf(stderr, "[ikscript]   asset openfile: %s %s\n", taken ? "opened in PoseStudio" : "NOT opened in PoseStudio",
+                     qPrintable(path));
+        std::fflush(stderr);
+        return true;
     } else if (op != QLatin1String("state")) {
         return false;
     }

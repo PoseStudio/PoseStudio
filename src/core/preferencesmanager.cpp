@@ -106,7 +106,13 @@ void PreferencesManager::setValue(const QString& key, const QVariant& value) {
         "PreferenceStamp = CURRENT_TIMESTAMP"
     );
     query.bindValue(":key", key);
-    query.bindValue(":val", value);
+    // A value of NOTHING — QString(), null as well as empty, or an invalid QVariant — is stored as
+    // an empty text. Qt binds a null QString as SQL NULL, which the column (NOT NULL) refuses: the
+    // write failed, only the cache changed, and the old value came back at the next start (the
+    // Render window's prompt put back to the model's own returned edited; asset-db-check holds it).
+    const bool nothing = !value.isValid() || value.isNull()
+                         || (value.typeId() == QMetaType::QString && value.toString().isNull());
+    query.bindValue(":val", nothing ? QVariant(QStringLiteral("")) : value);
 
     if (!query.exec()) {
         qWarning() << "Preferences Error: Failed to commit" << key << "to the database.";

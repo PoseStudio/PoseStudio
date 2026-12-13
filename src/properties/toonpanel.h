@@ -6,6 +6,13 @@
  * @brief ToonPanel — the "Cartoon" properties tab: the cartoon renderer's settings
  *        (scene/toonsettings.h) as a style picker, sliders, swatches and switches.
  *
+ * A TAB OF THE RENDER WINDOW (since 2026-12-12; it was the main window's): MenuManager::
+ * openRenderWindow makes it with the viewport and hands it to the window (RenderWindow::
+ * setCartoonPanel). It is a properties tab like the main window's, built from the same
+ * builders, wherever it stands. It has no button of its own to render or to switch the viewport:
+ * the Render window's Render button makes a Cartoon render while this tab is in front, and the
+ * viewport's shading picker has the Cartoon Shaded mode.
+ *
  * What the tab edits is what the viewport's "Cartoon Shaded" mode shows and what a Cartoon render
  * draws (Render → Render Image with the Cartoon engine): the two are one renderer, so the viewport
  * IS the preview. The settings are the scene's, like the Environment tab's dials: saved in a
@@ -52,11 +59,6 @@ public:
     /// @param viewport The viewport whose cartoon renderer this tab controls. Not owned.
     explicit ToonPanel(ViewportWidget* viewport, QWidget* parent = nullptr);
 
-signals:
-    /// The tab's Render button: a Cartoon render of the scene is asked for (the shell opens the
-    /// Render window on the Cartoon engine and starts it).
-    void renderRequested();
-
 protected:
     void showEvent(QShowEvent* event) override;
 
@@ -77,7 +79,7 @@ private:
 
     /// The whole tab, top to bottom, through the group builders below.
     void buildUi();
-    void buildStyleGroup(QVBoxLayout* col);   ///< Cartoon: the style picker, Show in Viewport, Render
+    void buildStyleGroup(QVBoxLayout* col);   ///< Style: the style picker
     void buildShadingGroup(QVBoxLayout* col); ///< Shading: the level, the tones, the shadow and its pattern
     void buildLinesGroup(QVBoxLayout* col);   ///< Lines: the switch, the widths, what is outlined
     void buildEyesGroup(QVBoxLayout* col);    ///< Eyes: the custom iris color (the character's, not a style's)
