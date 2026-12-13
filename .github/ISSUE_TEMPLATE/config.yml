@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: 👋 Want to contribute? Start here
+    url: https://github.com/PoseStudio/PoseStudio/issues/44
+    about: How to get started, and the roadmap of everything you can pick up — from testing to big projects.
   - name: 💬 Discord community
     url: https://discord.gg/SaKvt9aYCM
     about: Chat with the community — quick questions, first impressions, and help getting started.

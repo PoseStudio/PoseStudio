@@ -5,6 +5,7 @@ First off, thank you for considering contributing to PoseStudio! It's people lik
 ## Table of Contents
 - [Contributor License Agreement (CLA)](#contributor-license-agreement-cla)
 - [How Can I Contribute?](#how-can-i-contribute)
+  - [Finding Something to Work On](#finding-something-to-work-on)
   - [Reporting Bugs](#reporting-bugs)
   - [Suggesting Enhancements](#suggesting-enhancements)
   - [Pull Requests](#pull-requests)
@@ -35,6 +36,20 @@ Before we can merge your contribution, you need to sign the [PoseStudio Individu
 Questions? Email community@posestudio.org.
 
 ## How Can I Contribute?
+
+### Finding Something to Work On
+Every task we need help with is an issue. Start with the pinned
+**[👋 Start here](https://github.com/PoseStudio/PoseStudio/issues/44)** issue; the
+**[🗺️ roadmap](https://github.com/PoseStudio/PoseStudio/issues/107)** lists them all by area.
+The labels help you choose:
+
+* [`no code needed`](https://github.com/PoseStudio/PoseStudio/labels/no%20code%20needed) — testing, feedback, screenshots, tutorials.
+* [`good first issue`](https://github.com/PoseStudio/PoseStudio/labels/good%20first%20issue) — small, well-pointed first contributions.
+* [`difficulty: medium`](https://github.com/PoseStudio/PoseStudio/labels/difficulty%3A%20medium) and [`difficulty: advanced`](https://github.com/PoseStudio/PoseStudio/labels/difficulty%3A%20advanced) — bigger pieces.
+* [`epic`](https://github.com/PoseStudio/PoseStudio/labels/epic) — whole new parts of PoseStudio that start with a design discussion.
+* `area: …` — the part of the application an issue is about.
+
+Comment on an issue to say you're taking it, so nobody duplicates your work, and ask anything there.
 
 ### Reporting Bugs
 Before creating bug reports, please check the existing issues list to see if the problem has already been reported. When you create a bug report, please include as many details as possible:

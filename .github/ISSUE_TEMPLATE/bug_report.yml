@@ -1,0 +1,59 @@
+name: 🐞 Bug report
+description: Something is broken, crashes, or doesn't do what the manual says.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this! The more exactly we can reproduce it, the faster it gets fixed.
+
+        Please check the [open issues](https://github.com/PoseStudio/PoseStudio/issues) first — and if something was merely confusing rather than broken, the 💬 Usability feedback form is the better fit.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What went wrong, and what did you expect instead?
+      placeholder: "I dragged the figure's hand toward its hip and the elbow flipped inside out…"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest list of steps that makes it happen. Which kind of file was imported (FBX, glTF / GLB, VRM, USD, OBJ, `.duf`, a splat capture)?
+      placeholder: |
+        1. File → Import → .FBX, a rigged character
+        2. Drag the left hand toward the hip
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots, video or log
+      description: |
+        Drop images or a short video here. For a log, open a Command Prompt in PoseStudio's folder and run
+        `set QT_FORCE_STDERR_LOGGING=1` then `PoseStudio.exe > log.txt 2>&1`, reproduce the problem, and attach log.txt.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: PoseStudio version
+      description: Shown in the window's title and in Help → About PoseStudio.
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      description: Operating system, graphics card and driver version.
+      placeholder: "Windows 11, NVIDIA RTX 3060, driver 610.88"
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        Please don't attach third-party characters, rig files or other content you don't own. If a bug only happens with one file, describe it (format, rig, where it came from) and we'll work out a way to reproduce it.
