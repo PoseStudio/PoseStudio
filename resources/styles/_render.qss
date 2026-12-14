@@ -71,7 +71,7 @@
 }
 
 /* THE AI ENHANCE TAB'S OWN (2026-12-12): the models folder's link under the Model picker, and the
-   Prompt group's box — the fields' colors, the accent on focus. */
+   Prompt group's boxes and the Seed's box (2026-12-14) — the fields' colors, the accent on focus. */
 #RenderLinkButton {
     background-color: transparent;
     color: #5b87cc;
@@ -89,7 +89,7 @@
     color: #555658;
 }
 
-#RenderPromptEdit {
+#RenderPromptEdit, #RenderSeedEdit {
     background-color: #202224;
     color: #e8e8ea;
     border: 1px solid #3a3b3c;
@@ -100,11 +100,11 @@
     selection-color: #ffffff;
 }
 
-#RenderPromptEdit:focus {
+#RenderPromptEdit:focus, #RenderSeedEdit:focus {
     border-color: #5b87cc;
 }
 
-#RenderPromptEdit:disabled {
+#RenderPromptEdit:disabled, #RenderSeedEdit:disabled {
     color: #6f7073;
     border-color: #2a2b2d;
 }

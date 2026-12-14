@@ -1169,3 +1169,30 @@ locations": `checkpoints`, `diffusion_models`, `loras`. Built so (enhancemodels.
   checkpoint into `checkpoints`, their two LoRAs into `loras`; read back through the store with
   the real helper (`--list`): the standard model and the checkpoint ready, both LoRAs fitting the
   standard model.
+
+### The seed (2026-12-14)
+
+The user: "Does the AI Enhanced render have a seed value? Is it fixed? … Can we have a field for
+this with the set value, but allow users to change it and have a button to generate a random
+value?" It was fixed: 42 for every pass (`runSeed()`, with the lever `POSESTUDIO_ENHANCE_SEED`).
+Built so:
+
+- **A setting** (`EnhanceSettings::seed`, 0..4294967295 — 32 bits, what every random generator of
+  the runtime reads; `kDefaultEnhanceSeed` 42, so a picture made before is made again). A result
+  is kept with its seed (`enhancedSeed()`); another seed is another result, run at Render AI. The
+  close-ups run at it too. The lever is gone.
+- **The tab**: a Seed row under Strength — a box for a whole number (taken on Enter, when it is
+  left, and by Render AI; cut to the range), **Random** (`QRandomGenerator`, 32 bits) and the
+  arrow back to 42. `PREF_RENDER_ENHANCE_SEED`; part of `enhanceKey()`, so Render AI is live
+  again for a seed the shown result was not made at. The status line names the seed.
+- **Saved prompts do not carry a seed** (a seed is a take, not a prompt).
+- **Tested**: the stand-in helper speckles a picture made at any seed but 42 by up to three
+  levels (`enhance-stage-check` 127: another seed another picture, through the keep too, the seed
+  back the first picture to the pixel; two of its checks fail with the seed held at 42);
+  `render/enhance.txt` 194 (the box, Random, the arrow, Render AI's state; `seed=`,
+  `render.enhanceseed`).
+- **Run for real** (the base figure, head and shoulders, 768², Strength 50, no close-ups): seeds
+  42, 7 and 123456789 give the same character and pose with different skin detail — 42 the
+  glossiest, 7 a few more freckles and small marks, 123456789 matte and smooth; a mean of 1.0-1.3
+  levels apart and up to 80 in places. 42 again is the first picture but for the Cycles render's
+  own noise (0.3 levels on average). About 5.4 s a pass, the same at every seed.

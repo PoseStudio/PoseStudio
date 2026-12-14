@@ -89,6 +89,7 @@ struct IkScript {
     double      renderEnhanceCloseups = 0.0; ///< … and how many close-ups the pass's result was made with
     double      renderEnhanceLoras = 0.0;    ///< … the LoRAs it was made with (`lora=`)
     double      renderEnhanceLorasLeftOut = 0.0; ///< … and the LoRAs asked for that the pass left out
+    double      renderEnhanceSeed = -1.0;    ///< … the seed its result was made at (`seed=`; -1: no result)
     double      renderEnhanceBackdropDiff = -1.0; ///< the same over the backdrop alone (render coverage 0); -1: no image backdrop
     double      renderBackdropCovered = 0.0;      ///< the share of the picture the render covers over an image backdrop
     // … and a CARTOON render's comparison (`render … cartoon`: the same view in PBR Shaded, what

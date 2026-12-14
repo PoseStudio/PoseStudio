@@ -35,12 +35,15 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRandomGenerator>
+#include <QRegularExpressionValidator>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSplitter>
@@ -458,6 +461,35 @@ QWidget* RenderWindow::buildEnhanceTab() {
     m_strengthCaption = strength.label;
     m_strengthRestore = strength.restore;
     page->scrubRow(passGroup, strength);
+    // THE SEED (2026-12-14): the number the model's noise is made from — a box to type it in,
+    // Random for a new one, the arrow for 42 (the seed of every pass before it was a setting).
+    // A whole number only, of ten digits at most; taken (cut to the range) on Enter or when the
+    // box is left, and by Render AI.
+    {
+        const QString tip = tr("The number the AI model's noise is made from. The same render at the same settings and "
+                               "seed gives the same picture; another seed gives another take on it. Random picks a new "
+                               "one; Render AI runs the pass with it.");
+        auto* seedField = new QWidget(page);
+        auto* seedRow = new QHBoxLayout(seedField);
+        seedRow->setContentsMargins(0, 0, 0, 0);
+        seedRow->setSpacing(6);
+        m_seed = new QLineEdit(seedField);
+        m_seed->setObjectName(QStringLiteral("RenderSeedEdit"));
+        m_seed->setToolTip(tip);
+        m_seed->setValidator(new QRegularExpressionValidator(QRegularExpression(QStringLiteral("[0-9]{0,10}")), m_seed));
+        m_seed->setProperty("testId", QStringLiteral("render.enhance.seed"));
+        seedRow->addWidget(m_seed, 1);
+        m_seedRandom = new QPushButton(tr("Random"), seedField);
+        m_seedRandom->setObjectName(QStringLiteral("PropertyResetButton"));
+        m_seedRandom->setToolTip(tr("A new seed, picked at random: another take on the picture at Render AI"));
+        m_seedRandom->setProperty("testId", QStringLiteral("render.enhance.seedrandom"));
+        seedRow->addWidget(m_seedRandom);
+        m_seedRestore = propertyrows::makeRestoreButton();
+        m_seedRestore->setToolTip(tr("Back to 42"));
+        m_seedRestore->setProperty("testId", QStringLiteral("render.enhance.seedrestore"));
+        m_seedCaption = page->row(passGroup, tr("Seed"), propertyrows::rowWithRestore(seedField, m_seedRestore));
+        m_seedCaption->setToolTip(tip);
+    }
     // Over an IMAGE BACKDROP: ticked, the backdrop is enhanced with the scene; unticked (the
     // default), it is kept as it was rendered (the pass's picture laid back over it by the
     // render's coverage: enhancestage.h).
@@ -673,6 +705,14 @@ void RenderWindow::connectControls() {
         storeSettings();
         applyEnhanceSettings();
     });
+    // The seed: typing is a setting changed (Render AI comes back to life for it) and runs nothing;
+    // Enter, leaving the box, Random and the arrow take it.
+    connect(m_seed, &QLineEdit::textEdited, this, [this](const QString&) { syncRenderButton(); });
+    connect(m_seed, &QLineEdit::editingFinished, this, &RenderWindow::takeSeedText);
+    connect(m_seedRandom, &QPushButton::clicked, this, [this] {
+        setSeed(static_cast<qint64>(QRandomGenerator::global()->generate())); // (32 bits: the seeds' range)
+    });
+    connect(m_seedRestore, &QToolButton::clicked, this, [this] { setSeed(kDefaultEnhanceSeed); });
     connect(m_model, &MenuPickerButton::currentChanged, this, [this](int index) {
         if (index >= 0 && index < m_modelKeys.size() && !m_modelKeys[index].isEmpty()) {
             m_modelKey = m_modelKeys[index];
@@ -823,6 +863,7 @@ void RenderWindow::connectControls() {
 void RenderWindow::applyEnhanceSettings() {
     EnhanceSettings settings;
     settings.strength = static_cast<int>(m_strength->value());
+    settings.seed = m_seedSetting;
     settings.modelKey = m_modelKey;
     settings.prompt = m_promptSetting;
     settings.negativeIsOwn = m_negativeOwn;
@@ -968,10 +1009,11 @@ QString RenderWindow::enhanceStatus() const {
         // (Against the own prompt of the model the RESULT was made with: another one chosen since
         // has another, and its result is not "with your prompt" for that.)
         QString text = (m_stage->enhancedPrompt() != defaultPromptOf(m_stage->enhancedModel())
-                            ? tr("AI Enhanced in %1 s at Strength %2, with your prompt")
-                                                                     : tr("AI Enhanced in %1 s at Strength %2"))
+                            ? tr("AI Enhanced in %1 s at Strength %2, seed %3, with your prompt")
+                            : tr("AI Enhanced in %1 s at Strength %2, seed %3"))
                            .arg(m_stage->seconds(), 0, 'f', 1)
-                           .arg(m_stage->enhancedStrength());
+                           .arg(m_stage->enhancedStrength())
+                           .arg(m_stage->enhancedSeed());
         if (m_stage->closeupsMade() == 1) {
             text += tr(", with a close-up");
         } else if (m_stage->closeupsMade() > 1) {
@@ -1070,6 +1112,12 @@ void RenderWindow::loadSettings() {
     m_transparent->setChecked(prefs.getValue(Constants::PREF_RENDER_TRANSPARENT).toString() == QStringLiteral("1"));
     const int strength = prefs.getValue(Constants::PREF_RENDER_ENHANCE_STRENGTH).toString().toInt(&ok);
     m_strength->setValue(ok ? qBound(0, strength, 100) : 50);
+    {
+        bool         seedOk = false;
+        const qint64 seed = prefs.getValue(Constants::PREF_RENDER_ENHANCE_SEED).toString().toLongLong(&seedOk);
+        m_seedSetting = seedOk ? std::clamp(seed, qint64(0), kMostEnhanceSeed) : kDefaultEnhanceSeed;
+        m_seed->setText(QString::number(m_seedSetting));
+    }
     m_modelKey = prefs.getValue(Constants::PREF_RENDER_ENHANCE_MODEL).toString();
     m_promptSetting = prefs.getValue(Constants::PREF_RENDER_ENHANCE_PROMPT).toString().trimmed();
     m_negativeOwn = prefs.getValue(Constants::PREF_RENDER_ENHANCE_NEGATIVE_OWN, QStringLiteral("1")).toString() != QLatin1String("0");
@@ -1110,6 +1158,7 @@ void RenderWindow::storeSettings() {
     put(Constants::PREF_RENDER_DENOISE, m_denoise->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
     put(Constants::PREF_RENDER_TRANSPARENT, m_transparent->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
     put(Constants::PREF_RENDER_ENHANCE_STRENGTH, QString::number(static_cast<int>(m_strength->value())));
+    put(Constants::PREF_RENDER_ENHANCE_SEED, QString::number(m_seedSetting));
     if (!m_modelKey.isEmpty()) {
         put(Constants::PREF_RENDER_ENHANCE_MODEL, m_modelKey);
     }
@@ -1228,7 +1277,8 @@ void RenderWindow::startAiRender() {
     if (!enhanceHelperPresent()) {
         return;
     }
-    takeBoxPrompt(); // (what the box holds is what the pass runs with)
+    takeSeedText();  // (what the boxes hold is what the pass runs with)
+    takeBoxPrompt();
     // The model first: a standard model that is not on this computer is offered for download, and
     // Render AI goes on once it is here.
     if (!wantedEnhanceDownload().isEmpty() && !offerEnhanceDownload()) {
@@ -1253,7 +1303,8 @@ void RenderWindow::startAiRender() {
 }
 
 void RenderWindow::runEnhancePass() {
-    takeBoxPrompt(); // (what the boxes hold now: they may have been typed in while the render ran)
+    takeSeedText();  // (what the boxes hold now: they may have been typed in while the render ran)
+    takeBoxPrompt();
     m_enhanceKeyOfRun = enhanceKey();
     m_stage->run();
 }
@@ -1419,7 +1470,8 @@ QString RenderWindow::cartoonKey() const {
 }
 
 QString RenderWindow::enhanceKey() const {
-    return QStringList{QStringLiteral("enhance"), QString::number(static_cast<int>(m_strength->value())), m_modelKey,
+    return QStringList{QStringLiteral("enhance"), QString::number(static_cast<int>(m_strength->value())),
+                       QString::number(seedInBox()), m_modelKey,
                        QString::number(m_closeups->isChecked() ? 1 : 0),
                        QString::number(m_enhanceBackdrop->isChecked() ? 1 : 0), m_prompt->toPlainText().trimmed(),
                        m_negative->toPlainText().trimmed(), loraKeyText()}
@@ -1501,6 +1553,10 @@ void RenderWindow::syncControls() {
     m_strengthCaption->setEnabled(helper);
     m_strength->setEnabled(helper);
     m_strengthRestore->setEnabled(helper);
+    m_seedCaption->setEnabled(helper);
+    m_seed->setEnabled(helper);
+    m_seedRandom->setEnabled(helper);
+    m_seedRestore->setEnabled(helper);
     m_modelCaption->setEnabled(helper);
     m_model->setEnabled(helper);
     m_enhanceBackdrop->setEnabled(helper);
@@ -1708,6 +1764,26 @@ bool RenderWindow::negativeTakesEffect() const {
     EnhanceService* service = enhanceHelperPresent() ? EnhanceService::instance() : nullptr;
     const EnhanceModelChoice* choice = service != nullptr ? service->choice(service->pickChoice(m_modelKey)) : nullptr;
     return choice != nullptr && choice->recipe.negativeTakesEffect();
+}
+
+qint64 RenderWindow::seedInBox() const {
+    bool         ok = false;
+    const qint64 typed = m_seed->text().trimmed().toLongLong(&ok);
+    return ok ? std::clamp(typed, qint64(0), kMostEnhanceSeed) : m_seedSetting;
+}
+
+void RenderWindow::takeSeedText() {
+    setSeed(seedInBox());
+}
+
+void RenderWindow::setSeed(qint64 seed) {
+    m_seedSetting = std::clamp(seed, qint64(0), kMostEnhanceSeed);
+    const QString shown = QString::number(m_seedSetting);
+    if (m_seed->text() != shown) {
+        m_seed->setText(shown); // (the number taken, as it is: "007" is 7, past the range its end)
+    }
+    storeSettings();
+    applyEnhanceSettings(); // (nothing runs: Render AI does; the Render button looks again)
 }
 
 bool RenderWindow::modelMakesCloseups() const {
@@ -2160,7 +2236,8 @@ void RenderWindow::openLorasFolder() {
 void RenderWindow::closeEvent(QCloseEvent* event) {
     // Closing the window is not stopping the render: it goes on, and the window shows it again
     // when it is reopened. (Quitting the application ends it — the session is this window's.)
-    // A prompt typed and never rendered with is kept for next time.
+    // A prompt or a seed typed and never rendered with is kept for next time.
+    takeSeedText();
     takeBoxPrompt();
     event->accept();
 }

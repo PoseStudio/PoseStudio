@@ -73,6 +73,7 @@ class QAction;
 class QCheckBox;
 class QFormLayout;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
@@ -257,6 +258,13 @@ private:
     /// stage's word after a run, or — before any — the chosen model's own state.
     QString wantedEnhanceDownload() const;
     QString enhanceStatus() const;
+    /// THE SEED (2026-12-14): the number the box holds as it stands — a whole number, cut to
+    /// 0..kMostEnhanceSeed — or the seed last taken when the box holds none (it is empty, or being
+    /// typed into with nothing yet). takeSeedText takes it: the box rewritten as the number it
+    /// holds, the setting stored and handed to the pass (nothing runs). setSeed puts a seed in.
+    qint64 seedInBox() const;
+    void   takeSeedText();
+    void   setSeed(qint64 seed);
 
     // The prompt's parts (see THE PROMPT above).
     /// The chosen model's own prompt ("" while no model is known).
@@ -362,6 +370,11 @@ private:
     bool              m_negativeOwn = true;            // … which it is
     QString           m_negativeDefaultShown;          // the model's own negative as last put in the box
     QCheckBox*        m_closeups = nullptr;            // close-ups of hands and feet
+    QLabel*           m_seedCaption = nullptr;
+    QLineEdit*        m_seed = nullptr;                // the seed, as typed
+    QPushButton*      m_seedRandom = nullptr;          // "Random": a new seed
+    QToolButton*      m_seedRestore = nullptr;         // back to 42
+    qint64            m_seedSetting = 42;              // the seed last taken (the pass runs with it)
     struct SavedPrompt {
         QString name;
         QString prompt;

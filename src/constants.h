@@ -150,6 +150,9 @@ namespace Constants {
     inline constexpr const char* PREF_RENDER_ENHANCE_NEGATIVE = "RenderEnhanceNegative";
     /// The pass's CLOSE-UPS of the hands and feet (2026-12-13): "1" (absent) on, "0" off.
     inline constexpr const char* PREF_RENDER_ENHANCE_CLOSEUPS = "RenderEnhanceCloseups";
+    /// The pass's SEED (2026-12-14): a whole number, 0-4294967295 (absent = 42, the seed every pass
+    /// ran at before it was a setting).
+    inline constexpr const char* PREF_RENDER_ENHANCE_SEED = "RenderEnhanceSeed";
     /// The pass's LORAS (2026-12-13): a JSON array of {"path", "weight"} — a slot each (the file's
     /// path, "" = none; the weight in percent). Absent = every slot empty. A saved prompt carries
     /// its LoRAs as "loras" beside "prompt".

@@ -361,6 +361,8 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
             value = s.renderEnhanceLoras;
         } else if (what == QLatin1String("enhanceloraleftout")) { // the LoRAs asked for that it left out
             value = s.renderEnhanceLorasLeftOut;
+        } else if (what == QLatin1String("enhanceseed")) { // the seed the pass's result was made at (-1: none)
+            value = s.renderEnhanceSeed;
         } else if (what == QLatin1String("enhancebackdropdiff")) { // over an image backdrop: the pass's change to the backdrop alone (-1: none)
             value = s.renderEnhanceBackdropDiff;
         } else if (what == QLatin1String("backdropcovered")) { // over an image backdrop: the share the render covers

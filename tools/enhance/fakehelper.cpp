@@ -11,7 +11,10 @@
  *     v * (1 - denoise) + (255 - v) * denoise
  * (rounded), so a test can say exactly what a run must give — and then, for its LoRAs, each value
  * raised by round(20 * the sum of their weights), within 0..255 (so a test can say that a run's
- * LoRAs arrived, and at what weights). It takes
+ * LoRAs arrived, and at what weights) — and, for a SEED other than 42, each value moved by up to
+ * three levels either way by a hash of its place and the seed (a speckle, as a seed's noise is:
+ * the same seed gives the same picture, another seed another, and the seed every test ran at
+ * before the seed was a setting changes nothing). It takes
  * `min(steps, floor(steps * denoise) + 1)` sampling steps and reports them as the runtime does
  * (measured on the real helper with stable-diffusion.cpp: 5 steps for 8 at a denoise of 0.6) —
  * a `progress` event at step 0, then one for each step done.
@@ -127,14 +130,29 @@ public:
             loraWeights += lora.weight;
         }
         const long lift = std::lround(20.0 * loraWeights);
-        for (std::uint8_t& value : output.rgb) {
-            const double mixed = value * keep + (255 - value) * request.denoise;
-            value = static_cast<std::uint8_t>(std::clamp(std::lround(mixed) + lift, 0L, 255L));
+        const bool speckled = request.seed != 42;
+        if (speckled) {
+            logLine("fake: at the seed " + std::to_string(request.seed));
+        }
+        for (std::size_t i = 0; i < output.rgb.size(); ++i) {
+            std::uint8_t& value = output.rgb[i];
+            const double  mixed = value * keep + (255 - value) * request.denoise;
+            const long    speckle = speckled ? speckleOf(i, request.seed) : 0L;
+            value = static_cast<std::uint8_t>(std::clamp(std::lround(mixed) + lift + speckle, 0L, 255L));
         }
         return true;
     }
 
 private:
+    /// -3..3, from the place @p i and the seed (splitmix64's finish over the two).
+    static long speckleOf(std::size_t i, std::int64_t seed) {
+        std::uint64_t z = static_cast<std::uint64_t>(i) * 0x9E3779B97F4A7C15ULL + static_cast<std::uint64_t>(seed);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        z ^= z >> 31;
+        return static_cast<long>(z % 7) - 3;
+    }
+
     int m_stepMs = 15;
     int m_crashAt = 0;
 };

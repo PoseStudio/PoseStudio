@@ -40,14 +40,6 @@ const QColor kFlattenColor(0x3E, 0x40, 0x42);
 /// which Qt's PNG writer does not compress at all). The helper reads either alike.
 constexpr int kHandoffPngQuality = 100;
 
-/// The seed of every run: the same render at the same settings gives the same picture
-/// (POSESTUDIO_ENHANCE_SEED names another).
-qint64 runSeed() {
-    bool ok = false;
-    const qint64 lever = qEnvironmentVariable("POSESTUDIO_ENHANCE_SEED").toLongLong(&ok);
-    return ok ? lever : 42;
-}
-
 /// Gives @p picture (RGBA8888, opaque: the pass's picture of the FLATTENED render) the alpha of
 /// @p render (RGBA8888, straight alpha, the same size). Where the render is covered in part — the
 /// antialiased outline of a transparent render — the pass's pixel is a picture of the scene MIXED
@@ -182,6 +174,7 @@ void EnhanceStage::setSettings(const EnhanceSettings& settings) {
     const bool backdropChanged = settings.keepBackdrop != m_settings.keepBackdrop;
     m_settings = settings;
     m_settings.strength = std::clamp(settings.strength, 0, 100);
+    m_settings.seed = std::clamp(settings.seed, qint64(0), kMostEnhanceSeed);
     if (backdropChanged) {
         rebuildShown(); // (the result shown with the backdrop kept, or not: no run)
     }
@@ -204,8 +197,9 @@ bool EnhanceStage::run() {
     // (Said whether or not a run starts: a LoRA chosen for another model, beside a result kept that
     // was made without it, is left out of what is shown as much as of a new run.)
     m_leftOutLoras = leftOut;
-    if (m_state == State::Running && m_runStrength == m_settings.strength && m_runModel == key && m_runPrompt == prompt
-        && m_runNegative == negative && m_runCloseups == closeups && m_runLoras == loras) {
+    if (m_state == State::Running && m_runStrength == m_settings.strength && m_runSeed == m_settings.seed
+        && m_runModel == key && m_runPrompt == prompt && m_runNegative == negative && m_runCloseups == closeups
+        && m_runLoras == loras) {
         return true;
     }
     if (m_state == State::Running) {
@@ -217,8 +211,8 @@ bool EnhanceStage::run() {
     // (A result kept from a run that was stopped or failed AMONG its close-ups has some of them laid
     // in: it is the result of neither setting, and either runs again.)
     const bool partial = !m_enhancedCloseups && m_enhancedCloseupCount > 0;
-    if (!m_enhanced.isNull() && m_enhancedStrength == m_settings.strength && m_enhancedModel == key && !key.isEmpty()
-        && m_enhancedPrompt == prompt && m_enhancedNegative == negative && m_enhancedCloseups == closeups
+    if (!m_enhanced.isNull() && m_enhancedStrength == m_settings.strength && m_enhancedSeed == m_settings.seed
+        && m_enhancedModel == key && !key.isEmpty() && m_enhancedPrompt == prompt && m_enhancedNegative == negative && m_enhancedCloseups == closeups
         && m_enhancedLoras == loras && !partial) {
         setState(State::Done);
         rebuildShown();
@@ -343,6 +337,7 @@ void EnhanceStage::setPicture(const QImage& plain, const QImage& coverage, const
     m_input = QImage();
     m_phase = Phase::Whole;
     m_enhancedStrength = -1;
+    m_enhancedSeed = -1;
     m_enhancedModel.clear();
     m_enhancedPrompt.clear();
     m_enhancedNegative.clear();
@@ -368,6 +363,7 @@ void EnhanceStage::clear() {
     m_input = QImage();
     m_phase = Phase::Whole;
     m_enhancedStrength = -1;
+    m_enhancedSeed = -1;
     m_enhancedModel.clear();
     m_enhancedPrompt.clear();
     m_enhancedNegative.clear();
@@ -472,7 +468,7 @@ void EnhanceStage::start() {
     job.steps = recipe.steps;
     job.cfg = recipe.cfgFor(job.negative);
     job.sampler = recipe.sampler;
-    job.seed = runSeed();
+    job.seed = m_settings.seed; // (the close-ups too: m_closeupBase is this job)
     job.maxPixels = recipe.maxPixels;
     m_leftOutLoras.clear();
     job.loras = service->lorasFor(key, m_settings.loras, &m_leftOutLoras);
@@ -481,6 +477,7 @@ void EnhanceStage::start() {
     }
 
     m_runStrength = m_settings.strength;
+    m_runSeed = m_settings.seed;
     m_runModel = key;
     m_runPrompt = job.prompt;
     m_runNegative = job.negative;
@@ -596,6 +593,7 @@ void EnhanceStage::finishRun(QImage result, bool withCloseups) {
     m_working = QImage();
     m_phase = Phase::Whole;
     m_enhancedStrength = m_runStrength;
+    m_enhancedSeed = m_runSeed;
     m_enhancedModel = m_runModel;
     m_enhancedPrompt = m_runPrompt;
     m_enhancedNegative = m_runNegative;

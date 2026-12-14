@@ -759,6 +759,7 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     s.renderEnhanceCloseups = 0.0;
     s.renderEnhanceLoras = 0.0;
     s.renderEnhanceLorasLeftOut = 0.0;
+    s.renderEnhanceSeed = -1.0;
     s.renderPlainMean = 0.0;
     s.renderEnhanceDiff = 0.0;
     s.renderEnhanceBackdropDiff = -1.0;
@@ -792,12 +793,14 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     // <name> [<width> <height>] [<samples>] [<device text>|cpu] [nodenoise] [transparent]
     //        [enhance <strength>] [model=<part of its name or path>] [keepbackdrop|enhancebackdrop]
     //        [lora=<part of its name or path>[@<weight %>]] (twice at most: the two LoRA slots)
+    //        [seed=<n>]
     RenderOptions options;
     int enhanceStrength = -1; // (the AI Enhance pass: -1 = none)
     QString enhanceModel;     // (model=: the model the pass runs with; "" = the service's pick)
     QVector<QPair<QString, int>> enhanceLoras; // (lora=: each the words to find it by and its weight)
     bool keepBackdrop = true; // (over an image backdrop: EnhanceSettings::keepBackdrop)
     bool closeups = true;     // (nocloseups: EnhanceSettings::closeups off)
+    qint64 seed = kDefaultEnhanceSeed; // (seed=: EnhanceSettings::seed)
     QString negative;         // (negative=: the negative prompt; underscores read as spaces)
     bool negativeGiven = false;
     options.width = captured->view().width & ~1;
@@ -836,6 +839,14 @@ void VulkanWindow::scriptRender(const QStringList& words) {
             enhanceLoras.push_back({which.replace(QLatin1Char('_'), QLatin1Char(' ')), weight});
         } else if (words[i].compare(QLatin1String("nocloseups"), Qt::CaseInsensitive) == 0) {
             closeups = false;
+        } else if (words[i].startsWith(QLatin1String("seed="), Qt::CaseInsensitive)) {
+            bool seedOk = false;
+            const qint64 said = words[i].mid(5).toLongLong(&seedOk);
+            if (!seedOk) {
+                note(QStringLiteral("seed=: '%1' is no whole number").arg(words[i].mid(5)));
+                return;
+            }
+            seed = said;
         } else if (words[i].startsWith(QLatin1String("negative="), Qt::CaseInsensitive)) {
             // (The negative prompt: the word after "=", underscores for spaces.)
             negative = words[i].mid(9).replace(QLatin1Char('_'), QLatin1Char(' '));
@@ -877,6 +888,7 @@ void VulkanWindow::scriptRender(const QStringList& words) {
         settings.strength = enhanceStrength;
         settings.keepBackdrop = keepBackdrop;
         settings.closeups = closeups;
+        settings.seed = seed;
         if (negativeGiven) {
             settings.negativeIsOwn = false;
             settings.negative = negative;
@@ -990,6 +1002,7 @@ void VulkanWindow::scriptRender(const QStringList& words) {
         s.renderEnhanceCloseups = stage->closeupsMade();
         s.renderEnhanceLoras = stage->enhancedLoras().size();
         s.renderEnhanceLorasLeftOut = stage->leftOutLoras().size();
+        s.renderEnhanceSeed = stage->enhancedSeed();
         for (const QString& gone : stage->leftOutLoras()) {
             note(QStringLiteral("AI Enhance left a LoRA out: %1").arg(gone));
         }

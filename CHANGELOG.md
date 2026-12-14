@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > public repository; this changelog and `CMakeLists.txt` (whose `project(VERSION)` stamps
 > `Constants::APP_VERSION` at build time) are the authoritative version record, and releases are tagged from 0.3.0 onward.
 
+## [Unreleased]
+
+### Added
+- **AI Enhance has a seed.** The Render window's AI Enhance tab has a **Seed** row under Strength: the number the AI model's noise is made from. The same render at the same settings and seed gives the same picture again; another seed gives another take on it, the same character and pose with different skin detail (how glossy the skin reads, where small marks and freckles fall). Type a whole number from 0 to 4,294,967,295, click **Random** for a new one, or click the arrow to go back to 42, the seed every pass used until now, so a picture made with 0.6.0 can be made again. Changing the seed runs nothing: **Render AI** makes the new picture, and the status line says which seed each picture was made at. (Developer: `EnhanceSettings::seed`, `PREF_RENDER_ENHANCE_SEED`; the `POSESTUDIO_ENHANCE_SEED` lever is gone; the scripts' `render … enhance … seed=<n>` and `render.enhanceseed`.)
+
 ## [0.6.0] - 2026-12-13
 
 ### Added

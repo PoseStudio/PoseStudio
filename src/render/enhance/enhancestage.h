@@ -18,9 +18,14 @@
  * render's own picture (the PLAIN one) before that, and while compare is held. A run that is
  * under way, fails or is stopped leaves the picture shown as it was.
  *
- * ONE RESULT IS KEPT: the last one, with the Strength, the model and the PROMPT it was made at.
- * Asked again at those settings, the stage shows it without a run; asked at others, it runs (the
- * result shown until the new one arrives); a new render (setPicture, clear()) lets it go.
+ * ONE RESULT IS KEPT: the last one, with the Strength, the model, the PROMPT and the SEED it was
+ * made at. Asked again at those settings, the stage shows it without a run; asked at others, it
+ * runs (the result shown until the new one arrives); a new render (setPicture, clear()) lets it go.
+ *
+ * THE SEED (EnhanceSettings::seed, 2026-12-14; it was 42 for every run until then): the number
+ * the model's noise is made from. The same render at the same settings and seed gives the same
+ * picture to the pixel; another seed is another take on it. The whole pass and its close-ups run
+ * at it.
  *
  * WHO RUNS IT. The process's EnhanceService, with this stage as the job's owner: another stage's
  * job, or a final render starting (the card released: THE CARD in enhanceservice.h), ends this
@@ -83,8 +88,15 @@ class QTemporaryDir;
 
 namespace pose {
 
+/// THE SEED's default — the seed every run had before it was a setting, so a picture made then is
+/// made again — and its largest value: 32 bits, what every random generator of the runtime reads
+/// (its CPU generators read no more; a seed past them would only repeat a smaller one's picture).
+inline constexpr qint64 kDefaultEnhanceSeed = 42;
+inline constexpr qint64 kMostEnhanceSeed = 4294967295LL;
+
 struct EnhanceSettings {
     int strength = 50;  ///< 0-100 (the model's own mapping to a denoise: EnhanceRecipe::denoiseFor)
+    qint64 seed = kDefaultEnhanceSeed; ///< 0..kMostEnhanceSeed: the model's noise (THE SEED, the file comment)
     QString modelKey;   ///< an EnhanceModelChoice::key; "" = the service's pick
     /// THE PROMPT the pass runs with (2026-12-12: the Render window's Prompt row). "" = the model's
     /// own, its recipe's (enhancemodels.h). A prompt equal to the model's own, but for the white
@@ -159,6 +171,8 @@ public:
     /// The last result at the picture's size (null: none).
     const QImage& enhanced() const { return m_enhanced; }
     int enhancedStrength() const { return m_enhancedStrength; }
+    /// The seed the last result was made with (-1: none).
+    qint64 enhancedSeed() const { return m_enhancedSeed; }
     QString enhancedModel() const { return m_enhancedModel; }
     /// The prompt the last result was made with, as the helper was given it.
     QString enhancedPrompt() const { return m_enhancedPrompt; }
@@ -233,6 +247,7 @@ private:
     QImage m_matte;    ///< m_coverage feathered (Grayscale8), made when a result is first shown by it
     QImage m_enhanced;
     int m_enhancedStrength = -1;
+    qint64 m_enhancedSeed = -1;
     QString m_enhancedModel;
     QString m_enhancedPrompt;
     QImage m_shown;
@@ -248,6 +263,7 @@ private:
     QString m_wantsDownload;
 
     int m_runStrength = 0;
+    qint64 m_runSeed = kDefaultEnhanceSeed;
     QString m_runModel;
     QString m_runPrompt;
     QString m_runNegative;

@@ -150,7 +150,7 @@ A run is cancelled by killing the helper, which also gives its graphics memory b
   Nothing runs by itself: a run is asked for by the footer's Render AI. Save writes what is shown.
   The Render window's AI Enhance tab (the Model list over the models folder and its link; the
   LoRAs group, two slots with a weight each and the loras folder's link; the options — Strength,
-  Enhance backdrop, the close-ups; the prompt and the negative prompt: the model's own until they
+  the Seed with Random, Enhance backdrop, the close-ups; the prompt and the negative prompt: the model's own until they
   are changed, saved prompts, Reset) and the footer's Render AI and Compare are its interface;
   `src/render/enhancedownloaddialog` is the first-use download.
 - The protocol is tested in **every** build: `tools/enhance/` has a stand-in helper — the real

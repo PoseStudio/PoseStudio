@@ -79,7 +79,6 @@ const char* const kLevers[] = {
     "POSESTUDIO_ENHANCE_HELPER",          "POSESTUDIO_ENHANCE_MANIFESTS",      "POSESTUDIO_ENHANCE_MODELS_DIR",
     "POSESTUDIO_ENHANCE_USER_DIRS",       "POSESTUDIO_ENHANCE_FAKE_STEP_MS",   "POSESTUDIO_ENHANCE_FAKE_CRASH_AT",
     "POSESTUDIO_ENHANCE_FAKE_PROTOCOL",   "POSESTUDIO_ENHANCE_FAKE_MUTE",      "POSESTUDIO_ENHANCE_NO_KEEP",
-    "POSESTUDIO_ENHANCE_SEED",
 };
 
 bool waitFor(const std::function<bool()>& done, int ms) {
@@ -773,6 +772,68 @@ void checkStage(const QString& root) {
         service->refresh();
         waitFor([&] { return !service->probing(); }, 30000);
         qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");
+    }
+
+    // THE SEED (2026-12-14): the settings' seed goes to the helper (the stand-in speckles a picture
+    // made at any seed but 42 by up to three levels, by its place and the seed); a result is kept
+    // with its seed, another seed is another result, and the seed back is the picture back.
+    {
+        qputenv("POSESTUDIO_ENHANCE_NO_KEEP", "1"); // (the picture as the helper made it)
+        settings.strength = 50;
+        settings.seed = kDefaultEnhanceSeed;
+        stage.setSettings(settings);
+        stage.run();
+        bool finished = waitIdle(stage); // (apart: a check's detail is read before its condition)
+        check(finished && stage.state() == EnhanceStage::State::Done && stage.enhancedSeed() == 42,
+              "a result at the default seed, 42", QString::number(stage.enhancedSeed()));
+        const QImage at42 = stage.enhanced();
+
+        settings.seed = 7;
+        stage.setSettings(settings);
+        check(!stage.running() && stage.enhancedSeed() == 42, "another seed set: nothing runs");
+        stage.run();
+        check(stage.running(), "asked: a run (a result at 42 is no result at 7)");
+        finished = waitIdle(stage);
+        check(finished && stage.state() == EnhanceStage::State::Done && stage.enhancedSeed() == 7,
+              "… kept with the seed it was made at", QString::number(stage.enhancedSeed()));
+        const int apart = maxDifference(stage.enhanced(), at42);
+        check(apart >= 1 && apart <= 3, "the helper ran at it: another picture, by the stand-in's speckle",
+              QString::number(apart));
+        check(stage.run() && !stage.running(), "asked again at the same seed: the result kept, no run");
+
+        settings.seed = 42;
+        stage.setSettings(settings);
+        stage.run();
+        check(waitIdle(stage) && stage.enhancedSeed() == 42 && maxDifference(stage.enhanced(), at42) == 0,
+              "the seed back: the first picture, to the pixel");
+
+        settings.seed = 5000000000LL;
+        stage.setSettings(settings);
+        check(stage.settings().seed == kMostEnhanceSeed, "a seed past the range is cut to its end",
+              QString::number(stage.settings().seed));
+        settings.seed = -5;
+        stage.setSettings(settings);
+        check(stage.settings().seed == 0, "and one under it to 0", QString::number(stage.settings().seed));
+
+        // The exposure keep gives the render's TONE back; a seed's change is detail, and stays.
+        // (At another Strength: at 50 and 42 the result made without the keep is kept, no run.)
+        qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");
+        settings.strength = 45;
+        settings.seed = 42;
+        stage.setSettings(settings);
+        stage.run();
+        finished = waitIdle(stage);
+        const QImage kept42 = stage.enhanced();
+        settings.seed = 7;
+        stage.setSettings(settings);
+        stage.run();
+        finished = waitIdle(stage) && finished;
+        const int keptApart = maxDifference(stage.enhanced(), kept42);
+        check(finished && keptApart > 0, "with the keep: another seed is still another picture",
+              QString::number(keptApart));
+        settings.strength = 50;
+        settings.seed = kDefaultEnhanceSeed;
+        stage.setSettings(settings);
     }
 
     // One stage's job ended by another's.

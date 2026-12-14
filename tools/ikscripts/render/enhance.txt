@@ -19,6 +19,7 @@ expect render.ok == 1
 expect render.enhanced == 1
 expect render.enhanceseconds > 0
 expect render.enhancediff > 0.2
+expect render.enhanceseed == 42
 # (The exposure keep gives the render's tone back: the stand-in's change is all tone.)
 expect render.mean > 20
 expect render.plainmean > 20
@@ -30,6 +31,12 @@ render nocloseups 320 240 16 enhance 50 nocloseups
 expect render.enhanced == 1
 expect render.enhanceparts >= 2
 expect render.enhancecloseups == 0
+# THE SEED (2026-12-14): the pass runs at the seed asked for (the stand-in speckles a picture made
+# at any seed but 42; the stage check reads the pictures, which a GPU render's noise blurs here).
+render seeded 320 240 16 enhance 50 nocloseups seed=7
+expect render.ok == 1
+expect render.enhanced == 1
+expect render.enhanceseed == 7
 # THE NEGATIVE PROMPT: the stand-in standard model runs at cfg 1 and takes one at its negativeCfg.
 render negative 320 240 16 enhance 50 negative=blemishes,_spots
 expect render.ok == 1
@@ -121,6 +128,42 @@ ui click render.start 0
 wait 300
 expect renderactive == 0
 uishot 03_strength80
+# THE SEED (2026-12-14): 42 by default; typed (a whole number, taken on Enter or when the box is
+# left, cut to 0..4294967295), Random for a new one, the arrow back to 42. Nothing runs; Render AI
+# is live again for a seed the result shown was not made at, and greyed once it was.
+expect uivisible.render.enhance.seed.0 == 1
+expect uienabled.render.enhance.seed.0 == 1
+expect uivalue.render.enhance.seed.0 == 2
+expect uienabled.render.start.0 == 0
+ui type render.enhance.seed 0 007
+ui key render.enhance.seed 0 enter
+expect uivalue.render.enhance.seed.0 == 1
+expect renderactive == 0
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+expect renderactive == 1
+wait 300
+expect renderactive == 0
+expect uienabled.render.start.0 == 0
+uishot 03b_seed7
+ui type render.enhance.seed 0 9999999999
+ui key render.enhance.seed 0 enter
+expect uivalue.render.enhance.seed.0 == 10
+expect uienabled.render.start.0 == 1
+ui type render.enhance.seed 0 7
+ui key render.enhance.seed 0 enter
+expect uienabled.render.start.0 == 0
+ui click render.enhance.seedrandom 0
+expect renderactive == 0
+expect uienabled.render.start.0 == 1
+expect uivalue.render.enhance.seed.0 >= 2
+ui click render.enhance.seedrestore 0
+expect uivalue.render.enhance.seed.0 == 2
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+wait 300
+expect renderactive == 0
+expect uienabled.render.start.0 == 0
 
 # THE MODELS FOLDER (2026-12-12): one folder for every model — the stand-in standard model at its
 # diffusion_models, text_encoders and vae and, as a user's would, a model of their own in a
