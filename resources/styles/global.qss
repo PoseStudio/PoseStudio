@@ -104,7 +104,7 @@ QToolTip {
     border: 1px solid #3a3b3c;
     border-radius: 4px;
     padding: 2px 4px;
-    font-size: 13px;
+    font-size: 13px; /* ToolTipWrapFilter (shell/apptheme.cpp) measures a line in this size: change them together */
 }
 
 /* ========================================================================= */

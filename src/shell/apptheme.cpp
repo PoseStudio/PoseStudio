@@ -14,14 +14,19 @@
 #include <QDebug>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QAction>
 #include <QEvent>
 #include <QFile>
+#include <QFontMetrics>
+#include <QHelpEvent>
 #include <QIcon>
 #include <QMenu>
+#include <QToolTip>
 #include <QPainterPath>
 #include <QRegion>
 #include <QString>
 #include <QStringList>
+#include <QTextDocument>
 
 namespace {
 /**
@@ -108,6 +113,146 @@ protected:
     }
 };
 
+/// A word of a tooltip too wide for a line by itself (a folder's path): cut after a path's
+/// separators where it can be, by letters where it cannot.
+QStringList toolTipPieces(const QString& word, const QFontMetrics& metrics, int maxWidth) {
+    if (metrics.horizontalAdvance(word) <= maxWidth) {
+        return {word};
+    }
+    QStringList segments;
+    QString segment;
+    for (const QChar c : word) {
+        segment += c;
+        if (c == QLatin1Char('\\') || c == QLatin1Char('/')) {
+            segments.append(segment);
+            segment.clear();
+        }
+    }
+    if (!segment.isEmpty()) {
+        segments.append(segment);
+    }
+    QStringList pieces;
+    QString piece;
+    for (const QString& part : std::as_const(segments)) {
+        if (!piece.isEmpty() && metrics.horizontalAdvance(piece + part) > maxWidth) {
+            pieces.append(piece);
+            piece.clear();
+        }
+        if (metrics.horizontalAdvance(part) <= maxWidth) {
+            piece += part;
+            continue;
+        }
+        for (const QChar c : part) { // (a segment wider than a line: by letters)
+            if (!piece.isEmpty() && metrics.horizontalAdvance(piece + c) > maxWidth) {
+                pieces.append(piece);
+                piece.clear();
+            }
+            piece += c;
+        }
+    }
+    if (!piece.isEmpty()) {
+        pieces.append(piece);
+    }
+    return pieces;
+}
+
+/// @p text broken into lines no wider than @p maxWidth at its spaces (its own line breaks kept),
+/// or @p text itself where every line fits already.
+QString wrapToolTip(const QString& text, const QFontMetrics& metrics, int maxWidth) {
+    const QStringList paragraphs = text.split(QLatin1Char('\n'));
+    QStringList lines;
+    bool changed = false;
+    for (const QString& paragraph : paragraphs) {
+        if (metrics.horizontalAdvance(paragraph) <= maxWidth) {
+            lines.append(paragraph);
+            continue;
+        }
+        changed = true;
+        QString line;
+        const QStringList words = paragraph.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        for (const QString& word : words) {
+            const QStringList pieces = toolTipPieces(word, metrics, maxWidth);
+            for (qsizetype i = 0; i < pieces.size(); ++i) {
+                // (The first piece of a word follows a space; the rest of a cut word do not.)
+                const QString joined = line.isEmpty() ? pieces[i] : line + (i == 0 ? QStringLiteral(" ") : QString()) + pieces[i];
+                if (!line.isEmpty() && metrics.horizontalAdvance(joined) > maxWidth) {
+                    lines.append(line);
+                    line = pieces[i];
+                } else {
+                    line = joined;
+                }
+            }
+        }
+        lines.append(line);
+    }
+    return changed ? lines.join(QLatin1Char('\n')) : text;
+}
+
+/**
+ * @brief Wraps a long tooltip into lines, application-wide.
+ *
+ * Qt lays a PLAIN-TEXT tooltip out on as many lines as its own line breaks make, however wide
+ * that is: a paragraph of advice became one line the width of the screen (the Render window's
+ * LoRA slots, 2026-12-14). Rich text it would wrap, but at a width of its own (QTextDocument's
+ * idealWidth after adjustSize: an aspect ratio, which makes a one-line tooltip a narrow column).
+ * So a plain tooltip with a line wider than kToolTipMaxWidth is shown broken at its spaces into
+ * lines that fit; a tooltip that fits is shown as it is, and a rich-text one is left to Qt.
+ *
+ * Read off the ToolTip event, before the widget sees it: the widget's own tooltip, or a menu's
+ * entry's (a menu that shows its entries' tooltips: the pickers' lists, Open Recent). Nothing is
+ * changed on the widget: toolTip() still says what it was given.
+ */
+class ToolTipWrapFilter : public QObject {
+public:
+    using QObject::QObject;
+
+    /// The widest a tooltip's line is, in pixels.
+    static constexpr int kToolTipMaxWidth = 440;
+    /// The tooltip's font size: global.qss's `QToolTip { font-size: 13px }` (change them together).
+    static constexpr int kToolTipFontPx = 13;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event->type() != QEvent::ToolTip) {
+            return QObject::eventFilter(watched, event);
+        }
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (widget == nullptr) {
+            return QObject::eventFilter(watched, event);
+        }
+        const auto* help = static_cast<QHelpEvent*>(event);
+        QString tip;
+        QRect area;
+        if (auto* menu = qobject_cast<QMenu*>(widget)) {
+            QAction* action = menu->toolTipsVisible() ? menu->actionAt(help->pos()) : nullptr;
+            if (action == nullptr) {
+                return QObject::eventFilter(watched, event);
+            }
+            // (An entry with no tooltip of its own reads its text as one; the menu shows none.)
+            QString text = action->text();
+            text.remove(QLatin1Char('&'));
+            if (action->toolTip() == text) {
+                return QObject::eventFilter(watched, event);
+            }
+            tip = action->toolTip();
+            area = menu->actionGeometry(action);
+        } else {
+            tip = widget->toolTip();
+        }
+        if (tip.isEmpty() || Qt::mightBeRichText(tip)) {
+            return QObject::eventFilter(watched, event);
+        }
+        QFont font = QToolTip::font();
+        font.setPixelSize(kToolTipFontPx);
+        const QString wrapped = wrapToolTip(tip, QFontMetrics(font), kToolTipMaxWidth);
+        if (wrapped == tip) {
+            return QObject::eventFilter(watched, event); // (it fits: the widget shows it itself)
+        }
+        QToolTip::showText(help->globalPos(), wrapped, widget, area, widget->toolTipDuration());
+        return true;
+    }
+};
+
 /**
  * @brief Concatenates the app's QSS modules into one stylesheet, in cascade order
  *        (later files can override rules from earlier ones).
@@ -158,4 +303,9 @@ void AppTheme::install(QApplication& app) {
     app.installEventFilter(new MenuShadowFilter(&app));
     // … and keep every dialog's buttons as wide as their labels (see DialogButtonFilter).
     app.installEventFilter(new DialogButtonFilter(&app));
+    // … and break a long tooltip into lines that fit (see ToolTipWrapFilter;
+    // POSESTUDIO_TOOLTIP_UNWRAPPED=1 is the A/B: every tooltip as Qt lays it out).
+    if (!qEnvironmentVariableIsSet("POSESTUDIO_TOOLTIP_UNWRAPPED")) {
+        app.installEventFilter(new ToolTipWrapFilter(&app));
+    }
 }

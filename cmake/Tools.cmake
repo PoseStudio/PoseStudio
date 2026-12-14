@@ -641,6 +641,8 @@ posestudio_check_tool(PoseStudioEnhanceModelCheck enhance-model-check
     SOURCES
         tools/enhance/check_enhancemodels.cpp
         tools/enhance/testmodelfiles.h
+        src/render/enhance/civitailinks.cpp
+        src/render/enhance/civitailinks.h
         src/render/enhance/enhancebackend.h
         src/render/enhance/enhancedownloader.cpp
         src/render/enhance/enhancedownloader.h

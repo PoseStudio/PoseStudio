@@ -8,6 +8,7 @@
 
 #include "renderwindow.h"
 
+#include "civitailinks.h"
 #include "constants.h"
 #include "dragnumberbox.h"
 #include "enhancedownloaddialog.h"
@@ -533,13 +534,32 @@ QWidget* RenderWindow::buildEnhanceTab() {
     m_openModels->setProperty("testId", QStringLiteral("render.enhance.openmodels"));
     modelRow->addWidget(m_openModels);
     modelRow->addStretch(1);
-    m_getModel = new QPushButton(tr("Download Model…"), modelActions);
+    // ACROSS FROM IT, where to get more: Civitai's list, filtered to what the pass can run.
+    m_findModels = new QPushButton(tr("Find Models on Civitai"), modelActions);
+    m_findModels->setObjectName(QStringLiteral("RenderLinkButton"));
+    m_findModels->setCursor(Qt::PointingHandCursor);
+    m_findModels->setToolTip(tr("Opens civitai.com in your web browser, on a list of models AI Enhance can run: SD 1.5, "
+                                "SDXL, Pony and Illustrious checkpoints and FLUX.2 klein 4B fine-tunes, as .safetensors or "
+                                ".gguf files, the most downloaded first. Download one into the AI models folder (Open "
+                                "Models Folder) and choose it in the Model list.\n\nCivitai is another company's site, and "
+                                "every model there has a license of its own: read it before you use the model."));
+    m_findModels->setProperty("testId", QStringLiteral("render.enhance.findmodels"));
+    modelRow->addWidget(m_findModels);
+    modelGroup->addRow(modelActions);
+    // DOWNLOAD MODEL… stands on a row of its own under the two links, shown only while the
+    // chosen model is not downloaded (beside them the row was wider than the tab's column).
+    m_getModelRow = new QWidget(page);
+    auto* getModelLayout = new QHBoxLayout(m_getModelRow);
+    getModelLayout->setContentsMargins(0, 0, 0, 0);
+    getModelLayout->addStretch(1);
+    m_getModel = new QPushButton(tr("Download Model…"), m_getModelRow);
     m_getModel->setObjectName(QStringLiteral("PropertyResetButton"));
     m_getModel->setToolTip(tr("Download the AI model the pass needs (once)"));
     m_getModel->setProperty("testId", QStringLiteral("render.enhance.download"));
-    m_getModel->setVisible(false);
-    modelRow->addWidget(m_getModel);
-    modelGroup->addRow(modelActions);
+    getModelLayout->addWidget(m_getModel);
+    modelGroup->addRow(m_getModelRow);
+    m_modelForm = modelGroup;
+    m_modelForm->setRowVisible(m_getModelRow, false);
 
     // --- Prompt ---
     QFormLayout* promptGroup = page->group(tr("Prompt"));
@@ -635,6 +655,13 @@ void RenderWindow::buildLoraRows(RenderTabPage* page, QFormLayout* form) {
     m_openLoras->setProperty("testId", QStringLiteral("render.enhance.openloras"));
     loraRow->addWidget(m_openLoras);
     loraRow->addStretch(1);
+    // ACROSS FROM IT, where to get more: Civitai's LoRAs for the model chosen (its tooltip, set
+    // with the model, says which base models those are).
+    m_findLoras = new QPushButton(tr("Find LoRAs on Civitai"), loraActions);
+    m_findLoras->setObjectName(QStringLiteral("RenderLinkButton"));
+    m_findLoras->setCursor(Qt::PointingHandCursor);
+    m_findLoras->setProperty("testId", QStringLiteral("render.enhance.findloras"));
+    loraRow->addWidget(m_findLoras);
     form->addRow(loraActions);
 }
 
@@ -733,7 +760,9 @@ void RenderWindow::connectControls() {
         fillEnhanceModels();
     });
     connect(m_openModels, &QPushButton::clicked, this, &RenderWindow::openModelsFolder);
+    connect(m_findModels, &QPushButton::clicked, this, &RenderWindow::findModelsOnline);
     connect(m_openLoras, &QPushButton::clicked, this, &RenderWindow::openLorasFolder);
+    connect(m_findLoras, &QPushButton::clicked, this, &RenderWindow::findLorasOnline);
 
     // The LoRAs: a pick puts the LoRA in the slot at its own weight; the weight is stored when its
     // gesture ends (a value set from outside a gesture is a whole gesture). Choosing runs nothing.
@@ -1572,9 +1601,25 @@ void RenderWindow::syncControls() {
         m_comparingCartoon = false; // (the picture it compared is gone: a render started, or another shown)
         refreshPicture();
     }
-    m_getModel->setVisible(helper && !wantedEnhanceDownload().isEmpty());
+    m_modelForm->setRowVisible(m_getModelRow, helper && !wantedEnhanceDownload().isEmpty());
     m_openModels->setEnabled(helper);
+    m_findModels->setEnabled(helper);
     m_openLoras->setEnabled(helper);
+    {
+        // (The LoRAs the chosen model's maker means are another model's when another is chosen:
+        // the link follows the Model list, and is greyed for a kind of model Civitai has no LoRAs
+        // of that the pass can use.)
+        QStringList bases;
+        const bool loraPage = helper && !lorasPageForModel(&bases).isEmpty();
+        m_findLoras->setEnabled(loraPage);
+        m_findLoras->setToolTip(
+            loraPage ? tr("Opens civitai.com in your web browser, on the LoRAs made for the model chosen above "
+                          "(Civitai's %1), the most downloaded first. Download one into the loras folder (Open "
+                          "LoRAs Folder) and choose it in a LoRA slot.\n\nCivitai is another company's site, and "
+                          "every LoRA there has a license of its own: read it before you use the LoRA.")
+                           .arg(bases.join(QStringLiteral(", ")))
+                     : tr("Civitai has no LoRAs AI Enhance can use for the kind of model chosen above."));
+    }
     m_promptCaption->setEnabled(helper);
     m_promptPicker->setEnabled(helper);
     m_prompt->setEnabled(helper);
@@ -2217,6 +2262,42 @@ void RenderWindow::openModelsFolder() {
     }
     QDir().mkpath(folder);
     QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+}
+
+QUrl RenderWindow::lorasPageForModel(QStringList* baseModels) const {
+    EnhanceService* service = enhanceHelperPresent() ? EnhanceService::instance() : nullptr;
+    const EnhanceModelChoice* choice = service != nullptr ? service->choice(service->pickChoice(m_modelKey)) : nullptr;
+    if (choice == nullptr)
+        return QUrl();
+    // (What a model's maker calls it: the name it is shown under, and its file's or its
+    // manifest's name — a standard model's key is "standard:<id>", a user's model's its path.)
+    QStringList names{choice->name};
+    names.append(choice->standard ? choice->manifestId : QFileInfo(choice->key).completeBaseName());
+    const QStringList bases = civitai::loraBaseModelsFor(choice->family, names);
+    if (baseModels != nullptr)
+        *baseModels = bases;
+    return civitai::lorasPage(bases);
+}
+
+void RenderWindow::findModelsOnline() {
+    const QUrl url = civitai::modelsPage();
+    if (RunMode::isolated()) {
+        // (A scripted run opens no window of another program: it says which page it would open.)
+        qInfo().noquote() << "[enhance] the models page:" << url.toString(QUrl::FullyEncoded);
+        return;
+    }
+    QDesktopServices::openUrl(url);
+}
+
+void RenderWindow::findLorasOnline() {
+    const QUrl url = lorasPageForModel();
+    if (url.isEmpty())
+        return;
+    if (RunMode::isolated()) {
+        qInfo().noquote() << "[enhance] the LoRAs page:" << url.toString(QUrl::FullyEncoded);
+        return;
+    }
+    QDesktopServices::openUrl(url);
 }
 
 void RenderWindow::openLorasFolder() {

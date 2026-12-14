@@ -989,7 +989,8 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
         // <enter|esc> — that key to the widget. What opens, fills and closes an inline editor.
         // And: ui scrub <id> <n> <% of its width> [shift] — a press, a drag that far and a
         // release on a scrub field, through its own mouse handlers; `shift` holds Shift (the
-        // fine scrub).)
+        // fine scrub). And: ui tooltip <id> [n] — the pointer resting on it: the tooltip it
+        // shows, kept up for `uishot`; read by `uitipwidth.` / `uitiplines.`.)
         // (WHAT WENT WRONG comes back through scriptUiProblem, which ViewportWidget calls while it
         // handles the request: a widget that is not there, of another kind than the verb drives,
         // or a verb there is none of FAILS the run — the script believed it had made a step —

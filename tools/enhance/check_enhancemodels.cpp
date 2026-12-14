@@ -22,6 +22,7 @@
 
 #include "checktool.h"
 #include "checktool_qt.h"
+#include "civitailinks.h"
 
 #include "enhancedownloader.h"
 #include "enhancemodels.h"
@@ -922,6 +923,95 @@ void checkStore(const QString& root)
 
 // ---- the LoRAs ---------------------------------------------------------------------------------------
 
+/// THE CIVITAI PAGES (2026-12-14, civitailinks.h): the checkpoints AI Enhance can run, and the
+/// LoRAs made for the model chosen — which base models a family and a model's names say, every
+/// one a name Civitai has, and the pages written as the site writes them in a browser's address bar.
+void checkCivitaiLinks()
+{
+    section("the Civitai pages");
+    // Civitai's base models of its API's enums (2026-12-14), as far as a mapping may name them.
+    const QStringList known{
+        QStringLiteral("SD 1.5"), QStringLiteral("SD 2.0"), QStringLiteral("SD 2.0 768"), QStringLiteral("SD 2.1"),
+        QStringLiteral("SD 2.1 768"), QStringLiteral("SDXL 1.0"), QStringLiteral("Pony"),
+        QStringLiteral("Illustrious"), QStringLiteral("NoobAI"), QStringLiteral("SD 3"), QStringLiteral("SD 3.5"),
+        QStringLiteral("SD 3.5 Large"), QStringLiteral("SD 3.5 Medium"), QStringLiteral("Flux.1 S"),
+        QStringLiteral("Flux.1 D"), QStringLiteral("Flux.1 Krea"), QStringLiteral("Flux.2 D"),
+        QStringLiteral("Flux.2 Klein 9B"), QStringLiteral("Flux.2 Klein 9B-base"), QStringLiteral("Flux.2 Klein 4B"),
+        QStringLiteral("Flux.2 Klein 4B-base"), QStringLiteral("Chroma"), QStringLiteral("ZImageTurbo"),
+        QStringLiteral("ZImageBase"), QStringLiteral("Qwen"), QStringLiteral("Qwen 2.1")};
+
+    check(civitai::modelsPage().toString(QUrl::FullyEncoded)
+              == QStringLiteral("https://civitai.com/models?sort=Most+Downloaded&types=Checkpoint&baseModels=SD+1.5"
+                                "&baseModels=SDXL+1.0&baseModels=Pony&baseModels=Illustrious"
+                                "&baseModels=Flux.2+Klein+4B&fileFormats=SafeTensor&fileFormats=GGUF"),
+          "the models page: SD 1.5, SDXL 1.0, Pony, Illustrious and klein 4B checkpoints, .safetensors or .gguf, "
+          "the most downloaded first, as the site writes it");
+
+    const auto bases = [](const char* family, const QStringList& names) {
+        return civitai::loraBaseModelsFor(QString::fromLatin1(family), names);
+    };
+    check(bases("Flux.2 klein", {QStringLiteral("FLUX.2 klein 4B"), QStringLiteral("flux2-klein-4b")})
+              == QStringList({QStringLiteral("Flux.2 Klein 4B"), QStringLiteral("Flux.2 Klein 4B-base")}),
+          "the standard model: klein 4B's LoRAs, those trained on its base model too");
+    check(bases("Flux.2 klein", {QStringLiteral("my klein"), QStringLiteral("flux-2-klein-9b-Q8_0")})
+              == QStringList({QStringLiteral("Flux.2 Klein 9B"), QStringLiteral("Flux.2 Klein 9B-base")}),
+          "a klein model whose file says 9B: klein 9B's");
+    check(bases("Flux.2 klein", {QStringLiteral("klein-tune-v19b")}).first() == QStringLiteral("Flux.2 Klein 4B"),
+          "\"19b\" is no 9B");
+    check(bases("SDXL", {QStringLiteral("ponyRealism_v22MainVAE")}) == QStringList({QStringLiteral("Pony")}),
+          "an SDXL checkpoint named for Pony: Pony's");
+    check(bases("SDXL", {QStringLiteral("WAI-illustrious-SDXL")})
+              == QStringList({QStringLiteral("Illustrious"), QStringLiteral("NoobAI")}),
+          "one named for Illustrious: Illustrious's and NoobAI's");
+    check(bases("SDXL", {QStringLiteral("noobaiXLNAIXL_vPred10")}).first() == QStringLiteral("Illustrious"),
+          "one named for NoobAI: the same");
+    check(bases("SDXL", {QStringLiteral("sd_xl_base_1.0"), QStringLiteral("juggernautXL")})
+              == QStringList({QStringLiteral("SDXL 1.0")}),
+          "an SDXL checkpoint its name says nothing more of: SDXL 1.0's");
+    check(bases("SD 1.x", {QStringLiteral("hyperRealism_30")}) == QStringList({QStringLiteral("SD 1.5")}),
+          "an SD 1.x checkpoint: SD 1.5's");
+    check(bases("Flux", {QStringLiteral("flux1-dev-fp8")}) == QStringList({QStringLiteral("Flux.1 D")}),
+          "a FLUX.1 checkpoint: FLUX.1 dev's");
+    check(bases("Flux", {QStringLiteral("flux1-schnell")}) == QStringList({QStringLiteral("Flux.1 S")}),
+          "a FLUX.1 schnell checkpoint: schnell's");
+    check(bases("Flux", {QStringLiteral("flux1-krea-dev_fp8")}).first() == QStringLiteral("Flux.1 Krea"),
+          "a FLUX.1 Krea checkpoint: Krea's first");
+    check(bases("Wan 2.x", {QStringLiteral("wan2.2_t2v")}).isEmpty() && bases("", {}).isEmpty()
+              && bases("SDXL (SSD1B)", {QStringLiteral("ssd-1b")}).isEmpty(),
+          "a video model, no family, a distilled SDXL: none");
+
+    bool allKnown = true;
+    for (const char* family : {"SD 1.x", "SD 1.x Inpaint", "SD 2.x", "SDXL", "SDXL Inpaint", "SD3.x", "Flux",
+                               "Flux.2 klein", "Flux.2", "Chroma", "Z-Image", "Qwen Image", "Qwen Image 2.1"}) {
+        for (const QStringList& names : {QStringList(), QStringList({QStringLiteral("pony")}),
+                                         QStringList({QStringLiteral("illustrious medium schnell")}),
+                                         QStringList({QStringLiteral("krea large 9b")})}) {
+            const QStringList got = bases(family, names);
+            if (got.isEmpty()) {
+                note("no base model for %s", family);
+                allKnown = false;
+            }
+            for (const QString& base : got) {
+                if (!known.contains(base)) {
+                    note("%s: \"%s\" is no base model of Civitai's", family, base.toUtf8().constData());
+                    allKnown = false;
+                }
+            }
+        }
+    }
+    check(allKnown, "every family AI Enhance may run has base models, every one a name Civitai has");
+
+    check(civitai::lorasPage({QStringLiteral("Flux.2 Klein 4B")}).toString(QUrl::FullyEncoded)
+              == QStringLiteral("https://civitai.com/search/models?baseModel=Flux.2%20Klein%204B&modelType=LORA"
+                                "&modelType=LoCon&sortBy=models_v9%3Ametrics.downloadCount%3Adesc"),
+          "the LoRAs page: Civitai's search, LoRAs and LoCons, the most downloaded first, as the site writes it");
+    check(civitai::lorasPage({QStringLiteral("Illustrious"), QStringLiteral("NoobAI")}).toString(QUrl::FullyEncoded)
+              == QStringLiteral("https://civitai.com/search/models?baseModel=Illustrious&baseModel=NoobAI"
+                                "&modelType=LORA&modelType=LoCon&sortBy=models_v9%3Ametrics.downloadCount%3Adesc"),
+          "two base models: the key repeated");
+    check(civitai::lorasPage({}).isEmpty(), "no base model: no page");
+}
+
 /// THE LORAS (2026-12-13): the LoRAs of the models folder, their settings files, and which model
 /// each fits, read from the sizes of their layers — the standard model's diffusion file read for its
 /// own once it is downloaded.
@@ -1711,6 +1801,7 @@ int main(int argc, char** argv)
     QDir().mkpath(root);
     note("test helper: %s", fakePath().toUtf8().constData());
 
+    checkCivitaiLinks();
     checkDescriptions();
     checkStore(QDir(root).filePath(QStringLiteral("store")));
     checkLoras(QDir(root).filePath(QStringLiteral("loras")));

@@ -48,9 +48,11 @@ A Cartoon render is made on the Cartoon tab, below.
 | --- | --- | --- |
 | **Model** | **Model** | Which AI model AI Enhance runs: every model in the AI models folder. See [The model](#the-model). |
 | | **Open Models Folder** | Opens the AI models folder, where the **Model** list's models are. |
+| | **Find Models on Civitai** | Opens Civitai's list of models AI Enhance can run, in your web browser. See [More models](#more-models). |
 | | **Download Model…** | Shown when AI Enhance needs a model that is not on this computer yet. |
 | **LoRAs** | **LoRA 1**, **LoRA 2** | Up to two LoRAs the pass runs with, each with its **Weight (%)**. See [LoRAs](#loras). |
 | | **Open LoRAs Folder** | Opens the AI models folder's `loras` folder, where the LoRA lists' LoRAs are. |
+| | **Find LoRAs on Civitai** | Opens Civitai's LoRAs for the model chosen in the **Model** list, in your web browser. See [LoRAs](#loras). |
 | **Options** | **Strength** | How far AI Enhance may change the picture; the arrow beside it brings back 50. See [AI Enhance](#ai-enhance). |
 | | **Seed** | The number the AI model's noise is made from: another seed gives another take on the picture. **Random** picks a new one; the arrow brings back 42. See [AI Enhance](#ai-enhance). |
 | | **Enhance backdrop** | Over a backdrop picture: ticked, AI Enhance may change the picture too; unticked (the default), the picture stays as rendered. See [A picture behind the figure](#a-picture-behind-the-figure). |
@@ -199,7 +201,7 @@ Every AI Enhance model is in one folder, the **AI models folder**: PoseStudio's 
 
 PoseStudio makes these folders the first time AI Enhance is used. It also reads `unet` and `clip`, ComfyUI's older names for `diffusion_models` and `text_encoders`. Folders of your own inside `checkpoints`, `diffusion_models` and `loras` are fine. A model file left at the top of the AI models folder is in no folder PoseStudio looks in: the **Model** list says so on a greyed line, and pointing at it names the files and where they go. A standard model downloaded by an earlier PoseStudio lies at the top; PoseStudio moves it into its folders by itself the first time it reads the folder.
 
-The first time you click **Render AI** AI Enhance needs its model: about 5 GB, downloaded once. A window says what the files are, how big, under which licenses and from where, and downloads them when you click **Download**; once they are here, Render AI goes on. **Download Model…**, beside the models folder's link, is there while the chosen model is not downloaded. A download that is stopped — **Cancel**, or a dropped connection — keeps what has arrived, and the next one goes on from there. Every file is checked when it has arrived.
+The first time you click **Render AI** AI Enhance needs its model: about 5 GB, downloaded once. A window says what the files are, how big, under which licenses and from where, and downloads them when you click **Download**; once they are here, Render AI goes on. **Download Model…**, under the models folder's link, is there while the chosen model is not downloaded. A download that is stopped — **Cancel**, or a dropped connection — keeps what has arrived, and the next one goes on from there. Every file is checked when it has arrived.
 
 **The Model list** has every model in the folder. It is looked through again each time you open the list, so a file you have just put in the folder is there. PoseStudio reads what a new file is in the background, and for a moment the list says *Reading 1 new file…*; then the file is in the list if it is a model the pass can run. A model that cannot run yet says why when you point at it (*not downloaded*, or a part it needs that is missing). A file that is no model the pass can run — a text encoder or a VAE on its own, a video model, a LoRA put among the models — is counted on a greyed line at the end, and pointing at that line lists each one with the reason.
 
@@ -228,11 +230,31 @@ The settings file is a small JSON file. Every key in it is optional:
 
 A model of your own is usually an **image model** rather than an editing model like the standard one: it makes its picture by redrawing the render. A whole checkpoint, with its text encoder and VAE inside it, works as it is. Such a model keeps the pose, the framing and the light, but draws a face and a body of its own kind. At a high Strength it adds what is not in the render, such as hair on a bald figure. Keep its Strength low (the default, 50, is a light pass), and use the standard model when the character must stay exactly as it is.
 
+### More models
+
+**Find Models on Civitai**, across from Open Models Folder, opens [Civitai](https://civitai.com)'s list of models in your web browser, filtered to the ones AI Enhance can run, the most downloaded first:
+
+- **SDXL checkpoints**, and **Pony** and **Illustrious** checkpoints, which are built on SDXL — whole checkpoints, each carrying its own text encoders and VAE. Put one in the AI models folder's `checkpoints` folder. Pony and Illustrious models are mostly made for anime and illustration; for a photographic result, look for the ones whose pages say *realistic* or *photo*.
+- **SD 1.5 checkpoints** — whole checkpoints of the older family, into the `checkpoints` folder too. AI Enhance runs them at a smaller size and enlarges the result, and they change a face a little more than SDXL does.
+- **FLUX.2 klein 4B fine-tunes** — versions of the standard model trained further, usually the diffusion model alone. Put one in the `diffusion_models` folder: it borrows the standard model's text encoder and VAE, so the standard model must be downloaded too.
+
+Only `.safetensors` and `.gguf` files are listed, the two kinds PoseStudio reads. Some kinds of model on Civitai are left out of the list:
+
+- **FLUX.1** (dev, schnell, Krea): a whole FLUX.1 checkpoint does run, but most on Civitai are the diffusion model alone, which AI Enhance cannot run.
+- **FLUX.2 klein 9B** and **klein 4B base**.
+- **The fast, distilled versions** (Lightning, Hyper, Turbo, LCM), which want other settings than AI Enhance gives their family.
+- **NoobAI**, which is made for anime.
+- **Video models**.
+
+You can change the filters on the page to look further, but a model outside them may not run: the **Model** list counts a file it cannot read as a model on its greyed line, and a model it reads but cannot run says so when you render with it.
+
+Civitai is another company's website, and PoseStudio only opens the page: what you download from it is between you and the site. **Every model there has a license of its own** — some forbid commercial use, some ask for credit — so read it before you use the model, as with LoRAs.
+
 ### LoRAs
 
 A **LoRA** is a small file — tens to a few hundred megabytes — that teaches an AI model one thing more: a style, a look, a kind of skin or light. The **LoRAs** group of the AI Enhance tab has two slots, **LoRA 1** and **LoRA 2**; each is *None* or a LoRA, and every LoRA chosen is applied to the whole pass and to the hand and foot close-ups alike.
 
-- **Where they go**: put the LoRA file (`.safetensors` or `.gguf`) in the AI models folder's `loras` folder, or in a folder of your own inside it. **Open LoRAs Folder**, under the two slots, opens it. The LoRA lists are looked through again each time you open one, so a file you have just put there is listed once PoseStudio has read it (*Reading 1 new file…* meanwhile). A file in the `loras` folder that is no LoRA — a model put there by mistake — is counted on a greyed line at the end of the lists; a LoRA put among the models is counted on the **Model** list's.
+- **Where they go**: put the LoRA file (`.safetensors` or `.gguf`) in the AI models folder's `loras` folder, or in a folder of your own inside it. **Open LoRAs Folder**, under the two slots, opens it; **Find LoRAs on Civitai**, across from it, opens [Civitai](https://civitai.com)'s LoRAs for the model chosen in the **Model** list in your web browser, the most downloaded first (its tooltip names the base models it shows, and it is greyed for a kind of model Civitai has no LoRAs of). For an SDXL checkpoint whose file name says *Pony* or *Illustrious* it shows those LoRAs, else SDXL's own; for the standard model, FLUX.2 klein 4B's, those trained on klein 4B's base model included. The LoRA lists are looked through again each time you open one, so a file you have just put there is listed once PoseStudio has read it (*Reading 1 new file…* meanwhile). A file in the `loras` folder that is no LoRA — a model put there by mistake — is counted on a greyed line at the end of the lists; a LoRA put among the models is counted on the **Model** list's.
 - **Only a LoRA made for the chosen model can be chosen.** A LoRA is made for one model and does nothing useful with another, so PoseStudio reads from the file which model it fits, by the sizes of the layers it changes. A LoRA made for another model is listed greyed, with *(for another model)* after its name, and pointing at it says why. Choose another model in the **Model** list and the lists say which LoRAs fit that one: a LoRA already chosen that does not fit stays in its slot, greyed, and is left out of the pass; pointing at the slot's name says why. A LoRA whose file does not say which model it is for can be chosen; if it was made for another model, it changes nothing much.
 - **Weight (%)**: how strongly the LoRA acts. 100 is as it was trained; a LoRA's author who suggests a weight of 0.8 means 80 here. Lower it when the LoRA changes the picture too much; up to 150. The arrow beside it brings back the LoRA's own weight.
 - **Trigger words**: many LoRAs act only when the prompt holds a word or two they were trained with. Point at a LoRA in a slot's list to see its trigger words (when its settings file gives them, below), and type them into the prompt box.

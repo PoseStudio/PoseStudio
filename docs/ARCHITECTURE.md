@@ -293,7 +293,9 @@ backend that runs the helper, and the models — their descriptions (`enhancemod
 what this machine has (`enhancemodelstore`), the prober that asks a helper what a model file is,
 and the downloader of the standard model — and the pass as a render's last step: the process's
 service (`enhanceservice`), one render's stage (`enhancestage`) and the exposure keep
-(`exposurekeep`). The first-use download's dialog is `src/render/enhancedownloaddialog`.
+(`exposurekeep`) — and the two Civitai pages the AI Enhance tab opens in the browser, the models it
+can run and the LoRAs for the model chosen (`civitailinks`). The first-use download's dialog is
+`src/render/enhancedownloaddialog`.
 
 ### `src/viewport/` — the Qt-facing layer
 

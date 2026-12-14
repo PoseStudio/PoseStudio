@@ -22,6 +22,7 @@
 #include "vulkanwindow.h"
 
 #include <QAbstractButton>
+#include <QHelpEvent>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -34,6 +35,7 @@
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QTabWidget>
+#include <QToolTip>
 #include <QWindow>
 
 #include <algorithm>
@@ -111,6 +113,18 @@ void ViewportWidget::scriptUiShot(const QString& path) {
             widget->grab().save(ownPath);
         }
     }
+    // ... and a TOOLTIP that is up (`ui tooltip`), a window of its own, as <name>_tooltip.png —
+    // then put away, or it would stay up into the script's next pictures.
+    const QList<QWidget*> tops = QApplication::topLevelWidgets();
+    for (QWidget* tip : tops) {
+        if (tip->inherits("QTipLabel") && tip->isVisible()) {
+            QString tipPath = path;
+            tipPath.replace(QStringLiteral(".png"), QStringLiteral("_tooltip.png"));
+            tip->grab().save(tipPath);
+            QToolTip::hideText();
+            break;
+        }
+    }
     if (m_strip) {
         QString stripPath = path;
         stripPath.replace(QStringLiteral(".png"), QStringLiteral("_strip.png"));
@@ -137,6 +151,24 @@ QWidget* ViewportWidget::findTestWidget(const QString& id, int index) const {
     return nullptr;
 }
 
+namespace {
+/// THE TOOLTIP a widget shows when the pointer rests on it: the ToolTip event a resting pointer
+/// makes, sent to the widget's middle through the application's event filters (as a real one
+/// goes), and the tooltip window that is then shown — Qt's own, a top-level QTipLabel — or none.
+QLabel* showToolTipOf(QWidget* target) {
+    const QPoint middle = target->rect().center();
+    QHelpEvent help(QEvent::ToolTip, middle, target->mapToGlobal(middle));
+    QApplication::sendEvent(target, &help);
+    const QList<QWidget*> tops = QApplication::topLevelWidgets();
+    for (QWidget* top : tops) {
+        if (top->inherits("QTipLabel") && top->isVisible()) {
+            return qobject_cast<QLabel*>(top);
+        }
+    }
+    return nullptr;
+}
+} // namespace
+
 /// `ui <verb> <id> <n> ...`: the widget driven (see VulkanWindow::uiActionRequested for the verbs).
 /// What it could NOT do goes back to the runner (VulkanWindow::scriptUiProblem), which prints it
 /// in the run's log: a widget that is not there, one of another kind than the verb drives, a
@@ -161,7 +193,13 @@ void ViewportWidget::scriptUiAction(const QString& verb, const QString& id, int 
         }
         return true;
     };
-    if (verb == QLatin1String("click")) {
+    if (verb == QLatin1String("tooltip")) {
+        // The pointer resting on the widget (a disabled one too: its tooltip says why): its
+        // tooltip shown, and kept for `uishot` (<name>_tooltip.png).
+        if (showToolTipOf(target) == nullptr) {
+            failed(QStringLiteral("%1 showed no tooltip").arg(which));
+        }
+    } else if (verb == QLatin1String("click")) {
         if (auto* button = qobject_cast<QAbstractButton*>(target); button == nullptr) {
             wrongKind("button");
         } else if (usable()) {
@@ -306,6 +344,14 @@ void ViewportWidget::scriptUiQuery(const QString& what, const QString& id, int i
         return;
     }
     *ok = true;
+    if (what == QLatin1String("tipwidth") || what == QLatin1String("tiplines")) {
+        // (The tooltip the widget shows: its window's width in pixels, or its lines; 0 for none.)
+        const QLabel* tip = showToolTipOf(target);
+        *value = tip == nullptr ? 0.0
+                 : what == QLatin1String("tipwidth") ? static_cast<double>(tip->width())
+                                                     : static_cast<double>(tip->text().count(QLatin1Char('\n')) + 1);
+        return;
+    }
     if (what == QLatin1String("enabled")) {
         *value = target->isEnabled() ? 1.0 : 0.0;
     } else if (what == QLatin1String("visible")) {

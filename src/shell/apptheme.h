@@ -4,8 +4,8 @@
 /**
  * @file apptheme.h
  * @brief The one place the application's look is installed: icon, Fusion proxy style, the
- *        concatenated QSS modules, tooltip effects, and the two app-wide filters (menu shadows,
- *        dialog button widths).
+ *        concatenated QSS modules, tooltip effects, and the three app-wide filters (menu shadows,
+ *        dialog button widths, long tooltips wrapped into lines).
  *
  * The theming decisions have a single home here, and main.cpp only calls it: nothing in a
  * widget constructor should set the style, the stylesheet, or the tooltip effect flags — call
@@ -27,8 +27,9 @@ namespace AppTheme {
  * Installs, in order: the window icon; the tooltip effect toggles; AppProxyStyle over Fusion
  * (never the native OS style — the dark theme must render identically on every platform); the
  * QSS modules in cascade order; the MenuShadowFilter that strips the native popup shadow from
- * every QMenu while keeping the rounded corners; and the DialogButtonFilter that keeps every
- * dialog's buttons as wide as their labels (both in apptheme.cpp).
+ * every QMenu while keeping the rounded corners; the DialogButtonFilter that keeps every
+ * dialog's buttons as wide as their labels; and the ToolTipWrapFilter that breaks a long
+ * plain-text tooltip into lines no wider than 440 pixels (all three in apptheme.cpp).
  */
 void install(QApplication& app);
 

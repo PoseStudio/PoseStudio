@@ -469,6 +469,8 @@ add_executable(
     src/render/enhance/enhancehelperprocess.h
     src/render/enhance/localenhancebackend.cpp # ... made by the helper process engines/enhance (started, kept, killed)
     src/render/enhance/localenhancebackend.h
+    src/render/enhance/civitailinks.cpp   # the AI Enhance tab's Civitai pages: models it can run, LoRAs for the model chosen
+    src/render/enhance/civitailinks.h
     src/render/enhance/enhancemodels.cpp  # the models as data: a manifest, the families' settings, a model's override
     src/render/enhance/enhancemodels.h
     src/render/enhance/enhancemodelstore.cpp # which models this machine has, and which can run (folders, probe cache)

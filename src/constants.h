@@ -284,8 +284,9 @@ namespace Constants {
     // TIMING & DELAYS
     // =========================================================================
 
-    // How many milliseconds to hover before a tooltip appears (Qt Default is ~700)
-    inline constexpr int TOOLTIP_WAKE_DELAY_MS = 750;
+    // How many milliseconds to hover before a tooltip appears (Qt's default is ~700; 750 until
+    // 2026-12-14, when the user found it "slightly too fast" and asked for half again).
+    inline constexpr int TOOLTIP_WAKE_DELAY_MS = 1125;
     inline constexpr int TOOLTIP_SLEEP_DELAY_MS = 0;
     inline constexpr int TOOLTIP_HIDE_DELAY_MS = 10;
 

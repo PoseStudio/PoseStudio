@@ -4,6 +4,8 @@ PoseStudio makes two small network requests, both optional, and nothing else eve
 
 The one download besides them is one you ask for: the model of the Render window's [AI Enhance](rendering.md#ai-enhance), fetched from Hugging Face (`huggingface.co`, and the file-storage servers it hands the download on to) when you click **Download** — the download window names each file and where it comes from first. Those servers see your computer's address and the files asked for, as any website does; nothing else is sent. AI Enhance itself runs entirely on your computer and sends nothing: not your scene, not your renders, not your prompts.
 
+A few links in the application open a web page in your web browser — **Find Models on Civitai** and **Find LoRAs on Civitai** in the Render window, the Support window's links, the update prompt's download page. The browser fetches the page; PoseStudio itself sends nothing.
+
 ## The anonymous install ping
 
 Two seconds after it starts, an official PoseStudio build sends one signed message to `posestudio.io` saying that this installation exists. It carries:

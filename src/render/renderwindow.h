@@ -79,6 +79,7 @@ class QProgressBar;
 class QPushButton;
 class QTabWidget;
 class QTimer;
+class QUrl;
 class QToolButton;
 
 namespace pose {
@@ -138,6 +139,12 @@ public:
     /// for its Cycles render. The Render button is greyed meanwhile, and starts nothing.
     bool busy() const;
 
+    /// The page findLorasOnline opens — Civitai's LoRAs made for the model chosen in the Model
+    /// list (civitailinks.h: the base models its family and names say it is made for), which are
+    /// handed back in @p baseModels — or an empty URL where Civitai has no LoRAs for that kind of
+    /// model AI Enhance can use.
+    QUrl lorasPageForModel(QStringList* baseModels = nullptr) const;
+
 public slots:
     /// The Render button, and F12 or Ctrl+Enter in this window: what the tab in front makes (see
     /// THE RENDER BUTTON FOLLOWS THE TAB IN FRONT), with the window's settings. Nothing while
@@ -173,6 +180,13 @@ public slots:
     /// Opens the AI models folder in the file manager (the Model picker's "Open Folder"). Made
     /// first if it is not there. A scripted run only says which folder it would open.
     void openModelsFolder();
+    /// Opens Civitai's model list in the web browser, filtered to the models AI Enhance can run
+    /// (civitai::modelsPage) — the Model group's "Find Models on Civitai". A scripted run only
+    /// says which page it would open.
+    void findModelsOnline();
+    /// Opens Civitai's LoRAs for the model chosen in the web browser (lorasPageForModel) — the
+    /// LoRAs group's "Find LoRAs on Civitai". A scripted run only says which page it would open.
+    void findLorasOnline();
 
     // THE LORAS (the AI Enhance tab's LoRAs group, 2026-12-13): kLoraSlots slots, each a LoRA of
     // the LoRAs folder — "None" until one is chosen — and its weight in percent. A LoRA made for
@@ -353,8 +367,12 @@ private:
     QPushButton*      m_compare = nullptr;
     bool              m_comparingCartoon = false;  // Compare is held over a Cartoon render: its comparison is shown
     QPushButton*      m_getModel = nullptr;
+    QWidget*          m_getModelRow = nullptr;        // Download Model…'s row, shown while the model is missing
+    QFormLayout*      m_modelForm = nullptr;          // the Model group's rows
     QPushButton*      m_openModels = nullptr;         // "Open Models Folder": the AI models folder
+    QPushButton*      m_findModels = nullptr;         // "Find Models on Civitai": a web page of models the pass runs
     QPushButton*      m_openLoras = nullptr;          // "Open LoRAs Folder": the LoRAs folder
+    QPushButton*      m_findLoras = nullptr;          // "Find LoRAs on Civitai": the chosen model's LoRAs on the web
     QLabel*           m_promptCaption = nullptr;
     MenuPickerButton* m_promptPicker = nullptr;        // Default, the saved prompts
     QPlainTextEdit*   m_prompt = nullptr;              // the prompt, as it stands

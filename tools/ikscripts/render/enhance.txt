@@ -173,6 +173,12 @@ expect uienabled.render.start.0 == 0
 expect uivisible.render.enhance.openmodels.0 == 1
 expect uienabled.render.enhance.openmodels.0 == 1
 ui click render.enhance.openmodels 0
+# Across from it, FIND MODELS ON CIVITAI (2026-12-14): a link to civitai.com's model list,
+# filtered to what the pass can run. A scripted run opens no browser: the run's log says the page
+# ("[enhance] the models page: https://civitai.com/models?types=Checkpoint&baseModels=SDXL%201.0…").
+expect uivisible.render.enhance.findmodels.0 == 1
+expect uienabled.render.enhance.findmodels.0 == 1
+ui click render.enhance.findmodels 0
 expect uivalue.render.enhance.model.0 == 0
 # (The greyed lines cannot be chosen: a file that is no model, a file at the top in no model folder.)
 ui pick render.enhance.model 0 2
@@ -245,9 +251,13 @@ expect uivalue.render.enhance.prompt.0 == 21
 expect uivalue.render.enhance.negative.0 == 23
 expect uienabled.render.enhance.negative.0 == 1
 expect uienabled.render.enhance.closeups.0 == 0
+# (The stand-in helper calls the user's model's family "fake": Civitai has no LoRAs of such a
+# model, and FIND LORAS ON CIVITAI is greyed; the standard model's is klein's, and it is live.)
+expect uienabled.render.enhance.findloras.0 == 0
 # Back to the standard model: the boxes, holding the model's own prompts, follow it.
 ui pick render.enhance.model 0 0
 expect uivalue.render.enhance.model.0 == 0
+expect uienabled.render.enhance.findloras.0 == 1
 expect uivalue.render.enhance.prompt.0 == 10
 expect uivalue.render.enhance.negative.0 == 0
 expect uienabled.render.enhance.closeups.0 == 1
@@ -263,6 +273,21 @@ expect uicount.render.enhance.openloras == 1
 expect uivisible.render.enhance.openloras.0 == 1
 expect uienabled.render.enhance.openloras.0 == 1
 ui click render.enhance.openloras 0
+# FIND LORAS ON CIVITAI across from it (2026-12-14, civitailinks.h): Civitai's LoRAs for the model
+# chosen — a scripted run logs the page, `[enhance] the LoRAs page: …`, in the app's own output.
+expect uivisible.render.enhance.findloras.0 == 1
+expect uienabled.render.enhance.findloras.0 == 1
+ui click render.enhance.findloras 0
+# LONG TOOLTIPS WRAP (2026-12-14, shell/apptheme.cpp's ToolTipWrapFilter): a LoRA slot's tooltip,
+# a paragraph, was one line 1,577 pixels wide; it is broken into lines no wider than 440 (the
+# tooltip's window a little wider, its padding); a short one keeps its one line.
+# POSESTUDIO_TOOLTIP_UNWRAPPED=1 fails the first three.
+expect uitipwidth.render.enhance.lora.0 > 0
+expect uitipwidth.render.enhance.lora.0 < 470
+expect uitiplines.render.enhance.lora.0 >= 3
+expect uitiplines.render.enhance.seedrandom.0 == 1
+ui tooltip render.enhance.lora 0
+uishot 05_lora_tooltip
 expect uicount.render.enhance.lora == 2
 expect uivalue.render.enhance.lora.0 == 0
 expect uivalue.render.enhance.lora.1 == 0

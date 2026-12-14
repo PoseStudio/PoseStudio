@@ -149,7 +149,8 @@ bool longestChildDirection(const Armature& arm, int bone, glm::vec3& direction) 
 ///   shot.*, render.*, matfile.*, maticon.*                    pictures read as numbers
 ///   zones, zone, zonename.*, matlinked, mat.*, matimported.*, matmap.*, mattex.*, matstore.*,
 ///   matfaceted …, overlays, overlayzones, overlay.*, metalbaked         the Materials tab
-///   selstyle.*, uicount.*, uivalue.*, uienabled.*, uivisible.*          the widgets
+///   selstyle.*, uicount.*, uivalue.*, uienabled.*, uivisible.*,         the widgets
+///   uitipwidth.*, uitiplines.*
 ///   everything else                   read off the figure     (scriptFigureMetric: the Figure rows,
 ///                                     the drag, the joints, the dials, the soft body, the folds)
 bool VulkanWindow::scriptMetric(const QString& name, double& value) {
@@ -711,11 +712,14 @@ bool VulkanWindow::scriptUiMetric(const QString& name, double& value, bool& mine
     // THE WIDGETS' metrics (the `ui` command's): `uicount.<id>` (how many widgets carry that
     // testId), `uivalue.<id>.<n>` (the n-th's value: a scrub field's, a checkbox's 0 / 1, a
     // picker's index, a label's number), `uienabled.<id>.<n>` and `uivisible.<id>.<n>` (shown, as
-    // far as its window goes). An id may itself contain dots.
+    // far as its window goes), `uitipwidth.<id>.<n>` / `uitiplines.<id>.<n>` (the tooltip it
+    // shows when the pointer rests on it: its width in pixels, its lines; 0 for none). An id may
+    // itself contain dots.
     if (name.startsWith(QLatin1String("uicount."), Qt::CaseInsensitive) || name.startsWith(QLatin1String("uivalue."), Qt::CaseInsensitive) ||
-        name.startsWith(QLatin1String("uienabled."), Qt::CaseInsensitive) || name.startsWith(QLatin1String("uivisible."), Qt::CaseInsensitive)) {
+        name.startsWith(QLatin1String("uienabled."), Qt::CaseInsensitive) || name.startsWith(QLatin1String("uivisible."), Qt::CaseInsensitive) ||
+        name.startsWith(QLatin1String("uitipwidth."), Qt::CaseInsensitive) || name.startsWith(QLatin1String("uitiplines."), Qt::CaseInsensitive)) {
         const int     dot = name.indexOf(QLatin1Char('.'));
-        const QString what = name.left(dot).mid(2).toLower(); // count / value / enabled / visible
+        const QString what = name.left(dot).mid(2).toLower(); // count / value / enabled / visible / tipwidth / tiplines
         QString       id = name.mid(dot + 1);
         int           index = 0;
         if (what != QLatin1String("count")) {
