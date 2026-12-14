@@ -30,9 +30,9 @@ Full step-by-step instructions, including what the SmartScreen warning says and 
 | A no-install folder you can put anywhere | `PoseStudio-{{VERSION}}-Windows-Portable.zip` |
 | To verify your download | `SHA256SUMS.txt` |
 
-**System requirements:** 64-bit Windows 10 or 11, and a Vulkan-capable GPU (virtually any graphics card from 2016 onward) with reasonably current drivers. Photoreal renders with Cycles use an NVIDIA GeForce GTX 16 or RTX 20 series card or newer when there is one (RTX cards fastest), and the processor otherwise.
+**System requirements:** 64-bit Windows 10 or 11, and a Vulkan-capable GPU (virtually any graphics card from 2016 onward) with reasonably current drivers. Photoreal renders with Cycles use an NVIDIA GeForce GTX 16 or RTX 20 series card or newer when there is one (RTX cards fastest), and the processor otherwise. AI Enhance (optional) needs a graphics card with about 5 GB of memory free while it works, and about 5 GB of disk space for its model.
 
-**Privacy:** each time it starts, the app sends a small anonymous ping (a random install ID, the version, your OS/CPU type, installed-vs-portable, the Qt version, and the time — nothing else) so we can count active installs. A few seconds after it starts it also asks GitHub whether a newer release exists (the request alone). Switch either off any time in Edit → Preferences → General.
+**Privacy:** each time it starts, the app sends a small anonymous ping (a random install ID, the version, your OS/CPU type, installed-vs-portable, the Qt version, and the time — nothing else) so we can count active installs. A few seconds after it starts it also asks GitHub whether a newer release exists (the request alone). Switch either off any time in Edit → Preferences → General. The only other download is one you ask for: AI Enhance's model, fetched from Hugging Face when you click **Download**. AI Enhance itself runs on your own computer — nothing of your scene or your pictures is sent anywhere.
 
 ## 💡 Quick Tips — the stuff that isn't obvious
 
@@ -46,8 +46,10 @@ Full step-by-step instructions, including what the SmartScreen warning says and 
 - ⬇️ **Ground button** — drops a floating figure onto the floor. In actual free fall.
 - 💾 **Poses** — File → Save Pose / Load Pose. **Ctrl+Z / Ctrl+Y** undo and redo — poses, lighting, material and light edits alike.
 - 🌅 **Lighting** — Environment tab (right side) → click the environment name for the thumbnail picker: the stock environments come with the app. Drop your own `.hdr`/`.exr` files into `Documents\My PoseStudio Library\HDRIs` — subfolders become categories. And any number field: drag left/right to scrub, click to type.
+- 🖼️ **A picture behind the figure** — Environment tab → Backdrop → Mode **Image**, then **Browse…**: a photograph stands behind her in every shading mode and in a render, with her floor shadow on it. Stock room photographs come with the app.
 - 📸 **Photoreal renders** — press **F12** (or the Render button at the left of the viewport's strip) and Cycles path-traces the scene as the viewport frames it, on an NVIDIA card if there is one. Pick *Rendered* in the shading picker to watch the path-traced picture live while you work.
-- 🖍️ **Cartoon** — pick *Cartoon Shaded* in the shading picker and press **F12**: the scene as a cartoon or a line drawing, rendered at any size in a moment, with nothing to install. The **Cartoon** tab sets the style.
+- ✨ **AI Enhance** — in the Render window, the **AI Enhance** tab and **Render AI** turn a Cycles render into a picture that looks photographed. It runs on your own graphics card; the model (about 5 GB) downloads the first time you use it.
+- 🖍️ **Cartoon** — the Render window's **Cartoon** tab sets the style and **Render Cartoon** makes the picture: a cartoon or a line drawing, at any size, in a moment. Pick *Cartoon Shaded* in the shading picker to preview it in the viewport.
 - 🎨 **Shade modes** — the picker at the viewport's top-right: photoreal PBR, textured, cartoon, matcap, clay, lighting-only, silhouette, wireframes (including a hidden-line one), and data views for albedo, ambient occlusion, roughness, specular, normals, and UVs. View → Show Skeleton overlays the bone cage.
 
 ## 💬 We want your feedback!
