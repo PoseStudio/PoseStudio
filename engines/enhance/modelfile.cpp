@@ -237,8 +237,12 @@ namespace {
 enum class Part { Lora, Vae, TextEncoder, StandaloneTextEncoder, StandaloneVae, Diffusion, Other };
 
 Part partOf(const std::string& name) {
+    // Every naming a pair of LoRA matrices is filed under (kDownMarkers / kUpMarkers below read
+    // the same ones: a naming told here and not there would be a LoRA with no layers).
     if (startsWith(name, "lora_unet_") || startsWith(name, "lora_te") || contains(name, ".lora_up.")
-        || contains(name, ".lora_down.") || contains(name, ".lora_A.") || contains(name, ".lora_B.")) {
+        || contains(name, ".lora_down.") || contains(name, ".lora_A.") || contains(name, ".lora_B.")
+        || contains(name, ".lora.up.") || contains(name, ".lora.down.") || contains(name, "_lora.up.")
+        || contains(name, "_lora.down.")) {
         return Part::Lora;
     }
     if (startsWith(name, "first_stage_model.") || startsWith(name, "vae.")) {
@@ -300,10 +304,26 @@ std::string pairBase(const std::string& name, const char* const (&markers)[4]) {
     return std::string();
 }
 
+/// The distinct sizes of @p shapes, sorted.
+void distinctShapes(std::vector<LayerShape>& shapes) {
+    std::sort(shapes.begin(), shapes.end());
+    shapes.erase(std::unique(shapes.begin(), shapes.end()), shapes.end());
+}
+
+/// Adds one layer's size. The limit is on the DISTINCT sizes, so the list is thinned as it fills:
+/// counted before thinning, a model of more layers than the limit lost the sizes of its last ones
+/// (a checkpoint has thousands of layers and a few dozen sizes).
 void addShape(std::vector<LayerShape>& shapes, std::uint64_t out, std::uint64_t in) {
-    if (out > 0 && in > 0 && shapes.size() < kMostShapes) {
-        shapes.push_back({out, in});
+    if (out == 0 || in == 0) {
+        return;
     }
+    if (shapes.size() >= 2 * kMostShapes) {
+        distinctShapes(shapes);
+        if (shapes.size() >= kMostShapes) {
+            return;
+        }
+    }
+    shapes.push_back({out, in});
 }
 
 } // namespace
@@ -391,8 +411,10 @@ void classifyTensors(const std::vector<TensorInfo>& tensors, ModelFileInfo& info
             }
         }
     }
-    std::sort(shapes.begin(), shapes.end());
-    shapes.erase(std::unique(shapes.begin(), shapes.end()), shapes.end());
+    distinctShapes(shapes);
+    if (shapes.size() > kMostShapes) {
+        shapes.resize(kMostShapes);
+    }
     info.shapes = std::move(shapes);
 }
 

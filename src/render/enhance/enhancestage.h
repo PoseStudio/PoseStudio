@@ -88,6 +88,8 @@ class QTemporaryDir;
 
 namespace pose {
 
+struct EnhanceModelChoice; // (enhancemodelstore.h: a model the store offers)
+
 /// THE SEED's default — the seed every run had before it was a setting, so a picture made then is
 /// made again — and its largest value: 32 bits, what every random generator of the runtime reads
 /// (its CPU generators read no more; a seed past them would only repeat a smaller one's picture).
@@ -126,6 +128,9 @@ public:
         Failed,      ///< the last run failed or was ended (message())
         Stopped,     ///< the user stopped the run (stop()): the picture shown is as it was
         Unavailable, ///< it cannot run: no engine, no model, the model not downloaded (message())
+        Interrupted, ///< something else that needs the graphics card ended the run — a render that
+                     ///< started, another pass (message() says which): nothing failed, and asked
+                     ///< again the pass runs again
     };
 
     explicit EnhanceStage(QObject* parent = nullptr);
@@ -167,7 +172,6 @@ public:
     const QImage& shown() const { return m_shown; }
     /// Whether shown() is other than the render's own picture.
     bool showsEnhanced() const { return m_showsEnhanced; }
-    const QImage& plain() const { return m_plain; }
     /// The last result at the picture's size (null: none).
     const QImage& enhanced() const { return m_enhanced; }
     int enhancedStrength() const { return m_enhancedStrength; }
@@ -183,6 +187,13 @@ public:
     static QString effectivePrompt(const EnhanceSettings& settings, const EnhanceRecipe& recipe);
     /// The negative prompt likewise: theirs, or the recipe's own while negativeIsOwn.
     static QString effectiveNegative(const EnhanceSettings& settings, const EnhanceRecipe& recipe);
+    /// EVERYTHING OF A MODEL'S OWN SETTINGS a pass is made with, as one piece of text: its recipe
+    /// (steps, guidance, sampler, the denoise range, the close-ups' prompts and size) and its
+    /// files. A result is kept with it — a model whose settings file was edited since makes
+    /// another — and the Render window's key of "what Render AI would make" holds it too
+    /// (recipeMarkFor: of the model @p modelKey names, "" where there is none).
+    static QString recipeMark(const EnhanceModelChoice& choice);
+    static QString recipeMarkFor(const QString& modelKey);
     /// The negative prompt of the last result, as the helper was given it.
     QString enhancedNegative() const { return m_enhancedNegative; }
     /// The LoRAs the last result was made with, as the helper was given them.
@@ -231,21 +242,32 @@ private:
     void startNextCloseup();
     /// A close-up's picture laid into m_working over its part's mask.
     bool layCloseup(const QString& output);
-    /// The run is over: @p result is the result, made with the run's settings.
-    void finishRun(QImage result, bool withCloseups);
+    /// THE RUN IS OVER: @p result is the result, made with the run's settings — with every
+    /// close-up of the run (@p withCloseups) or with @p closeupsMade of them laid in (a run stopped
+    /// or failed among them: a result of neither setting, see run()) — and the state becomes
+    /// @p end with @p message, said once.
+    void finishRun(QImage result, bool withCloseups, int closeupsMade, State end, const QString& message = QString());
+    /// The result kept and everything made of the picture are let go (setPicture, clear).
+    void forgetResult();
     /// The whole pass's picture brought to the render's size and tone (the keep).
     QImage broughtBack(const QString& output) const;
     void connectService();
     void setState(State state, const QString& message = QString());
     void rebuildShown();
     void jobFinished(const QString& output, double seconds);
-    void jobEnded(const QString& message);
+    /// The job in flight ended without a picture: it failed (@p end Failed) or was ended by
+    /// something else (Interrupted), and @p message says why.
+    void jobEnded(const QString& message, State end = State::Failed);
 
     EnhanceSettings m_settings;
     QImage m_plain;
     QImage m_coverage; ///< the render's coverage over a picture backdrop, as handed over (null: none to keep)
     QImage m_matte;    ///< m_coverage feathered (Grayscale8), made when a result is first shown by it
     QImage m_enhanced;
+    QImage m_mixed;       ///< m_enhanced with the backdrop kept (the render's own beside the matte), once made
+    qint64 m_mixedOf = 0; ///< … of the result with this cacheKey
+    QString m_runRecipe;      ///< the model's recipe the run in flight was started with (recipeMark)
+    QString m_enhancedRecipe; ///< … and the result kept was made with
     int m_enhancedStrength = -1;
     qint64 m_enhancedSeed = -1;
     QString m_enhancedModel;

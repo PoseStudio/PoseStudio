@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <new>
 
 namespace pose {
 
@@ -81,17 +83,6 @@ void shutDownEngine() {
 constexpr int    kMaxRenderSide = 16384;
 constexpr double kMaxRenderPixels = 8192.0 * 8192.0;
 
-void clampRenderSize(int& width, int& height) {
-    width = std::clamp(width, 16, kMaxRenderSide);
-    height = std::clamp(height, 16, kMaxRenderSide);
-    const double pixels = static_cast<double>(width) * static_cast<double>(height);
-    if (pixels > kMaxRenderPixels) {
-        const double scale = std::sqrt(kMaxRenderPixels / pixels);
-        width = std::max(16, static_cast<int>(width * scale) & ~1);
-        height = std::max(16, static_cast<int>(height * scale) & ~1);
-    }
-}
-
 /// The count of running final renders, announced (RenderSession::activity).
 int g_activeRenders = 0;
 
@@ -122,10 +113,13 @@ RenderSession::RenderSession(QObject* parent) : QObject(parent) {
 RenderSession::~RenderSession() {
     liveSessions().removeOne(this);
     if (m_stageCounted) {
-        // (Its run ends with the stage, below: the count is given back now, unannounced — the
-        // listeners are told by the next change, as the render's own count below is.)
+        // (Its run ends with the stage, below: the count is given back now — and ANNOUNCED, as
+        // finishRun announces the render's own: the notifier is the process's, not this session's,
+        // and the viewport's Rendered mode, paused for the pass, would otherwise stay paused until
+        // some later render ended.)
         m_stageCounted = false;
         g_activeRenders = std::max(g_activeRenders - 1, 0);
+        emit activity()->changed(g_activeRenders);
     }
     // A render still running is ended WITHOUT a word to the session's listeners: they are its
     // owner's slots, and an owner that holds the session by value is half destroyed by now (its
@@ -195,6 +189,17 @@ QVector<RenderDevice> RenderSession::devices() {
     return out;
 }
 
+void RenderSession::clampSize(int& width, int& height) {
+    width = std::clamp(width, 16, kMaxRenderSide);
+    height = std::clamp(height, 16, kMaxRenderSide);
+    const double pixels = static_cast<double>(width) * static_cast<double>(height);
+    if (pixels > kMaxRenderPixels) {
+        const double scale = std::sqrt(kMaxRenderPixels / pixels);
+        width = std::max(16, static_cast<int>(width * scale) & ~1);
+        height = std::max(16, static_cast<int>(height * scale) & ~1);
+    }
+}
+
 QString RenderSession::defaultDeviceId() {
     const QVector<RenderDevice> all = devices();
     // A hardware ray-tracing device first (OptiX, Metal), then any other GPU, then the CPU.
@@ -245,7 +250,9 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     m_scene = std::move(scene);
     m_options = options;
     m_cartoon = false; // (an engine's render from here on)
-    clampRenderSize(m_options.width, m_options.height); // (options() says the size rendered)
+    m_cartoonSupersample = 1;
+    m_cartoonSupersampleAsked = 1;
+    clampSize(m_options.width, m_options.height); // (options() says the size rendered)
     m_options.samples = std::clamp(options.samples, 1, 1 << 20);
     m_tonemap = view.tonemap;
     m_deviceId = options.deviceId.toUtf8();
@@ -266,21 +273,47 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     m_composite.reset();
     m_composited = false;
     m_coverage = QImage();
-    if (std::shared_ptr<RenderSplatLayers> layers = m_scene->splatLayers(m_options.width, m_options.height, !m_options.transparent)) {
-        if (layers->width == m_options.width && layers->height == m_options.height) {
-            SplatComposite::View compositeView;
-            compositeView.tonemap = m_tonemap;
-            compositeView.exposure = view.exposure;
-            compositeView.transparent = m_options.transparent;
-            const renderapi::Environment& environment = m_scene->scene().environment;
-            for (int c = 0; c < 3; ++c) {
-                compositeView.backdropColor[c] = environment.backdropColor[c];
-            }
-            m_composite = std::make_unique<SplatComposite>(std::move(*layers), compositeView);
-            m_composited = true;
-            settings.transparentBackground = 1;
-            settings.shadowAlpha = 1;
+    // WHAT A START THAT FAILS LEAVES BEHIND: nothing of this render — no scene held, no composite
+    // (two float pictures of the render's size), no linear buffer — and a status that says so.
+    const auto failStart = [&](const QString& why) {
+        m_scene.reset();
+        m_composite.reset();
+        m_composited = false;
+        std::vector<float>().swap(m_linear);
+        m_status = renderapi::Status{};
+        m_status.state = renderapi::State::Failed;
+        qstrncpy(m_status.error, why.toUtf8().constData(), sizeof(m_status.error));
+        if (error != nullptr) {
+            *error = why;
         }
+        emit statusChanged();
+        return false;
+    };
+    // (The composite's layers and the linear picture are the render's size in floats — a gigabyte
+    // at the largest: where there is no room for them the render does not start, and says why.)
+    try {
+        if (std::shared_ptr<RenderSplatLayers> layers = m_scene->splatLayers(m_options.width, m_options.height, !m_options.transparent)) {
+            if (layers->width == m_options.width && layers->height == m_options.height) {
+                SplatComposite::View compositeView;
+                compositeView.tonemap = m_tonemap;
+                compositeView.exposure = view.exposure;
+                compositeView.transparent = m_options.transparent;
+                const renderapi::Environment& environment = m_scene->scene().environment;
+                for (int c = 0; c < 3; ++c) {
+                    compositeView.backdropColor[c] = environment.backdropColor[c];
+                }
+                m_composite = std::make_unique<SplatComposite>(std::move(*layers), compositeView);
+                m_composited = true;
+                settings.transparentBackground = 1;
+                settings.shadowAlpha = 1;
+            }
+        }
+        m_linear.assign(static_cast<std::size_t>(m_options.width) * static_cast<std::size_t>(m_options.height) * 4u, 0.0f);
+    } catch (const std::bad_alloc&) {
+        m_image = QImage();
+        m_comparison = QImage();
+        emit imageChanged();
+        return failStart(tr("There is not enough memory for a picture of %1 × %2 pixels.").arg(m_options.width).arg(m_options.height));
     }
 
     // THE CARD: the AI Enhance pass's helper holds gigabytes of it, and is told to quit
@@ -292,7 +325,6 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     if (EnhanceService* service = EnhanceService::existing()) {
         service->releaseCard(tr("A render started."));
     }
-    m_linear.assign(static_cast<std::size_t>(m_options.width) * static_cast<std::size_t>(m_options.height) * 4u, 0.0f);
     m_image = QImage();
     m_comparison = QImage();
     m_shownVersion = 0;
@@ -301,12 +333,9 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     // until this one's first pixels arrive. It shows "no picture yet" instead.)
     emit imageChanged();
     if (!e->start(m_scene->scene(), settings)) {
-        e->status(m_status);
-        if (error != nullptr) {
-            *error = QString::fromUtf8(m_status.error);
-        }
-        m_scene.reset();
-        return false;
+        renderapi::Status refused;
+        e->status(refused);
+        return failStart(QString::fromUtf8(refused.error));
     }
     m_engine = e;
     if (!sharedEngineBusy) {
@@ -338,14 +367,18 @@ bool RenderSession::showPicture(CartoonPicture picture) {
         m_stage->clear(); // (the pass is for an engine's render: Render AI renders one first)
     }
     m_cartoon = true;
+    m_cartoonSupersample = std::max(picture.supersample, 1);
+    m_cartoonSupersampleAsked = std::max(picture.supersampleAsked, m_cartoonSupersample);
     m_options.width = picture.width;
     m_options.height = picture.height;
     m_options.transparent = picture.transparent;
     m_linear = std::move(picture.linear);
     m_image = std::move(image);
     // (Premultiplied by its coverage, as an engine's transparent render. No tonemap: the cartoon
-    // renderer's colors are the colors shown.)
-    makeDisplayPicture(/*tonemap=*/false, /*keepAlpha=*/picture.transparent);
+    // renderer's colors are the colors shown. Light where nothing covers — the Glow round a
+    // figure — is given coverage: displayPictureOf.)
+    displayPictureOf(m_linear.data(), m_options.width, m_options.height, m_image, /*tonemap=*/false,
+                     /*keepAlpha=*/picture.transparent, /*lightAsCoverage=*/picture.transparent);
     // THE COMPARISON (Compare): the PBR Shaded mode's picture of the same view, made into the
     // 8-bit picture the window shows while Compare is held — through the sRGB curve, or the ACES
     // fit first where it is linear light (a transparent one: renderscene.h). None if it is not
@@ -356,7 +389,7 @@ bool RenderSession::showPicture(CartoonPicture picture) {
         QImage comparison(picture.width, picture.height, QImage::Format_RGBA8888);
         if (!comparison.isNull()) {
             displayPictureOf(picture.comparison.data(), picture.width, picture.height, comparison,
-                             picture.comparisonTonemap, picture.transparent);
+                             picture.comparisonTonemap, picture.transparent, /*lightAsCoverage=*/picture.transparent);
             m_comparison = std::move(comparison);
         }
     }
@@ -376,7 +409,9 @@ void RenderSession::stop() {
     }
     m_engine->cancel(); // (returns once the engine no longer reads the scene)
     m_engine->status(m_status);
-    refreshImage();
+    if (m_status.imageVersion != m_shownVersion || m_image.isNull()) {
+        refreshImage(); // (the last pixels, if any came since the picture shown was made)
+    }
     finishRun();
 }
 
@@ -458,13 +493,25 @@ void RenderSession::poll() {
     if (e == nullptr || !m_running) {
         return;
     }
+    const renderapi::Status before = m_status;
     e->status(m_status);
     if (m_status.imageVersion != m_shownVersion) {
         refreshImage();
     }
-    emit statusChanged();
-    if (m_status.state == renderapi::State::Finished || m_status.state == renderapi::State::Cancelled ||
-        m_status.state == renderapi::State::Failed) {
+    const bool ended = m_status.state == renderapi::State::Finished || m_status.state == renderapi::State::Cancelled ||
+                       m_status.state == renderapi::State::Failed;
+    // (Ten polls a second, and a listener rebuilds its status line at each word: said only when
+    // what a listener shows has changed — the state, the sample, the text, the progress by a
+    // thousandth, the time by a whole second. An ended render is said by finishRun.)
+    const bool changed = m_status.state != before.state || m_status.sample != before.sample || m_status.samples != before.samples ||
+                         static_cast<int>(m_status.progress * 1000.0f) != static_cast<int>(before.progress * 1000.0f) ||
+                         static_cast<int>(m_status.seconds) != static_cast<int>(before.seconds) ||
+                         std::strcmp(m_status.text, before.text) != 0 || std::strcmp(m_status.error, before.error) != 0;
+    if (changed && !ended) {
+        emit statusChanged();
+    }
+    // (A listener may have stopped the render, or started another, in that slot.)
+    if (ended && m_running && m_engine == e) {
         finishRun();
     }
 }
@@ -526,7 +573,8 @@ void RenderSession::makeDisplayPicture(bool tonemap, bool keepAlpha) {
     displayPictureOf(m_linear.data(), m_options.width, m_options.height, m_image, tonemap, keepAlpha);
 }
 
-void RenderSession::displayPictureOf(const float* linear, int w, int h, QImage& into, bool tonemap, bool keepAlpha) {
+void RenderSession::displayPictureOf(const float* linear, int w, int h, QImage& into, bool tonemap, bool keepAlpha,
+                                     bool lightAsCoverage) {
     // The viewport's last step, per channel, as 8 bits: splatcomposite.h's displayEncode — ONE
     // definition of it, so a render with a capture composited in and one without agree to the level.
     uchar*          bits = into.bits();
@@ -537,7 +585,17 @@ void RenderSession::displayPictureOf(const float* linear, int w, int h, QImage& 
         for (int x = 0; x < w; ++x, in += 4, out += 4) {
             // (A transparent picture's color is premultiplied by its coverage: unpremultiply for
             // the 8-bit picture, whose formats store straight alpha.)
-            const float alpha = keepAlpha ? std::clamp(in[3], 0.0f, 1.0f) : 1.0f;
+            float alpha = keepAlpha ? std::clamp(in[3], 0.0f, 1.0f) : 1.0f;
+            // LIGHT WHERE NOTHING COVERS — a Cartoon render's Glow spreads past the figure's
+            // outline, as light ADDED to whatever is behind: color with a coverage of nothing.
+            // The linear picture holds it so (an OpenEXR file keeps it), but a straight-alpha
+            // pixel of no coverage shows nothing, and the 8-bit picture lost the glow at the
+            // silhouette. The pixel is given the least coverage that holds its light — its
+            // brightest channel — so that over a dark page it is the glow exactly, and over any
+            // other a veil of the glow's color.
+            if (keepAlpha && lightAsCoverage) {
+                alpha = std::max(alpha, std::clamp(std::max(in[0], std::max(in[1], in[2])), 0.0f, 1.0f));
+            }
             const float inv = (keepAlpha && alpha > 1.0e-4f) ? 1.0f / alpha : 1.0f;
             out[0] = displayToByte(displayEncode(in[0] * inv, tonemap));
             out[1] = displayToByte(displayEncode(in[1] * inv, tonemap));
@@ -572,17 +630,23 @@ bool RenderSession::save(const QString& path, QString* error) const {
             const QImage rgba = shown.convertToFormat(QImage::Format_RGBA8888);
             decoded.resize(static_cast<std::size_t>(rgba.width()) * static_cast<std::size_t>(rgba.height()) * 4u);
             const bool tonemap = m_tonemap && !m_cartoon;
-            for (int y = 0; y < rgba.height(); ++y) {
+            // (A level is one of 256: the curve is read off a table, and the rows go across the cores.)
+            float levels[256];
+            for (int level = 0; level < 256; ++level) {
+                levels[level] = displayDecode(static_cast<float>(level) / 255.0f, tonemap);
+            }
+            const int width = rgba.width();
+            parallelFor(rgba.height(), [&](int y) {
                 const uchar* in = rgba.constScanLine(y);
-                float* out = decoded.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(rgba.width()) * 4u;
-                for (int x = 0; x < rgba.width(); ++x, in += 4, out += 4) {
+                float*       out = decoded.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4u;
+                for (int x = 0; x < width; ++x, in += 4, out += 4) {
                     const float alpha = static_cast<float>(in[3]) / 255.0f;
                     for (int c = 0; c < 3; ++c) {
-                        out[c] = displayDecode(static_cast<float>(in[c]) / 255.0f, tonemap) * alpha;
+                        out[c] = levels[in[c]] * alpha;
                     }
                     out[3] = alpha;
                 }
-            }
+            });
             pixels = decoded.data();
         }
         unsigned char* buffer = nullptr;

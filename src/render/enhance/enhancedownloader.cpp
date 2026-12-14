@@ -46,11 +46,6 @@ constexpr int kProgressMs = 100;
 // Times one file may be started over because the host would not continue it.
 constexpr int kMostRestarts = 2;
 
-QString sizeText(qint64 bytes)
-{
-    return QString::number(bytes / (1024.0 * 1024.0 * 1024.0), 'f', 2) + QStringLiteral(" GB");
-}
-
 /// The file's SHA-256 in lower-case hex; empty when it could not be read or @p stop was set.
 QByteArray hashFile(const QString& path, const std::atomic<bool>& stop)
 {
@@ -132,7 +127,6 @@ void EnhanceDownloader::start(const EnhanceManifest& manifest, const QString& fo
 {
     cancel();
     const int job = ++m_job;
-    m_manifest = manifest;
     m_folder = folder;
     m_items.clear();
     m_index = 0;
@@ -155,9 +149,22 @@ void EnhanceDownloader::start(const EnhanceManifest& manifest, const QString& fo
     qint64 have = 0;
     for (const EnhanceModelFile& file : manifest.files) {
         const QString path = enhanceDownloadPath(folder, file);
-        const QFileInfo done(path);
-        if (done.isFile() && done.size() == file.bytes)
-            continue;  // there already (checked when it was downloaded)
+        // THERE ALREADY — at its size, in ANY of the places the store reads a standard file from
+        // (EnhanceModelStore::standardFileCandidates: the folders of its role, ComfyUI's earlier
+        // names among them, and the top): the store counts such a file as installed, and a
+        // downloader that looked in the one download place alone fetched it again — gigabytes, a
+        // second copy — for a user whose models folder is ComfyUI's own.
+        bool there = false;
+        QStringList places;
+        for (const QString& roleFolder : enhanceRoleFolders(file.role))
+            places << QDir(QDir(folder).filePath(roleFolder)).filePath(file.name);
+        places << QDir(folder).filePath(file.name);
+        for (const QString& place : std::as_const(places)) {
+            const QFileInfo done(place);
+            there = there || (done.isFile() && done.size() == file.bytes);
+        }
+        if (there)
+            continue;
         Item item;
         item.file = file;
         const QFileInfo part(QDir(QFileInfo(path).path()).filePath(partialName(file.name)));
@@ -172,8 +179,8 @@ void EnhanceDownloader::start(const EnhanceManifest& manifest, const QString& fo
     if (needed > 0 && storage.isValid() && storage.bytesAvailable() >= 0
         && storage.bytesAvailable() < needed + kRoomToSpare) {
         fail(tr("There is not enough room on %1 for the AI Enhance model: it needs %2 and %3 is free.")
-                 .arg(QDir::toNativeSeparators(storage.rootPath()), sizeText(needed + kRoomToSpare),
-                      sizeText(storage.bytesAvailable())));
+                 .arg(QDir::toNativeSeparators(storage.rootPath()), enhanceSizeText(needed + kRoomToSpare),
+                      enhanceSizeText(storage.bytesAvailable())));
         return;
     }
     QMetaObject::invokeMethod(this, [this, job]() {

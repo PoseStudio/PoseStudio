@@ -217,20 +217,41 @@ void LocalEnhanceBackend::sendRun() {
 }
 
 void LocalEnhanceBackend::handleEvent(const nlohmann::json& event) {
+    // AN ANSWER WITH A FIELD OF THE WRONG KIND (nlohmann's value() throws on one) must not leave the
+    // job waiting for good: a pass has no timeout of its own, and its `done` passed over was a pass
+    // that never ended — the Render window "running" until the application closed. The helper's
+    // state is then unknown: it is ended, and the job fails saying so.
+    try {
+        readEvent(event);
+    } catch (const nlohmann::json::exception& problem) {
+        qWarning().noquote() << "[enhance] an answer with a field of the wrong kind (" << problem.what() << ")";
+        const bool waiting = m_hasJob;
+        killHelper();
+        if (waiting) {
+            fail(tr("The AI Enhance engine gave an answer that could not be read. It was stopped: Render AI starts it again."));
+        }
+    }
+}
+
+void LocalEnhanceBackend::readEvent(const nlohmann::json& event) {
     const std::string name = event["event"].get<std::string>();
 
     if (name == enhance::kEventReady) {
         if (m_state != State::Starting) {
             return;
         }
+        // (Everything is READ before anything changes: a field of the wrong kind then leaves the
+        // state as it was for the catch above.)
+        QString       problem;
+        const bool    compatible = EnhanceHelperProcess::readyIsCompatible(event, helperPath(), &problem);
+        const QString helper = fromUtf8(event.value("helper", std::string()));
         m_startTimer.stop();
-        QString problem;
-        if (!EnhanceHelperProcess::readyIsCompatible(event, helperPath(), &problem)) {
+        if (!compatible) {
             killHelper();
             fail(problem);
             return;
         }
-        qInfo().noquote() << "[enhance] helper ready:" << fromUtf8(event.value("helper", std::string()));
+        qInfo().noquote() << "[enhance] helper ready:" << helper;
         m_state = State::Idle;
         proceed();
         return;
@@ -259,17 +280,21 @@ void LocalEnhanceBackend::handleEvent(const nlohmann::json& event) {
         if (m_state != State::Running) {
             return;
         }
+        const QString output = fromUtf8(event.value("output", std::string()));
+        const int     width = event.value("width", 0);
+        const int     height = event.value("height", 0);
+        const double  seconds = event.value("seconds", 0.0);
         m_state = State::Idle;
         m_hasJob = false;
         m_idleTimer.start();
-        emit finished(fromUtf8(event.value("output", std::string())), event.value("width", 0), event.value("height", 0),
-                      event.value("seconds", 0.0));
+        emit finished(output, width, height, seconds);
     } else if (name == enhance::kEventError) {
+        const QString message = fromUtf8(event.value("message", std::string()));
         if (m_state == State::Loading) {
             m_modelLoaded = false;
         }
         m_state = State::Idle;
-        fail(fromUtf8(event.value("message", std::string())));
+        fail(message);
     }
 }
 

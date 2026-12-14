@@ -348,6 +348,10 @@ renderwindow
 wait 5
 ui pick render.tabs 0 2
 ui click render.start 0
+# (A map the scene lacked is made first, in the background: the render follows it.)
+toon wait
+wait 6
+expect uivalue.render.window.0 == 0
 expect renderactive == 0
 expect uienabled.render.enhance.compare.0 == 1
 uishot 36_cartoon_shown

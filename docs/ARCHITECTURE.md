@@ -62,7 +62,9 @@ column on the right (*Cycles*, *AI Enhance*, *Cartoon* — the tab in front is t
 footer's Render button uses) built from the same `propertyrows`
 builders; its *Cartoon* tab is `ToonPanel` (`src/properties/toonpanel`), which `MenuManager::
 openRenderWindow` makes with the viewport and hands over (`RenderWindow::setCartoonPanel`), since
-the Render window knows nothing of the viewport.
+the Render window knows nothing of the viewport: everything it needs of the scene — a capture for
+Cycles, a Cartoon picture, the cartoon maps' state, the viewport's size, the render stamp, undo —
+arrives as one struct of functions, `RenderWindow::Sources`, set by `MenuManager`.
 
 The viewport is a *native* child window, so the operating system composites it above ordinary
 sibling widgets. Anything that must appear over it — the control strip in its corner
@@ -285,9 +287,24 @@ with a handle for each color) and `AngleDial` (a direction, dragged round a circ
 
 **`src/render/` — the production render.** `renderengineapi.h` (the plugin contract),
 `RenderEngineLibrary` (finds and loads the plugin), `RenderSession` (one render: starts the
-engine on a captured scene, polls it, keeps and saves the picture), `RenderWindow`,
+engine on a captured scene, polls it, keeps and saves the picture),
 `SplatComposite` (a render laid into a Gaussian splat capture), and `renderscene.h` (the scene
-description a session holds alive for the engine). `src/render/enhance/` is the AI Enhance pass's
+description a session holds alive for the engine). THE RENDER WINDOW is a shell over its parts:
+`RenderWindow` (`renderwindow.cpp`: the layout, the footer, what a click on Render starts for the
+tab in front, save / copy, the keys; `renderwindow_status.cpp`: the status line, the title, the
+Render button's state, Compare; `renderwindow_detail.h`: small helpers of the two), the picture
+area `RenderImageView` (fit, zoom, pan; how a reduced picture is drawn), and one class a settings
+tab, each a `RenderTabPage` (`rendertabpage.h`: a scroll column with one label column) —
+`CyclesPanel` (samples, device, denoise, size, transparency; it also owns the engine's device
+list) and `EnhancePanel`, which is four files: `enhancepanel.cpp` (construction, the options, the
+settings it hands the stage), `enhancepanel_models.cpp` (the Model list, the folder links, the
+download), `enhancepanel_loras.cpp` (the two LoRA slots) and `enhancepanel_prompts.cpp` (the
+prompt boxes and the saved prompts), over `enhancepanel_detail.h`; the Cartoon tab is
+`ToonPanel` in `src/properties/`. `renderprefs.h` is the window's stored settings read and
+written one way. A panel says "my settings changed" with a signal; the window builds a KEY of
+everything a render of each kind would read (`cyclesKey`, `cartoonKey`, `enhanceKey` — the
+scene's render stamp and the panels' settings) and compares it with the key the picture shown was
+made at, which is how the Render button knows it has nothing new to make. `src/render/enhance/` is the AI Enhance pass's
 application side: the protocol header shared with the helper, the backend interface and the local
 backend that runs the helper, and the models — their descriptions (`enhancemodels`), the store of
 what this machine has (`enhancemodelstore`), the prober that asks a helper what a model file is,

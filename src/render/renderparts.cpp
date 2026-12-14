@@ -32,7 +32,7 @@ constexpr int kBoxMargin = 2;          ///< pixels added round a part's projecte
 struct Projected {
     float x = 0.0f;
     float y = 0.0f;
-    float near = 0.0f;
+    float nearness = 0.0f;
     bool  valid = false; ///< in front of the camera's near plane
 };
 
@@ -85,11 +85,11 @@ Projected project(const CameraFrame& f, const float* p, int width, int height) {
     if (f.ortho) {
         nx = cx * f.scaleX;
         ny = cy * f.scaleY;
-        out.near = -distance;
+        out.nearness = -distance;
     } else {
         nx = cx * f.scaleX / distance;
         ny = cy * f.scaleY / distance;
-        out.near = 1.0f / distance;
+        out.nearness = 1.0f / distance;
     }
     out.x = (nx + 1.0f) * 0.5f * static_cast<float>(width);
     out.y = (1.0f - ny) * 0.5f * static_cast<float>(height);
@@ -248,7 +248,7 @@ std::vector<RenderPart> findRenderParts(const std::vector<RenderPartMesh>& meshe
                         if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
                             continue;
                         }
-                        const float n = w0 * a.near + w1 * b.near + w2 * c.near;
+                        const float n = w0 * a.nearness + w1 * b.nearness + w2 * c.nearness;
                         const std::size_t i = static_cast<std::size_t>(y) * sw + x;
                         if (n > depth[i]) {
                             depth[i] = n;

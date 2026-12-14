@@ -170,6 +170,9 @@ inline constexpr const char* kClip = "clip";  ///< ... and for text_encoders
 QStringList enhanceRoleFolders(const QString& role);
 /// Where a standard model's @p file is downloaded to, in @p modelsFolder (see the layout above).
 QString enhanceDownloadPath(const QString& modelsFolder, const EnhanceModelFile& file);
+/// A file size as a person reads it ("4.8 GB", "168 MB"; binary units): the one wording of a model's size, for
+/// the lists, the download dialog and the downloader's messages.
+QString enhanceSizeText(qint64 bytes);
 
 /// Reads a manifest. False, with @p error naming what is wrong, for one this reader refuses.
 bool readEnhanceManifest(const QByteArray& json, EnhanceManifest& out, QString* error);

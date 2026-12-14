@@ -62,6 +62,7 @@
 
 #include "parallelfor.h"
 
+#include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -247,11 +248,29 @@ void VulkanWindow::captureRenderLighting(RenderSnapshot& snapshotRef) const {
     // --- The environment: the panorama that lights the scene now, or the procedural studio ---
     renderapi::Environment& environment = snapshot->description.environment;
     float                   luminanceScale = 1.0f;
-    if (!m_appliedEnvironmentPath.isEmpty() && QFileInfo::exists(m_appliedEnvironmentPath)) {
+    if (!m_appliedEnvironmentPath.isEmpty() && m_appliedEnvironmentCleaned) {
+        // A panorama the bake had to CLEAN (texels that are no light): the engine is handed the
+        // cleaned pixels the viewport is lit by — reading the file itself it would read the NaN
+        // or the infinity too, and a path tracer's light table does not survive one.
+        snapshot->setEnvironmentPixels(RenderSnapshot::kCleanedEnvironmentImageId, m_appliedEnvironmentCleaned,
+                                       m_appliedEnvironmentCleanedWidth, m_appliedEnvironmentCleanedHeight, "environment");
+        luminanceScale = m_appliedEnvironmentScale;
+    } else if (!m_appliedEnvironmentPath.isEmpty() && QFileInfo::exists(m_appliedEnvironmentPath)) {
         snapshot->environmentFile = QFileInfo(m_appliedEnvironmentPath).absoluteFilePath().toStdString();
         environment.file = snapshot->environmentFile.c_str();
         luminanceScale = m_appliedEnvironmentScale;
     } else {
+        if (!m_appliedEnvironmentPath.isEmpty()) {
+            // The panorama's FILE HAS GONE since it was baked (moved, or on a drive no longer
+            // there): the viewport still shows its bake, and an engine has nothing to read — the
+            // render is lit by the studio, and the log says so (once a panorama).
+            static QString said;
+            if (said != m_appliedEnvironmentPath) {
+                said = m_appliedEnvironmentPath;
+                qWarning().noquote() << "[render] the environment's panorama is no longer on disk, so a render is lit by the"
+                                     << "built-in studio instead:" << m_appliedEnvironmentPath;
+            }
+        }
         studioEnvironmentPixels(); // (made once: see RenderSnapshot::environmentPixels)
         snapshot->setEnvironmentPixels(RenderSnapshot::kStudioEnvironmentImageId, m_studioEnvironment, m_studioEnvironmentWidth,
                                        m_studioEnvironmentHeight, "studio environment");
@@ -726,11 +745,11 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
     if (lighting.backdropMode == kBackdropColor) {
         backdrop.color = true;
         backdrop.lighting = lighting;
-        backdrop.frameSaturation = scene().isCartoon() ? std::min(m_deferred.toon.saturation, 1.0f) : 1.0f;
+        backdrop.frameSaturation = 1.0f; // (an engine's render is no cartoon, whatever mode the viewport shows)
     } else if (m_renderer->frameBackdropShown() || backdropWanted()) {
         backdrop.working = backdropWorkingNow();
         backdrop.lighting = lighting;
-        backdrop.frameSaturation = scene().isCartoon() ? std::min(m_deferred.toon.saturation, 1.0f) : 1.0f;
+        backdrop.frameSaturation = 1.0f; // (an engine's render is no cartoon, whatever mode the viewport shows)
     }
     if (snapshot->splatScenes > 0 || backdrop.working || backdrop.color) {
         const QPointer<VulkanWindow>  self(this);

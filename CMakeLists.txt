@@ -459,8 +459,22 @@ add_executable(
     src/render/rendersession.h
     src/render/splatcomposite.cpp         # a render with Gaussian splats in it: the scene laid into the capture's layers
     src/render/splatcomposite.h
-    src/render/renderwindow.cpp           # Render -> Render Image (F12): the window
+    src/render/renderwindow.cpp           # Render -> Render Image (F12): the window — its parts, the three renders, Save, the keys
     src/render/renderwindow.h
+    src/render/renderwindow_status.cpp    # ... and what it says: the status line, the Render button, Compare
+    src/render/renderwindow_detail.h      # (private to the window's two files)
+    src/render/renderimageview.cpp        # the window's picture area: fitted, or zoomed and panned
+    src/render/renderimageview.h
+    src/render/rendertabpage.h            # what the window's settings tabs share: a properties column with one label column
+    src/render/renderprefs.h              # the render settings' stored values, written only when they change
+    src/render/cyclespanel.cpp            # the Cycles tab: Samples, Device, Denoise; the picture's Size and transparency
+    src/render/cyclespanel.h
+    src/render/enhancepanel.cpp           # the AI Enhance tab: its options, what a pass is run with
+    src/render/enhancepanel.h
+    src/render/enhancepanel_models.cpp    # ... the Model list, the download, the models folder and page
+    src/render/enhancepanel_prompts.cpp   # ... the prompt boxes and the saved prompts
+    src/render/enhancepanel_loras.cpp     # ... the LoRA slots
+    src/render/enhancepanel_detail.h      # (private to the tab's four files)
     src/render/enhancedownloaddialog.cpp  # an AI Enhance model's first-use download (what, how big, licenses, from where)
     src/render/enhancedownloaddialog.h
     src/render/enhance/enhanceprotocol.h  # THE AI ENHANCE PROTOCOL: what the application and the enhance helper say

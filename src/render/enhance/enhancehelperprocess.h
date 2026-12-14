@@ -61,8 +61,6 @@ public:
 
     bool running() const { return m_process != nullptr; }
     qint64 processId() const { return m_process != nullptr ? m_process->processId() : 0; }
-    /// The helper's last log lines, oldest first (kept after it ended, until the next launch).
-    QStringList logTail() const { return m_logTail; }
     /// @p message with the helper's last few log lines after it, for a failure's message.
     QString withLog(const QString& message) const;
 

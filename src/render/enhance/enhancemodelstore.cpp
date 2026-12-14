@@ -13,6 +13,7 @@
 #include "runmode.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -48,11 +49,6 @@ bool isModelFile(const QString& name)
 {
     return name.endsWith(QLatin1String(".gguf"), Qt::CaseInsensitive)
            || name.endsWith(QLatin1String(".safetensors"), Qt::CaseInsensitive);
-}
-
-QString sizeText(qint64 bytes)
-{
-    return QString::number(bytes / (1024.0 * 1024.0 * 1024.0), 'f', 1) + QStringLiteral(" GB");
 }
 
 /// The helper's reason for a file, less the file's own name (which a list names already).
@@ -261,7 +257,9 @@ void EnhanceModelStore::walkUserFolders()
     // Model files at the models folder's top, the user's place for them before the layout: in no
     // folder that is read, and said (strayFiles()). A standard model's file there is that file.
     if (!m_folders.standard.isEmpty()) {
-        const QFileInfoList top = QDir(m_folders.standard).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name);
+        // (A FILE that is a symbolic link is a file: model managers that keep one store and link
+        // it into each program's folder make every model one.)
+        const QFileInfoList top = QDir(m_folders.standard).entryInfoList(QDir::Files, QDir::Name);
         for (const QFileInfo& info : top) {
             if (HiddenNames::isHidden(info.fileName()) || !isModelFile(info.fileName()))
                 continue;
@@ -296,8 +294,9 @@ void EnhanceModelStore::walkFolder(const QString& folder, const QString& skip, b
     int  visited = 0;
     bool cut = false;
     const std::function<void(const QString&, int)> walk = [&](const QString& folderPath, int depth) {
-        const QFileInfoList entries =
-            QDir(folderPath).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        // (Files that are symbolic links are listed like any file — a shared model store linked
+        // in — while a linked FOLDER below is not gone into: a link may lead back up the tree.)
+        const QFileInfoList entries = QDir(folderPath).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
         for (const QFileInfo& info : entries) {
             if (cut)
                 return;
@@ -309,6 +308,8 @@ void EnhanceModelStore::walkFolder(const QString& folder, const QString& skip, b
             if (HiddenNames::isHidden(info.fileName()))
                 continue;
             if (info.isDir()) {
+                if (info.isSymLink() || info.isJunction())
+                    continue;
                 if (depth < kMostDepth && (skip.isEmpty() || !PathRules::samePath(info.filePath(), skip)))
                     walk(info.filePath(), depth + 1);
                 continue;
@@ -499,7 +500,7 @@ EnhanceModelChoice EnhanceModelStore::standardChoice(const EnhanceManifest& mani
     choice.missingBytes = missingBytes(manifest);
     choice.ready = choice.missingBytes == 0;
     if (!choice.ready)
-        choice.note = tr("Not downloaded yet (%1).").arg(sizeText(choice.missingBytes));
+        choice.note = tr("Not downloaded yet (%1).").arg(enhanceSizeText(choice.missingBytes));
     choice.model.flashAttention = manifest.defaults.flashAttention;
     for (const EnhanceModelFile& f : manifest.files) {
         const QString path = standardFilePath(f);
@@ -630,7 +631,7 @@ bool EnhanceModelStore::userChoice(const QString& file, const EnhanceProbeResult
     choice.note = choice.ready
                       ? tr("Runs with the text encoder and VAE of %1.").arg(lender->name)
                       : tr("Needs the text encoder and VAE of %1, not downloaded yet (%2).")
-                            .arg(lender->name, sizeText(missing));
+                            .arg(lender->name, enhanceSizeText(missing));
     return true;
 }
 

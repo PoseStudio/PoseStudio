@@ -34,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -252,6 +253,39 @@ void checkMirrorMip() {
     check(same, "roughness 0 (a mirror) is the panorama itself, texel for texel");
 }
 
+// A PANORAMA WITH TEXELS THAT ARE NO LIGHT (a NaN, an infinity, a negative value: a renderer's
+// clipped sun) is baked from its CLEANED pixels — and hands those pixels back, for a render engine
+// that would otherwise read the file and its bad texels with it. A clean one hands back none.
+void checkCleanedPixels() {
+    section("a panorama with texels that are no light");
+    const glm::vec3  sun = dirFromAngles(60.0f * kPi / 180.0f, 30.0f * kPi / 180.0f);
+    EnvironmentImage env = makePanorama(sun, 0.6f, 400.0f);
+    const pose::BakedEnvironment clean = pose::bakeEnvironment(env);
+    check(clean.sanitizedTexels == 0 && !clean.cleanedPixels, "a clean panorama is baked as it is, and keeps no second copy");
+    const std::size_t nanAt = env.pixels.size() / 3;
+    const std::size_t infAt = env.pixels.size() / 2 + 7;
+    const std::size_t negativeAt = env.pixels.size() - 5;
+    const glm::vec3   untouched = env.pixels[nanAt + 1];
+    env.pixels[nanAt] = glm::vec3(std::nanf(""), 1.0f, 1.0f);
+    env.pixels[infAt] = glm::vec3(1.0f, std::numeric_limits<float>::infinity(), 1.0f);
+    env.pixels[negativeAt] = glm::vec3(1.0f, 1.0f, -3.0f);
+    const pose::BakedEnvironment baked = pose::bakeEnvironment(env);
+    check(baked.sanitizedTexels == 3, "three such texels are counted");
+    const bool kept = baked.cleanedPixels && baked.cleanedWidth == env.width && baked.cleanedHeight == env.height &&
+                      baked.cleanedPixels->size() == env.pixels.size();
+    check(kept, "the cleaned panorama is handed back, at the panorama's size");
+    if (kept) {
+        bool finite = true;
+        for (const glm::vec3& texel : *baked.cleanedPixels) {
+            finite = finite && std::isfinite(texel.x) && std::isfinite(texel.y) && std::isfinite(texel.z) && texel.x >= 0.0f &&
+                     texel.y >= 0.0f && texel.z >= 0.0f;
+        }
+        check(finite, "every texel of it is light: finite, and not negative");
+        check((*baked.cleanedPixels)[nanAt + 1] == untouched, "a texel beside a bad one is as the file has it (not normalized, not blurred)");
+    }
+    check(std::isfinite(baked.luminanceScale) && baked.luminanceScale > 0.0f, "the factor a render engine lights by is a number");
+}
+
 // --report: a REAL panorama (.hdr), normalized as the application's bake normalizes it, baked
 // (timed), and held to the exact average along a row through its brightest texel.
 int reportPanorama(const char* path) {
@@ -314,5 +348,6 @@ int main(int argc, char** argv) {
     checkSun("a sun 6 degrees from the zenith", 6.0f, 200.0f);
     checkSmoothSky();
     checkMirrorMip();
+    checkCleanedPixels();
     return checktool::finish();
 }

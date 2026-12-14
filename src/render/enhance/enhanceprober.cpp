@@ -123,7 +123,9 @@ void EnhanceProber::next()
     if (!m_busy)
         return;
     if (m_index >= m_files.size()) {
-        m_helper.quit(1000);
+        // (Asked to quit and left to: nothing waits to see it gone, and a wait here — up to a
+        // second — was a wait of the GUI thread, inside the helper's own readyRead slot.)
+        m_helper.quitLater();
         finish(QString());
         return;
     }
@@ -140,6 +142,38 @@ void EnhanceProber::next()
 }
 
 void EnhanceProber::handleEvent(const nlohmann::json& event)
+{
+    // AN ANSWER WITH A FIELD OF THE WRONG KIND must not leave the batch waiting for it: the file it
+    // answered for is reported as not read through (unfinished: asked again another time, never
+    // cached), and the batch goes on. Left to wait, the batch stayed "busy" for the session — the
+    // Model list said "Reading N new files…" for good, and no refresh could start another.
+    const qint64 waiting = m_waitingId;
+    try {
+        readEvent(event);
+    } catch (const nlohmann::json::exception& problem) {
+        qWarning().noquote() << "[enhance] an answer with a field of the wrong kind (" << problem.what() << ")";
+        if (!m_busy) {
+            return;
+        }
+        if (!m_ready) {
+            m_startTimer.stop();
+            m_helper.kill();
+            finish(tr("The AI Enhance engine's first answer could not be read."));
+            return;
+        }
+        const auto id = event.find("id");
+        if (waiting != 0 && id != event.end() && id->is_number_integer() && id->get<qint64>() == waiting) {
+            m_fileTimer.stop();
+            m_waitingId = 0;
+            EnhanceProbeResult result;
+            result.unfinished = true;
+            result.error = tr("The AI Enhance engine's answer about this file could not be read.");
+            report(result);
+        }
+    }
+}
+
+void EnhanceProber::readEvent(const nlohmann::json& event)
 {
     if (!m_busy)
         return;
@@ -161,6 +195,8 @@ void EnhanceProber::handleEvent(const nlohmann::json& event)
     const nlohmann::json id = event.value("id", nlohmann::json());
     if (!id.is_number_integer() || id.get<qint64>() != m_waitingId)
         return;  // from before a restart
+    if (name != enhance::kEventProbed && name != enhance::kEventError)
+        return;  // (not the answer: the file is still being read, under its timer)
     m_fileTimer.stop();
     m_waitingId = 0;
     m_failedStarts = 0;

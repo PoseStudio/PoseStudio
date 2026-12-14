@@ -522,6 +522,11 @@ public:
     /// without the grid, the overlays or the selection marks; @p transparent leaves the backdrop
     /// out. Blocks for the moment it takes. False with @p error when it cannot be made.
     bool renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error = nullptr);
+    /// THE MAPS A CARTOON RENDER STILL LACKS, as a count — and, with @p start, put in the making
+    /// in the background whatever mode the viewport shows (vulkanwindow_toon.cpp), so that the
+    /// render need not make them itself with the application frozen. 0: none is lacking, or none
+    /// can be made ahead (no renderer, VR Mode) — renderCartoon may be called.
+    int cartoonMapsForRender(bool start);
 
     // --- VR Mode (vulkanwindow_vr.cpp) ----------------------------------------------------------
     /// Registers the headset found at startup (an OpenXrSystem owned by ViewportWidget, which
@@ -774,6 +779,11 @@ private:
     // must light by the same amount (captureRenderLighting).
     QString m_appliedEnvironmentPath;
     float   m_appliedEnvironmentScale = 1.0f;
+    // … and, for a panorama the bake had to CLEAN (texels that are no light: environment.h), its
+    // cleaned pixels — what a render engine is handed in place of the file. Null for a clean one.
+    std::shared_ptr<const std::vector<glm::vec3>> m_appliedEnvironmentCleaned;
+    int     m_appliedEnvironmentCleanedWidth = 0;
+    int     m_appliedEnvironmentCleanedHeight = 0;
 
     // =========================================================================================
     // The image backdrop (vulkanwindow_backdrop.cpp)
@@ -1454,8 +1464,9 @@ private:
     void announceToonMaps(int waiting, bool preview);
     /// How many base color maps of the scene still wait for the cartoon map the settings ask
     /// for — being made, or about to be. 0 outside the Cartoon Shaded mode, where none is made
-    /// until a Cartoon render asks. (The scripts' `toon.mapspending`.)
+    /// until a Cartoon render asks (cartoonMapsForRender). (The scripts' `toon.mapspending`.)
     int toonMapsPending() const;
+    bool     m_toonMapsForRender = false; ///< a Cartoon render asked for the maps (cartoonMapsForRender): made in any mode until none is lacking
     QObject* m_toonMapWatcher = nullptr; ///< the batch in the making (a QFutureWatcher), null = none
     int      m_toonMapsInMaking = 0;     ///< how many maps that batch holds
     int      m_toonMapsWaiting = 0;      ///< how many maps waited when that batch was put in the making (itself among them)

@@ -9,7 +9,9 @@
 #include "renderenginelibrary.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLibrary>
 #include <QStandardPaths>
@@ -29,6 +31,29 @@ QString libraryFile(const QString& directory) {
         }
     }
     return QString();
+}
+
+/// A tile file nothing has written to for this long belongs to no render that still runs.
+constexpr qint64 kStaleTileFileSeconds = 24 * 60 * 60;
+
+/// Removes the tile files earlier renders left in the engine's folder @p userDir.
+///
+/// A render larger than one tile is kept by the engine in a file of `<userDir>/tiles` while it
+/// renders (hundreds of megabytes at 4K), which the engine removes when the render ends. One is
+/// left behind by a render that did not end — the application closed or crashed mid-render — and
+/// EVERY such render left one until 2026-12-14, when the engine did not remove them at all:
+/// gigabytes, in a folder nobody looks in. Removed here, once a run, when the engine is loaded:
+/// only the engine's own files by their name, and only those not written to for a day, so a
+/// render running in another copy of the application keeps its file.
+void removeStaleTileFiles(const QString& userDir) {
+    const QDir      tiles(QDir(userDir).filePath(QStringLiteral("tiles")));
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const QFileInfoList files = tiles.entryInfoList({QStringLiteral("cycles-tile-buffer-*.exr")}, QDir::Files | QDir::NoSymLinks);
+    for (const QFileInfo& file : files) {
+        if (file.lastModified().toUTC().secsTo(now) > kStaleTileFileSeconds) {
+            QFile::remove(file.absoluteFilePath());
+        }
+    }
 }
 
 } // namespace
@@ -105,6 +130,7 @@ std::unique_ptr<RenderEngineLibrary> RenderEngineLibrary::load(const QString& di
     const QString userDir =
         QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("cycles"));
     QDir().mkpath(userDir);
+    removeStaleTileFiles(userDir);
     const auto create = reinterpret_cast<renderapi::CreateEngineFn>(entry);
     const QByteArray resourceDir = QDir::toNativeSeparators(QFileInfo(file).absolutePath()).toUtf8();
     const QByteArray userDirUtf8 = QDir::toNativeSeparators(userDir).toUtf8();

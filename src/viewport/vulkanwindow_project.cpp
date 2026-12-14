@@ -100,6 +100,7 @@ void VulkanWindow::resetScene(const QString& environment) {
             }
             m_appliedEnvironmentPath.clear();
             m_appliedEnvironmentScale = 1.0f;
+            m_appliedEnvironmentCleaned.reset();
         }
     } else if (startup != m_appliedEnvironmentPath) {
         beginEnvironmentBake(startup, /*autoAimKey=*/false);

@@ -255,13 +255,32 @@ void ViewportWidget::scriptUiAction(const QString& verb, const QString& id, int 
             wrongKind("line edit or text box");
         }
     } else if (verb == QLatin1String("key")) {
-        // Enter or Esc to the widget itself, through its event filters: an inline editor's commit and cancel.
-        const bool esc = text.compare(QLatin1String("esc"), Qt::CaseInsensitive) == 0;
-        if (!esc && text.compare(QLatin1String("enter"), Qt::CaseInsensitive) != 0) {
-            failed(QStringLiteral("key: '%1' is neither enter nor esc").arg(text));
+        // A KEY to the widget itself, through its event filters: "enter" or "esc" (an inline
+        // editor's commit and cancel), or any key as a shortcut is written — "F", "1", "Ctrl+Z",
+        // "Ctrl+C", "F12" — pressed and let go; with a second word "down" or "up", only that half
+        // (a key that is HELD: the Render window's C).
+        const QStringList words = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const QString     name = words.value(0);
+        const QString     half = words.value(1).toLower();
+        QKeyCombination   combination(Qt::Key_unknown);
+        if (name.compare(QLatin1String("esc"), Qt::CaseInsensitive) == 0) {
+            combination = QKeyCombination(Qt::Key_Escape);
+        } else if (name.compare(QLatin1String("enter"), Qt::CaseInsensitive) == 0) {
+            combination = QKeyCombination(Qt::Key_Return);
+        } else if (const QKeySequence sequence = QKeySequence::fromString(name, QKeySequence::PortableText); sequence.count() == 1) {
+            combination = sequence[0];
+        }
+        if (combination.key() == Qt::Key_unknown || (!half.isEmpty() && half != QLatin1String("down") && half != QLatin1String("up"))) {
+            failed(QStringLiteral("key: '%1' is no key (enter, esc, or a key as a shortcut is written, then down or up)").arg(text));
         } else {
-            QKeyEvent press(QEvent::KeyPress, esc ? Qt::Key_Escape : Qt::Key_Return, Qt::NoModifier);
-            QCoreApplication::sendEvent(target, &press);
+            if (half != QLatin1String("up")) {
+                QKeyEvent press(QEvent::KeyPress, combination.key(), combination.keyboardModifiers());
+                QCoreApplication::sendEvent(target, &press);
+            }
+            if (half.isEmpty() || half == QLatin1String("up")) {
+                QKeyEvent release(QEvent::KeyRelease, combination.key(), combination.keyboardModifiers());
+                QCoreApplication::sendEvent(target, &release);
+            }
         }
     } else if (verb == QLatin1String("scrub")) {
         // A SCRUB of a field: a left press at its middle, mouse moves to @p value PERCENT OF ITS
@@ -356,6 +375,10 @@ void ViewportWidget::scriptUiQuery(const QString& what, const QString& id, int i
         *value = target->isEnabled() ? 1.0 : 0.0;
     } else if (what == QLatin1String("visible")) {
         *value = target->isVisibleTo(window()) ? 1.0 : 0.0;
+    } else if (const QVariant own = target->property("testValue"); own.isValid()) {
+        // (A widget that says its own number — the dynamic property `testValue`: the Render
+        // window's picture area gives its zoom in percent, the window whether it is busy.)
+        *value = own.toDouble(ok);
     } else if (auto* label = qobject_cast<QLabel*>(target)) {
         *value = label->text().toDouble(ok); // (a label that is a number: a count)
     } else if (auto* text = qobject_cast<QPlainTextEdit*>(target)) {

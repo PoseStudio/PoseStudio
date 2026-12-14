@@ -10,8 +10,9 @@
  * another tool — and only the helper reads them (engines/enhance/modelfile.h and the runtime's
  * own family detection). EnhanceProber starts a helper of its own (never the one a pass runs in:
  * a probe must not unload a model), asks it about each file in turn and reports each answer as
- * it comes (probed). A file the helper is not done with in `fileTimeoutMs`, or that the helper
- * dies reading, is reported as no model, with that reason, and a new helper reads the rest; a
+ * it comes (probed). A file the helper is not done with in `fileTimeoutMs`, that the helper
+ * dies reading, or whose answer cannot be read is reported as no model, with that reason and
+ * marked UNFINISHED (the store does not cache such a reading), and a new helper reads the rest; a
  * helper that cannot be started ends the whole batch (finished, with the problem). When the
  * batch is done the helper is asked to quit.
  *
@@ -67,7 +68,8 @@ signals:
 private:
     void launch();
     void next();
-    void handleEvent(const nlohmann::json& event);
+    void handleEvent(const nlohmann::json& event); ///< readEvent, with an unreadable answer reported and passed
+    void readEvent(const nlohmann::json& event);
     void helperEnded(const QString& why);
     void fileTimedOut();
     void report(const EnhanceProbeResult& result);

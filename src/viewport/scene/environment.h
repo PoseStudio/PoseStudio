@@ -23,6 +23,7 @@
 #include <glm/glm.hpp>
 
 #include <array>
+#include <memory>
 #include <vector>
 
 namespace pose {
@@ -111,6 +112,15 @@ struct BakedEnvironment {
     /// (sanitizeEnvironment): 0 for a clean panorama. For the caller's log — the picture is lit
     /// by the rest of the image either way.
     int                 sanitizedTexels = 0;
+    /// THE CLEANED PANORAMA, kept only when there was something to clean (sanitizedTexels > 0):
+    /// its pixels as sanitized, before the normalization, `cleanedWidth` × `cleanedHeight`. A
+    /// render engine reads a panorama's FILE itself — and would read the texels that are no light
+    /// with it (a NaN in a path tracer's light table is a black or blotched render): for such a
+    /// file the caller hands the engine these pixels instead. Null for a clean panorama, whose
+    /// file is as good.
+    std::shared_ptr<const std::vector<glm::vec3>> cleanedPixels;
+    int                 cleanedWidth = 0;
+    int                 cleanedHeight = 0;
 };
 
 /// Cleans @p env of texels that hold no light (sanitizeEnvironment), normalizes its brightness

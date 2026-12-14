@@ -122,7 +122,8 @@ struct Frame {
 
 /// Copies Cycles's render buffer into the Frame whenever Cycles updates it (every second or
 /// two while rendering, and once when it is done — then denoised, if denoising is on). A tile
-/// is copied to its place: an image larger than one tile fills in tile by tile.
+/// is copied to its place: an image larger than one tile fills in tile by tile, and is written
+/// once more at the end as ONE tile of the whole frame, denoised whole (run()'s full frame).
 class FrameOutputDriver final : public ccl::OutputDriver {
 public:
     FrameOutputDriver(std::shared_ptr<Frame> frame, float exposure) : m_frame(std::move(frame)), m_exposure(exposure) {}
@@ -568,6 +569,18 @@ private:
                 throw std::runtime_error(session->device->error_message());
             }
             session->set_output_driver(std::make_unique<FrameOutputDriver>(m_frame, std::max(m_settings.exposure, 0.0f)));
+            // A RENDER OF MORE THAN ONE TILE — one of more pixels than a tile holds, 2048 x 2048:
+            // Cycles tiles by the picture's area, so the 4K sizes are — is kept by Cycles in a file
+            // of the tiles folder, and
+            // the session only SAYS when that file is whole (on its own thread, before wait()
+            // returns): reading it back — which is where such a render is DENOISED, as one frame
+            // — and removing it are the caller's to do, below. (Until 2026-12-14 neither was done:
+            // every such render came out undenoised, and left a file of hundreds of megabytes in
+            // the user's folder for good.)
+            std::vector<std::string> fullFrameFiles;
+            session->full_buffer_written_cb = [&fullFrameFiles](ccl::string_view filename) {
+                fullFrameFiles.emplace_back(filename);
+            };
 
             ccl::Scene*  scene = session->scene.get();
             SceneBuilder builder(scene);
@@ -607,6 +620,21 @@ private:
             if (render) {
                 session->start();
                 session->wait();
+                // THE FULL FRAME of a render of several tiles: read back from its file, denoised
+                // whole (no seams where the tiles met) and handed to the output driver as one
+                // tile — unless the render was stopped or failed, whose picture is the tiles as
+                // they came. The session is still published, so a cancel() meanwhile is seen (the
+                // denoiser is not started after one).
+                for (const std::string& file : fullFrameFiles) {
+                    if (m_cancel || session->progress.get_cancel() || session->progress.get_error()) {
+                        break;
+                    }
+                    session->process_full_buffer_from_disk(file);
+                }
+            }
+            // (The files go whatever became of the render: nothing reads them again.)
+            for (const std::string& file : fullFrameFiles) {
+                ccl::path_remove(file);
             }
 
             // The outcome, read before the session goes.

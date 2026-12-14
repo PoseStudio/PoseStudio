@@ -138,7 +138,7 @@ void EnhanceStage::connectService() {
     });
     connect(service, &EnhanceService::interrupted, this, [this](QObject* owner, const QString& why) {
         if (owner == this && m_state == State::Running) {
-            jobEnded(why);
+            jobEnded(why, State::Interrupted); // (nothing failed: the card was needed elsewhere)
         }
     });
 }
@@ -170,6 +170,34 @@ QString EnhanceStage::effectiveNegative(const EnhanceSettings& settings, const E
     return settings.negativeIsOwn ? recipe.negative.trimmed() : settings.negative.trimmed();
 }
 
+QString EnhanceStage::recipeMark(const EnhanceModelChoice& choice) {
+    const EnhanceRecipe& r = choice.recipe;
+    return QStringList{r.recipe,
+                       QString::number(r.steps),
+                       QString::number(r.cfg),
+                       r.sampler,
+                       QString::number(r.denoiseLow),
+                       QString::number(r.denoiseHigh),
+                       QString::number(r.maxPixels),
+                       QString::number(r.flashAttention ? 1 : 0),
+                       QString::number(r.negativeCfg),
+                       r.closeupHand,
+                       r.closeupFoot,
+                       QString::number(r.closeupDenoiseLow),
+                       QString::number(r.closeupDenoiseHigh),
+                       QString::number(r.closeupSize),
+                       choice.model.diffusion,
+                       choice.model.textEncoder,
+                       choice.model.vae}
+        .join(QChar(0x1f));
+}
+
+QString EnhanceStage::recipeMarkFor(const QString& modelKey) {
+    EnhanceService* service = EnhanceService::helperPresent() ? EnhanceService::instance() : nullptr;
+    const EnhanceModelChoice* choice = service != nullptr ? service->choice(service->pickChoice(modelKey)) : nullptr;
+    return choice != nullptr ? recipeMark(*choice) : QString();
+}
+
 void EnhanceStage::setSettings(const EnhanceSettings& settings) {
     const bool backdropChanged = settings.keepBackdrop != m_settings.keepBackdrop;
     m_settings = settings;
@@ -191,6 +219,9 @@ bool EnhanceStage::run() {
     const QString prompt = choice != nullptr ? effectivePrompt(m_settings, choice->recipe) : m_settings.prompt.trimmed();
     const QString negative = choice != nullptr ? effectiveNegative(m_settings, choice->recipe) : m_settings.negative.trimmed();
     const bool closeups = choice != nullptr && m_settings.closeups && choice->recipe.hasCloseups();
+    // (… and the model's own settings, which the user may have edited in the file beside it since
+    // the result kept was made: another recipe is another result.)
+    const QString recipe = choice != nullptr ? recipeMark(*choice) : QString();
     QStringList leftOut;
     const QVector<EnhanceJobLora> loras =
         service != nullptr ? service->lorasFor(key, m_settings.loras, &leftOut) : QVector<EnhanceJobLora>();
@@ -199,7 +230,7 @@ bool EnhanceStage::run() {
     m_leftOutLoras = leftOut;
     if (m_state == State::Running && m_runStrength == m_settings.strength && m_runSeed == m_settings.seed
         && m_runModel == key && m_runPrompt == prompt && m_runNegative == negative && m_runCloseups == closeups
-        && m_runLoras == loras) {
+        && m_runLoras == loras && m_runRecipe == recipe) {
         return true;
     }
     if (m_state == State::Running) {
@@ -213,7 +244,7 @@ bool EnhanceStage::run() {
     const bool partial = !m_enhancedCloseups && m_enhancedCloseupCount > 0;
     if (!m_enhanced.isNull() && m_enhancedStrength == m_settings.strength && m_enhancedSeed == m_settings.seed
         && m_enhancedModel == key && !key.isEmpty() && m_enhancedPrompt == prompt && m_enhancedNegative == negative && m_enhancedCloseups == closeups
-        && m_enhancedLoras == loras && !partial) {
+        && m_enhancedLoras == loras && m_enhancedRecipe == recipe && !partial) {
         setState(State::Done);
         rebuildShown();
         return true;
@@ -332,6 +363,14 @@ void EnhanceStage::setPicture(const QImage& plain, const QImage& coverage, const
             m_parts.push_back(part);
         }
     }
+    forgetResult();
+    setState(State::Idle);
+    rebuildShown();
+}
+
+// The result kept, the run's picture so far and the picture the pass was handed are let go: they
+// were of the render that has just been replaced, or cleared.
+void EnhanceStage::forgetResult() {
     m_enhanced = QImage();
     m_working = QImage();
     m_input = QImage();
@@ -344,8 +383,15 @@ void EnhanceStage::setPicture(const QImage& plain, const QImage& coverage, const
     m_enhancedLoras.clear();
     m_enhancedCloseups = false;
     m_enhancedCloseupCount = 0;
-    setState(State::Idle);
-    rebuildShown();
+    m_enhancedRecipe.clear();
+    m_mixed = QImage();
+    m_mixedOf = 0;
+    // (The file the pass was handed goes with the picture: an uncompressed PNG of the render's
+    // size, which a run that ends without the stage's destructor — a scripted one — left in the
+    // temporary folder for good.)
+    if (m_temp && m_temp->isValid()) {
+        QFile::remove(m_temp->filePath(QStringLiteral("render.png")));
+    }
 }
 
 void EnhanceStage::clear() {
@@ -358,18 +404,7 @@ void EnhanceStage::clear() {
     m_coverage = QImage();
     m_matte = QImage();
     m_parts.clear();
-    m_enhanced = QImage();
-    m_working = QImage();
-    m_input = QImage();
-    m_phase = Phase::Whole;
-    m_enhancedStrength = -1;
-    m_enhancedSeed = -1;
-    m_enhancedModel.clear();
-    m_enhancedPrompt.clear();
-    m_enhancedNegative.clear();
-    m_enhancedLoras.clear();
-    m_enhancedCloseups = false;
-    m_enhancedCloseupCount = 0;
+    forgetResult();
     m_comparing = false;
     setState(State::Idle);
     rebuildShown();
@@ -383,10 +418,9 @@ void EnhanceStage::stop() {
         service->cancel(this); // (ends the helper's job; the owner is not told: this is the owner)
     }
     if (m_phase == Phase::Closeup && !m_working.isNull()) {
-        // (Stopped among the close-ups: the whole pass's picture is a result — without them.)
-        const int made = m_closeupIndex;
-        finishRun(std::move(m_working), false);
-        m_enhancedCloseupCount = made;
+        // (Stopped among the close-ups: the whole pass's picture is a result — without all of them.)
+        finishRun(std::move(m_working), false, m_closeupIndex, State::Stopped);
+        return;
     }
     m_phase = Phase::Whole;
     setState(State::Stopped);
@@ -482,6 +516,7 @@ void EnhanceStage::start() {
     m_runPrompt = job.prompt;
     m_runNegative = job.negative;
     m_runLoras = job.loras;
+    m_runRecipe = recipeMark(*choice);
     m_runCloseups = m_settings.closeups && recipe.hasCloseups();
     m_closeupQueue = m_runCloseups ? planCloseups(recipe) : std::vector<Closeup>();
     m_closeupIndex = 0;
@@ -579,10 +614,10 @@ void EnhanceStage::jobFinished(const QString& output, double seconds) {
         startNextCloseup();
         return;
     }
-    finishRun(std::move(result), m_runCloseups);
+    finishRun(std::move(result), m_runCloseups, 0, State::Done);
 }
 
-void EnhanceStage::finishRun(QImage result, bool withCloseups) {
+void EnhanceStage::finishRun(QImage result, bool withCloseups, int closeupsMade, State end, const QString& message) {
     if (!result.isNull() && result.size() == m_plain.size()) {
         QElapsedTimer timer;
         timer.start();
@@ -598,10 +633,11 @@ void EnhanceStage::finishRun(QImage result, bool withCloseups) {
     m_enhancedPrompt = m_runPrompt;
     m_enhancedNegative = m_runNegative;
     m_enhancedLoras = m_runLoras;
+    m_enhancedRecipe = m_runRecipe;
     m_enhancedCloseups = withCloseups;
-    m_enhancedCloseupCount = withCloseups ? static_cast<int>(m_closeupQueue.size()) : 0;
+    m_enhancedCloseupCount = closeupsMade;
     if (m_state == State::Running) {
-        setState(State::Done);
+        setState(end, message); // (said once: the run's own end, not a Done on the way to it)
     }
     rebuildShown();
 }
@@ -686,12 +722,19 @@ std::vector<EnhanceStage::Closeup> EnhanceStage::planCloseups(const EnhanceRecip
 
 void EnhanceStage::startNextCloseup() {
     if (m_closeupIndex >= static_cast<int>(m_closeupQueue.size())) {
-        finishRun(std::move(m_working), true);
+        finishRun(std::move(m_working), true, static_cast<int>(m_closeupQueue.size()), State::Done);
         return;
     }
+    // (A close-up that cannot be started ends the run as one that failed does: the whole pass's
+    // picture is the result, marked as lacking close-ups — so that it is not taken for the
+    // result of a run without them.)
+    const auto endWithout = [this] {
+        finishRun(std::move(m_working), false, m_closeupIndex, State::Failed,
+                  tr("A close-up could not be started. The whole picture's pass is shown, without all of its close-ups."));
+    };
     EnhanceService* service = EnhanceService::existing();
     if (service == nullptr || !m_temp || m_input.isNull()) {
-        finishRun(std::move(m_working), false);
+        endWithout();
         return;
     }
     const Closeup& closeup = m_closeupQueue[static_cast<std::size_t>(m_closeupIndex)];
@@ -702,7 +745,7 @@ void EnhanceStage::startNextCloseup() {
                                                           Qt::SmoothTransformation);
     const QString inputPath = m_temp->filePath(QStringLiteral("closeup.png"));
     if (!crop.save(inputPath, "PNG", kHandoffPngQuality)) {
-        finishRun(std::move(m_working), false);
+        endWithout();
         return;
     }
     EnhanceJob job = m_closeupBase;
@@ -757,22 +800,19 @@ bool EnhanceStage::layCloseup(const QString& output) {
     return true;
 }
 
-void EnhanceStage::jobEnded(const QString& message) {
+void EnhanceStage::jobEnded(const QString& message, State end) {
     if (m_phase == Phase::Closeup && !m_working.isNull()) {
-        // (A close-up failed or was ended: the whole pass's picture is a result — without them.)
-        const int made = m_closeupIndex;
-        finishRun(std::move(m_working), false);
-        m_enhancedCloseupCount = made;
-        // (The note after the message's own first line: what follows that may be the helper's last
+        // (A close-up failed or was ended: the whole pass's picture is a result — without them.
+        // The note after the message's own first line: what follows that may be the helper's last
         // log lines, which the window shows apart.)
         const qsizetype lineEnd = message.indexOf(QLatin1Char('\n'));
         const QString   note = tr("%1 The whole picture's pass is shown, without all of its close-ups.")
                                    .arg(lineEnd < 0 ? message : message.left(lineEnd));
-        setState(State::Failed, lineEnd < 0 ? note : note + message.mid(lineEnd));
+        finishRun(std::move(m_working), false, m_closeupIndex, end, lineEnd < 0 ? note : note + message.mid(lineEnd));
         return;
     }
     m_phase = Phase::Whole;
-    setState(State::Failed, message);
+    setState(end, message);
     rebuildShown();
 }
 
@@ -787,11 +827,21 @@ void EnhanceStage::setComparing(bool comparing) {
 void EnhanceStage::rebuildShown() {
     // (A result kept is of THIS picture — a new one lets it go — and stays shown through a run
     // under way, failed or stopped: a run changes what is shown only when it has made a picture.)
+    // SAID ONLY WHEN WHAT IS SHOWN IS ANOTHER PICTURE: this is reached from every end of a run and
+    // every setting that might change the picture, and a listener takes the picture afresh at each
+    // word (the Render window re-fits and redraws it: megabytes at 4K).
+    const qint64 shownBefore = m_shown.cacheKey();
+    const bool   enhancedBefore = m_showsEnhanced;
+    const auto   say = [&] {
+        if (m_shown.cacheKey() != shownBefore || m_showsEnhanced != enhancedBefore) {
+            emit shownChanged();
+        }
+    };
     const bool showResult = !m_comparing && !m_enhanced.isNull() && m_enhanced.size() == m_plain.size();
     if (!showResult) {
         m_shown = m_plain;
         m_showsEnhanced = false;
-        emit shownChanged();
+        say();
         return;
     }
     // (The backdrop kept: the pass's picture by the render's coverage, the render's own beside it.)
@@ -804,6 +854,8 @@ void EnhanceStage::rebuildShown() {
     }
     if (!keep) {
         m_shown = m_enhanced;
+    } else if (!m_mixed.isNull() && m_mixedOf == m_enhanced.cacheKey()) {
+        m_shown = m_mixed; // (the mix of this result, made before: Compare let go, a run that kept it)
     } else {
         QElapsedTimer timer;
         timer.start();
@@ -829,11 +881,13 @@ void EnhanceStage::rebuildShown() {
                 out[x] = static_cast<uchar>(std::lround(std::clamp(v, 0.0f, 255.0f)));
             }
         });
-        m_shown = std::move(mixed);
+        m_mixed = std::move(mixed);
+        m_mixedOf = m_enhanced.cacheKey();
+        m_shown = m_mixed;
         traceTime("the backdrop kept (the mix)", timer, m_shown.size());
     }
     m_showsEnhanced = true;
-    emit shownChanged();
+    say();
 }
 
 } // namespace pose

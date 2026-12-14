@@ -1,11 +1,11 @@
 /**
  * @file _render.qss
  * @brief Styling for the Render window (src/render/renderwindow.cpp): the footer under the
- *        tab column with its Render / Stop / Compare / Save buttons, the picture's field, the
- *        status line, and what the AI Enhance tab has of its own (the models folder's link, the
- *        prompt's box).
+ *        tab column with its Render / Compare / Save buttons, the picture's field
+ *        (renderimageview.cpp), the status line, and what the AI Enhance tab has of its own (the
+ *        models folder's link, the prompt's box).
  *
- * THE SETTINGS TABS (Render, AI Enhance, Cartoon) are properties tabs built from the main
+ * THE SETTINGS TABS (Cycles, AI Enhance, Cartoon) are properties tabs built from the main
  * window's builders (properties/propertyrows.h): their pane, groups, labels, checkboxes, scrub
  * rows, picker fields and buttons are styled where the main window's tabs are — global.qss (the
  * tab column) and _environment.qss (the propertyTab rules, #PropertyGroup, #EnvironmentHdriButton,

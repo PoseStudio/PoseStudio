@@ -38,8 +38,8 @@
  *    (kLorasFolderName), walked as the model folders are — the LoRA pickers list what is in it, the
  *    Model picker never does.
  *
- * A STANDARD MODEL is installed when every file of its manifest is in the standard folder AT
- * ITS SIZE. Its checksum is checked once, by the downloader, before the file takes its name; a
+ * A STANDARD MODEL is installed when every file of its manifest is in the models folder — the
+ * folder of its part, or the folder's top, where earlier versions downloaded to — AT ITS SIZE. Its checksum is checked once, by the downloader, before the file takes its name; a
  * scan never reads gigabytes.
  *
  * A FILE OF THE USER'S is a model only once the helper has read it (EnhanceProber): its family,
@@ -83,7 +83,7 @@
 #include "enhancebackend.h"
 #include "enhancemodels.h"
 
-#include <QDateTime>
+
 #include <QHash>
 #include <QPair>
 #include <QString>

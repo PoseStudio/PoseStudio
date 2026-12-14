@@ -106,11 +106,15 @@ public:
     /// The device a first render uses: the first GPU, preferring a hardware ray-tracing one,
     /// else the CPU.
     static QString defaultDeviceId();
+    /// THE LARGEST PICTURE a render is made at, of either kind: @p width and @p height brought to
+    /// no side over 16384 pixels and no more than 8192 × 8192 pixels' worth, in proportion (to
+    /// even numbers), and to 16 at least. start() applies it; a Cartoon render's caller does.
+    static void clampSize(int& width, int& height);
 
     /// Starts rendering @p scene (held until the render has ended). False with @p error when
     /// there is no engine or it refuses. A render THIS session is running is stopped first;
     /// another session's goes on, and this one renders beside it. The size asked for is bounded
-    /// (rendersession.cpp: clampRenderSize) — options() says the size the render has.
+    /// (clampSize) — options() says the size the render has.
     bool start(std::shared_ptr<RenderSceneHolder> scene, const RenderOptions& options, QString* error = nullptr);
     /// Stops the render (the image so far stays).
     void stop();
@@ -129,6 +133,11 @@ public:
     bool showPicture(CartoonPicture picture);
     /// Whether the picture shown is a Cartoon render's (showPicture), not an engine's.
     bool cartoon() const { return m_cartoon; }
+    /// A Cartoon render's SUPERSAMPLING: the factor the picture shown was drawn at and averaged
+    /// down from, and the factor that was asked for (more than it was drawn at where the graphics
+    /// device had no room: the picture's lines are a little less smooth). 1 and 1 for any other.
+    int cartoonSupersample() const { return m_cartoonSupersample; }
+    int cartoonSupersampleAsked() const { return m_cartoonSupersampleAsked; }
     /// A Cartoon render's COMPARISON (renderscene.h: CartoonPicture::comparison) as the 8-bit
     /// picture the Render window shows while Compare is held: the same view as the viewport's PBR
     /// Shaded mode draws it. Null for any other picture, and for a Cartoon render made without one.
@@ -139,10 +148,10 @@ public:
     const renderapi::Status& status() const { return m_status; }
     const RenderOptions&     options() const { return m_options; }
 
-    /// The picture: the image as displayed (8-bit sRGB; alpha kept for a transparent render).
-    /// Null before the first pixels.
-    /// … or — once the AI Enhance pass has made one (enhanceStage()) — the pass's picture (the
-    /// render's own while compare is held). What Save writes.
+    /// THE PICTURE SHOWN, and what Save writes: the render as displayed (8-bit sRGB; alpha kept
+    /// for a transparent render) — or, once the AI Enhance pass has made one (enhanceStage()), the
+    /// pass's picture (the render's own again while its compare is held). Null before a render's
+    /// first pixels.
     const QImage& image() const;
     /// The render's own picture, whatever the AI Enhance pass shows.
     const QImage& plainImage() const { return m_image; }
@@ -182,7 +191,10 @@ private:
     /// through the display transform (@p tonemap: the ACES fit first), alpha kept or opaque.
     void makeDisplayPicture(bool tonemap, bool keepAlpha);
     /// The same for any linear picture @p linear of @p w × @p h into @p into (already of its size).
-    static void displayPictureOf(const float* linear, int w, int h, QImage& into, bool tonemap, bool keepAlpha);
+    /// With @p lightAsCoverage (a transparent Cartoon picture) light where nothing covers — a
+    /// glow round the figure — is given the coverage it needs to be seen: see the definition.
+    static void displayPictureOf(const float* linear, int w, int h, QImage& into, bool tonemap, bool keepAlpha,
+                                 bool lightAsCoverage = false);
     void finishRun();
 
     QTimer                             m_timer;
@@ -197,6 +209,8 @@ private:
     bool                               m_running = false;
     bool                               m_tonemap = true;
     bool                               m_cartoon = false; // the picture is showPicture's
+    int                                m_cartoonSupersample = 1;      // … drawn at this factor
+    int                                m_cartoonSupersampleAsked = 1; // … where this one was asked for
     quint64                            m_shownVersion = 0;
     std::vector<float>                 m_linear; // the picture's linear pixels: RGBA, row 0 = top
     QImage                             m_image;

@@ -143,8 +143,6 @@ public:
     void cancelDownload();
     /// The downloader (made on first use): its progress(), verifying(), finished() and failed().
     EnhanceDownloader* downloader();
-    /// The model the download in flight is of ("" = none).
-    QString downloading() const { return m_downloading; }
 
 signals:
     /// The choices may have changed (a refresh, a probe, a download).
@@ -174,7 +172,6 @@ private:
     EnhanceDownloader* m_downloader = nullptr;
     QPointer<QObject> m_owner; // whose job is in flight (null: none)
     bool m_probeHeld = false;  // a probe batch was stopped for a job: it goes on when the job ends
-    QString m_downloading;
 };
 
 } // namespace pose

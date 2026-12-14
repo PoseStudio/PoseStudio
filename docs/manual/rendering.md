@@ -20,15 +20,35 @@ The render is of the scene *as it was when you pressed Render*. The window is se
 
 ## The Render window
 
-The picture fills the left of the window. On the right, a column of tabs holds the settings, laid out as the main window's tabs are: **Cycles**, **AI Enhance** and **Cartoon**. The window opens on the tab you had in front last time. Under the tabs, a footer holds the buttons that act on the picture itself, whichever tab is in front:
+The picture fills the left of the window. On the right, a column of tabs holds the settings, laid out as the main window's tabs are: **Cycles**, **AI Enhance** and **Cartoon**. The window opens on the tab you had in front last time, at the place and size you left it, with the divider between the picture and the tabs where you dragged it. Under the tabs, a footer holds the buttons that act on the picture itself, whichever tab is in front:
 
 | Button | What it does |
 | --- | --- |
 | **Render** | What it does follows the tab in front (`F12` in this window does the same): on the **Cycles** tab it makes a Cycles render of the scene as the viewport shows it now, with that tab's settings; on the **AI Enhance** tab it reads **Render AI** and runs [AI Enhance](#ai-enhance); on the **Cartoon** tab it reads **Render Cartoon** and makes a Cartoon render. It is greyed while anything renders — and once the picture it would make is the one shown: after a render has finished it stays greyed until you change the scene (a pose, a material, the lighting, the camera, the size of the viewport), change one of the tab's settings, or bring another tab to the front. Pointing at it says so. |
-| **Compare** | Hold to see what the picture is compared with: after AI Enhance, the render as it was before it; over a [Cartoon render](cartoon.md#making-a-cartoon-render), the same view as the viewport's PBR Shaded mode draws it. Greyed when there is nothing to compare with. |
+| **Compare** | Hold to see what the picture is compared with: after AI Enhance, the render as it was before it; over a [Cartoon render](cartoon.md#making-a-cartoon-render), the same view as the viewport's PBR Shaded mode draws it. Holding the `C` key does the same. Greyed when there is nothing to compare with. |
 | **Save Image…** | Saves the picture (`Ctrl+S`). |
 
 `Esc` stops a render that is running and keeps the picture so far. While AI Enhance is working, `Esc` stops it, and the window shows what it showed before. With nothing running, `Esc` closes the window.
+
+`Ctrl+Z` and `Ctrl+Shift+Z` (or `Ctrl+Y`) in this window undo and redo in the scene, as they do in the main window: a change made on the Cartoon tab is taken back without leaving the window. A text box that has the keyboard keeps its own undo.
+
+### Looking at the picture
+
+The picture is shown **fitted** into the window. To look closer:
+
+| Gesture | What it does |
+| --- | --- |
+| Mouse wheel over the picture | Zoom in and out, about the pointer |
+| Drag the picture | Move it, once it is zoomed in |
+| Double-click the picture | Go between the fitted picture and **actual size** — one pixel of the picture on one pixel of the screen, where grain and fine detail are judged |
+| `F` or `0` | Zoom to fit |
+| `1` | Actual size |
+| `+` and `-` | Zoom in and out in steps |
+| Right-click the picture | A menu: **Copy Image**, **Save Image…**, **Zoom to Fit**, **Actual Size** |
+
+The zoom is kept while the picture is replaced by another of the same size — a render getting cleaner, **Compare** held, AI Enhance's picture arriving — so you look at the same place of each. Zoomed far in, the picture's pixels are shown as squares. The status line names the zoom at its right, beside the engine.
+
+**Copy Image** (`Ctrl+C`) puts the picture shown on the clipboard, to paste into another program.
 
 ### The Cycles tab
 
@@ -37,7 +57,7 @@ The picture fills the left of the window. On the right, a column of tabs holds t
 | **Options** | **Samples** | How many light paths are traced for each pixel. More is cleaner and takes longer. Drag to change it, `Shift` + drag for single steps, or click and type; the arrow beside it brings back 256. |
 | | **Device** | What does the work: a graphics card, or the processor. |
 | | **Denoise** | Cleans the finished picture of the grain that is left at this number of samples. |
-| **Image** | **Size** | The picture's size in pixels. **Viewport Size** renders exactly what the viewport frames; the other entries are common sizes — HD to 4K, square, and portrait. A Cartoon render is made at this size too. |
+| **Image** | **Size** | The picture's size in pixels. **Viewport Size** renders exactly what the viewport frames; the other entries are common sizes — HD to 4K, square, and portrait; **Custom…** shows a **Width** and a **Height** row to set any size (from 16 to 16,384 pixels a side; an odd number is rendered one pixel smaller, and a very large picture is scaled down to about 67 million pixels). A Cartoon render is made at this size too. |
 | | **Transparent background** | Leaves the background out: the picture is transparent wherever the scene is not. For a Cartoon render too. |
 
 A Cartoon render is made on the Cartoon tab, below.
@@ -65,7 +85,15 @@ Nothing on this tab runs anything: **Render AI**, the footer's Render button whi
 
 The [cartoon renderer](cartoon.md)'s settings: its style, shading, lines, eyes and paper. **Render → Cartoon Settings…** opens the Render window on this tab. The viewport's **Cartoon Shaded** mode shows the settings live while you change them. With this tab in front, the footer's **Render** button reads **Render Cartoon** and makes a Cartoon render, at the Cycles tab's **Size**; its light is the Environment tab's key light and the Lights tab's lights.
 
-The line under the picture says what the render is doing — *Capturing the scene…* while the scene is read out of the viewport (a moment for a prop, some seconds for a heavy scene), then the render's own progress, *Stopping…* while a stopped render winds down — then how long it took, at what size and with how many samples. At its right end it names the engine that made the picture you are looking at. The settings are remembered for the next time.
+A Cartoon render needs the scene's textures redrawn as cartoon maps. Where the viewport has not made them yet — the scene was never shown in the Cartoon Shaded mode, or a setting that redraws them has changed — the render makes them first, in the background: the status line counts them (*Making the cartoon maps: 3 of 12*), the window stays usable, and `Esc` stops the wait. Then the picture is drawn, in well under a second.
+
+### The status line
+
+The line under the picture says what the render is doing — *Capturing the scene…* while the scene is read out of the viewport (a moment for a prop, some seconds for a heavy scene), then the render's own progress with an estimate of the time left, *Stopping…* while a stopped render winds down — then how long it took, at what size and with how many samples. A message longer than the line shows its first line there and the rest when you point at it. At its right end the line names the zoom and the engine that made the picture you are looking at.
+
+While a render runs the window's title shows how far it is (*Render — 42 %*), so a minimized window still says. When a render or AI Enhance finishes while you are working in another window, PoseStudio's taskbar button asks for attention.
+
+The settings are remembered for the next time.
 
 ### Size and framing
 
@@ -73,7 +101,7 @@ The viewport and a render share the camera's **height**: what is at the top and 
 
 ### Samples and denoising
 
-With **Denoise** on, 64 to 256 samples are usually enough for a clean picture, and a close-up of skin or eyes is worth the higher end. Without it, grain shows until several hundred. Denoising runs once, at the end: the picture clears up in its last moment.
+With **Denoise** on, 64 to 256 samples are usually enough for a clean picture, and a close-up of skin or eyes is worth the higher end. Without it, grain shows until several hundred. Denoising runs once, at the end: the picture clears up in its last moment. A large picture (above about four million pixels, the 4K sizes) is rendered in tiles and then denoised as a whole, which takes a few seconds more; the status line says *Denoising* meanwhile.
 
 ### The device
 
@@ -82,7 +110,7 @@ A graphics card renders many times faster than the processor. The list shows wha
 - An **NVIDIA** card appears twice. **(OptiX)** uses the card's ray-tracing hardware (RTX cards) and is the fastest; **(CUDA)** works on every NVIDIA card from the GeForce GTX 16 and RTX 20 series on. Both need a current NVIDIA driver. An older NVIDIA card, or a card of another make, is not listed: render on the processor.
 - The **processor** entry always works, on any computer.
 
-PoseStudio starts on the fastest device it finds. If a render on the graphics card fails to start, update the card's driver, or pick the processor.
+PoseStudio starts on the fastest device it finds. If a render on the graphics card fails to start, update the card's driver, or pick the processor. A render that fails on a graphics card says what the engine reported, and adds what usually helps when the card ran out of memory: a smaller **Size**, or the processor.
 
 ## What a render takes from the scene
 
@@ -163,6 +191,8 @@ Ticking or unticking it changes what is shown at once, without running the pass 
 
 The file's kind goes by its extension. A name typed without one gets the extension of the kind chosen in the dialog; a name whose extension is no kind of image PoseStudio can write is refused, with a message saying which extensions to use.
 
+The dialog opens in the folder you saved to last, offers the kind of file you saved last, and suggests a name that is not taken yet — *render*, then *render 2*, *render 3* — so saving a second picture does not begin with a question about replacing the first.
+
 ## AI Enhance
 
 **AI Enhance** makes a photorealistic version of a Cycles render: the same scene and the same character, with true-to-life skin, eyes, hair and light. It is meant to add nothing — no objects, clothing, hair or features — and to keep the framing, the pose and the light where the render has them. Bring the Render window's **AI Enhance** tab to the front: the **Render** button at the bottom of the window reads **Render AI**. Click it (or press `F12`, or `Ctrl+Enter` in the prompt box):
@@ -183,7 +213,7 @@ AI Enhance runs only when you click **Render AI**. Changing the tab's settings, 
 
 The pass keeps the render's own **tone**: the AI model's picture is given the render's brightness and color back, region by region, so the exposure and the white balance you set in the viewport hold. What the model adds is the detail. A render with a **transparent background** is enhanced as it is and keeps its transparency, outline included.
 
-**It runs on this computer.** Nothing of your scene or your pictures is sent anywhere. It runs on the graphics card, separately from the rest of PoseStudio, and takes several seconds a picture on a fast card (more the first time, while the model loads). A Cycles render needs the card too: starting a render ends an AI Enhance pass that is still running, and frees the memory the model held, so the next pass loads it again. The **Rendered** shading mode pauses while a pass runs.
+**It runs on this computer.** Nothing of your scene or your pictures is sent anywhere. It runs on the graphics card, separately from the rest of PoseStudio, and takes several seconds a picture on a fast card (more the first time, while the model loads). A Cycles render needs the card too: starting a render ends an AI Enhance pass that is still running, and frees the memory the model held, so the next pass loads it again. A pass ended that way says so in the status line (*AI Enhance was interrupted*): nothing went wrong, and **Render AI** runs it again. The **Rendered** shading mode pauses while a pass runs.
 
 ### The model
 
@@ -199,9 +229,9 @@ Every AI Enhance model is in one folder, the **AI models folder**: PoseStudio's 
 | `text_encoders` | The standard model's text encoder. |
 | `vae` | The standard model's VAE. |
 
-PoseStudio makes these folders the first time AI Enhance is used. It also reads `unet` and `clip`, ComfyUI's older names for `diffusion_models` and `text_encoders`. Folders of your own inside `checkpoints`, `diffusion_models` and `loras` are fine. A model file left at the top of the AI models folder is in no folder PoseStudio looks in: the **Model** list says so on a greyed line, and pointing at it names the files and where they go. A standard model downloaded by an earlier PoseStudio lies at the top; PoseStudio moves it into its folders by itself the first time it reads the folder.
+PoseStudio makes these folders the first time AI Enhance is used. It also reads `unet` and `clip`, ComfyUI's older names for `diffusion_models` and `text_encoders`. Folders of your own inside `checkpoints`, `diffusion_models` and `loras` are fine, and so is a file that is a symbolic link to a model kept elsewhere (a linked *folder* is not followed). A model file left at the top of the AI models folder is in no folder PoseStudio looks in: the **Model** list says so on a greyed line, and pointing at it names the files and where they go. A standard model downloaded by an earlier PoseStudio lies at the top; PoseStudio moves it into its folders by itself the first time it reads the folder.
 
-The first time you click **Render AI** AI Enhance needs its model: about 5 GB, downloaded once. A window says what the files are, how big, under which licenses and from where, and downloads them when you click **Download**; once they are here, Render AI goes on. **Download Model…**, under the models folder's link, is there while the chosen model is not downloaded. A download that is stopped — **Cancel**, or a dropped connection — keeps what has arrived, and the next one goes on from there. Every file is checked when it has arrived.
+The first time you click **Render AI** AI Enhance needs its model: about 5 GB, downloaded once. A window says what the files are, how big, under which licenses and from where, and downloads them when you click **Download**; once they are here, Render AI goes on. **Download Model…**, under the models folder's link, is there while the chosen model is not downloaded. A download that is stopped — **Cancel**, or a dropped connection — keeps what has arrived, and the next one goes on from there. A file that is already in the folder, whole, is not fetched again. Every file is checked when it has arrived.
 
 **The Model list** has every model in the folder. It is looked through again each time you open the list, so a file you have just put in the folder is there. PoseStudio reads what a new file is in the background, and for a moment the list says *Reading 1 new file…*; then the file is in the list if it is a model the pass can run. A model that cannot run yet says why when you point at it (*not downloaded*, or a part it needs that is missing). A file that is no model the pass can run — a text encoder or a VAE on its own, a video model, a LoRA put among the models — is counted on a greyed line at the end, and pointing at that line lists each one with the reason.
 
@@ -256,7 +286,7 @@ A **LoRA** is a small file — tens to a few hundred megabytes — that teaches 
 
 - **Where they go**: put the LoRA file (`.safetensors` or `.gguf`) in the AI models folder's `loras` folder, or in a folder of your own inside it. **Open LoRAs Folder**, under the two slots, opens it; **Find LoRAs on Civitai**, across from it, opens [Civitai](https://civitai.com)'s LoRAs for the model chosen in the **Model** list in your web browser, the most downloaded first (its tooltip names the base models it shows, and it is greyed for a kind of model Civitai has no LoRAs of). For an SDXL checkpoint whose file name says *Pony* or *Illustrious* it shows those LoRAs, else SDXL's own; for the standard model, FLUX.2 klein 4B's, those trained on klein 4B's base model included. The LoRA lists are looked through again each time you open one, so a file you have just put there is listed once PoseStudio has read it (*Reading 1 new file…* meanwhile). A file in the `loras` folder that is no LoRA — a model put there by mistake — is counted on a greyed line at the end of the lists; a LoRA put among the models is counted on the **Model** list's.
 - **Only a LoRA made for the chosen model can be chosen.** A LoRA is made for one model and does nothing useful with another, so PoseStudio reads from the file which model it fits, by the sizes of the layers it changes. A LoRA made for another model is listed greyed, with *(for another model)* after its name, and pointing at it says why. Choose another model in the **Model** list and the lists say which LoRAs fit that one: a LoRA already chosen that does not fit stays in its slot, greyed, and is left out of the pass; pointing at the slot's name says why. A LoRA whose file does not say which model it is for can be chosen; if it was made for another model, it changes nothing much.
-- **Weight (%)**: how strongly the LoRA acts. 100 is as it was trained; a LoRA's author who suggests a weight of 0.8 means 80 here. Lower it when the LoRA changes the picture too much; up to 150. The arrow beside it brings back the LoRA's own weight.
+- **Weight (%)**: how strongly the LoRA acts. 100 is as it was trained; a LoRA's author who suggests a weight of 0.8 means 80 here. Lower it when the LoRA changes the picture too much; up to 150. At 0 the LoRA is left out of the pass altogether. The arrow beside it brings back the LoRA's own weight.
 - **Trigger words**: many LoRAs act only when the prompt holds a word or two they were trained with. Point at a LoRA in a slot's list to see its trigger words (when its settings file gives them, below), and type them into the prompt box.
 - **A LoRA's own settings**: a small JSON file beside the LoRA, `<LoRA file name>.json`, can give it a name for the lists, its trigger words and the weight it is chosen at. Every key is optional:
 

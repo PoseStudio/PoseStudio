@@ -178,7 +178,7 @@ bool toonMapTrace() {
 } // namespace
 
 int VulkanWindow::toonMapsPending() const {
-    if (!m_renderer || !m_renderer->scene().isCartoon()) {
+    if (!m_renderer || !(m_renderer->scene().isCartoon() || m_toonMapsForRender)) {
         return 0;
     }
     // (A map in the making is still among the scene's wanted ones until it is bound — but one
@@ -195,6 +195,9 @@ int VulkanWindow::toonMapsPending() const {
 // viewport strip (the Rendered mode's; the strip keeps the two apart) counts the maps through —
 // and through a run's preview pass says that what shows is a preview.
 void VulkanWindow::announceToonMaps(int waiting, bool preview) {
+    if (m_renderer && !m_renderer->scene().isCartoon()) {
+        waiting = 0; // (maps made for a Cartoon RENDER from another mode: the Render window's line counts them)
+    }
     QString text;
     if (waiting > 0) {
         // "of N": the most that waited at once since the run began (a run ends when none waits,
@@ -233,9 +236,11 @@ void VulkanWindow::syncToonMaps() {
     if (!m_renderer) {
         return;
     }
-    if (!m_renderer->scene().isCartoon()) {
-        // Another mode shows no cartoon map: none is put in the making, and the status line is
-        // the mode's no longer. (Costs a comparison of two empty strings a frame.)
+    const bool shown = m_renderer->scene().isCartoon();
+    if (!shown && !m_toonMapsForRender) {
+        // Another mode shows no cartoon map: none is put in the making — unless a Cartoon render
+        // has asked for them (cartoonMapsForRender) — and the status line is the mode's no
+        // longer. (Costs a comparison of two empty strings a frame.)
         m_toonMapsIdle = true;
         m_toonPreviewPass = false;
         announceToonMaps(0, false);
@@ -255,6 +260,7 @@ void VulkanWindow::syncToonMaps() {
     if (wanted.empty()) {
         m_toonMapsIdle = true;
         m_toonPreviewPass = false;
+        m_toonMapsForRender = false; // (a render's maps are all made: it asks again when it needs more)
         announceToonMaps(0, false);
         return;
     }
@@ -264,6 +270,11 @@ void VulkanWindow::syncToonMaps() {
         m_toonMapsIdle = false;
         m_toonPreviewPass = toonPreviews();
         m_toonMapsRunClock.start();
+    }
+    if (!shown) {
+        // (Nobody looks at these maps until the render is drawn, and a render never shows a
+        // preview: the full maps at once.)
+        m_toonPreviewPass = false;
     }
     // ONE MAP A BATCH, THE LARGEST FIRST: a map takes most of a second and a character has a
     // dozen, so made as one batch the whole figure stood in her photographed textures for
@@ -373,7 +384,11 @@ bool VulkanWindow::takeToonMaps(QObject* finished) {
     try {
         batch = watcher->result();
     } catch (...) {
+        // (Nothing is in the making any more and nothing was bound: the status line must not go
+        // on counting, and a frame — whose scan puts the next map in the making — is asked for.)
         qWarning() << "[cartoon] the cartoon maps could not be made";
+        announceToonMaps(0, false);
+        requestUpdate();
         return false;
     }
     if (!m_renderer) {
@@ -474,6 +489,33 @@ void VulkanWindow::makeToonMapsNow() {
     }
 }
 
+// A CARTOON RENDER'S MAPS, MADE AHEAD OF IT. A Cartoon render is of the textures as the cartoon
+// settings draw them, and in any other shading mode none of those maps exists yet (the viewport
+// is seldom in its Cartoon Shaded mode since the Cartoon tab moved into the Render window): made
+// inside the render (makeToonMapsNow) a character's dozen froze the application for seconds with
+// no word. The Render window asks for them here first — they are made as the mode makes them, one
+// at a time in the background, the largest first, with no preview pass — and draws the picture
+// when none is lacking.
+int VulkanWindow::cartoonMapsForRender(bool start) {
+    if (!m_renderer || vrModeActive()) {
+        return 0; // (renderCartoon says why there is no picture)
+    }
+    const int lacking = static_cast<int>(m_renderer->scene().toonMapSources(toonMapOptionsOf(m_deferred.toon)).size());
+    if (lacking == 0) {
+        return 0;
+    }
+    if (start || m_toonMapWatcher == nullptr) {
+        // (Asked again while none is in the making: a batch that failed, or maps a setting moved
+        // meanwhile now lacks, must not leave the render waiting for nothing.)
+        m_toonMapsForRender = true;
+        syncToonMaps();
+        if (m_toonMapWatcher == nullptr) {
+            return 0; // (nothing could be put in the making: the render makes what it lacks itself)
+        }
+    }
+    return lacking;
+}
+
 void VulkanWindow::setToonSettings(const ToonSettings& settings) {
     const ToonSettings before = m_deferred.toon;
     m_deferred.toon = clampedToonSettings(settings); // remembered: applies before first expose / after a device loss
@@ -519,8 +561,9 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
     landAnimatedEdits();
     width = std::clamp(width, 16, 16384);
     height = std::clamp(height, 16, 16384);
-    // The picture is of the textures as the settings draw them: the cartoon maps the scene lacks
-    // are made first (in another shade mode none has been made yet).
+    // The picture is of the textures as the settings draw them: the cartoon maps the scene still
+    // lacks are made first — all of them, for a caller that did not have them made ahead
+    // (cartoonMapsForRender: the Render window does; the scripted `render … cartoon` does not).
     makeToonMapsNow();
     if (!m_renderer) {
         return fail(tr("The viewport is not ready to be rendered yet."));
@@ -543,6 +586,7 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
     out.width = static_cast<int>(image.width);
     out.height = static_cast<int>(image.height);
     out.supersample = image.supersample;
+    out.supersampleAsked = cartoonSupersample();
     out.transparent = transparent;
     out.seconds = static_cast<double>(clock.nsecsElapsed()) * 1.0e-9;
     out.linear = std::move(image.rgba);
@@ -686,8 +730,8 @@ bool VulkanWindow::scriptToonMetric(const QString& name, double& value) const {
 }
 
 // The scripted test's `render <name> cartoon [<width> <height>] [transparent]`: a Cartoon render
-// of the scene as it stands, saved as render/<name>.png — through the path the Render window
-// takes with its Engine on Cartoon (renderCartoon, then RenderSession::showPicture and
+// of the scene as it stands, saved as render/<name>.png — through the path the Render window's
+// Cartoon tab takes once its maps are made (renderCartoon, then RenderSession::showPicture and
 // RenderSession::save: the display conversion and the file a user gets) — and read by the
 // render metrics (render.ok / .seconds / .mean / .covered, `probe`).
 void VulkanWindow::scriptRenderCartoon(const QStringList& words) {

@@ -116,7 +116,7 @@ scene_of() {
                                      [ -n "$scene" ] || return 2 ;;
         splats/edge|splats/pick)     scene="$figure"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
-        render/button|render/figure|render/rendered_mode)
+        render/button|render/figure|render/rendered_mode|render/window)
                                      scene="$figure" ;;
         render/splats)               scene="$figure"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;

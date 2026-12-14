@@ -170,11 +170,21 @@ The [Asset Manager](#asset-manager)'s keys and gestures all work here. In additi
 | --- | --- |
 | `F12` in the main window | Open the window on its Cycles tab and make a Cycles render of the scene as it is now |
 | `F12` in the Render window | What its Render button does: a render, **Render AI** while the AI Enhance tab is in front, a Cartoon render while the Cartoon tab is (nothing while the button is greyed) |
-| `Esc` | Stop the render, or AI Enhance while it works; with nothing running, close the window |
+| `Esc` | Stop the render, AI Enhance while it works, or the wait for a Cartoon render's maps; with nothing running, close the window |
 | `Ctrl+Enter` in the AI Enhance prompt box | **Render AI** |
 | `Ctrl+S` | Save Image… |
+| `Ctrl+C` | Copy Image: the picture shown, to the clipboard |
+| `Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y` | Undo and redo in the scene, as in the main window |
+| Hold `C` | Compare, as holding the **Compare** button does |
+| Mouse wheel over the picture | Zoom in and out, about the pointer |
+| Drag the picture | Move it, once zoomed in |
+| Double-click the picture | Between the fitted picture and actual size |
+| `F` or `0` | Zoom to fit |
+| `1` | Actual size |
+| `+`, `-` | Zoom in and out in steps |
+| Right-click the picture | Copy Image, Save Image…, Zoom to Fit, Actual Size |
 | Drag across **Samples** | Change it in steps of 8; `Shift` + drag in single steps; click to type |
-| Click a tab at the window's right | Show the Render, AI Enhance or Cartoon settings |
+| Click a tab at the window's right | Show the Cycles, AI Enhance or Cartoon settings |
 
 ## This manual
 

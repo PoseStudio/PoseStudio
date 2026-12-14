@@ -644,17 +644,26 @@ void MenuManager::explainVrUnavailable() {
 
 pose::RenderWindow *MenuManager::openRenderWindow() {
     pose::RenderWindow *window = pose::RenderWindow::open(mainWindow);
-    window->setSceneSource([this]() -> std::shared_ptr<pose::RenderSceneHolder> {
+    // What the window asks of the viewport (it knows nothing of it): each a function, answering
+    // "not ready" if the viewport degraded.
+    pose::RenderWindow::Sources sources;
+    sources.captureScene = [this]() -> std::shared_ptr<pose::RenderSceneHolder> {
         return viewportWidget ? viewportWidget->captureRenderScene() : nullptr;
-    });
-    window->setCartoonSource(
-        [this](int width, int height, bool transparent, pose::CartoonPicture &out, QString *error) {
-            return viewportWidget && viewportWidget->renderCartoon(width, height, transparent, out, error);
-        },
-        [this]() { return viewportWidget ? viewportWidget->viewportPixelSize() : QSize(); });
-    window->setStampSource([this](bool cartoon) -> std::uint64_t {
+    };
+    sources.renderCartoon = [this](int width, int height, bool transparent, pose::CartoonPicture &out, QString *error) {
+        return viewportWidget && viewportWidget->renderCartoon(width, height, transparent, out, error);
+    };
+    sources.cartoonMaps = [this](bool start) { return viewportWidget ? viewportWidget->cartoonMapsForRender(start) : 0; };
+    sources.viewportSize = [this]() { return viewportWidget ? viewportWidget->viewportPixelSize() : QSize(); };
+    sources.renderStamp = [this](bool cartoon) -> std::uint64_t {
         return viewportWidget ? viewportWidget->renderStamp(cartoon) : 0;
-    });
+    };
+    sources.undo = [this](bool redo) {
+        if (viewportWidget) {
+            redo ? viewportWidget->redo() : viewportWidget->undo();
+        }
+    };
+    window->setSources(std::move(sources));
     if (viewportWidget && !m_cartoonPanelGiven) {
         // The Cartoon tab: made with the viewport whose cartoon renderer it sets (it reads the
         // scene's settings as they stand), handed to the window once, which owns it from then on.

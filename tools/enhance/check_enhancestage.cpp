@@ -848,8 +848,8 @@ void checkStage(const QString& root) {
     other.setSettings(settings);
     other.setPicture(render);
     other.run();
-    check(stage.state() == EnhanceStage::State::Failed && !stage.message().isEmpty(),
-          "another stage's run ends it, and it says so", stage.message());
+    check(stage.state() == EnhanceStage::State::Interrupted && !stage.message().isEmpty(),
+          "another stage's run ends it: interrupted, not failed, and it says by what", stage.message());
     check(waitIdle(other) && other.state() == EnhanceStage::State::Done, "the other's run finishes");
 
     // A final render starting releases the card.
@@ -857,8 +857,8 @@ void checkStage(const QString& root) {
     check(stage.running(), "run again");
     waitFor([&] { return false; }, 300);
     service->releaseCard(QStringLiteral("A render started."));
-    check(stage.state() == EnhanceStage::State::Failed && stage.message() == QStringLiteral("A render started."),
-          "a render starting ends the pass, which says why", stage.message());
+    check(stage.state() == EnhanceStage::State::Interrupted && stage.message() == QStringLiteral("A render started."),
+          "a render starting ends the pass: interrupted, and it says why", stage.message());
 
     // STOPPED (the Render window's Esc, 2026-12-12): the job ended, the picture shown as it was —
     // the result kept from an earlier run — and asked again, the pass runs again.

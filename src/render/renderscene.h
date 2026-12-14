@@ -53,6 +53,7 @@ struct CartoonPicture {
     int                width = 0;
     int                height = 0;
     int                supersample = 1; ///< the factor it was drawn at and averaged down from
+    int                supersampleAsked = 1; ///< … and the factor asked for (more, where the device had no room for it)
     bool               transparent = false;
     double             seconds = 0.0;   ///< how long it took
     std::vector<float> linear;

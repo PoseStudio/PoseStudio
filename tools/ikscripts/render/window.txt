@@ -1,0 +1,122 @@
+# THE RENDER WINDOW'S OWN GESTURES (2026-12-14): a custom size, the picture's zoom, the keys —
+# undo and redo passed on to the scene, C held to compare, Ctrl+C — and the window's busy flag.
+# Needs a build with the Cycles render engine.
+#   POSESTUDIO_TEST_FIGURE=<figure> tools/ikscripts/run.sh tools/ikscripts/render/window.txt <out>
+#
+# What is read: `uivalue.render.view.0` is the picture's zoom in percent, `uivalue.render.window.0`
+# is 1 while the window is busy (a render, an AI Enhance pass, a wait for cartoon maps),
+# `uivalue.render.enhance.compare.0` is 1 while the comparison is what is shown. Ctrl+C under a
+# script copies nothing to the user's clipboard: the run's log has the line
+# `[render] the picture copied: <w> x <h>` (read it there).
+wait 20
+renderwindow
+wait 10
+expect uicount.render.start == 1
+expect uivalue.render.window.0 == 0
+# Nothing shown yet: no zoom to name.
+expect uivalue.render.view.0 == 0
+
+# ---- 1. A CUSTOM SIZE ----------------------------------------------------------------------
+# The Width and Height rows are there only while the Size list stands on Custom… (its last entry).
+expect uivisible.render.width.0 == 0
+expect uivisible.render.height.0 == 0
+ui pick render.size 0 10
+expect uivisible.render.width.0 == 1
+expect uivisible.render.height.0 == 1
+# (What the rows hold until they are set.)
+expect uivalue.render.width.0 == 1920
+expect uivalue.render.height.0 == 1080
+# A small picture: fitted, it is ENLARGED to fill the view.
+ui set render.width 0 320
+ui set render.height 0 200
+ui set render.samples 0 8
+uishot 01_custom_size
+ui click render.start 0
+wait 4
+expect uivalue.render.window.0 == 1
+expect uienabled.render.start.0 == 0
+wait 240
+expect renderactive == 0
+expect uivalue.render.window.0 == 0
+expect uienabled.render.save.0 == 1
+expect uivalue.render.view.0 > 150
+uishot 02_small_fitted
+
+# ---- 2. THE ZOOM ---------------------------------------------------------------------------
+# 1 = actual size, + and - step, F and 0 fit again.
+ui key render.window 0 1
+expect uivalue.render.view.0 == 100
+ui key render.window 0 +
+expect uivalue.render.view.0 == 125
+ui key render.window 0 -
+expect uivalue.render.view.0 == 100
+uishot 03_actual_size
+ui key render.window 0 F
+expect uivalue.render.view.0 > 150
+ui key render.window 0 1
+ui key render.window 0 0
+expect uivalue.render.view.0 > 150
+# The same setting again: the button is greyed, and another size makes it live.
+expect uienabled.render.start.0 == 0
+ui set render.width 0 3840
+ui set render.height 0 2400
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+wait 600
+expect renderactive == 0
+# A large picture: fitted, it is REDUCED.
+expect uivalue.render.view.0 < 90
+uishot 04_large_fitted
+ui key render.window 0 1
+expect uivalue.render.view.0 == 100
+uishot 05_large_actual
+ui key render.window 0 Ctrl+C
+uishot 06_copied
+ui key render.window 0 F
+
+# ---- 3. UNDO AND REDO ARE THE SCENE'S ------------------------------------------------------
+# A change of the cartoon settings, registered as the tab registers one, taken back and made
+# again by the keys pressed in THIS window.
+expect toon.shadowSize == 56
+toon shadowSize 30
+toon undo
+expect toon.shadowSize == 30
+ui key render.window 0 Ctrl+Z
+expect toon.shadowSize == 56
+ui key render.window 0 Ctrl+Y
+expect toon.shadowSize == 30
+ui key render.window 0 Ctrl+Z
+expect toon.shadowSize == 56
+
+# ---- 4. A CARTOON RENDER, ITS MAPS FIRST, AND C HELD TO COMPARE ----------------------------
+# Back to a small size (the comparison is drawn beside it).
+ui set render.width 0 640
+ui set render.height 0 400
+ui pick render.tabs 0 2
+expect uivalue.render.tabs.0 == 2
+expect uienabled.render.enhance.compare.0 == 0
+ui click render.start 0
+# The viewport is in PBR Shaded: no cartoon map is made yet, so the render waits for them, busy.
+expect uivalue.render.window.0 == 1
+expect toon.mapspending > 0
+toon wait
+wait 8
+expect uivalue.render.window.0 == 0
+expect toon.mapspending == 0
+expect uienabled.render.enhance.compare.0 == 1
+expect uivalue.render.enhance.compare.0 == 0
+uishot 07_cartoon
+# C down shows the comparison; a key that repeats changes nothing; C up shows the cartoon again.
+ui key render.window 0 C down
+expect uivalue.render.enhance.compare.0 == 1
+uishot 08_c_held
+ui key render.window 0 C up
+expect uivalue.render.enhance.compare.0 == 0
+# Rendered: greyed until something changes.
+expect uienabled.render.start.0 == 0
+
+# ---- 5. ESC ---------------------------------------------------------------------------------
+# With nothing running, Esc closes the window.
+ui key render.window 0 esc
+wait 4
+expect uivisible.render.start.0 == 0

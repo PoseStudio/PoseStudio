@@ -202,7 +202,7 @@ expect renderactive == 1
 wait 200
 uishot 04_prompt
 # Saved under a name: the picker shows it.
-ui call render.window 0 savePromptAs Warm light
+ui call render.enhance.panel 0 savePromptAs Warm light
 expect uivalue.render.enhance.promptpicker.0 == 1
 # Reset: the model's own again.
 ui click render.enhance.prompt.reset 0
@@ -216,7 +216,7 @@ expect renderactive == 0
 expect uivalue.render.enhance.prompt.0 == 29
 expect uivalue.render.enhance.promptpicker.0 == 1
 # Deleted: the text stays, and no saved prompt holds it.
-ui call render.window 0 deletePrompt Warm light
+ui call render.enhance.panel 0 deletePrompt Warm light
 expect uivalue.render.enhance.promptpicker.0 == -1
 ui click render.enhance.prompt.reset 0
 # THE NEGATIVE PROMPT (2026-12-13): the stand-in has none of its own, and takes one (its negativeCfg).
@@ -228,7 +228,7 @@ ui type render.enhance.negative 0 blemishes, spots
 expect uivalue.render.enhance.promptpicker.0 == -1
 expect uienabled.render.enhance.prompt.reset.0 == 1
 expect renderactive == 0
-ui call render.window 0 savePromptAs No spots
+ui call render.enhance.panel 0 savePromptAs No spots
 expect uivalue.render.enhance.promptpicker.0 == 1
 ui click render.enhance.prompt.reset 0
 expect uivalue.render.enhance.negative.0 == 0
@@ -236,7 +236,7 @@ expect uivalue.render.enhance.promptpicker.0 == 0
 ui pick render.enhance.promptpicker 0 1
 expect uivalue.render.enhance.negative.0 == 16
 expect uivalue.render.enhance.prompt.0 == 10
-ui call render.window 0 deletePrompt No spots
+ui call render.enhance.panel 0 deletePrompt No spots
 ui click render.enhance.prompt.reset 0
 expect uivalue.render.enhance.negative.0 == 0
 ui type render.enhance.prompt 0 a stand-in, with warmer light
@@ -311,14 +311,14 @@ expect renderactive == 0
 expect uienabled.render.start.0 == 0
 uishot 05_loras
 # Saved under a name, a prompt keeps its LoRAs: chosen again, they come back with it.
-ui call render.window 0 savePromptAs Styled
+ui call render.enhance.panel 0 savePromptAs Styled
 ui pick render.enhance.lora 0 0
 expect uivalue.render.enhance.lora.0 == 0
 expect uienabled.render.enhance.loraweight.0 == 0
 ui pick render.enhance.promptpicker 0 1
 expect uivalue.render.enhance.lora.0 == 2
 expect uivalue.render.enhance.loraweight.0 == 60
-ui call render.window 0 deletePrompt Styled
+ui call render.enhance.panel 0 deletePrompt Styled
 ui pick render.enhance.lora 0 0
 ui click render.enhance.prompt.reset 0
 expect uivalue.render.enhance.prompt.0 == 10
@@ -326,8 +326,26 @@ expect uivalue.render.enhance.lora.0 == 0
 
 # RENDER AI WITH NO CYCLES RENDER SHOWN: a Cartoon picture (the Cartoon tab's Render Cartoon),
 # then Render AI — a Cycles render is made first, and the pass runs once it has finished.
+# A CARTOON RENDER WAITS FOR ITS MAPS (2026-12-14): the viewport is in PBR Shaded, so no cartoon
+# map of the figure exists yet — the click returns at once with the window busy (its button
+# greyed, Esc stops the wait), the maps are made in the background, and the picture is there
+# once they are. (Made inside the render, as they were, the application froze meanwhile.)
 ui pick render.tabs 0 2
 ui click render.start 0
+expect uivalue.render.window.0 == 1
+expect toon.mapspending > 0
+expect uienabled.render.start.0 == 0
+uishot 05b_cartoon_maps
+# … Esc stops the wait (the maps go on being made), and Render Cartoon takes it up again.
+ui key render.window 0 esc
+expect uivalue.render.window.0 == 0
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+toon wait
+wait 6
+expect uivalue.render.window.0 == 0
+expect toon.mapspending == 0
+expect uienabled.render.start.0 == 0
 expect renderactive == 0
 # (Compare is live over a Cartoon render since 2026-12-13: held, it shows the same view in PBR
 # Shaded — gallery_cartoon.txt's section 9.)
@@ -360,14 +378,15 @@ expect uivisible.render.samples.0 == 1
 expect uivisible.toon.style.0 == 0
 
 # THE RENDER BUTTON FOLLOWS THE TAB (2026-12-12): with the Cartoon tab in front it makes a
-# Cartoon render — at once, nothing runs after the click; on the Cycles tab, a Cycles render. The
-# Cartoon tab has no buttons of its own to render or to switch the viewport, and there is no Stop
-# button: Esc stops a running render.
+# Cartoon render — at once now that its maps are made — and on the Cycles tab, a Cycles render.
+# The Cartoon tab has no buttons of its own to render or to switch the viewport, and there is no
+# Stop button: Esc stops a running render.
 expect uicount.toon.show == 0
 expect uicount.toon.render == 0
 ui pick render.tabs 0 2
 expect uienabled.render.start.0 == 1
 ui click render.start 0
+expect uivalue.render.window.0 == 0
 expect renderactive == 0
 expect uienabled.render.save.0 == 1
 expect uienabled.render.enhance.compare.0 == 1

@@ -67,11 +67,13 @@ public:
 
     /// THE IMAGE IDS an engine tells images apart by (renderapi::Image::id: the same id and pixel
     /// pointer in a later description is the same image, not loaded again). A scene image's is
-    /// its address shifted with its encoding in the low bit (imageOf) — never one of these two,
-    /// which name the images that are no DecodedImage: the procedural studio environment the
-    /// window keeps for the session, and the studio a material's icon is lit by.
+    /// its address shifted with its encoding in the low bit (imageOf) — never one of these
+    /// three, which name the images that are no DecodedImage: the procedural studio environment
+    /// the window keeps for the session, the studio a material's icon is lit by, and a panorama
+    /// handed over as its cleaned pixels (VulkanWindow::captureRenderLighting).
     static constexpr std::uint64_t kStudioEnvironmentImageId = 1;
     static constexpr std::uint64_t kIconStudioImageId = 3;
+    static constexpr std::uint64_t kCleanedEnvironmentImageId = 5;
 
     /// An image of the scene as an entry of the description — one per image and encoding, however
     /// many zones sample it. -1 for no image. (Before link(), like everything that fills.)
@@ -101,7 +103,7 @@ public:
     }
 
     /// The environment as PIXELS of the caller's (an equirectangular image of linear RGB floats,
-    /// row 0 the +Y pole): held here, entered as an image under @p id — one of the two reserved
+    /// row 0 the +Y pole): held here, entered as an image under @p id — one of the reserved
     /// ids above — and named as the description's environment. Returns the image's index.
     /// (Before link(), like everything that fills.)
     int setEnvironmentPixels(std::uint64_t id, std::shared_ptr<const std::vector<glm::vec3>> pixels, int width, int height,

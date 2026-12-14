@@ -277,6 +277,9 @@ public:
     /// A Cartoon render of the scene (VulkanWindow::renderCartoon): the Render window's Cartoon
     /// engine. False with @p error when it cannot be made.
     bool renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error = nullptr);
+    /// The cartoon maps a Cartoon render still lacks; with @p start they are put in the making in
+    /// the background (VulkanWindow::cartoonMapsForRender). 0 if the viewport degraded.
+    int cartoonMapsForRender(bool start);
     /// The viewport's pixel size (a render's "Viewport Size").
     QSize viewportPixelSize() const;
     /// What a render of the scene would show, as a number (VulkanWindow::renderStamp): the Render

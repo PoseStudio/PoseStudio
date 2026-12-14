@@ -17,6 +17,8 @@ The light is the scene's own. The **key light** of the [Environment tab](environ
 
 With the Render window's **Cartoon** tab in front, the **Render** button at the bottom of the window reads **Render Cartoon**: click it and the picture is there in a moment. **Save Image…** (`Ctrl+S`) saves it.
 
+Where the scene's cartoon maps are not made yet — the viewport is in another shading mode, or you have just changed a setting that redraws them — the render makes them first, in the background, and the status line counts them (*Making the cartoon maps: 3 of 12*). The window stays usable meanwhile, and `Esc` stops the wait. The status line then says how long the whole render took, the maps included.
+
 `F12` in the Render window does the same while the Cartoon tab is in front. **Render → Render Image**, `F12` in the main window and the strip's Render button always start with a Cycles render, whatever the viewport shows; bring the Cartoon tab to the front then for a Cartoon render. See [The Render window](rendering.md#the-render-window). The picture's size and transparency are the Cycles tab's **Size** and **Transparent background**. Once a Cartoon render is shown, **Render Cartoon** is greyed until you change the scene or a setting.
 
 A Cartoon render
@@ -24,7 +26,7 @@ A Cartoon render
 - frames what the viewport frames, at the **Size** you choose there (the picture keeps the viewport's height: a wider size shows more to the sides);
 - is drawn at twice its size and averaged down, so lines and edges are smooth (a very large picture, where the graphics card cannot hold twice its size, at its own size);
 - leaves out what is only there to work with: the floor grid, the selection outline, the joint highlight, light markers, the skeleton and the pins. The shadow on the floor stays;
-- with **Transparent** on, has no background: the picture is transparent wherever the scene is not, and the floor's shadow is kept as a soft dark veil. PNG and OpenEXR keep the transparency. A **Glow** is in such a picture's colors, not in its transparency: the part of a halo that spills past the scene's edge, over nothing, is not in a transparent PNG; an OpenEXR file holds it.
+- with **Transparent** on, has no background: the picture is transparent wherever the scene is not, and the floor's shadow is kept as a soft dark veil. PNG and OpenEXR keep the transparency. A **Glow** that spills past the scene's edge, over nothing, is kept: there the picture is as opaque as the glow is bright, so over a dark page it is the glow exactly and over a light one a veil of its color. (An OpenEXR file holds the glow as light, with the scene's own coverage.)
 
 The lines are as wide in a render as in the viewport, in proportion: their width is measured on a picture 1080 pixels high and scales with the size.
 

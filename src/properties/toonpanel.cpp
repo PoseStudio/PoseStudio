@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <string>
 
@@ -123,7 +124,10 @@ void ToonPanel::addRow(QFormLayout* form, const char* key, const QString& label,
         if (!bracketed) {
             beginEdit();
         }
-        m_settings.*field->member = stored(*field, value);
+        // (A whole count is kept whole here as the scene keeps it: a typed 2.4 held as 2.4 on
+        // this side read as no style, and as a change where the scene saw none.)
+        const float kept = stored(*field, value);
+        m_settings.*field->member = field->wholeCount ? std::round(kept) : kept;
         pushSettings();
         if (!bracketed) {
             commitEdit();

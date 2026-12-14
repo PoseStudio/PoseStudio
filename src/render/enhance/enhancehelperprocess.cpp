@@ -156,7 +156,10 @@ QString EnhanceHelperProcess::withLog(const QString& message) const {
 }
 
 bool EnhanceHelperProcess::readyIsCompatible(const nlohmann::json& ready, const QString& program, QString* problem) {
-    const int protocol = ready.is_object() ? ready.value("protocol", 0) : 0;
+    // (Read by its kind: a `protocol` that is no whole number is a helper of another protocol, not
+    // an exception out of the caller's slot.)
+    const auto field = ready.is_object() ? ready.find("protocol") : ready.end();
+    const int  protocol = (ready.is_object() && field != ready.end() && field->is_number_integer()) ? field->get<int>() : 0;
     if (protocol == enhance::kProtocolVersion) {
         return true;
     }
@@ -198,8 +201,9 @@ void EnhanceHelperProcess::readEvents() {
         try {
             m_onEvent(event);
         } catch (const nlohmann::json::exception& problem) {
-            // (A field of the wrong kind: this event is passed over. What waited for it — a pass,
-            // a file being read — ends by its own timeout, or by the helper's end.)
+            // (A field of the wrong kind that the reader did not expect: this event is passed
+            // over. The two readers catch their own — LocalEnhanceBackend and EnhanceProber end
+            // what waited for the answer — so this is the net under them.)
             qWarning().noquote() << "[enhance] an event with a field of the wrong kind (" << problem.what()
                                  << "):" << QString::fromUtf8(line.left(200));
         }
@@ -234,11 +238,21 @@ void EnhanceHelperProcess::ended(const QString& why) {
     if (m_process == nullptr) {
         return;
     }
-    // (What it said last: the reason it gives may be in it.)
+    // (What it said last: the reason it gives may be in it — also a last line with no line break
+    // after it, which is how a program that aborts leaves its last words.)
     readEvents();
     readLog();
     if (m_process == nullptr) {
         return; // (an event ended it)
+    }
+    const QString lastWords = QString::fromUtf8(m_errBuffer).trimmed();
+    m_errBuffer.clear();
+    if (!lastWords.isEmpty()) {
+        qInfo().noquote() << "[enhance]" << lastWords;
+        m_logTail.append(lastWords);
+        while (m_logTail.size() > kLogTailKept) {
+            m_logTail.removeFirst();
+        }
     }
     release();
     m_onEnd(why);

@@ -222,7 +222,10 @@ QVector<EnhanceJobLora> EnhanceService::lorasFor(const QString& modelKey, const 
                                                  QStringList* leftOut) {
     QVector<EnhanceJobLora> out;
     for (const QPair<QString, int>& slot : wanted) {
-        if (slot.first.isEmpty()) {
+        if (slot.first.isEmpty() || slot.second <= 0) {
+            // (An empty slot — or a LoRA at a weight of nothing, which changes no picture: handed
+            // over all the same, the runtime loaded its file and built the model's LoRA'd variant
+            // for it, seconds of a pass.)
             continue;
         }
         const EnhanceLoraChoice* l = lora(slot.first);
@@ -332,12 +335,10 @@ EnhanceDownloader* EnhanceService::downloader() {
     if (m_downloader == nullptr) {
         m_downloader = new EnhanceDownloader(this);
         connect(m_downloader, &EnhanceDownloader::finished, this, [this]() {
-            m_downloading.clear();
             readStore();
             emit choicesChanged();
         });
         connect(m_downloader, &EnhanceDownloader::failed, this, [this](const QString&) {
-            m_downloading.clear();
             readStore(); // (what did arrive is counted: the next download goes on from it)
             emit choicesChanged();
         });
@@ -350,7 +351,6 @@ void EnhanceService::cancelDownload() {
         return;
     }
     m_downloader->cancel();
-    m_downloading.clear();
     readStore();
     emit choicesChanged();
 }
@@ -373,7 +373,6 @@ bool EnhanceService::download(const QString& manifestId, QString* error) {
     if (d->busy()) {
         return fail(tr("A model is already being downloaded."));
     }
-    m_downloading = manifestId;
     m_store->moveStandardFilesIntoPlace(); // (a file already downloaded to the folder's top is not fetched again)
     d->start(*manifest, m_store->folders().standard);
     return true;

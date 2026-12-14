@@ -128,6 +128,15 @@ namespace Constants {
     inline constexpr const char* PREF_RENDER_DENOISE = "RenderDenoise";
     inline constexpr const char* PREF_RENDER_TRANSPARENT = "RenderTransparent";
     inline constexpr const char* PREF_LAST_RENDER_DIR = "LastRenderDir";
+    /// … and (2026-12-14) the CUSTOM SIZE's sides in pixels (the Size picker's "Custom…": the
+    /// index one past the presets'), the kind of file Save Image wrote last ("png", "jpg", "exr":
+    /// the one it offers next), and the window's own place and the width of its tab column
+    /// (QWidget::saveGeometry / QSplitter::saveState, base64).
+    inline constexpr const char* PREF_RENDER_CUSTOM_WIDTH = "RenderCustomWidth";
+    inline constexpr const char* PREF_RENDER_CUSTOM_HEIGHT = "RenderCustomHeight";
+    inline constexpr const char* PREF_RENDER_SAVE_FORMAT = "RenderSaveFormat";
+    inline constexpr const char* PREF_RENDER_WINDOW_GEOMETRY = "RenderWindowGeometry";
+    inline constexpr const char* PREF_RENDER_WINDOW_SPLIT = "RenderWindowSplit";
     /// The Render window's AI Enhance pass (src/render/enhance, 2026-12-11): its Strength (0-100,
     /// absent = the model's default) and the model chosen last (an EnhanceModelChoice key:
     /// "standard:<id>" or a model file's path; absent = the standard one). (Its on / off switch,
@@ -157,7 +166,7 @@ namespace Constants {
     /// path, "" = none; the weight in percent). Absent = every slot empty. A saved prompt carries
     /// its LoRAs as "loras" beside "prompt".
     inline constexpr const char* PREF_RENDER_ENHANCE_LORAS = "RenderEnhanceLoras";
-    /// The Render window's settings tab shown last (0 Render, 1 AI Enhance, 2 Cartoon).
+    /// The Render window's settings tab shown last (0 Cycles, 1 AI Enhance, 2 Cartoon).
     inline constexpr const char* PREF_RENDER_TAB = "RenderWindowTab";
     /// Where a backdrop picture was last chosen (the Environment tab's Picture row, Browse…).
     inline constexpr const char* PREF_LAST_BACKDROP_DIR = "LastBackdropDir";

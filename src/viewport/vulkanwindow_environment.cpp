@@ -115,6 +115,10 @@ void VulkanWindow::beginEnvironmentBake(const QString& hdrPath, bool autoAimKey)
         }
         m_appliedEnvironmentPath = hdrPath;
         m_appliedEnvironmentScale = baked->luminanceScale;
+        // (Null for a clean panorama: a render engine then reads the file itself.)
+        m_appliedEnvironmentCleaned = baked->cleanedPixels;
+        m_appliedEnvironmentCleanedWidth = baked->cleanedWidth;
+        m_appliedEnvironmentCleanedHeight = baked->cleanedHeight;
         if (baked->sanitizedTexels > 0) {
             // A panorama written by a renderer may carry texels that are no light at all (a
             // clipped sun, a division by nothing): the bake reads them as black

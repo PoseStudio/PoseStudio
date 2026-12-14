@@ -263,6 +263,25 @@ void checkShapes() {
                        {"conditioner.embedders.0.transformer.text_model.encoder.layers.0.mlp.fc1.weight", {3072, 768}}},
                       &lora);
     check(!lora && shapes == std::vector<LayerShape>{{640, 320}}, "a whole checkpoint: its diffusion layers alone", text(shapes));
+    // The dotted naming (diffusers' older attention processors): told as a LoRA by the same
+    // markers its pairs are matched by.
+    shapes = shapesOf({{"unet.down_blocks.0.attentions.0.to_q_lora.down.weight", {4, 320}},
+                       {"unet.down_blocks.0.attentions.0.to_q_lora.up.weight", {320, 4}},
+                       {"unet.mid_block.attentions.0.proj.lora.down.weight", {4, 1280}},
+                       {"unet.mid_block.attentions.0.proj.lora.up.weight", {640, 4}}},
+                      &lora);
+    check(lora && shapes == std::vector<LayerShape>{{320, 320}, {640, 1280}},
+          "the dotted naming (lora.down / lora.up) is a LoRA with its layers", text(shapes));
+    // More layers than the list's limit, of a few sizes: the limit is on the DISTINCT sizes, so
+    // the size of the last layers is there too.
+    std::vector<TensorInfo> many;
+    for (int i = 0; i < 9000; ++i) {
+        many.push_back({"model.diffusion_model.blocks." + std::to_string(i) + ".weight", {64, 32}});
+    }
+    many.push_back({"model.diffusion_model.out.weight", {7, 5}});
+    shapes = shapesOf(many, &lora);
+    check(!lora && shapes == std::vector<LayerShape>{{7, 5}, {64, 32}},
+          "a model of more layers than the list's limit keeps the sizes of its last layers", text(shapes));
 }
 
 /// `probe` on each kind of file: what it says of a whole checkpoint, and that a part of a model

@@ -733,6 +733,12 @@ BakedEnvironment bakeEnvironment(EnvironmentImage env) {
     // image is untouched, bit for bit.
     BakedEnvironment baked;
     baked.sanitizedTexels = sanitizeEnvironment(env);
+    if (baked.sanitizedTexels > 0) {
+        // (Kept for a render engine, which would otherwise read the file's own texels: see the struct.)
+        baked.cleanedPixels = std::make_shared<const std::vector<glm::vec3>>(env.pixels);
+        baked.cleanedWidth = env.width;
+        baked.cleanedHeight = env.height;
+    }
     // Normalize to a fixed average luminance so a bright outdoor HDRI and a dim interior light the
     // subject at the same exposure (the shader's exposure dial then sets the final level).
     const float luminanceScale = normalizeEnvironmentLuminance(env, kEnvironmentAverageLuminance);

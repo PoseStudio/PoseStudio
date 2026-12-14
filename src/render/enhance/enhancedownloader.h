@@ -25,8 +25,9 @@
  *  - NOTHING IS DOWNLOADED IN AN ISOLATED RUN (a script, a probe — core/runmode.h): start()
  *    fails at once there.
  *
- * Nothing is downloaded without the person's click: the caller (the Render window's first-use
- * dialog, Milestone 3) starts a download; nothing here starts one by itself.
+ * Nothing is downloaded without the person's click: the caller (the Render window's download
+ * dialog, enhancedownloaddialog.h) starts a download; nothing here starts one by itself. A file
+ * that is already whole in any of the places a standard file is looked for is not fetched again.
  *
  * Signals are never emitted from inside a call, and cancel() emits nothing: the one who
  * cancels knows. QtCore and QtNetwork. GUI thread.
@@ -113,7 +114,6 @@ private:
     QNetworkAccessManager* m_network = nullptr;
     QPointer<QNetworkReply> m_reply;
     QFile m_file;
-    EnhanceManifest m_manifest;
     QString m_folder;
     QVector<Item> m_items;
     int m_index = 0;

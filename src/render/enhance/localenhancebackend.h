@@ -71,8 +71,6 @@ public:
     int modelLoads() const { return m_loads; }
     /// The running helper's process id, 0 when none runs.
     qint64 helperProcessId() const;
-    /// The helper's last log lines.
-    QStringList logTail() const { return m_helper.logTail(); }
 
 private:
     enum class State { Stopped, Starting, Idle, Loading, Running };
@@ -81,7 +79,8 @@ private:
     void proceed();
     void sendLoad();
     void sendRun();
-    void handleEvent(const nlohmann::json& event);
+    void handleEvent(const nlohmann::json& event); ///< readEvent, with an unreadable answer ending the job
+    void readEvent(const nlohmann::json& event);
     void helperEnded(const QString& why);
     void fail(const QString& message);
     void failLater(const QString& message);

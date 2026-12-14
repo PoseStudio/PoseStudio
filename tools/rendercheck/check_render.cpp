@@ -30,7 +30,9 @@
 #include "checktool_qt.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QImage>
+#include <QStandardPaths>
 #include <QString>
 #include <QStringList>
 #include <QThread>
@@ -1065,6 +1067,66 @@ int main(int argc, char** argv) {
         again.samples = 8;
         std::vector<float> image;
         check(render(engine, test.scene, again, image, false) == State::Finished, "the engine renders again after a cancel");
+    }
+
+    // A RENDER OF MORE THAN ONE TILE: one of more pixels than the engine's tile holds (2048 x
+    // 2048, about 4.2 million — Cycles tiles by the picture's AREA, so 2560 x 1600 is one tile
+    // and 3840 x 2160 is four). Cycles keeps such a render in a file while it renders and
+    // denoises it at the end, as one frame, from that file — a step the engine has to ask for,
+    // and did not until 2026-12-14: every render above that size (the 4K sizes) came out
+    // undenoised, and its file was left in the user's folder. Here: at a few samples the denoised picture has a fraction of the grain the same
+    // render has without the denoiser, in both tiles, and no tile file is left.
+    {
+        const auto tileFiles = []() {
+            const QDir tiles(QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(QStringLiteral("cycles/tiles")));
+            return tiles.entryList({QStringLiteral("cycles-tile-buffer-*.exr")}, QDir::Files).size();
+        };
+        // GRAIN: how far a pixel's brightness (as displayed, roughly: its root) stands from the
+        // mean of its four neighbours, averaged over the columns @p from .. @p to. A smooth
+        // surface and a gradient have none; an edge has some, in both pictures alike; noise is
+        // nearly all of it.
+        const auto grain = [](const std::vector<float>& rgba, int width, int height, int from, int to) {
+            const auto shown = [&](int x, int y) {
+                const float* p = rgba.data() + (static_cast<std::size_t>(y) * width + x) * 4;
+                const float  luma = 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
+                return std::isfinite(luma) ? std::sqrt(std::clamp(luma, 0.0f, 4.0f)) : 0.0f;
+            };
+            double sum = 0.0;
+            int    count = 0;
+            for (int y = 1; y + 1 < height; ++y) {
+                for (int x = std::max(from, 1); x < std::min(to, width - 1); ++x) {
+                    sum += std::abs(4.0f * shown(x, y) - shown(x - 1, y) - shown(x + 1, y) - shown(x, y - 1) - shown(x, y + 1));
+                    ++count;
+                }
+            }
+            return count > 0 ? sum / count : 0.0;
+        };
+        const qsizetype filesBefore = tileFiles();
+        Settings        wide = settings;
+        wide.width = 2304; // (4.24 million pixels: a tile of 2048 columns and one of 256)
+        wide.height = 1840;
+        wide.samples = 4;
+        wide.denoise = 0;
+        std::vector<float> grainy;
+        const State        s1 = render(engine, test.scene, wide, grainy, false);
+        wide.denoise = 1;
+        std::vector<float> clean;
+        const State        s2 = render(engine, test.scene, wide, clean, false);
+        const bool         both = s1 == State::Finished && s2 == State::Finished;
+        const double       grainyLeft = grain(grainy, wide.width, wide.height, 0, 2048);
+        const double       cleanLeft = grain(clean, wide.width, wide.height, 0, 2048);
+        const double       grainyRight = grain(grainy, wide.width, wide.height, 2048, wide.width);
+        const double       cleanRight = grain(clean, wide.width, wide.height, 2048, wide.width);
+        check(both && grainyLeft > 0.0 && cleanLeft < grainyLeft * 0.5, "a render of more than one tile is denoised (its first tile)",
+              QStringLiteral("grain %1 denoised, %2 not").arg(cleanLeft, 0, 'f', 5).arg(grainyLeft, 0, 'f', 5));
+        check(both && grainyRight > 0.0 && cleanRight < grainyRight * 0.5, "… and its second tile",
+              QStringLiteral("grain %1 denoised, %2 not").arg(cleanRight, 0, 'f', 5).arg(grainyRight, 0, 'f', 5));
+        const Pixel wideCorner = meanAt(clean, wide.width, wide.height, 6, 6);
+        check(std::abs(wideCorner.r - 0.10f) < 0.01f && std::abs(wideCorner.g - 0.20f) < 0.01f && std::abs(wideCorner.b - 0.30f) < 0.01f,
+              "… with the backdrop as it is",
+              QStringLiteral("%1 %2 %3").arg(wideCorner.r, 0, 'f', 3).arg(wideCorner.g, 0, 'f', 3).arg(wideCorner.b, 0, 'f', 3));
+        check(tileFiles() == filesBefore, "… and it leaves no tile file behind",
+              QStringLiteral("%1 file(s) before, %2 after").arg(filesBefore).arg(tileFiles()));
     }
 
     // A DEVICE THE ENGINE DOES NOT HAVE. The Render window stores a device's id, and the card may

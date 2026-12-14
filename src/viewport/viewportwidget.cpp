@@ -533,6 +533,10 @@ bool ViewportWidget::renderCartoon(int width, int height, bool transparent, Cart
     return m_window->renderCartoon(width, height, transparent, out, error);
 }
 
+int ViewportWidget::cartoonMapsForRender(bool start) {
+    return m_window ? m_window->cartoonMapsForRender(start) : 0;
+}
+
 QSize ViewportWidget::viewportPixelSize() const {
     return m_window ? m_window->pixelExtent() : QSize();
 }

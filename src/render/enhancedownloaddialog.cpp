@@ -27,10 +27,6 @@ namespace pose {
 
 namespace {
 
-QString sizeText(qint64 bytes) {
-    return QLocale::system().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
-}
-
 /// A link in the accent color (QSS reaches no `<a>` inside a QLabel: the color is said inline).
 QString link(const QString& url, const QString& text) {
     return QStringLiteral("<a href=\"%1\" style=\"color:%2;\">%3</a>")
@@ -68,7 +64,7 @@ EnhanceDownloadDialog::EnhanceDownloadDialog(QWidget* parent, const QString& man
     about->setWordWrap(true);
     about->setText(tr("It is downloaded once (%1) and kept on this computer. AI Enhance then runs entirely here: "
                       "nothing of your scene or your pictures is sent anywhere.")
-                       .arg(sizeText(missing)));
+                       .arg(enhanceSizeText(missing)));
     layout->addWidget(about);
 
     // What the files are: each with its size and its license, and where they come from.
@@ -76,7 +72,7 @@ EnhanceDownloadDialog::EnhanceDownloadDialog(QWidget* parent, const QString& man
     QSet<QString> hosts;
     for (const EnhanceModelFile& file : manifest.files) {
         rows << tr("%1 — %2, %3").arg(link(file.source.isEmpty() ? file.url : file.source, file.name),
-                                     sizeText(file.bytes), file.license.toHtmlEscaped());
+                                     enhanceSizeText(file.bytes), file.license.toHtmlEscaped());
         hosts.insert(QUrl(file.url).host());
     }
     QStringList hostList(hosts.cbegin(), hosts.cend());
@@ -116,11 +112,17 @@ EnhanceDownloadDialog::EnhanceDownloadDialog(QWidget* parent, const QString& man
         if (!m_running) {
             return;
         }
+        if (m_progress->maximum() == 0) {
+            m_progress->setRange(0, 1000); // (back from a file's check: verifying, below)
+        }
         m_progress->setValue(total > 0 ? static_cast<int>(1000.0 * static_cast<double>(done) / static_cast<double>(total)) : 0);
-        m_status->setText(tr("Downloading %1: %2 of %3").arg(file, sizeText(done), sizeText(total)));
+        m_status->setText(tr("Downloading %1: %2 of %3").arg(file, enhanceSizeText(done), enhanceSizeText(total)));
     });
     connect(downloader, &EnhanceDownloader::verifying, this, [this](const QString& file) {
         if (m_running) {
+            // (A file of gigabytes takes a while to check, with nothing to count: the bar says
+            // "at work" where it stood still at the download's last value.)
+            m_progress->setRange(0, 0);
             m_status->setText(tr("Checking %1…").arg(file));
         }
     });
@@ -135,7 +137,10 @@ EnhanceDownloadDialog::EnhanceDownloadDialog(QWidget* parent, const QString& man
             return;
         }
         m_running = false;
-        m_status->setText(tr("The download stopped: %1\nWhat arrived is kept: trying again goes on from there.").arg(message));
+        m_progress->setRange(0, 1000);
+        // (The downloader's own words: it says what was kept and what was not — a file that failed
+        // its check was deleted, and "what arrived is kept" under that was a contradiction.)
+        m_status->setText(message);
         m_download->setText(tr("Try Again"));
         m_download->setEnabled(true);
     });

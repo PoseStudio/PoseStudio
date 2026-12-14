@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QSet>
 
@@ -452,6 +453,11 @@ QStringList enhanceRoleFolders(const QString& role)
     if (role == QLatin1String("vae"))
         return {QLatin1String(EnhanceFolder::kVae)};
     return {};
+}
+
+QString enhanceSizeText(qint64 bytes)
+{
+    return QLocale::system().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
 }
 
 QString enhanceDownloadPath(const QString& modelsFolder, const EnhanceModelFile& file)

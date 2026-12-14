@@ -14,7 +14,7 @@
  * viewport's shading picker has the Cartoon Shaded mode.
  *
  * What the tab edits is what the viewport's "Cartoon Shaded" mode shows and what a Cartoon render
- * draws (Render → Render Image with the Cartoon engine): the two are one renderer, so the viewport
+ * draws (the Render window's Cartoon tab): the two are one renderer, so the viewport
  * IS the preview. The settings are the scene's, like the Environment tab's dials: saved in a
  * project, back at their defaults after File → New, and undoable — one entry per completed
  * gesture (a scrub, a type-in, a switch, a style, a color pick), through the same bracket the
@@ -84,7 +84,7 @@ private:
     void buildLinesGroup(QVBoxLayout* col);   ///< Lines: the switch, the widths, what is outlined
     void buildEyesGroup(QVBoxLayout* col);    ///< Eyes: the custom iris color (the character's, not a style's)
     void buildPaperGroup(QVBoxLayout* col);   ///< Paper & Glow
-    void buildFooter(QVBoxLayout* col);       ///< Restore Defaults and the hint
+    void buildFooter(QVBoxLayout* col);       ///< Restore Defaults
     /// A scrub row for the field named @p key, appended to @p form.
     void addRow(QFormLayout* form, const char* key, const QString& label, const QString& tip);
     /// A swatch row for the color named @p key. @p dialogTitle titles its color dialog where the
