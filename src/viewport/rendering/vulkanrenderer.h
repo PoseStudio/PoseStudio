@@ -159,6 +159,15 @@ public:
         uint32_t           height = 0;
         int                supersample = 1; ///< the factor it was drawn at (may be less than asked: see renderCartoon)
         std::vector<float> rgba;
+        /// THE COMPARISON (the Render window's Compare): the same view drawn as the viewport's
+        /// PBR Shaded mode draws it, at the same size and supersampling, laid out as `rgba`.
+        /// Opaque: the composite's own output — display-referred, its tonemap applied, shown
+        /// through the sRGB curve alone (`comparisonTonemap` false). Transparent: the scene's
+        /// LINEAR light before the tonemap, premultiplied by its coverage in alpha, the backdrop
+        /// left out — shown as a transparent engine render is, through the ACES fit where the
+        /// scene's tonemap is on (`comparisonTonemap`). Empty where it was not asked for.
+        std::vector<float> comparison;
+        bool               comparisonTonemap = false;
     };
     /// Draws it, offscreen, through the viewport camera as a picture of @p width × @p height
     /// frames it (the camera's height kept), at @p supersample times that size each way and
@@ -170,8 +179,10 @@ public:
     /// False for an empty size. An offscreen render: renderSplatLayers' contract applies (the GUI
     /// thread, between frames; the device is waited for; frame slot 0 is the picture's). The
     /// scene is put into the cartoon mode and a clean frame for the picture's length and put
-    /// back, whatever the outcome.
-    bool renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out);
+    /// back, whatever the outcome. @p comparison also draws CartoonImage::comparison (the PBR
+    /// Shaded mode's picture of the same view: one more draw of the scene, in a submit of its own).
+    bool renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out,
+                       bool comparison = false);
 
     /// Records the new physical-pixel size; the actual swapchain rebuild is deferred to
     /// the next drawFrame() so a burst of resize events coalesces into one rebuild.
@@ -302,11 +313,14 @@ private:
     /// @p postEffects off skips the SSS blur and the bloom / Glow (VR Mode's reduced effects);
     /// @p picture: a clean frame of a render — no outline mask, no grid lines (the floor's shadow
     /// alone), no GPU timing; @p clearOverride: the scene pass's clear color in place of the
-    /// mode's own (a transparent render draws the scene over black and over white).
+    /// mode's own (a transparent render draws the scene over black and over white), with every
+    /// backdrop left out — the image backdrop and the PBR mode's panorama alike; @p extractBloom
+    /// off keeps the bloom / Glow target as an earlier draw left it while the SSS blur still runs
+    /// (a transparent render's second draw adds the first draw's bloom: renderCartoonAt).
     bool recordScenePasses(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot,
                            const SceneTargets& targets, VkExtent2D extent, bool postEffects = true,
                            bool asyncSplatSort = false, bool picture = false,
-                           const glm::vec3* clearOverride = nullptr);
+                           const glm::vec3* clearOverride = nullptr, bool extractBloom = true);
     /// THE IMAGE BACKDROP into the scene pass just begun (first, before anything else draws):
     /// placed for @p extent, adjusted, taken back through the frame's display transform; @p flat
     /// is the frame's clear color, written beside the picture; @p floorShadow lays the floor's
@@ -316,7 +330,8 @@ private:
     bool recordBackdrop(VkCommandBuffer cmd, VkExtent2D extent, const glm::vec3& flat, uint32_t frameSlot,
                         bool floorShadow, VkDescriptorSet tracedSet = VK_NULL_HANDLE);
     /// renderCartoon at one supersampling factor (throws where the device cannot hold it).
-    void renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out);
+    void renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent, bool comparison,
+                         CartoonImage& out);
     /// Whether this frame's composite adds the bloom target, and by how much: the PBR mode's
     /// bloom, or the cartoon renderer's Glow (recordScenePasses rendered it under the same rule).
     bool sceneBloom(bool postEffects, float& strength) const;

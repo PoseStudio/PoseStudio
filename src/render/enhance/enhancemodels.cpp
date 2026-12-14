@@ -8,6 +8,7 @@
 
 #include "enhancemodels.h"
 
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -422,6 +423,42 @@ bool applyEnhanceOverride(const QByteArray& json, EnhanceRecipe& recipe, Enhance
         *extra = said;
     }
     return true;
+}
+
+bool readEnhanceLoraSettings(const QByteArray& json, EnhanceLoraSettings& out, QString* error)
+{
+    QJsonObject object;
+    if (!parseObject(json, object, error))
+        return false;
+    EnhanceLoraSettings said;
+    qint64 weight = said.weight;
+    if (!readString(object, QStringLiteral("name"), said.name, false, error)
+        || !readString(object, QStringLiteral("triggerWords"), said.triggerWords, false, error)
+        || !readWhole(object, QStringLiteral("weight"), 0, kMostLoraWeightPercent, weight, error))
+        return false;
+    said.name = said.name.trimmed();
+    said.triggerWords = said.triggerWords.trimmed();
+    said.weight = static_cast<int>(weight);
+    out = said;
+    return true;
+}
+
+QStringList enhanceRoleFolders(const QString& role)
+{
+    if (role == QLatin1String("diffusion"))
+        return {QLatin1String(EnhanceFolder::kDiffusionModels), QLatin1String(EnhanceFolder::kUnet)};
+    if (role == QLatin1String("textEncoder"))
+        return {QLatin1String(EnhanceFolder::kTextEncoders), QLatin1String(EnhanceFolder::kClip)};
+    if (role == QLatin1String("vae"))
+        return {QLatin1String(EnhanceFolder::kVae)};
+    return {};
+}
+
+QString enhanceDownloadPath(const QString& modelsFolder, const EnhanceModelFile& file)
+{
+    const QStringList folders = enhanceRoleFolders(file.role);
+    const QDir root(modelsFolder);
+    return folders.isEmpty() ? root.filePath(file.name) : QDir(root.filePath(folders.front())).filePath(file.name);
 }
 
 } // namespace pose

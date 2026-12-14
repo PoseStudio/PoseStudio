@@ -119,12 +119,13 @@ void EnhanceDownloader::setRetries(int retries, int delayMs)
 
 QString EnhanceDownloader::partialPath() const
 {
-    return QDir(m_folder).filePath(partialName(m_items.at(m_index).file.name));
+    const QString done = enhanceDownloadPath(m_folder, m_items.at(m_index).file);
+    return QDir(QFileInfo(done).path()).filePath(partialName(m_items.at(m_index).file.name));
 }
 
 QString EnhanceDownloader::finalPath() const
 {
-    return QDir(m_folder).filePath(m_items.at(m_index).file.name);
+    return enhanceDownloadPath(m_folder, m_items.at(m_index).file);
 }
 
 void EnhanceDownloader::start(const EnhanceManifest& manifest, const QString& folder)
@@ -143,18 +144,23 @@ void EnhanceDownloader::start(const EnhanceManifest& manifest, const QString& fo
         fail(tr("Nothing is downloaded in a scripted or test run."));
         return;
     }
-    if (!QDir().mkpath(folder)) {
-        fail(tr("The folder %1 could not be made.").arg(QDir::toNativeSeparators(folder)));
-        return;
+    // (Each file goes into the models folder's folder of its role: enhancemodels.h's layout.)
+    for (const EnhanceModelFile& file : manifest.files) {
+        const QString into = QFileInfo(enhanceDownloadPath(folder, file)).path();
+        if (!QDir().mkpath(into)) {
+            fail(tr("The folder %1 could not be made.").arg(QDir::toNativeSeparators(into)));
+            return;
+        }
     }
     qint64 have = 0;
     for (const EnhanceModelFile& file : manifest.files) {
-        const QFileInfo done(QDir(folder).filePath(file.name));
+        const QString path = enhanceDownloadPath(folder, file);
+        const QFileInfo done(path);
         if (done.isFile() && done.size() == file.bytes)
             continue;  // there already (checked when it was downloaded)
         Item item;
         item.file = file;
-        const QFileInfo part(QDir(folder).filePath(partialName(file.name)));
+        const QFileInfo part(QDir(QFileInfo(path).path()).filePath(partialName(file.name)));
         if (part.isFile() && part.size() <= file.bytes)
             item.partialAtStart = part.size();
         m_total += file.bytes;
@@ -335,8 +341,16 @@ void EnhanceDownloader::replyFinished()
     m_reply->disconnect(this);
     m_reply->deleteLater();
     m_reply = nullptr;
-    m_file.flush();
+    // (What was written is on the disk before it is counted: a drive that filled up says so at the
+    // flush — and unasked, the checksum then read a short file, called the HOST's file wrong and
+    // deleted the gigabytes that had arrived.)
+    const bool flushed = m_file.flush();
+    const QString flushError = m_file.errorString();
     m_file.close();
+    if (!flushed) {
+        fail(tr("%1 could not be written: %2").arg(QDir::toNativeSeparators(partialPath()), flushError));
+        return;
+    }
 
     const EnhanceModelFile& file = m_items.at(m_index).file;
     if (m_writing && m_written == file.bytes) {
@@ -354,6 +368,12 @@ void EnhanceDownloader::replyFinished()
         } else {
             fail(tr("The model host would not send %1.").arg(file.name));
         }
+        return;
+    }
+    if (status == 408 || status == 429) {
+        // (The host's own "not now, ask again": too many requests, or it gave up waiting. Tried
+        // again like a dropped connection, where every other 4xx is an answer that will not change.)
+        retryOrFail(tr("the model host answered %1 (try again later)").arg(status));
         return;
     }
     if (status >= 400 && status < 500) {

@@ -444,7 +444,8 @@ bool VulkanRenderer::sceneBloom(bool postEffects, float& strength) const {
 
 bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera, uint32_t frameSlot,
                                        const SceneTargets& targets, VkExtent2D extent, bool postEffects,
-                                       bool asyncSplatSort, bool picture, const glm::vec3* clearOverride) {
+                                       bool asyncSplatSort, bool picture, const glm::vec3* clearOverride,
+                                       bool extractBloom) {
     HdrTarget&   hdr = targets.hdr;
     OutlineMask& outline = targets.outline;
     PostProcess& post = targets.post;
@@ -476,7 +477,10 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
     // Imported meshes first (opaque, depth test+write), then the grid — a transparent overlay
     // that depth-tests against scene geometry and blends; the scene's set 3 + light matrix +
     // shadow dials feed its PCSS ground shadow.
+    // (… and the PBR mode's panorama backdrop likewise: drawn by Scene::record, held back there.)
+    m_scene->setEnvironmentBackdropHeld(clearOverride != nullptr);
     m_scene->record(cmd, camera, frameSlot);
+    m_scene->setEnvironmentBackdropHeld(false);
     const LightingSettings& lighting = m_scene->lightingSettings();
     // (A picture's floor is its shadow alone: the grid's lines are the viewport's.) Over an image
     // backdrop no grid at all: the backdrop has laid the floor's shadow on its picture itself, in
@@ -514,7 +518,7 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
             targets.toon.record(cmd, toonLinesFor(toon, static_cast<float>(extent.height), camera));
         }
         float glow = 0.0f;
-        if (sceneBloom(postEffects, glow)) {
+        if (extractBloom && sceneBloom(postEffects, glow)) {
             post.recordBloom(cmd, kCartoonGlowThreshold);
         }
     }
@@ -528,7 +532,7 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
         if (m_scene->hasMeshes()) {
             post.recordSss(cmd); // diffuses skin in place (HDR alpha = the SSS mask)
         }
-        if (!kNoBloom) {
+        if (!kNoBloom && extractBloom) {
             post.recordBloom(cmd); // then blooms the diffused image
         }
     }

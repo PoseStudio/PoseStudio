@@ -8,6 +8,18 @@
  * A handler may end the helper (kill(), quit()) from inside itself; the reading loops check
  * after every handler whether the process is still there. A handler must not destroy this
  * object: its owner keeps it, and ends the process instead.
+ *
+ * WHAT A HELPER WRITES IS NOT TRUSTED TO BE WELL FORMED (2026-12-13). It is a separate program —
+ * the one beside the application, or whatever POSESTUDIO_ENHANCE_HELPER names — and one that is
+ * damaged, of another build, or out of memory half way through a line must cost a pass, never the
+ * application: an event whose fields are of the wrong kind is passed over (the handlers read
+ * fields with nlohmann's value(), which THROWS on a field of another type, and an exception that
+ * leaves a slot ends the process), and a line that never ends is cut off at kMostLineBytes.
+ *
+ * AND THE PROCESS OBJECT IS NEVER DELETED INSIDE ITS OWN SIGNAL: kill() and quit() are reached
+ * from the event handlers, which run inside readyReadStandardOutput — they end the process, wait
+ * for it, and leave the object to the event loop (deleteLater; it is the owner's child, so an
+ * owner that goes first takes it along).
  */
 
 #include "enhancehelperprocess.h"
@@ -17,6 +29,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QTimer>
 #include <QtDebug>
 
 #include <string>
@@ -27,6 +40,8 @@ namespace {
 
 constexpr int kLogTailKept = 24;
 constexpr int kLogTailQuoted = 6;
+/// The most bytes of one line that are kept (an event is a few hundred; a log line likewise).
+constexpr qsizetype kMostLineBytes = 1 << 20;
 
 QString tr(const char* text) {
     return QCoreApplication::translate("EnhanceHelperProcess", text);
@@ -52,6 +67,7 @@ bool EnhanceHelperProcess::launch(const QString& program, QString* error) {
     m_outBuffer.clear();
     m_errBuffer.clear();
     m_logTail.clear();
+    const int serial = ++m_launches;
     m_process = new QProcess(m_owner);
     m_process->setProgram(program);
     m_process->setWorkingDirectory(QFileInfo(program).absolutePath());
@@ -61,12 +77,19 @@ bool EnhanceHelperProcess::launch(const QString& program, QString* error) {
     QObject::connect(m_process, &QProcess::finished, m_owner, [this](int exitCode, QProcess::ExitStatus status) {
         ended(status == QProcess::CrashExit ? tr("it crashed") : tr("exit code %1").arg(exitCode));
     });
-    QObject::connect(m_process, &QProcess::errorOccurred, m_owner, [this](QProcess::ProcessError error) {
-        // (A process that ran and ended also reports finished(), which says the rest.)
-        if (error == QProcess::FailedToStart && m_process != nullptr) {
-            ended(tr("it could not be started: %1").arg(m_process->errorString()));
-        }
-    });
+    // (QUEUED: a program that will not start says so from INSIDE start() on Windows — the end
+    // handler would then run before launch() has returned, and its caller, told "started", would
+    // go on to wait for a helper it had already been told was gone. From the event loop, and only
+    // if this launch's process is still the one: a queued call outlives a disconnect.)
+    QObject::connect(
+        m_process, &QProcess::errorOccurred, m_owner,
+        [this, serial](QProcess::ProcessError error) {
+            // (A process that ran and ended also reports finished(), which says the rest.)
+            if (error == QProcess::FailedToStart && m_process != nullptr && serial == m_launches) {
+                ended(tr("it could not be started: %1").arg(m_process->errorString()));
+            }
+        },
+        Qt::QueuedConnection);
     m_process->start();
     return true;
 }
@@ -86,7 +109,7 @@ void EnhanceHelperProcess::kill() {
     process->disconnect(m_owner);
     process->kill();
     process->waitForFinished(3000);
-    delete process;
+    process->deleteLater(); // (never deleted here: see the file comment)
 }
 
 void EnhanceHelperProcess::quit(int waitMs) {
@@ -102,7 +125,26 @@ void EnhanceHelperProcess::quit(int waitMs) {
         process->kill();
         process->waitForFinished(3000);
     }
-    delete process;
+    process->deleteLater();
+}
+
+void EnhanceHelperProcess::quitLater(int killAfterMs) {
+    if (m_process == nullptr) {
+        return;
+    }
+    QProcess* process = m_process;
+    m_process = nullptr;
+    process->disconnect(m_owner);
+    if (process->state() == QProcess::NotRunning) {
+        process->deleteLater();
+        return;
+    }
+    process->write(QByteArray::fromStdString(enhance::toLine({{"cmd", enhance::kCmdQuit}})));
+    process->closeWriteChannel();
+    // It goes by itself — a fifth of a second with a model on the card — and the object with it;
+    // one that does not is killed. (Its owner going first kills and waits, as QProcess does.)
+    QObject::connect(process, &QProcess::finished, process, &QObject::deleteLater);
+    QTimer::singleShot(killAfterMs, process, [process]() { process->kill(); });
 }
 
 QString EnhanceHelperProcess::withLog(const QString& message) const {
@@ -133,6 +175,11 @@ void EnhanceHelperProcess::readEvents() {
         return;
     }
     m_outBuffer += m_process->readAllStandardOutput();
+    if (m_outBuffer.size() > kMostLineBytes && m_outBuffer.indexOf('\n') < 0) {
+        qWarning().noquote() << "[enhance] a line of" << m_outBuffer.size() << "bytes with no end: dropped";
+        m_outBuffer.clear();
+        return;
+    }
     qsizetype end = 0;
     while (m_process != nullptr && (end = m_outBuffer.indexOf('\n')) >= 0) {
         QByteArray line = m_outBuffer.left(end);
@@ -148,7 +195,14 @@ void EnhanceHelperProcess::readEvents() {
             qWarning().noquote() << "[enhance] not an event:" << QString::fromUtf8(line.left(200));
             continue;
         }
-        m_onEvent(event);
+        try {
+            m_onEvent(event);
+        } catch (const nlohmann::json::exception& problem) {
+            // (A field of the wrong kind: this event is passed over. What waited for it — a pass,
+            // a file being read — ends by its own timeout, or by the helper's end.)
+            qWarning().noquote() << "[enhance] an event with a field of the wrong kind (" << problem.what()
+                                 << "):" << QString::fromUtf8(line.left(200));
+        }
     }
 }
 
@@ -157,6 +211,10 @@ void EnhanceHelperProcess::readLog() {
         return;
     }
     m_errBuffer += m_process->readAllStandardError();
+    if (m_errBuffer.size() > kMostLineBytes && m_errBuffer.indexOf('\n') < 0) {
+        m_errBuffer.clear(); // (a log line with no end: dropped)
+        return;
+    }
     qsizetype end = 0;
     while ((end = m_errBuffer.indexOf('\n')) >= 0) {
         const QString line = QString::fromUtf8(m_errBuffer.left(end)).trimmed();

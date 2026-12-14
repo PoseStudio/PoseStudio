@@ -442,12 +442,16 @@ int VulkanWindow::loadProjectFile(const QString& path,
         m_deferred.environmentPath = savedHdri;
     }
     //    THE IMAGE BACKDROP's picture: where the file says, else found again by its file name in
-    //    the backdrop menu's folders (a library moved, a built-in picture that came with another
+    //    the libraries' Backdrops folders (a library moved, a built-in picture that came with another
     //    install); found nowhere, the backdrop is turned OFF and the log says so — the scene is
     //    not shown in front of a flat grey that the file never meant. (Its dials are the
     //    lighting's, restored above; a project saved before there were image backdrops names
     //    none, and its mode is never Image.)
+    //    (A file of the Image mode that names NO picture is the mode as the user left it — chosen,
+    //    no picture yet: it opens so, since 2026-12-13, when the mode stopped taking a picture of
+    //    its own.)
     QString backdropPicture = QString::fromStdString(doc.environment.backdropImage);
+    bool    pictureLost = false;
     if (!backdropPicture.isEmpty() && !QFileInfo::exists(backdropPicture)) {
         const QString found = LibraryPaths::backdropNamed(QFileInfo(backdropPicture).fileName());
         if (!found.isEmpty()) {
@@ -456,9 +460,10 @@ int VulkanWindow::loadProjectFile(const QString& path,
         } else {
             qWarning() << "[project] the saved backdrop picture is missing; the backdrop is turned off:" << backdropPicture;
             backdropPicture.clear();
+            pictureLost = true;
         }
     }
-    if (backdropPicture.isEmpty() && m_deferred.lighting.backdropMode == kBackdropImage) {
+    if (pictureLost && m_deferred.lighting.backdropMode == kBackdropImage) {
         m_deferred.lighting.backdropMode = kBackdropOff;
     }
     m_deferred.backdropImagePath = backdropPicture;

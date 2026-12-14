@@ -65,6 +65,8 @@ using checktool::check;
 using checktool::note;
 using checktool::section;
 using pose::EnhanceDownloader;
+using pose::EnhanceLoraChoice;
+using pose::EnhanceLoraFit;
 using pose::EnhanceManifest;
 using pose::EnhanceModelChoice;
 using pose::EnhanceModelFile;
@@ -320,6 +322,27 @@ void checkDescriptions()
     check(!pose::applyEnhanceOverride(R"({"steps": -3})", recipe, &said, &error) && recipe.steps == 6,
           "a damaged override is refused and changes nothing", error);
 
+    // A LoRA's settings file (2026-12-13).
+    pose::EnhanceLoraSettings loraSaid;
+    check(pose::readEnhanceLoraSettings(R"({"name": " Ink ", "triggerWords": " ink style ", "weight": 70})", loraSaid,
+                                        &error)
+              && loraSaid.name == QLatin1String("Ink") && loraSaid.triggerWords == QLatin1String("ink style")
+              && loraSaid.weight == 70,
+          "a LoRA's settings are read: its name, its trigger words and its weight in percent", error);
+    check(pose::readEnhanceLoraSettings("{}", loraSaid, &error) && loraSaid.name.isEmpty()
+              && loraSaid.triggerWords.isEmpty() && loraSaid.weight == 100,
+          "a settings file that names nothing: the file's name and the usual weight", error);
+    for (const char* damaged : {R"({"weight": 151})", R"({"weight": -1})", R"({"weight": "a lot"})",
+                                R"({"triggerWords": 3})", R"({"name": ["a"]})", "[1, 2]", "not json"}) {
+        loraSaid = pose::EnhanceLoraSettings();
+        loraSaid.name = QStringLiteral("kept");
+        check(!pose::readEnhanceLoraSettings(damaged, loraSaid, &error) && loraSaid.name == QLatin1String("kept")
+                  && !error.isEmpty(),
+              QStringLiteral("a damaged LoRA settings file is refused, naming why, and changes nothing: %1")
+                  .arg(QString::fromUtf8(damaged)),
+              error);
+    }
+
     // Every description shipped.
     section("the descriptions shipped (engines/enhance/models)");
     const QDir shipped(QStringLiteral(POSESTUDIO_ENHANCE_MODELS_SOURCE));
@@ -361,13 +384,16 @@ void checkDescriptions()
         pose::readEnhanceManifest(checktool::readFile(shipped.filePath(QStringLiteral("flux2-klein-4b.json"))), klein, &error);
     check(kleinRead && klein.family == QLatin1String("Flux.2 klein") && klein.defaults.recipe == QLatin1String("edit")
               && klein.defaults.steps == 8 && klein.defaults.strength == 50
-              && qAbs(klein.defaults.denoiseFor(50) - 0.6) < 1e-12 && klein.totalBytes() == 5125780750ll,
-          "the standard model: FLUX.2 klein 4B, edit, 8 steps, Strength 50 = denoise 0.6, 4.77 GiB",
+              && klein.defaults.denoiseFor(50) == 0.625 && klein.defaults.denoiseFor(100) == 0.875
+              && klein.totalBytes() == 5125780750ll,
+          // (0.625 and 0.875 EXACTLY — whole steps of its 8: the pictures Strength 50 and 100 made
+          // before the schedule was begun at the share itself, 2026-12-13.)
+          "the standard model: FLUX.2 klein 4B, edit, 8 steps, Strength 50 = denoise 0.625 and 100 = 0.875, 4.77 GiB",
           QStringLiteral("%1 bytes").arg(klein.totalBytes()));
     check(kleinRead && klein.defaults.hasCloseups() && klein.defaults.closeupSize == 512
-              && qAbs(klein.defaults.closeupDenoiseFor(50) - 0.5) < 1e-12 && klein.defaults.negative.isEmpty()
+              && klein.defaults.closeupDenoiseFor(50) == 0.625 && klein.defaults.negative.isEmpty()
               && klein.defaults.cfgFor(QStringLiteral("spots")) == 1.5,
-          "the standard model makes close-ups (512, denoise 0.5 at Strength 50) and takes a negative prompt at cfg 1.5, "
+          "the standard model makes close-ups (512, denoise 0.625 at Strength 50) and takes a negative prompt at cfg 1.5, "
           "with none of its own");
     bool apache = kleinRead;
     for (const EnhanceModelFile& f : klein.files)
@@ -429,7 +455,18 @@ void checkStore(const QString& root)
     // The descriptions: a manifest of the "fake" family, its files small.
     const QByteArray te(300, 't');
     const QByteArray vae(200, 'v');
-    const QByteArray model(500, 'm');
+    // (The diffusion file is a small model whose layers have sizes, so a LoRA can be matched to it
+    // once it is downloaded: THE LORAS.)
+    QByteArray model;
+    {
+        const QString shapedPath = QDir(root).filePath(QStringLiteral("scratch/standard.gguf"));
+        QDir().mkpath(QFileInfo(shapedPath).path());
+        testmodels::writeGgufShaped(shapedPath.toStdWString(), testmodels::shapedModel(32), "flux");
+        QFile shaped(shapedPath);
+        if (shaped.open(QIODevice::ReadOnly))
+            model = shaped.readAll();
+    }
+    check(model.size() > 100, "the standard model's stand-in diffusion file is made");
     const QString manifest = QStringLiteral(R"({
       "format": "posestudio.enhance-model", "version": 1, "id": "fake-test", "name": "Fake Standard",
       "family": "fake",
@@ -524,7 +561,8 @@ void checkStore(const QString& root)
           "a diffusion-only file is a model that carries neither");
     check(!encoderResult.ok && encoderResult.error.contains(QLatin1String("text encoder")),
           "a text encoder alone is no model, and says so", encoderResult.error);
-    check(!loraResult.ok && loraResult.error.contains(QLatin1String("LoRA")), "a LoRA is no model, and says so",
+    check(!loraResult.ok && loraResult.lora && loraResult.shapes.isEmpty(),
+          "a LoRA is no model: it is read as a LoRA (this one's layers have no sizes to match a model by)",
           loraResult.error);
     for (auto it = heard.byFile.constBegin(); it != heard.byFile.constEnd(); ++it)
         store.setProbeResult(it.key(), it.value());
@@ -537,7 +575,8 @@ void checkStore(const QString& root)
     const EnhanceModelChoice* diffusionChoice = choiceOf(choices, PathRules::cleanedPath(diffusionOnly));
     check(choices.size() == 4, "the picker lists the standard model and the three model files",
           QString::number(choices.size()));
-    check(standardChoice != nullptr && !standardChoice->ready && standardChoice->missingBytes == 1000
+    check(standardChoice != nullptr && !standardChoice->ready
+              && standardChoice->missingBytes == te.size() + vae.size() + model.size()
               && standardChoice->name == QLatin1String("Fake Standard") && standardChoice->recipe.steps == 8,
           "the standard model, not downloaded: its bytes to fetch and its own recipe");
     check(wholeChoice != nullptr && wholeChoice->ready && wholeChoice->name == QLatin1String("Whole Checkpoint")
@@ -552,24 +591,35 @@ void checkStore(const QString& root)
           "the diffusion-only file: its override's name and recipe, waiting for the standard model's text encoder and VAE",
           diffusionChoice != nullptr ? diffusionChoice->note : QString());
 
-    // The standard model's text encoder and VAE downloaded (here: written at their size).
-    writeBytes(QDir(standard).filePath(QStringLiteral("fake-te.gguf")), te);
-    writeBytes(QDir(standard).filePath(QStringLiteral("fake-vae.safetensors")), vae);
-    writeBytes(QDir(standard).filePath(QStringLiteral("fake-model.gguf")), model.left(100));  // half done
+    // The standard model's text encoder and VAE downloaded (here: written at their size) — into
+    // the folders of their roles (the layout of a ComfyUI models folder, 2026-12-13).
+    const QString standardTe = QDir(standard).filePath(QStringLiteral("text_encoders/fake-te.gguf"));
+    const QString standardVae = QDir(standard).filePath(QStringLiteral("vae/fake-vae.safetensors"));
+    const QString standardModel = QDir(standard).filePath(QStringLiteral("diffusion_models/fake-model.gguf"));
+    check(standardChoice != nullptr && PathRules::samePath(standardChoice->model.diffusion, standardModel)
+              && PathRules::samePath(standardChoice->model.textEncoder, standardTe)
+              && PathRules::samePath(standardChoice->model.vae, standardVae),
+          "a standard model not downloaded: its files are to go into the folders of their roles",
+          standardChoice != nullptr ? standardChoice->model.diffusion : QString());
+    writeBytes(standardTe, te);
+    writeBytes(standardVae, vae);
+    writeBytes(standardModel, model.left(100));  // half done
     choices = store.choices();
     diffusionChoice = choiceOf(choices, PathRules::cleanedPath(diffusionOnly));
     standardChoice = choiceOf(choices, QStringLiteral("standard:fake-test"));
     check(diffusionChoice != nullptr && diffusionChoice->ready
-              && PathRules::samePath(diffusionChoice->model.textEncoder, QDir(standard).filePath(QStringLiteral("fake-te.gguf")))
-              && PathRules::samePath(diffusionChoice->model.vae, QDir(standard).filePath(QStringLiteral("fake-vae.safetensors"))),
+              && PathRules::samePath(diffusionChoice->model.textEncoder, standardTe)
+              && PathRules::samePath(diffusionChoice->model.vae, standardVae),
           "with them there, the diffusion-only file runs with the standard model's text encoder and VAE");
-    check(standardChoice != nullptr && !standardChoice->ready && standardChoice->missingBytes == 500,
+    check(standardChoice != nullptr && !standardChoice->ready && standardChoice->missingBytes == model.size(),
           "a standard file not at its size is not installed");
-    writeBytes(QDir(standard).filePath(QStringLiteral("fake-model.gguf")), model);
+    store.refresh();
+    check(store.standardFiles().isEmpty(), "… and is not read for its layers until it is whole");
+    writeBytes(standardModel, model);
     choices = store.choices();
     standardChoice = choiceOf(choices, QStringLiteral("standard:fake-test"));
     check(standardChoice != nullptr && standardChoice->ready && standardChoice->missingBytes == 0
-              && PathRules::samePath(standardChoice->model.diffusion, QDir(standard).filePath(QStringLiteral("fake-model.gguf"))),
+              && PathRules::samePath(standardChoice->model.diffusion, standardModel),
           "with every file at its size, the standard model is installed");
 
     // Settings for the family win over its standard model's.
@@ -594,8 +644,14 @@ void checkStore(const QString& root)
     testmodels::writeGguf(badOverride.toStdWString(), testmodels::diffusionOnly(), "flux");
     writeBytes(QDir(user).filePath(QStringLiteral("Bad Settings.json")), R"({"steps": "many"})");
     store.refresh();
-    // (The text encoder its settings name is a model file of the folder too: it is read, and is none.)
-    check(store.unprobedFiles().size() == 3, "a refresh finds the new files, and only they are to be read",
+    // (The text encoder its settings name is a model file of the folder too: it is read, and is none.
+    // And the standard model's diffusion file, downloaded since, is read for its layers.)
+    const QString standardDiffusion = PathRules::cleanedPath(standardModel);
+    check(store.standardFiles() == QStringList{standardDiffusion},
+          "the standard model's diffusion file, whole, is among the files the helper reads",
+          store.standardFiles().join(QStringLiteral(" | ")));
+    check(store.unprobedFiles().size() == 4 && store.unprobedFiles().contains(standardDiffusion),
+          "a refresh finds the new files and the downloaded standard file, and only they are to be read",
           store.unprobedFiles().join(QStringLiteral(" | ")));
     const Probes more = probe(store.unprobedFiles());
     for (auto it = more.byFile.constBegin(); it != more.byFile.constEnd(); ++it)
@@ -615,6 +671,19 @@ void checkStore(const QString& root)
     check(bad != nullptr && !bad->ready && bad->note.contains(QLatin1String("Bad Settings.json")),
           "a settings file that cannot be read: listed, and not run with settings it was not given",
           bad != nullptr ? bad->note : QString());
+    // A part named on ANOTHER COMPUTER (2026-12-13) is not looked for: asking whether it is there
+    // is a connection to that computer, made whenever the model list is read.
+    for (const char* elsewhere : {R"({"textEncoder": "te.gguf", "vae": "//posestudio-test.invalid/share/vae.safetensors"})",
+                                  R"({"textEncoder": "te.gguf", "vae": "\\\\posestudio-test.invalid\\share\\vae.safetensors"})"}) {
+        writeBytes(QDir(user).filePath(QStringLiteral("own parts/Own Parts.json")), elsewhere);
+        choices = store.choices();
+        own = choiceOf(choices, PathRules::cleanedPath(ownParts));
+        check(own != nullptr && !own->ready && own->note.contains(QLatin1String("another computer")),
+              "a part its settings name on another computer is not looked for, and it says so",
+              own != nullptr ? own->note : QString());
+    }
+    writeBytes(QDir(user).filePath(QStringLiteral("own parts/Own Parts.json")),
+               R"({"textEncoder": "te.gguf", "vae": "no such vae.safetensors"})");
 
     // The cache. (The VAE just written is a model file of the folder too: read first.)
     store.refresh();
@@ -632,6 +701,25 @@ void checkStore(const QString& root)
     again.refresh();
     check(again.unprobedFiles().isEmpty() && again.choices().size() == store.choices().size(),
           "a new store reads it: nothing to read again, the same choices");
+    {
+        // A READING THAT NEVER ENDED (2026-12-13: the helper died over the file, or took too long)
+        // is this run's word, not the file's: not asked again in this run, and not in the cache.
+        EnhanceProbeResult sound;
+        const bool had = store.probeResult(ownParts, sound);
+        EnhanceProbeResult died;
+        died.error = QStringLiteral("The AI Enhance engine stopped while reading it.");
+        died.unfinished = true;
+        store.setProbeResult(ownParts, died);
+        check(had && store.unprobedFiles().isEmpty(), "a file the helper died over is not asked about again in this run");
+        check(store.saveProbeCache(&error), "the cache is written again", error);
+        EnhanceModelStore nextRun(folders);
+        nextRun.refresh();
+        check(nextRun.unprobedFiles() == QStringList{PathRules::cleanedPath(ownParts)},
+              "… and the next run reads it again: what stopped the reading may have been the moment's",
+              nextRun.unprobedFiles().join(QStringLiteral(" | ")));
+        store.setProbeResult(ownParts, sound);
+        store.saveProbeCache(&error);
+    }
     QThread::msleep(20);
     testmodels::writeSafetensors(whole.toStdWString(), testmodels::textEncoderAlone());
     again.refresh();
@@ -640,76 +728,159 @@ void checkStore(const QString& root)
     newer.probeStamp = QStringLiteral("test 2");
     EnhanceModelStore underNewer(newer);
     underNewer.refresh();
-    check(underNewer.unprobedFiles().size() == underNewer.userFiles().size(),
-          "under another PoseStudio every file is read again");
+    check(underNewer.unprobedFiles().size()
+                  == underNewer.userFiles().size() + underNewer.loraFiles().size() + underNewer.standardFiles().size()
+              && underNewer.standardFiles().size() == 1,
+          "under another PoseStudio every file is read again, the standard model's too");
 
-    // ONE MODELS FOLDER (2026-12-12): the standard model's files at its top and the user's own
-    // models in it, side by side.
-    section("one folder for every model");
+    // ONE MODELS FOLDER (2026-12-12), LAID OUT AS COMFYUI'S (2026-12-13): the user's models in its
+    // checkpoints and diffusion_models folders, its LoRAs in loras, the standard model's files in the
+    // folders of their roles — or at its top, where PoseStudio downloaded them before the layout,
+    // until they are moved into place.
+    section("one folder for every model, laid out as ComfyUI's");
     const QString oneFolder = QDir(root).filePath(QStringLiteral("one folder"));
     QDir().mkpath(oneFolder);
-    writeBytes(QDir(oneFolder).filePath(QStringLiteral("fake-model.gguf")), model);
-    writeBytes(QDir(oneFolder).filePath(QStringLiteral("fake-te.gguf")), te);
-    writeBytes(QDir(oneFolder).filePath(QStringLiteral("fake-vae.safetensors")), vae);
+    const auto inOne = [&](const char* path) { return QDir(oneFolder).filePath(QString::fromUtf8(path)); };
+    writeBytes(inOne("fake-model.gguf"), model);              // (downloaded before the layout: at the top)
+    writeBytes(inOne("clip/fake-te.gguf"), te);               // (ComfyUI's earlier name for text_encoders)
+    writeBytes(inOne("vae/fake-vae.safetensors"), vae);
     // (A model of the user's under a standard file's name, in a folder of its own: the user's.)
-    const QString sameName = QDir(oneFolder).filePath(QStringLiteral("mine/fake-model.gguf"));
-    const QString styleLora = QDir(oneFolder).filePath(QStringLiteral("loras/style.safetensors"));
-    const QString partsModel = QDir(oneFolder).filePath(QStringLiteral("parts/Mine Too.gguf"));
-    const QString partsEncoder = QDir(oneFolder).filePath(QStringLiteral("parts/encoder.safetensors"));
+    const QString sameName = inOne("checkpoints/mine/fake-model.gguf");
+    // (THE LORAS FOLDER: `loras`; a LoRA left among the models is refused, saying where it goes.)
+    const QString styleLora = inOne("loras/style.safetensors");
+    const QString looseLora = inOne("checkpoints/loose lora.safetensors");
+    const QString partsModel = inOne("diffusion_models/parts/Mine Too.gguf");
+    const QString partsEncoder = inOne("diffusion_models/parts/encoder.safetensors");
+    const QString strayVae = inOne("checkpoints/vaes/stray vae.safetensors");
+    const QString unetModel = inOne("unet/In Unet.gguf");  // (ComfyUI's earlier name for diffusion_models)
+    // (At the top, where the user's own models went before the layout: in no folder that is read.
+    // And a text encoder of the user's in text_encoders, which is not walked: a model's part.)
+    const QString atTheTop = inOne("At The Top.safetensors");
+    const QString ownEncoder = inOne("text_encoders/other encoder.safetensors");
     check(testmodels::writeGguf(sameName.toStdWString(), testmodels::wholeCheckpoint(), "flux")
               && testmodels::writeSafetensors(styleLora.toStdWString(), testmodels::lora())
+              && testmodels::writeSafetensors(looseLora.toStdWString(), testmodels::lora())
+              && testmodels::writeSafetensors(strayVae.toStdWString(), testmodels::vaeAlone())
               && testmodels::writeGguf(partsModel.toStdWString(), testmodels::diffusionOnly(), "flux")
+              && testmodels::writeGguf(unetModel.toStdWString(), testmodels::diffusionOnly(), "flux")
               && testmodels::writeSafetensors(partsEncoder.toStdWString(), testmodels::textEncoderAlone())
-              && writeBytes(QDir(oneFolder).filePath(QStringLiteral("parts/Mine Too.json")),
-                            R"({"textEncoder": "encoder.safetensors"})"),
+              && testmodels::writeSafetensors(atTheTop.toStdWString(), testmodels::wholeCheckpoint())
+              && testmodels::writeSafetensors(ownEncoder.toStdWString(), testmodels::textEncoderAlone())
+              && writeBytes(inOne("diffusion_models/parts/Mine Too.json"), R"({"textEncoder": "encoder.safetensors"})")
+              && writeBytes(inOne("notes.txt"), "not a model"),
           "the models folder is written");
-    EnhanceModelStore::Folders single;
+    EnhanceModelStore::Folders single = EnhanceModelStore::defaultFolders(oneFolder);
     single.manifests = manifests;
-    single.standard = oneFolder;
-    single.user = {oneFolder};
+    single.probeCache.clear();
     single.probeStamp = QStringLiteral("test 1");
     EnhanceModelStore oneStore(single);
     oneStore.refresh();
     QStringList oneFound = oneStore.userFiles();
     oneFound.sort();
-    QStringList oneExpected = {PathRules::cleanedPath(sameName), PathRules::cleanedPath(styleLora),
-                               PathRules::cleanedPath(partsModel), PathRules::cleanedPath(partsEncoder)};
+    QStringList oneExpected = {PathRules::cleanedPath(sameName), PathRules::cleanedPath(looseLora),
+                               PathRules::cleanedPath(partsModel), PathRules::cleanedPath(partsEncoder),
+                               PathRules::cleanedPath(strayVae), PathRules::cleanedPath(unetModel)};
     oneExpected.sort();
     check(oneFound == oneExpected,
-          "the standard model's files at the folder's top are no files of the user's; the same name in a folder of "
-          "the user's is",
+          "the user's models: checkpoints, diffusion_models and unet, walked; a file under a standard file's name in "
+          "a folder of the user's is the user's; the top and text_encoders are not walked",
           oneFound.join(QStringLiteral(" | ")));
+    check(oneStore.strayFiles() == QStringList{PathRules::cleanedPath(atTheTop)},
+          "a model file at the folder's top is in no folder that is read, and is said — not the standard model's file "
+          "there, nor a file that is no model",
+          oneStore.strayFiles().join(QStringLiteral(" | ")));
+    check(!oneStore.unprobedFiles().contains(PathRules::cleanedPath(atTheTop)), "… and it is never read");
     const Probes oneHeard = probe(oneStore.unprobedFiles());
     for (auto it = oneHeard.byFile.constBegin(); it != oneHeard.byFile.constEnd(); ++it)
         oneStore.setProbeResult(it.key(), it.value());
-    const QVector<EnhanceModelChoice> oneChoices = oneStore.choices();
+    QVector<EnhanceModelChoice> oneChoices = oneStore.choices();
     const EnhanceModelChoice* oneStandard = choiceOf(oneChoices, QStringLiteral("standard:fake-test"));
+    check(oneStandard != nullptr && oneStandard->ready && PathRules::samePath(oneStandard->model.diffusion, inOne("fake-model.gguf"))
+              && PathRules::samePath(oneStandard->model.textEncoder, inOne("clip/fake-te.gguf"))
+              && PathRules::samePath(oneStandard->model.vae, inOne("vae/fake-vae.safetensors")),
+          "the standard model is installed from where its files are: the top (as downloaded before the layout), clip "
+          "and vae");
+
+    // Moved into place: the file at the top goes into diffusion_models; clip is left as it is.
+    QStringList moved;
+    QStringList notMoved;
+    check(oneStore.moveStandardFilesIntoPlace(&moved, &notMoved) == 1
+              && moved == QStringList{PathRules::cleanedPath(inOne("diffusion_models/fake-model.gguf"))}
+              && notMoved.isEmpty() && !QFileInfo::exists(inOne("fake-model.gguf"))
+              && QFileInfo(inOne("diffusion_models/fake-model.gguf")).size() == model.size(),
+          "the standard model's file at the folder's top is moved into the folder of its role (only that one)",
+          moved.join(QStringLiteral(" | ")) + notMoved.join(QStringLiteral(" | ")));
+    check(oneStore.moveStandardFilesIntoPlace() == 0, "… once");
+    oneStore.refresh();
+    oneChoices = oneStore.choices();
+    oneStandard = choiceOf(oneChoices, QStringLiteral("standard:fake-test"));
     check(oneStandard != nullptr && oneStandard->ready
-              && PathRules::samePath(oneStandard->model.diffusion, QDir(oneFolder).filePath(QStringLiteral("fake-model.gguf"))),
-          "the standard model is installed from the folder's top");
-    check(oneChoices.size() == 3 && choiceOf(oneChoices, PathRules::cleanedPath(sameName)) != nullptr
-              && choiceOf(oneChoices, PathRules::cleanedPath(partsModel)) != nullptr,
-          "the list: the standard model and the user's two models, once each", QString::number(oneChoices.size()));
+              && PathRules::samePath(oneStandard->model.diffusion, inOne("diffusion_models/fake-model.gguf"))
+              && !oneStore.userFiles().contains(PathRules::cleanedPath(inOne("diffusion_models/fake-model.gguf"))),
+          "the standard model runs from it there, and diffusion_models' walk takes it for the standard file, not the "
+          "user's");
+    writeBytes(inOne("fake-model.gguf"), model);
+    check(oneStore.moveStandardFilesIntoPlace() == 0 && QFileInfo::exists(inOne("fake-model.gguf")),
+          "a second copy at the top is not moved over the file in place");
+    QFile::remove(inOne("fake-model.gguf"));
+    writeBytes(inOne("fake-model.gguf"), model.left(10));
+    oneStore.refresh();
+    check(oneStore.moveStandardFilesIntoPlace() == 0
+              && [&] {
+                     const QVector<EnhanceModelChoice> now = oneStore.choices();
+                     const EnhanceModelChoice* c = choiceOf(now, QStringLiteral("standard:fake-test"));
+                     return c != nullptr && PathRules::samePath(c->model.diffusion, inOne("diffusion_models/fake-model.gguf"));
+                 }(),
+          "a file of that name at the top not at its size is left there, and the whole one in place is used");
+    QFile::remove(inOne("fake-model.gguf"));
+    oneStore.refresh();
+    check(oneChoices.size() == 4 && choiceOf(oneChoices, PathRules::cleanedPath(sameName)) != nullptr
+              && choiceOf(oneChoices, PathRules::cleanedPath(partsModel)) != nullptr
+              && choiceOf(oneChoices, PathRules::cleanedPath(unetModel)) != nullptr,
+          "the list: the standard model and the user's three models, once each", QString::number(oneChoices.size()));
+    check(oneStore.loraFiles() == QStringList{PathRules::cleanedPath(styleLora)},
+          "the loras folder is walked apart: its file is no file of the models'", oneStore.loraFiles().join(QStringLiteral(" | ")));
     const QVector<EnhanceRefusedFile> refused = oneStore.refusedFiles();
-    check(refused.size() == 1 && PathRules::samePath(refused.front().path, styleLora)
-              && refused.front().reason.contains(QLatin1String("LoRA")),
-          "the files that are no models: the LoRA, with its reason — not the text encoder a model's settings name",
-          refused.isEmpty() ? QString() : refused.front().path + QStringLiteral(": ") + refused.front().reason);
+    QStringList refusedText;
+    for (const EnhanceRefusedFile& r : refused)
+        refusedText << QFileInfo(r.path).fileName() + QStringLiteral(": ") + r.reason;
+    const auto refusedFor = [&](const QString& path) -> QString {
+        for (const EnhanceRefusedFile& r : refused) {
+            if (PathRules::samePath(r.path, path))
+                return r.reason;
+        }
+        return QString();
+    };
+    check(refused.size() == 2 && refusedFor(strayVae).contains(QLatin1String("VAE"))
+              && refusedFor(looseLora).contains(QLatin1String("loras folder")),
+          "the files that are no models: the VAE alone, and the LoRA left among the models, each with its reason — "
+          "not the text encoder a model's settings name",
+          refusedText.join(QStringLiteral(" | ")));
+    const QVector<EnhanceLoraChoice> oneLoras = oneStore.loras();
+    check(oneLoras.size() == 1 && PathRules::samePath(oneLoras.front().key, styleLora)
+              && oneLoras.front().name == QLatin1String("style") && oneLoras.front().weight == 100,
+          "the LoRA is listed as one, under its file's name, at the usual weight");
 
     // The default folders.
     const QString myModels = QDir(root).filePath(QStringLiteral("My Models"));
     const EnhanceModelStore::Folders defaults = EnhanceModelStore::defaultFolders(
         myModels, {QDir(root).filePath(QStringLiteral("other")), myModels + QStringLiteral("/"), QString()});
-    check(defaults.user.size() == 2 && PathRules::samePath(defaults.standard, myModels)
-              && PathRules::samePath(defaults.user.at(0), myModels) && defaults.user.at(1).endsWith(QLatin1String("other"))
+    const QDir my(myModels);
+    check(defaults.user.size() == 4 && PathRules::samePath(defaults.standard, myModels)
+              && PathRules::samePath(defaults.loras, my.filePath(QStringLiteral("loras")))
+              && PathRules::samePath(defaults.user.at(0), my.filePath(QStringLiteral("checkpoints")))
+              && PathRules::samePath(defaults.user.at(1), my.filePath(QStringLiteral("diffusion_models")))
+              && PathRules::samePath(defaults.user.at(2), my.filePath(QStringLiteral("unet")))
+              && defaults.user.at(3).endsWith(QLatin1String("other"))
               && defaults.manifests.endsWith(QLatin1String("engines/enhance/models")),
-          "the default folders: the models folder named is the standard folder and the first user folder, the others "
-          "after it without repeats",
+          "the default folders: the models folder named is the standard folder; its checkpoints, diffusion_models and "
+          "unet the user's, the others after them without repeats; its loras the LoRAs'",
           defaults.user.join(QStringLiteral(" | ")));
     const EnhanceModelStore::Folders unnamed = EnhanceModelStore::defaultFolders(QString());
     check(PathRules::samePath(unnamed.standard, EnhanceModelStore::defaultModelsFolder())
-              && unnamed.standard.endsWith(QLatin1String("AI Models")) && unnamed.user == QStringList{unnamed.standard},
-          "with none named, the default models folder, and it alone", unnamed.standard);
+              && unnamed.standard.endsWith(QLatin1String("AI Models")) && unnamed.user.size() == 3
+              && unnamed.user.front().endsWith(QLatin1String("AI Models/checkpoints")),
+          "with none named, the default models folder, and its folders alone", unnamed.user.join(QStringLiteral(" | ")));
     qputenv("POSESTUDIO_ENHANCE_MODELS_DIR", QDir(root).filePath(QStringLiteral("elsewhere")).toUtf8());
     check(EnhanceModelStore::defaultFolders(QString(), {}).standard.endsWith(QLatin1String("elsewhere")),
           "POSESTUDIO_ENHANCE_MODELS_DIR names the standard folder");
@@ -733,6 +904,9 @@ void checkStore(const QString& root)
           "a file the helper dies reading is no model, and says so", rough.byFile.value(crashFile).error);
     check(!rough.byFile.value(hangFile).ok && rough.byFile.value(hangFile).error.contains(QLatin1String("longer than")),
           "a file the helper takes too long over is no model, and says so", rough.byFile.value(hangFile).error);
+    check(rough.byFile.value(crashFile).unfinished && rough.byFile.value(hangFile).unfinished
+              && !rough.byFile.value(diffusionOnly).unfinished,
+          "both are readings that never ended (kept for this run only); a file that was read is not");
     check(rough.byFile.value(diffusionOnly).ok && rough.byFile.value(fourDeep).ok && starts == 3,
           "a new helper reads the files after each", QStringLiteral("%1 helpers").arg(starts));
 
@@ -746,6 +920,214 @@ void checkStore(const QString& root)
           "a helper that never says ready gives the batch up", mute.problem);
 }
 
+// ---- the LoRAs ---------------------------------------------------------------------------------------
+
+/// THE LORAS (2026-12-13): the LoRAs of the models folder, their settings files, and which model
+/// each fits, read from the sizes of their layers — the standard model's diffusion file read for its
+/// own once it is downloaded.
+void checkLoras(const QString& root)
+{
+    section("the LoRAs, and which model each fits");
+    const QString manifests = QDir(root).filePath(QStringLiteral("descriptions"));
+    const QString models = QDir(root).filePath(QStringLiteral("AI Models"));
+    const QString cache = QDir(root).filePath(QStringLiteral("state/probes.json"));
+    QDir().mkpath(models);
+
+    // The standard model: a diffusion file of width 32, its parts, each in the folder of its role.
+    const QString standardDiffusion = QDir(models).filePath(QStringLiteral("diffusion_models/fake-model.gguf"));
+    QDir().mkpath(QFileInfo(standardDiffusion).path());
+    testmodels::writeGgufShaped(standardDiffusion.toStdWString(), testmodels::shapedModel(32), "flux");
+    const QByteArray model = checktool::readFile(standardDiffusion);
+    const QByteArray te(300, 't');
+    const QByteArray vae(200, 'v');
+    writeBytes(QDir(models).filePath(QStringLiteral("text_encoders/fake-te.gguf")), te);
+    writeBytes(QDir(models).filePath(QStringLiteral("vae/fake-vae.safetensors")), vae);
+    writeBytes(QDir(manifests).filePath(QStringLiteral("fake-test.json")),
+               QStringLiteral(R"({
+      "format": "posestudio.enhance-model", "version": 1, "id": "fake-test", "name": "Fake Standard",
+      "family": "fake",
+      "files": [
+        {"role": "diffusion", "name": "fake-model.gguf", "url": "https://example.com/a", "sha256": "%1", "bytes": %2, "license": "MIT"},
+        {"role": "textEncoder", "name": "fake-te.gguf", "url": "https://example.com/b", "sha256": "%3", "bytes": %4, "license": "MIT"},
+        {"role": "vae", "name": "fake-vae.safetensors", "url": "https://example.com/c", "sha256": "%5", "bytes": %6, "license": "MIT"}
+      ],
+      "defaults": {"recipe": "edit", "steps": 8}
+    })")
+                   .arg(sha256(model)).arg(model.size())
+                   .arg(sha256(te)).arg(te.size())
+                   .arg(sha256(vae)).arg(vae.size())
+                   .toUtf8());
+    writeBytes(QDir(manifests).filePath(QStringLiteral("families.json")), R"({
+      "format": "posestudio.enhance-families", "version": 1, "families": {},
+      "default": {"recipe": "img2img", "steps": 20}
+    })");
+
+    // The user's: a model of width 48, and five LoRAs.
+    const QString ownModel = QDir(models).filePath(QStringLiteral("diffusion_models/mine/Own Model.gguf"));
+    const QString fits = QDir(models).filePath(QStringLiteral("loras/fits.safetensors"));
+    const QString other = QDir(models).filePath(QStringLiteral("loras/other.safetensors"));
+    const QString half = QDir(models).filePath(QStringLiteral("loras/half.safetensors"));
+    const QString plain = QDir(models).filePath(QStringLiteral("loras/plain.safetensors"));
+    const QString broken = QDir(models).filePath(QStringLiteral("loras/broken.safetensors"));
+    QDir().mkpath(QFileInfo(ownModel).path());
+    QDir().mkpath(QFileInfo(fits).path());
+    std::vector<testmodels::Shaped> halfTensors = testmodels::shapedLora(32);
+    {
+        // One kind of layer more, of a size the model of width 32 does not have: 3 of 4 kinds fit.
+        halfTensors.push_back({"lora_unet_double_blocks_1_img_attn_qkv.lora_down.weight", {4, 40}});
+        halfTensors.push_back({"lora_unet_double_blocks_1_img_attn_qkv.lora_up.weight", {120, 4}});
+    }
+    check(testmodels::writeGgufShaped(ownModel.toStdWString(), testmodels::shapedModel(48), "flux")
+              && testmodels::writeSafetensorsShaped(fits.toStdWString(), testmodels::shapedLora(32))
+              && testmodels::writeSafetensorsShaped(other.toStdWString(), testmodels::shapedLora(48))
+              && testmodels::writeSafetensorsShaped(half.toStdWString(), halfTensors)
+              && testmodels::writeSafetensors(plain.toStdWString(), testmodels::lora())
+              && testmodels::writeSafetensors(broken.toStdWString(), testmodels::lora())
+              && writeBytes(QDir(models).filePath(QStringLiteral("loras/fits.json")),
+                            R"({"name": "Ink Lines", "triggerWords": "ink style", "weight": 80})")
+              && writeBytes(QDir(models).filePath(QStringLiteral("loras/broken.json")), R"({"weight": "a lot"})"),
+          "the models folder is written");
+
+    // (And what does not belong: a model in the LoRAs folder, a LoRA left among the models.)
+    const QString modelAmongLoras = QDir(models).filePath(QStringLiteral("loras/a model.gguf"));
+    const QString loraAmongModels = QDir(models).filePath(QStringLiteral("checkpoints/stray lora.safetensors"));
+    QDir().mkpath(QFileInfo(loraAmongModels).path());
+    check(testmodels::writeGgufShaped(modelAmongLoras.toStdWString(), testmodels::shapedModel(16), "flux")
+              && testmodels::writeSafetensorsShaped(loraAmongModels.toStdWString(), testmodels::shapedLora(32)),
+          "a model put among the LoRAs, and a LoRA among the models");
+
+    EnhanceModelStore::Folders folders = EnhanceModelStore::defaultFolders(models);
+    folders.manifests = manifests;
+    folders.probeCache = cache;
+    folders.probeStamp = QStringLiteral("test 1");
+    EnhanceModelStore store(folders);
+    store.refresh();
+    check(store.loraFiles().size() == 6 && !store.userFiles().contains(PathRules::cleanedPath(fits))
+              && store.userFiles().contains(PathRules::cleanedPath(loraAmongModels)),
+          "the loras folder's files are its own, the model folders' the models'",
+          store.loraFiles().join(QStringLiteral(" | ")));
+    check(store.standardFiles() == QStringList{PathRules::cleanedPath(standardDiffusion)},
+          "the standard model's diffusion file, downloaded, is to be read for its layers",
+          store.standardFiles().join(QStringLiteral(" | ")));
+    check(store.unprobedFiles().contains(PathRules::cleanedPath(standardDiffusion))
+              && !store.userFiles().contains(PathRules::cleanedPath(standardDiffusion)),
+          "… with the user's files, though it is no file of theirs");
+    check(store.loras().isEmpty(), "before the helper has read anything, there is no LoRA to list");
+
+    const Probes heard = probe(store.unprobedFiles());
+    for (auto it = heard.byFile.constBegin(); it != heard.byFile.constEnd(); ++it)
+        store.setProbeResult(it.key(), it.value());
+    check(heard.finished && store.unprobedFiles().isEmpty(), "everything is read", heard.problem);
+    EnhanceProbeResult standardRead;
+    check(store.probeResult(standardDiffusion, standardRead) && standardRead.ok && standardRead.shapes.size() == 3,
+          "the standard model's layers: three sizes", QString::number(standardRead.shapes.size()));
+
+    const QVector<EnhanceLoraChoice> loras = store.loras();
+    auto loraOf = [&](const QString& path) -> const EnhanceLoraChoice* {
+        for (const EnhanceLoraChoice& l : loras) {
+            if (PathRules::samePath(l.key, path))
+                return &l;
+        }
+        return nullptr;
+    };
+    check(loras.size() == 5, "every LoRA of the loras folder is listed, and nothing else", QString::number(loras.size()));
+    {
+        const QVector<EnhanceRefusedFile> notLoras = store.refusedLoraFiles();
+        check(notLoras.size() == 1 && PathRules::samePath(notLoras.front().path, modelAmongLoras)
+                  && notLoras.front().reason.contains(QLatin1String("not a LoRA"))
+                  && notLoras.front().reason.contains(QLatin1String("checkpoints")),
+              "a model in the loras folder is no LoRA, and says where it goes",
+              notLoras.isEmpty() ? QString() : notLoras.front().reason);
+        bool strayRefused = false;
+        for (const EnhanceRefusedFile& r : store.refusedFiles())
+            strayRefused = strayRefused || (PathRules::samePath(r.path, loraAmongModels) && r.reason.contains(QLatin1String("loras folder")));
+        check(strayRefused, "a LoRA among the models is no model, and says where it goes");
+    }
+    const EnhanceLoraChoice* fitsLora = loraOf(fits);
+    const EnhanceLoraChoice* otherLora = loraOf(other);
+    const EnhanceLoraChoice* halfLora = loraOf(half);
+    const EnhanceLoraChoice* plainLora = loraOf(plain);
+    const EnhanceLoraChoice* brokenLora = loraOf(broken);
+    check(fitsLora != nullptr && fitsLora->name == QLatin1String("Ink Lines")
+              && fitsLora->triggerWords == QLatin1String("ink style") && fitsLora->weight == 80 && fitsLora->note.isEmpty(),
+          "a LoRA with a settings file: its name, trigger words and weight from it");
+    check(plainLora != nullptr && plainLora->name == QLatin1String("plain") && plainLora->weight == 100
+              && plainLora->triggerWords.isEmpty() && plainLora->shapes.isEmpty(),
+          "a LoRA without one: its file's name at the usual weight");
+    check(brokenLora != nullptr && brokenLora->name == QLatin1String("broken") && brokenLora->weight == 100
+              && brokenLora->note.contains(QLatin1String("broken.json")),
+          "a LoRA whose settings file cannot be read: listed all the same, saying why",
+          brokenLora != nullptr ? brokenLora->note : QString());
+
+    const QVector<EnhanceModelChoice> choices = store.choices();
+    const EnhanceModelChoice* standardChoice = choiceOf(choices, QStringLiteral("standard:fake-test"));
+    const EnhanceModelChoice* ownChoice = choiceOf(choices, PathRules::cleanedPath(ownModel));
+    check(standardChoice != nullptr && standardChoice->ready && ownChoice != nullptr,
+          "the standard model and the user's model are listed");
+    if (fitsLora == nullptr || otherLora == nullptr || halfLora == nullptr || plainLora == nullptr
+        || standardChoice == nullptr || ownChoice == nullptr)
+        return;
+    using Verdict = EnhanceLoraFit::Verdict;
+    check(store.loraFit(*fitsLora, *standardChoice).verdict == Verdict::Fits
+              && store.loraFit(*fitsLora, *standardChoice).note.isEmpty(),
+          "a LoRA made for the standard model fits it");
+    const EnhanceLoraFit otherFit = store.loraFit(*otherLora, *standardChoice);
+    check(otherFit.verdict == Verdict::DoesNotFit && !otherFit.usable()
+              && otherFit.note.contains(QLatin1String("none of the layers")),
+          "a LoRA made for another model does not fit it, and says so", otherFit.note);
+    check(store.loraFit(*otherLora, *ownChoice).verdict == Verdict::Fits
+              && store.loraFit(*fitsLora, *ownChoice).verdict == Verdict::DoesNotFit,
+          "… and it fits the model it was made for, which the first does not");
+    const EnhanceLoraFit halfFit = store.loraFit(*halfLora, *standardChoice);
+    check(halfFit.verdict == Verdict::DoesNotFit && halfFit.note.contains(QLatin1String("1 of the 4")),
+          "a LoRA three quarters of whose layers fit is for another model (under the 90 % asked)", halfFit.note);
+    const EnhanceLoraFit plainFit = store.loraFit(*plainLora, *standardChoice);
+    check(plainFit.verdict == Verdict::Unknown && plainFit.usable() && !plainFit.note.isEmpty(),
+          "a LoRA whose layers have no sizes to read: not known, and usable", plainFit.note);
+
+    // A model the helper has not read: not known.
+    {
+        EnhanceModelStore fresh(folders);
+        fresh.refresh();  // (no cache yet: nothing read)
+        const QVector<EnhanceModelChoice> freshChoices = fresh.choices();
+        const EnhanceModelChoice* freshStandard = choiceOf(freshChoices, QStringLiteral("standard:fake-test"));
+        const EnhanceLoraFit unread = freshStandard != nullptr ? fresh.loraFit(*fitsLora, *freshStandard) : EnhanceLoraFit();
+        check(freshStandard != nullptr && unread.verdict == Verdict::Unknown && unread.usable()
+                  && unread.note.contains(QLatin1String("not been read")),
+              "a model the helper has not read yet: whether a LoRA fits it is not known", unread.note);
+    }
+
+    // The cache keeps what a LoRA is and the layers' sizes; one of the earlier version is read again.
+    QString error;
+    check(store.saveProbeCache(&error), "the cache is written", error);
+    EnhanceModelStore again(folders);
+    again.refresh();
+    const QVector<EnhanceLoraChoice> againLoras = again.loras();
+    const QVector<EnhanceModelChoice> againChoices = again.choices();
+    const EnhanceModelChoice* againStandard = choiceOf(againChoices, QStringLiteral("standard:fake-test"));
+    const EnhanceLoraChoice* againFits = nullptr;
+    for (const EnhanceLoraChoice& l : againLoras) {
+        if (PathRules::samePath(l.key, fits))
+            againFits = &l;
+    }
+    check(again.unprobedFiles().isEmpty() && againLoras.size() == 5 && againFits != nullptr && againStandard != nullptr
+              && againFits->shapes == fitsLora->shapes
+              && again.loraFit(*againFits, *againStandard).verdict == Verdict::Fits,
+          "a new store reads it: the LoRAs and their layers' sizes, the standard model's too, nothing to read again");
+    QByteArray cached = checktool::readFile(cache);
+    const QByteArray versionTwo = "\"version\": 2";
+    const bool hadVersion = cached.contains(versionTwo);
+    cached.replace(versionTwo, "\"version\": 1");
+    writeBytes(cache, cached);
+    EnhanceModelStore older(folders);
+    older.refresh();
+    check(hadVersion
+              && older.unprobedFiles().size()
+                     == older.userFiles().size() + older.loraFiles().size() + older.standardFiles().size()
+              && older.loras().isEmpty(),
+          "a cache of the version before (it had no LoRAs and no sizes) is read again from the files");
+}
+
 // ---- the downloader ---------------------------------------------------------------------------------
 
 /// A small HTTP/1.1 server: one response a connection, ranges, redirects, cut and slow bodies.
@@ -755,6 +1137,7 @@ public:
         QByteArray body;
         bool ranges = true;
         int status = 200;           ///< another status: sent with no body
+        int statusTimes = 0;        ///< ...in this many responses only (0: in every one), then the body
         QByteArray redirectTo;      ///< a path: 302 there
         qint64 cutAt = -1;          ///< the body stops at this byte of the file...
         int cutTimes = 0;           ///< ...in this many responses, and the connection closes
@@ -840,7 +1223,10 @@ private:
             return;
         }
         if (route.status != 200) {
-            sendHead(socket, QByteArray::number(route.status) + " Status", {"Content-Length: 0"});
+            const int said = route.status;
+            if (route.statusTimes > 0 && --route.statusTimes == 0)
+                route.status = 200; // (the last of its times: the body from the next response on)
+            sendHead(socket, QByteArray::number(said) + " Status", {"Content-Length: 0"});
             socket->disconnectFromHost();
             return;
         }
@@ -970,14 +1356,30 @@ void checkDownloader(const QString& root)
                       fileOf(QStringLiteral("textEncoder"), QStringLiteral("b.gguf"), server.url("/b"), b),
                       fileOf(QStringLiteral("vae"), QStringLiteral("c.safetensors"), server.url("/c"), c)};
     const QString folder = QDir(root).filePath(QStringLiteral("Standard Models Ω"));
+    // (Each file goes into the models folder's folder of its role — enhancemodels.h's layout, a
+    // ComfyUI models folder's: the encoder b into text_encoders, the VAE c into vae, the rest, the
+    // diffusion files, into diffusion_models.)
+    auto inFolder = [&](const QString& name) {
+        const char* role = name == QLatin1String("b.gguf")          ? "text_encoders"
+                           : name == QLatin1String("c.safetensors") ? "vae"
+                                                                    : "diffusion_models";
+        return QDir(QDir(folder).filePath(QLatin1String(role))).filePath(name);
+    };
+    auto partialOf = [&](const QString& name) {
+        return QDir(QFileInfo(inFolder(name)).path()).filePath(EnhanceDownloader::partialName(name));
+    };
     auto has = [&](const QString& name, const QByteArray& bytes) {
-        return checktool::readFile(QDir(folder).filePath(name)) == bytes;
+        return checktool::readFile(inFolder(name)) == bytes;
     };
     auto partialSize = [&](const QString& name) {
-        return QFileInfo(QDir(folder).filePath(EnhanceDownloader::partialName(name))).size();
+        return QFileInfo(partialOf(name)).size();
     };
     auto noPartials = [&] {
-        return QDir(folder).entryList({QStringLiteral("*.partial")}, QDir::Files).isEmpty();
+        for (const char* role : {"diffusion_models", "text_encoders", "vae", ""}) {
+            if (!QDir(QDir(folder).filePath(QLatin1String(role))).entryList({QStringLiteral("*.partial")}, QDir::Files).isEmpty())
+                return false;
+        }
+        return true;
     };
 
     EnhanceDownloader downloader;
@@ -988,7 +1390,7 @@ void checkDownloader(const QString& root)
     check(heard->finished && !heard->failed, "a fresh download finishes", heard->message);
     check(has(QStringLiteral("a.gguf"), a) && has(QStringLiteral("b.gguf"), b) && has(QStringLiteral("c.safetensors"), c)
               && noPartials(),
-          "every file is there, byte for byte, under its name, and no partial file is left");
+          "every file is there, byte for byte, under its name in the folder of its role, and no partial file is left");
     check(heard->verifying == 3 && heard->lastDone == heard->lastTotal && heard->lastTotal == a.size() + b.size() + c.size()
               && !heard->backwards,
           "each file is checked; the progress ends at the whole, never going back");
@@ -1000,7 +1402,7 @@ void checkDownloader(const QString& root)
           "files there already are neither fetched nor read again");
 
     // A connection cut, continued by a retry.
-    QFile::remove(QDir(folder).filePath(QStringLiteral("a.gguf")));
+    QFile::remove(inFolder(QStringLiteral("a.gguf")));
     server.routes["/a"].cutAt = 400000;
     server.routes["/a"].cutTimes = 1;
     server.seen.clear();
@@ -1012,7 +1414,7 @@ void checkDownloader(const QString& root)
           server.seen.size() == 2 ? QString::fromLatin1(server.seen.at(1).range) : QString::number(server.seen.size()));
 
     // Cut with no retries: the partial file is kept, and a second start continues it.
-    QFile::remove(QDir(folder).filePath(QStringLiteral("a.gguf")));
+    QFile::remove(inFolder(QStringLiteral("a.gguf")));
     server.routes["/a"].cutAt = 500000;
     server.routes["/a"].cutTimes = 1;
     server.seen.clear();
@@ -1027,8 +1429,8 @@ void checkDownloader(const QString& root)
           "a second start continues the partial file from its end");
 
     // A server that ignores ranges: the file is started over.
-    QFile::remove(QDir(folder).filePath(QStringLiteral("b.gguf")));
-    writeBytes(QDir(folder).filePath(EnhanceDownloader::partialName(QStringLiteral("b.gguf"))), b.left(200000));
+    QFile::remove(inFolder(QStringLiteral("b.gguf")));
+    writeBytes(partialOf(QStringLiteral("b.gguf")), b.left(200000));
     server.routes["/b"].ranges = false;
     server.seen.clear();
     heard = download(downloader, manifest, folder);
@@ -1038,8 +1440,8 @@ void checkDownloader(const QString& root)
     server.routes["/b"].ranges = true;
 
     // A partial file of the whole size is checked, with no request.
-    QFile::remove(QDir(folder).filePath(QStringLiteral("c.safetensors")));
-    writeBytes(QDir(folder).filePath(EnhanceDownloader::partialName(QStringLiteral("c.safetensors"))), c);
+    QFile::remove(inFolder(QStringLiteral("c.safetensors")));
+    writeBytes(partialOf(QStringLiteral("c.safetensors")), c);
     server.seen.clear();
     heard = download(downloader, manifest, folder);
     check(heard->finished && has(QStringLiteral("c.safetensors"), c) && server.seen.isEmpty() && heard->verifying == 1,
@@ -1050,8 +1452,8 @@ void checkDownloader(const QString& root)
     server.routes["/r"].redirectTo = "/c";
     EnhanceManifest redirected = manifest;
     redirected.files = {fileOf(QStringLiteral("vae"), QStringLiteral("c.safetensors"), server.url("/r"), c)};
-    QFile::remove(QDir(folder).filePath(QStringLiteral("c.safetensors")));
-    writeBytes(QDir(folder).filePath(EnhanceDownloader::partialName(QStringLiteral("c.safetensors"))), c.left(100000));
+    QFile::remove(inFolder(QStringLiteral("c.safetensors")));
+    writeBytes(partialOf(QStringLiteral("c.safetensors")), c.left(100000));
     server.seen.clear();
     heard = download(downloader, redirected, folder);
     check(heard->finished && has(QStringLiteral("c.safetensors"), c), "a redirect is followed", heard->message);
@@ -1065,7 +1467,7 @@ void checkDownloader(const QString& root)
     wrong.files[0].sha256 = sha256(b);  // the size is a's, the checksum another file's
     heard = download(downloader, wrong, folder);
     check(heard->failed && heard->message.contains(QLatin1String("checksum"))
-              && !QFileInfo::exists(QDir(folder).filePath(QStringLiteral("wrong.gguf"))) && noPartials(),
+              && !QFileInfo::exists(inFolder(QStringLiteral("wrong.gguf"))) && noPartials(),
           "a file whose checksum differs is deleted and the download fails, saying so", heard->message);
 
     // A size that differs: refused before it is downloaded.
@@ -1076,7 +1478,7 @@ void checkDownloader(const QString& root)
     check(heard->failed && heard->message.contains(QLatin1String("expected")) && downloader.requests() == before + 1
               && partialSize(QStringLiteral("bigger.gguf")) == 0,
           "a host whose file has another size fails at once, with nothing written", heard->message);
-    QFile::remove(QDir(folder).filePath(EnhanceDownloader::partialName(QStringLiteral("bigger.gguf"))));
+    QFile::remove(partialOf(QStringLiteral("bigger.gguf")));
 
     // A 404: no retry.
     EnhanceManifest absent = manifest;
@@ -1085,6 +1487,20 @@ void checkDownloader(const QString& root)
     heard = download(downloader, absent, folder);
     check(heard->failed && heard->message.contains(QLatin1String("404")) && downloader.requests() == before404 + 1,
           "a 404 fails at once, naming it", heard->message);
+
+    // A 429 or a 408 is the host's own "ask again" (2026-12-13): tried again, like a dropped
+    // connection — it was an answer the download failed on at once.
+    QFile::remove(inFolder(QStringLiteral("busy.gguf")));
+    server.routes["/busy"].body = a;
+    server.routes["/busy"].status = 429;
+    server.routes["/busy"].statusTimes = 2;
+    EnhanceManifest busyHost = manifest;
+    busyHost.files = {fileOf(QStringLiteral("diffusion"), QStringLiteral("busy.gguf"), server.url("/busy"), a)};
+    const int beforeBusy = downloader.requests();
+    downloader.setRetries(3, 0);
+    heard = download(downloader, busyHost, folder);
+    check(heard->finished && has(QStringLiteral("busy.gguf"), a) && downloader.requests() == beforeBusy + 3,
+          "a host that answers 429 twice and then sends the file: tried again, and downloaded", heard->message);
 
     // A refused connection: tried again, then given up.
     EnhanceManifest refused = manifest;
@@ -1111,7 +1527,7 @@ void checkDownloader(const QString& root)
     downloader.setRetries(3, 0);
 
     // Cancel, then continue.
-    QFile::remove(QDir(folder).filePath(QStringLiteral("a.gguf")));
+    QFile::remove(inFolder(QStringLiteral("a.gguf")));
     server.routes["/a"].chunk = 32 * 1024;
     server.routes["/a"].chunkDelayMs = 15;
     server.seen.clear();
@@ -1133,7 +1549,7 @@ void checkDownloader(const QString& root)
           server.seen.isEmpty() ? QString() : QString::fromLatin1(server.seen.at(0).range));
 
     // Nothing in a scripted run.
-    QFile::remove(QDir(folder).filePath(QStringLiteral("a.gguf")));
+    QFile::remove(inFolder(QStringLiteral("a.gguf")));
     const int beforeScript = downloader.requests();
     qputenv("POSESTUDIO_IK_SCRIPT", "a script");
     heard = download(downloader, manifest, folder);
@@ -1201,14 +1617,16 @@ int downloadOnce(int argc, char** argv)
 int listOnce(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
-    // (The models folder, read as the application reads it — the standard model at its top, the
-    // user's own beside it — and any other folders after it.)
-    EnhanceModelStore::Folders folders;
-    folders.manifests = QStringLiteral(POSESTUDIO_ENHANCE_MODELS_SOURCE);
-    folders.standard = QString::fromLocal8Bit(argv[3]);
-    folders.user << folders.standard;
+    // (The models folder, read as the application reads it — laid out as a ComfyUI models folder
+    // is — and any other folders after it, walked whole.)
+    QStringList extra;
     for (int i = 4; i < argc; ++i)
-        folders.user << QString::fromLocal8Bit(argv[i]);
+        extra << QString::fromLocal8Bit(argv[i]);
+    EnhanceModelStore::Folders folders = EnhanceModelStore::defaultFolders(QString::fromLocal8Bit(argv[3]), extra);
+    // (POSESTUDIO_ENHANCE_MANIFESTS names other descriptions: the stand-ins', say. And no cache:
+    // this reads everything, and writes nothing.)
+    folders.manifests = qEnvironmentVariable("POSESTUDIO_ENHANCE_MANIFESTS", QStringLiteral(POSESTUDIO_ENHANCE_MODELS_SOURCE));
+    folders.probeCache.clear();
     EnhanceModelStore store(folders);
     QElapsedTimer clock;
     clock.start();
@@ -1217,16 +1635,22 @@ int listOnce(int argc, char** argv)
                 clock.elapsed() / 1000.0);
     for (const QString& problem : store.problems())
         std::printf("problem: %s\n", qPrintable(problem));
+    for (const QString& stray : store.strayFiles())
+        std::printf("at the top, in no model folder: %s\n", qPrintable(QFileInfo(stray).fileName()));
 
     EnhanceProber prober;
     prober.setProgram(QString::fromLocal8Bit(argv[2]));
     bool done = false;
     QElapsedTimer each;
     QObject::connect(&prober, &EnhanceProber::probed, [&](const QString& file, const EnhanceProbeResult& r) {
+        const QString what =
+            r.lora ? QStringLiteral("LoRA, %1 kinds of layer").arg(r.shapes.size())
+            : r.ok ? QStringLiteral("%1%2, %3 kinds of layer")
+                         .arg(r.family, r.complete ? QStringLiteral(", complete") : QStringLiteral(", diffusion only"))
+                         .arg(r.shapes.size())
+                   : QStringLiteral("no model: ") + r.error.left(90);
         std::printf("%6.2f s  %-48s %s\n", each.restart() / 1000.0, qPrintable(QFileInfo(file).fileName().left(48)),
-                    r.ok ? qPrintable(QStringLiteral("%1%2").arg(r.family, r.complete ? QStringLiteral(", complete")
-                                                                                   : QStringLiteral(", diffusion only")))
-                         : qPrintable(QStringLiteral("no model: ") + r.error.left(90)));
+                    qPrintable(what));
         std::fflush(stdout);
         store.setProbeResult(file, r);
     });
@@ -1247,6 +1671,21 @@ int listOnce(int argc, char** argv)
                                                     + QStringLiteral(" steps")),
                     c.note.isEmpty() ? "" : qPrintable(QStringLiteral(" | ") + c.note));
     }
+    // The LoRAs, and which of the models each fits (THE LORAS).
+    const QVector<EnhanceLoraChoice> loras = store.loras();
+    std::printf("\nthe LoRAs: %lld\n", static_cast<long long>(loras.size()));
+    for (const EnhanceLoraChoice& lora : loras) {
+        std::printf("  %s (weight %d%s)\n", qPrintable(lora.name), lora.weight,
+                    lora.triggerWords.isEmpty() ? "" : qPrintable(QStringLiteral(", trigger words: ") + lora.triggerWords));
+        for (const EnhanceModelChoice& c : store.choices()) {
+            const EnhanceLoraFit fit = store.loraFit(lora, c);
+            const char* verdict = fit.verdict == EnhanceLoraFit::Verdict::Fits      ? "fits"
+                                  : fit.verdict == EnhanceLoraFit::Verdict::Unknown ? "not known"
+                                                                                     : "another model's";
+            std::printf("      %-40s %s%s\n", qPrintable(c.name.left(40)), verdict,
+                        fit.note.isEmpty() ? "" : qPrintable(QStringLiteral(" | ") + fit.note));
+        }
+    }
     return 0;
 }
 
@@ -1254,7 +1693,7 @@ int listOnce(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
-    if (const int code = checktool::argumentsExit(argc, argv, {{"--download", 2}, {"--list", 3}}, kUsage); code >= 0)
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--download", 2}, {"--list", 2}}, kUsage); code >= 0)
         return code;
     if (argc > 1 && std::string(argv[1]) == "--download")
         return downloadOnce(argc, argv);
@@ -1274,6 +1713,7 @@ int main(int argc, char** argv)
 
     checkDescriptions();
     checkStore(QDir(root).filePath(QStringLiteral("store")));
+    checkLoras(QDir(root).filePath(QStringLiteral("loras")));
     checkDownloader(QDir(root).filePath(QStringLiteral("download")));
     return checktool::finish();
 }

@@ -17,26 +17,27 @@ view home
 light keyElevationDeg 20
 light keyAzimuthDeg 60
 light shadowIntensity 1
-backdrop Max Vakhtbovych 003.jpg
+backdrop Living Room 01.jpg
 shot 01_viewport
 expect backdrop.on == 1
 
 # A CYCLES RENDER: the whole frame is the picture with the figure in it, and the floor's shadow
-# falls on the picture. (-0.47, 0, -0.17) lies in the key light's shadow from her legs: 214 of
-# 255 in it, 234 with the shadows switched off, when this was written.
+# falls on the picture. (-0.47, 0, -0.17) lies in the key light's shadow from her legs, where
+# the picture is white: 192 of 255 in it, 210 with the shadows switched off (the stock pictures
+# of 2026-12-13; 214 and 234 on the bedroom of the set before).
 render cycles 480 360 32
 expect render.ok == 1
 # (render.covered: the share of the picture unlike its top-left corner — the figure alone without
-# a backdrop, most of the frame with one; the bedroom's white walls match its corner in places.)
+# a backdrop, most of the frame with one; the room's white walls match its corner in places.)
 expect render.covered > 80
 expect render.backdropcovered > 0.05
 expect render.backdropcovered < 0.5
 probe -0.47 0 -0.171
-expect render.probe.lum < 224
+expect render.probe.lum < 200
 light shadowsEnabled 0
 render cycles_no_shadow 480 360 32
 probe -0.47 0 -0.171
-expect render.probe.lum > 226
+expect render.probe.lum > 202
 light shadowsEnabled 1
 # A transparent render leaves the picture out: only the figure (and her shadow) is covered.
 render cycles_transparent 480 360 32 transparent
@@ -87,6 +88,7 @@ ui pick render.tabs 0 0
 # THE ENVIRONMENT TAB in the Image mode: the picture, Fit and the image's dials shown, the
 # environment backdrop's Blur, Brightness and Dome radius hidden — and the other way round.
 expect uivisible.environment.backdropimage.0 == 1
+expect uivisible.environment.backdropbrowse.0 == 1
 expect uivisible.environment.backdropfit.0 == 1
 expect uivisible.environment.dial.4 == 1
 expect uivisible.environment.dial.10 == 1
@@ -95,9 +97,21 @@ expect uivisible.environment.dial.3 == 0
 uishot 04_environment_tab
 ui pick environment.backdrop 0 1
 expect uivisible.environment.backdropimage.0 == 0
+expect uivisible.environment.backdropbrowse.0 == 0
 expect uivisible.environment.dial.4 == 0
 expect uivisible.environment.dial.1 == 1
 ui pick environment.backdrop 0 3
+# The Picture row's x: the picture removed, the Image mode kept, the field empty ("None") and the
+# x greyed — LOOKED AT — and undone.
+ui click environment.backdropclear 0
+expect backdrop.mode == 3
+expect backdrop.image == 0
+expect uivalue.environment.backdropimage.0 == 0
+expect uienabled.environment.backdropclear.0 == 0
+uishot 04b_environment_tab_no_picture
+undo
+expect backdrop.image == 1
+expect uienabled.environment.backdropclear.0 == 1
 
 # PROJECTS whose picture has gone (they name no figure: last, as they empty the scene).
 openproject backdrop_moved.pss
@@ -111,4 +125,12 @@ openproject backdrop_missing.pss
 expect backdrop.mode == 0
 expect backdrop.image == 0
 shot 06_missing_picture_off
+expect backdrop.on == 0
+# A project of the Image mode with no picture chosen opens so (it turned the backdrop off until
+# 2026-12-13, when the mode stopped taking a picture of its own).
+openproject backdrop_unchosen.pss
+expect backdrop.mode == 3
+expect backdrop.image == 0
+expect uivalue.environment.backdropimage.0 == 0
+shot 06b_unchosen_picture
 expect backdrop.on == 0

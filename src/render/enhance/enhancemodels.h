@@ -38,6 +38,11 @@
  * Strength, and laid into the result over that part's own flesh (enhancestage.h). A recipe
  * without them makes no close-ups.
  *
+ * A LORA'S SETTINGS (2026-12-13), beside a LoRA in the models folder (`<lora>.json` next to
+ * `<lora>.safetensors`), all optional: {"name": <the LoRA pickers' name for it>, "triggerWords":
+ * <the words its prompt needs, as its author gives them>, "weight": <the weight it is chosen at,
+ * in percent, 0-150: 80 for an author's 0.8>}.
+ *
  * Every reader is strict: a field of the wrong kind or out of range refuses the file, with the
  * field named — a manifest is what gigabytes are downloaded from. A file of a HIGHER version is
  * refused as made for a newer PoseStudio. QtCore only.
@@ -95,7 +100,7 @@ struct EnhanceRecipe {
 /// One file of a standard model.
 struct EnhanceModelFile {
     QString role;       ///< "diffusion", "textEncoder" or "vae"
-    QString name;       ///< the file's name in the standard models folder
+    QString name;       ///< the file's name, in the models folder's folder of its role
     QString url;
     QString sha256;     ///< 64 lower-case hex digits
     qint64  bytes = 0;
@@ -133,6 +138,39 @@ struct EnhanceOverride {
     QString vae;          ///< a VAE to run it with, relative to the model's folder
 };
 
+/// What a LoRA's settings file says (see the file comment).
+struct EnhanceLoraSettings {
+    QString name;         ///< the LoRA pickers' name for it ("" = its file's)
+    QString triggerWords; ///< the words its prompt needs ("" = none said)
+    int     weight = 100; ///< the weight it is chosen at, in percent
+};
+
+/// The most a LoRA's weight may be set to, in percent (and the least: 0).
+inline constexpr int kMostLoraWeightPercent = 150;
+
+/// THE MODELS FOLDER'S LAYOUT (2026-12-13, at the user's word: "follow what ComfyUI does as for
+/// the file locations"): the folders of a ComfyUI models folder, so that one folder may serve both.
+/// A model of the user's goes in `checkpoints` (a whole checkpoint) or `diffusion_models` (a
+/// diffusion model alone), a LoRA in `loras`; a standard model's files are downloaded into the
+/// folder of their role — `diffusion_models`, `text_encoders`, `vae`. `unet` and `clip`, ComfyUI's
+/// earlier names for `diffusion_models` and `text_encoders`, are read as those.
+namespace EnhanceFolder {
+inline constexpr const char* kCheckpoints = "checkpoints";
+inline constexpr const char* kDiffusionModels = "diffusion_models";
+inline constexpr const char* kLoras = "loras";
+inline constexpr const char* kTextEncoders = "text_encoders";
+inline constexpr const char* kVae = "vae";
+inline constexpr const char* kUnet = "unet";  ///< ComfyUI's earlier name for diffusion_models
+inline constexpr const char* kClip = "clip";  ///< ... and for text_encoders
+} // namespace EnhanceFolder
+
+/// The folders, inside the models folder, a standard model's file of @p role is looked for in:
+/// the first is where it is downloaded to, the others ComfyUI's earlier names for it. Empty for a
+/// role this reader does not know.
+QStringList enhanceRoleFolders(const QString& role);
+/// Where a standard model's @p file is downloaded to, in @p modelsFolder (see the layout above).
+QString enhanceDownloadPath(const QString& modelsFolder, const EnhanceModelFile& file);
+
 /// Reads a manifest. False, with @p error naming what is wrong, for one this reader refuses.
 bool readEnhanceManifest(const QByteArray& json, EnhanceManifest& out, QString* error);
 /// Reads the families file.
@@ -140,6 +178,8 @@ bool readEnhanceFamilies(const QByteArray& json, EnhanceFamilies& out, QString* 
 /// Applies an override file to @p recipe (only the keys it has) and gives what else it says.
 bool applyEnhanceOverride(const QByteArray& json, EnhanceRecipe& recipe, EnhanceOverride* extra,
                           QString* error);
+/// Reads a LoRA's settings file (keys it does not know are passed over).
+bool readEnhanceLoraSettings(const QByteArray& json, EnhanceLoraSettings& out, QString* error);
 
 } // namespace pose
 

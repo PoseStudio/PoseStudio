@@ -757,10 +757,16 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     s.renderEnhanceSeconds = 0.0;
     s.renderEnhanceParts = 0.0;
     s.renderEnhanceCloseups = 0.0;
+    s.renderEnhanceLoras = 0.0;
+    s.renderEnhanceLorasLeftOut = 0.0;
     s.renderPlainMean = 0.0;
     s.renderEnhanceDiff = 0.0;
     s.renderEnhanceBackdropDiff = -1.0;
     s.renderBackdropCovered = 0.0;
+    s.renderCompare = 0.0;
+    s.renderCompareMean = 0.0;
+    s.renderCompareDiff = 0.0;
+    s.renderCompareCovered = 0.0;
     s.renderImage = QImage();
     // `render <name> cartoon …`: the CARTOON renderer — the viewport's own, no engine
     // (vulkanwindow_toon.cpp).
@@ -785,9 +791,11 @@ void VulkanWindow::scriptRender(const QStringList& words) {
 
     // <name> [<width> <height>] [<samples>] [<device text>|cpu] [nodenoise] [transparent]
     //        [enhance <strength>] [model=<part of its name or path>] [keepbackdrop|enhancebackdrop]
+    //        [lora=<part of its name or path>[@<weight %>]] (twice at most: the two LoRA slots)
     RenderOptions options;
     int enhanceStrength = -1; // (the AI Enhance pass: -1 = none)
     QString enhanceModel;     // (model=: the model the pass runs with; "" = the service's pick)
+    QVector<QPair<QString, int>> enhanceLoras; // (lora=: each the words to find it by and its weight)
     bool keepBackdrop = true; // (over an image backdrop: EnhanceSettings::keepBackdrop)
     bool closeups = true;     // (nocloseups: EnhanceSettings::closeups off)
     QString negative;         // (negative=: the negative prompt; underscores read as spaces)
@@ -812,6 +820,20 @@ void VulkanWindow::scriptRender(const QStringList& words) {
             }
         } else if (words[i].startsWith(QLatin1String("model="), Qt::CaseInsensitive)) {
             enhanceModel = words[i].mid(6);
+        } else if (words[i].startsWith(QLatin1String("lora="), Qt::CaseInsensitive)) {
+            // (A LoRA: the words after "=", underscores for spaces, and its weight after an "@".)
+            QString     which = words[i].mid(5);
+            int         weight = 100;
+            const qsizetype at = which.lastIndexOf(QLatin1Char('@'));
+            if (at >= 0) {
+                bool weightOk = false;
+                const int said = which.mid(at + 1).toInt(&weightOk);
+                if (weightOk) {
+                    weight = std::clamp(said, 0, kMostLoraWeightPercent);
+                    which.truncate(at);
+                }
+            }
+            enhanceLoras.push_back({which.replace(QLatin1Char('_'), QLatin1Char(' ')), weight});
         } else if (words[i].compare(QLatin1String("nocloseups"), Qt::CaseInsensitive) == 0) {
             closeups = false;
         } else if (words[i].startsWith(QLatin1String("negative="), Qt::CaseInsensitive)) {
@@ -896,6 +918,41 @@ void VulkanWindow::scriptRender(const QStringList& words) {
                           choice->note.isEmpty() ? QString() : QStringLiteral(": ") + choice->note));
             settings.modelKey = choice->key;
         }
+        for (const QPair<QString, int>& wanted : std::as_const(enhanceLoras)) {
+            // The first LoRA whose name or file holds the words, as the LoRA pickers list them —
+            // waited for as a model is (a LoRA's file is read the first time it is seen).
+            EnhanceService* service = EnhanceService::instance();
+            const auto find = [&]() -> const EnhanceLoraChoice* {
+                for (const EnhanceLoraChoice& lora : service->loras()) {
+                    if (lora.name.contains(wanted.first, Qt::CaseInsensitive)
+                        || lora.key.contains(wanted.first, Qt::CaseInsensitive)) {
+                        return &lora;
+                    }
+                }
+                return nullptr;
+            };
+            service->refresh();
+            QElapsedTimer waited;
+            waited.start();
+            while ((find() == nullptr || service->probing()) && waited.elapsed() < 120000) {
+                QEventLoop loop;
+                QTimer tick;
+                tick.setSingleShot(true);
+                connect(service, &EnhanceService::choicesChanged, &loop, &QEventLoop::quit);
+                connect(&tick, &QTimer::timeout, &loop, &QEventLoop::quit);
+                tick.start(500);
+                loop.exec();
+            }
+            const EnhanceLoraChoice* lora = find();
+            if (lora == nullptr) {
+                note(QStringLiteral("no LoRA's name or file holds \"%1\"").arg(wanted.first));
+                return;
+            }
+            const EnhanceLoraFit fit = service->loraFit(lora->key, service->pickChoice(settings.modelKey));
+            note(QStringLiteral("LoRA %1 at %2 %%3").arg(lora->name).arg(wanted.second)
+                     .arg(fit.note.isEmpty() ? QString() : QStringLiteral(" (") + fit.note + QStringLiteral(")")));
+            settings.loras.push_back({lora->key, wanted.second});
+        }
         session.enhanceStage()->setSettings(settings);
     }
     if (!session.start(captured, options, &error)) {
@@ -931,6 +988,11 @@ void VulkanWindow::scriptRender(const QStringList& words) {
         s.renderEnhanceSeconds = stage->seconds();
         s.renderEnhanceParts = stage->parts();
         s.renderEnhanceCloseups = stage->closeupsMade();
+        s.renderEnhanceLoras = stage->enhancedLoras().size();
+        s.renderEnhanceLorasLeftOut = stage->leftOutLoras().size();
+        for (const QString& gone : stage->leftOutLoras()) {
+            note(QStringLiteral("AI Enhance left a LoRA out: %1").arg(gone));
+        }
         note(QStringLiteral("AI Enhance: %1 hands and feet in view, %2 close-ups").arg(stage->parts()).arg(stage->closeupsMade()));
         note(QStringLiteral("AI Enhance at %1: state %2, %3 s%4")
                  .arg(stage->settings().strength)

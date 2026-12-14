@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -528,8 +529,10 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
     VulkanRenderer::CartoonImage image;
     clock.start();
     try {
+        // (With its COMPARISON, the same view as the PBR Shaded mode draws it: the Render window's
+        // Compare shows it while held. One more draw, a few hundredths of a second to a few tenths.)
         if (!m_renderer->renderCartoon(static_cast<uint32_t>(width), static_cast<uint32_t>(height), cartoonSupersample(),
-                                       transparent, image)) {
+                                       transparent, image, /*comparison=*/true)) {
             return fail(tr("There is nothing to render."));
         }
     } catch (const VulkanError& e) {
@@ -543,6 +546,8 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
     out.transparent = transparent;
     out.seconds = static_cast<double>(clock.nsecsElapsed()) * 1.0e-9;
     out.linear = std::move(image.rgba);
+    out.comparison = std::move(image.comparison);
+    out.comparisonTonemap = image.comparisonTonemap;
     requestUpdate(); // (the viewport's own frame again: its frame slot was the picture's meanwhile)
     return true;
 }
@@ -733,25 +738,61 @@ void VulkanWindow::scriptRenderCartoon(const QStringList& words) {
         return;
     }
     const QImage image = session.image(); // (shared, not copied: the session lets go of its own at the end of this call)
-    const QRgb corner = image.pixel(0, 0);
-    double     sum = 0.0;
-    qint64     covered = 0;
-    for (int y = 0; y < image.height(); ++y) {
-        for (int x = 0; x < image.width(); ++x) {
-            const QRgb p = image.pixel(x, y);
-            sum += (qRed(p) + qGreen(p) + qBlue(p)) / 3.0;
-            if (qAbs(qRed(p) - qRed(corner)) + qAbs(qGreen(p) - qGreen(corner)) + qAbs(qBlue(p) - qBlue(corner)) +
-                    qAbs(qAlpha(p) - qAlpha(corner)) > 12) {
-                ++covered;
+    // A picture's mean display value and its covered share (pixels that differ from the top-left
+    // corner's — the backdrop — alpha included).
+    const auto measure = [](const QImage& picture, double& mean, double& coveredShare) {
+        const QRgb corner = picture.pixel(0, 0);
+        double     sum = 0.0;
+        qint64     covered = 0;
+        for (int y = 0; y < picture.height(); ++y) {
+            for (int x = 0; x < picture.width(); ++x) {
+                const QRgb p = picture.pixel(x, y);
+                sum += (qRed(p) + qGreen(p) + qBlue(p)) / 3.0;
+                if (qAbs(qRed(p) - qRed(corner)) + qAbs(qGreen(p) - qGreen(corner)) + qAbs(qBlue(p) - qBlue(corner)) +
+                        qAbs(qAlpha(p) - qAlpha(corner)) > 12) {
+                    ++covered;
+                }
             }
         }
-    }
-    const double count = static_cast<double>(image.width()) * image.height();
+        const double count = static_cast<double>(picture.width()) * picture.height();
+        mean = sum / count;
+        coveredShare = 100.0 * static_cast<double>(covered) / count;
+    };
     s.renderOk = 1.0;
     s.renderSeconds = pictureSeconds;
-    s.renderMean = sum / count;
-    s.renderCovered = 100.0 * static_cast<double>(covered) / count;
+    measure(image, s.renderMean, s.renderCovered);
     s.renderImage = image;
+    // THE COMPARISON (what the Render window's Compare shows): saved beside the picture as
+    // <name>_compare.png, and read — its mean, its covered share and how far it differs from the
+    // picture (the mean absolute difference per channel, in levels; the colors where both have
+    // coverage, as the PNG stores them, straight).
+    const QImage comparison = session.comparisonImage();
+    if (!comparison.isNull() && comparison.size() == image.size()) {
+        const QString comparePath = s.runPath(QStringLiteral("render/") + words[1] + QStringLiteral("_compare.png"));
+        if (!comparison.save(comparePath)) {
+            note(QStringLiteral("could not save %1").arg(comparePath));
+        }
+        s.renderCompare = 1.0;
+        measure(comparison, s.renderCompareMean, s.renderCompareCovered);
+        const QImage a = image.convertToFormat(QImage::Format_RGBA8888);
+        const QImage b = comparison.convertToFormat(QImage::Format_RGBA8888);
+        double       difference = 0.0;
+        for (int y = 0; y < a.height(); ++y) {
+            const uchar* p = a.constScanLine(y);
+            const uchar* q = b.constScanLine(y);
+            for (int x = 0; x < a.width() * 4; x += 4) {
+                for (int c = 0; c < 3; ++c) {
+                    difference += std::abs(static_cast<int>(p[x + c]) - static_cast<int>(q[x + c]));
+                }
+            }
+        }
+        s.renderCompareDiff = difference / (3.0 * static_cast<double>(a.width()) * a.height());
+        note(QStringLiteral("comparison (PBR Shaded): mean %1, covered %2 %, differs by %3 -> %4")
+                 .arg(s.renderCompareMean, 0, 'f', 1)
+                 .arg(s.renderCompareCovered, 0, 'f', 1)
+                 .arg(s.renderCompareDiff, 0, 'f', 1)
+                 .arg(comparePath));
+    }
     note(QStringLiteral("cartoon %1 x %2 at %3x: %4 s, mean %5, covered %6 % -> %7")
              .arg(pictureWidth)
              .arg(pictureHeight)

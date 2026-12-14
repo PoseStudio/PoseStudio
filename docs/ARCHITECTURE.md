@@ -58,7 +58,8 @@ built twice (`AssetManagerWidget`, told apart by an `AssetManagerScope`); the ot
 panel class each in `src/properties/`. The menu bar (`MenuManager`) opens the three separate
 windows: Preferences (`PreferencesDialog`), the User Manual (`HelpWindow`) and the Render window
 (`RenderWindow`). The Render window is laid out as the main window is — the picture, and a tab
-column on the right (*Render*, *AI Enhance*, *Cartoon*) built from the same `propertyrows`
+column on the right (*Cycles*, *AI Enhance*, *Cartoon* — the tab in front is the engine the
+footer's Render button uses) built from the same `propertyrows`
 builders; its *Cartoon* tab is `ToonPanel` (`src/properties/toonpanel`), which `MenuManager::
 openRenderWindow` makes with the viewport and hands over (`RenderWindow::setCartoonPanel`), since
 the Render window knows nothing of the viewport.
@@ -131,9 +132,13 @@ A run is cancelled by killing the helper, which also gives its graphics memory b
   model (its files, each with a pinned URL, a SHA-256, a size and a license, and the settings it
   is run with) and the settings of each family of model a user may bring. The store
   (`enhancemodelstore`) says what this machine has — every model in ONE folder, the AI models
-  folder (the application's local data folder's `AI Models` unless Preferences names another):
-  the standard models downloaded to its top, and the user's own model files put in it — and which
-  of them can run; the helper's `probe` says what a file is. The downloader
+  folder (the application's local data folder's `AI Models` unless Preferences names another),
+  laid out as a ComfyUI models folder is: the standard models downloaded into `diffusion_models`,
+  `text_encoders` and `vae`, the user's own models put in `checkpoints` and `diffusion_models`,
+  their LoRAs in `loras` (`EnhanceFolder` in `enhancemodels.h`) — and which
+  of them can run; the helper's `probe` says what a file is — a model, a LoRA, or neither — and
+  the sizes of its layers, by which the store tells which model a LoRA was made for (a run takes
+  up to two LoRAs the Render window chooses, each at its weight). The downloader
   resumes a partial file and checks the SHA-256 before a file takes its name; it downloads nothing
   in a scripted run, and nothing but on the person's click.
 - **The pass is a render's last step**: `EnhanceStage` (`enhancestage`) is owned by the
@@ -141,11 +146,13 @@ A run is cancelled by killing the helper, which also gives its graphics memory b
   process's `EnhanceService` (`enhanceservice`: one store, one helper, one downloader; a job has an
   owner, and a render that starts releases the card by ending the job and the helper), brings the
   result to the render's size and gives it the render's tone back (`exposurekeep`, a guided
-  filter), and says what the window shows — the result, a crossfade while the Strength moves, the
-  render while Compare is held. Save writes what is shown. The Render window's AI Enhance tab
-  (the pass, its Strength and Backdrop; the Model list over the models folder, its link; the
-  prompt: the model's own until it is changed, saved prompts, Apply, Reset) and the footer's
-  Compare are its interface; `src/render/enhancedownloaddialog` is the first-use download.
+  filter), and says what the window shows — the result, or the render while Compare is held.
+  Nothing runs by itself: a run is asked for by the footer's Render AI. Save writes what is shown.
+  The Render window's AI Enhance tab (the Model list over the models folder and its link; the
+  LoRAs group, two slots with a weight each and the loras folder's link; the options — Strength,
+  Enhance backdrop, the close-ups; the prompt and the negative prompt: the model's own until they
+  are changed, saved prompts, Reset) and the footer's Render AI and Compare are its interface;
+  `src/render/enhancedownloaddialog` is the first-use download.
 - The protocol is tested in **every** build: `tools/enhance/` has a stand-in helper — the real
   helper's command loop, `engines/enhance/helperloop.cpp`, with a generation that only alters the
   picture — and three checks: `enhance-protocol-check` (the protocol and the backend),

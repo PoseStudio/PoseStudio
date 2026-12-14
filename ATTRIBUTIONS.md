@@ -27,7 +27,7 @@ line, and the MIT license of the icons Lucide inherited from the Feather project
 [packaging/licenses/Lucide-LICENSE.txt](packaging/licenses/Lucide-LICENSE.txt), and ships with
 every release in the package's `licenses/` folder: the icons are built into the executable.
 
-## Stock Content — Poly Haven, Physically Based and Pexels
+## Stock Content — Poly Haven, Physically Based and Wikimedia Commons
 
 The stock content ships in the application's built-in asset library (`resources/assets` in this
 repository, installed as the application's `Built-In` folder).
@@ -40,17 +40,21 @@ attribution is legally required by CC0 — this credit is given with gratitude. 
 
 The values of the stock materials in `Materials/Physically Based` are taken from the
 [Physically Based](https://physicallybased.info/) database of material reference values,
-which its authors publish under **CC0** — likewise credited with thanks.
+which its authors publish under **CC0** — likewise credited with thanks. Their preview pictures
+are the database's own renders, which show the shader ball of the
+[ASWF USD Working Group](https://github.com/usd-wg/assets) (Academy Software Foundation), licensed
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the renders were scaled down to
+255 × 255 pixels for PoseStudio.
 
-The stock backdrop pictures (`Backdrops/Pexels`: photographs of rooms, corridors, dungeons and
-warehouses, each file named after its photographer) are photographs from
-[Pexels](https://www.pexels.com/), used under the [Pexels License](https://www.pexels.com/license/):
-free to use and to modify, attribution not required, and not to be sold unaltered or redistributed
-as stock photographs. They are **not** CC0, and not under PoseStudio's own license. Thanks to the
-photographers.
+The stock backdrop pictures (`Backdrops/Wikimedia Commons`: photographs of apartments, bathrooms,
+bedrooms, run-down rooms, industrial spaces and photo studios, each cropped to a landscape `01` and
+a portrait `02` picture)
+are photographs from [Wikimedia Commons](https://commons.wikimedia.org/) that their authors
+dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+Thanks to the photographers.
 
-The materials themselves (the `.psm` files and their rendered preview icons) were made with
-PoseStudio for PoseStudio.
+Each source's folder carries its license as `license.txt`. The `.psm` material files themselves,
+and the Poly Haven materials' icons, were made with PoseStudio for PoseStudio.
 
 ## Third-Party Libraries
 

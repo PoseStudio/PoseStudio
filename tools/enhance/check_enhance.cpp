@@ -29,6 +29,7 @@
  */
 
 #include "checktool.h"
+#include "modelfile.h"
 #include "checktool_qt.h"
 
 #include "enhanceprotocol.h"
@@ -45,6 +46,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -72,7 +74,7 @@ const char* const kUsage =
     "\n"
     "  PoseStudioEnhanceCheck                 the checks\n"
     "  PoseStudioEnhanceCheck --run <helper> <diffusion model> <text encoder> <vae> <input.png> <output.png>\n"
-    "                         [<denoise>] [<prompt>]\n"
+    "                         [<denoise>] [<prompt>] [lora=<file>[@<weight>] ...]\n"
     "                                         one real pass through the application's backend (an empty\n"
     "                                         argument \"\" leaves a file out); prints its progress and time\n";
 
@@ -207,6 +209,62 @@ void checkSizes() {
     check(none.width == 0 && none.height == 0, "no picture has no size");
 }
 
+/// THE SHAPES (engines/enhance/modelfile.h): what a model's and a LoRA's layers are, from their
+/// tensors — every naming a LoRA's pair is filed under, the text encoder's layers left out.
+void checkShapes() {
+    section("the layers' shapes (what a LoRA is matched to a model by)");
+    using pose::enhance::LayerShape;
+    using pose::enhance::ModelFileInfo;
+    using pose::enhance::TensorInfo;
+    const auto shapesOf = [](const std::vector<TensorInfo>& tensors, bool* lora = nullptr) {
+        ModelFileInfo info;
+        pose::enhance::classifyTensors(tensors, info);
+        if (lora != nullptr) {
+            *lora = info.lora;
+        }
+        return info.shapes;
+    };
+    const auto text = [](const std::vector<LayerShape>& shapes) {
+        std::string out;
+        for (const LayerShape& s : shapes) {
+            out += "(" + std::to_string(s[0]) + "," + std::to_string(s[1]) + ")";
+        }
+        return out.empty() ? std::string("none") : out;
+    };
+    bool lora = false;
+    std::vector<LayerShape> shapes = shapesOf({{"lora_unet_a.lora_down.weight", {4, 32}},
+                                               {"lora_unet_a.lora_up.weight", {96, 4}},
+                                               {"lora_unet_a.alpha", {}}},
+                                              &lora);
+    check(lora && shapes == std::vector<LayerShape>{{96, 32}}, "a kohya pair: the up's outputs, the down's inputs", text(shapes));
+    shapes = shapesOf({{"transformer.single_transformer_blocks.0.attn.to_out.lora_A.weight", {8, 64}},
+                       {"transformer.single_transformer_blocks.0.attn.to_out.lora_B.weight", {32, 8}},
+                       {"transformer.transformer_blocks.0.attn.to_q.lora_A.weight", {8, 32}},
+                       {"transformer.transformer_blocks.0.attn.to_q.lora_B.weight", {32, 8}}});
+    check(shapes == std::vector<LayerShape>{{32, 32}, {32, 64}}, "a diffusers pair (lora_A / lora_B): the same, distinct and sorted",
+          text(shapes));
+    shapes = shapesOf({{"lora_unet_b.lora_down.weight", {4, 320, 3, 3}}, {"lora_unet_b.lora_up.weight", {640, 4, 1, 1}}});
+    check(shapes == std::vector<LayerShape>{{640, 320}}, "a convolution's pair: its outputs and inputs", text(shapes));
+    shapes = shapesOf({{"lora_te1_text_model_encoder_layers_0_mlp_fc1.lora_down.weight", {4, 768}},
+                       {"lora_te1_text_model_encoder_layers_0_mlp_fc1.lora_up.weight", {3072, 4}},
+                       {"text_encoder.text_model.encoder.layers.0.self_attn.q_proj.lora_A.weight", {4, 768}},
+                       {"text_encoder.text_model.encoder.layers.0.self_attn.q_proj.lora_B.weight", {768, 4}},
+                       {"lora_unet_c.lora_down.weight", {4, 16}},
+                       {"lora_unet_c.lora_up.weight", {48, 4}}});
+    check(shapes == std::vector<LayerShape>{{48, 16}}, "the text encoder's layers are left out (they are no diffusion layer)",
+          text(shapes));
+    shapes = shapesOf({{"diffusion_model.d.diff", {16, 8}}, {"lora_unet_e.lora_down.weight", {4, 8}}, {"lora_unet_e.lora_up.weight", {24, 4}}});
+    check(shapes == std::vector<LayerShape>{{16, 8}, {24, 8}}, "a full difference (.diff) is a layer of its own size", text(shapes));
+    shapes = shapesOf({{"lora_unet_f.lokr_w1", {4, 4}}, {"lora_unet_f.lokr_w2", {8, 8}}}, &lora);
+    check(lora && shapes.empty(), "a product kind (LoKr): a LoRA, whose layers are not known", text(shapes));
+    shapes = shapesOf({{"model.diffusion_model.input_blocks.1.0.weight", {640, 320, 3, 3}},
+                       {"model.diffusion_model.out.2.bias", {4}},
+                       {"first_stage_model.decoder.conv_in.weight", {512, 4, 3, 3}},
+                       {"conditioner.embedders.0.transformer.text_model.encoder.layers.0.mlp.fc1.weight", {3072, 768}}},
+                      &lora);
+    check(!lora && shapes == std::vector<LayerShape>{{640, 320}}, "a whole checkpoint: its diffusion layers alone", text(shapes));
+}
+
 /// `probe` on each kind of file: what it says of a whole checkpoint, and that a part of a model
 /// alone, a damaged file and no model file at all are errors that name what they are.
 void probeChecks(RawHelper& helper, const QString& folder) {
@@ -234,8 +292,25 @@ void probeChecks(RawHelper& helper, const QString& folder) {
     check(codeOf(event) == pose::enhance::kErrorLoadFailed && event.value("message", std::string()).find("a VAE") == 0,
           "probe of a VAE alone: no model", said(event));
     event = probe(write("style lora.safetensors", safetensors, testmodels::lora()));
-    check(codeOf(event) == pose::enhance::kErrorLoadFailed && event.value("message", std::string()).find("a LoRA") == 0,
-          "probe of a LoRA: no model", said(event));
+    check(eventName(event) == "probed" && event.value("kind", std::string()) == pose::enhance::kKindLora
+              && event.value("family", std::string("?")).empty() && event["shapes"].is_array() && event["shapes"].empty(),
+          "probe of a LoRA whose tensors have no layer's shape: probed as a LoRA, no family, no shapes", said(event));
+    // A LoRA for a model of width 32, and that model, both with shapes.
+    const QString shapedLora = QDir(folder).filePath(QStringLiteral("shaped lora.safetensors"));
+    testmodels::writeSafetensorsShaped(shapedLora.toStdWString(), testmodels::shapedLora(32));
+    event = probe(shapedLora.toStdString());
+    check(eventName(event) == "probed" && event.value("kind", std::string()) == pose::enhance::kKindLora
+              && event["shapes"] == json::array({json::array({32, 32}), json::array({64, 32}), json::array({96, 32})}),
+          "probe of a LoRA: probed as one, with the layers it changes (outputs, inputs), sorted, the alphas no layer",
+          said(event));
+    const QString shapedModel = QDir(folder).filePath(QStringLiteral("shaped model.gguf"));
+    testmodels::writeGgufShaped(shapedModel.toStdWString(), testmodels::shapedModel(32), "flux");
+    event = probe(shapedModel.toStdString());
+    check(eventName(event) == "probed" && event.value("kind", std::string()) == pose::enhance::kKindModel
+              && event.value("family", std::string()) == "fake"
+              && event["shapes"] == json::array({json::array({32, 32}), json::array({64, 32}), json::array({96, 32})}),
+          "probe of a model (GGUF): probed as a model, with its layers' shapes in safetensors' order, the 1-D one none",
+          said(event));
     event = probe(write("vae.gguf", gguf, testmodels::vaeAlone()));
     check(codeOf(event) == pose::enhance::kErrorLoadFailed, "probe of a GGUF VAE: no model", said(event));
     const QString text = QDir(folder).filePath(QStringLiteral("notes.safetensors"));
@@ -352,6 +427,63 @@ void checkProtocol(const QString& folder, const QString& input, const QString& m
     QString detail;
     check(pictureIs(output, 1248, 832, QColor(fakeValue(200, 0.6), fakeValue(100, 0.6), fakeValue(50, 0.6)), &detail),
           "the picture is written at that size, as the stand-in makes it (through a non-ASCII folder)", detail);
+
+    // LORAS: a run names them, the helper refuses a missing one and a malformed list, and the
+    // stand-in raises every value by 20 x the sum of their weights (fakehelper.cpp) — what says that
+    // they arrived, at their weights.
+    const QString lora = QDir(folder).filePath(QStringLiteral("style lora.safetensors"));
+    const auto withLoras = [&](int id, const json& loras, const QString& out) {
+        json command = pose::enhance::toJson(request);
+        command["cmd"] = "run";
+        command["id"] = id;
+        command["output"] = out.toUtf8().toStdString();
+        command["loras"] = loras;
+        helper.send(command);
+    };
+    withLoras(40, json::array({{{"path", QDir(folder).filePath("no such lora.safetensors").toUtf8().toStdString()}, {"weight", 1.0}}}),
+              output);
+    event = helper.next();
+    check(codeOf(event) == pose::enhance::kErrorLora && event.value("id", 0) == 40, "a run naming a LoRA that is not there: lora",
+          said(event));
+    withLoras(41, json("not a list"), output);
+    event = helper.next();
+    check(codeOf(event) == pose::enhance::kErrorBadRequest, "a run whose \"loras\" is no list: bad-request", said(event));
+    withLoras(42, json::array({{{"path", lora.toUtf8().toStdString()}, {"weight", 5.0}}}), output);
+    event = helper.next();
+    check(codeOf(event) == pose::enhance::kErrorBadRequest, "a LoRA at a weight of 5: bad-request", said(event));
+    withLoras(43, json::array({{{"weight", 1.0}}}), output);
+    event = helper.next();
+    check(codeOf(event) == pose::enhance::kErrorBadRequest, "a LoRA with no path: bad-request", said(event));
+    json nine = json::array();
+    for (int i = 0; i < 9; ++i) {
+        nine.push_back({{"path", lora.toUtf8().toStdString()}, {"weight", 0.1}});
+    }
+    withLoras(44, nine, output);
+    event = helper.next();
+    check(codeOf(event) == pose::enhance::kErrorBadRequest, "nine LoRAs in one run: bad-request", said(event));
+
+    const QString loraOutput = QDir(folder).filePath(QStringLiteral("lora result.png"));
+    const QString shapedLora = QDir(folder).filePath(QStringLiteral("shaped lora.safetensors"));  // (probeChecks wrote it)
+    pose::enhance::RunRequest twoLoras = request;
+    twoLoras.output = loraOutput.toUtf8().toStdString();
+    twoLoras.loras = {{lora.toUtf8().toStdString(), 0.5}, {shapedLora.toUtf8().toStdString(), 0.25}};
+    json loraRun = pose::enhance::toJson(twoLoras);
+    check(loraRun["loras"].size() == 2 && loraRun["loras"][1].value("weight", 0.0) == 0.25,
+          "a request's LoRAs are written with their paths and weights", said(loraRun["loras"]));
+    pose::enhance::RunRequest readBack;
+    std::string readError;
+    check(pose::enhance::fromJson(loraRun, readBack, readError) && readBack.loras.size() == 2
+              && readBack.loras[0].path == twoLoras.loras[0].path && readBack.loras[1].weight == 0.25,
+          "… and read back as they were written", readError);
+    loraRun["cmd"] = "run";
+    loraRun["id"] = 45;
+    helper.send(loraRun);
+    for (event = helper.next(); eventName(event) == "progress"; event = helper.next()) {
+    }
+    check(eventName(event) == "done" && event.value("id", 0) == 45, "a run with two LoRAs: done", said(event));
+    const auto lifted = [](int v) { return std::clamp(fakeValue(v, 0.6) + 15, 0, 255); };
+    check(pictureIs(loraOutput, 1248, 832, QColor(lifted(200), lifted(100), lifted(50)), &detail),
+          "… its picture raised by 20 x (0.5 + 0.25): both LoRAs arrived, at their weights", detail);
 
     check(helper.running(), "after every error the helper is still running");
     helper.send({{"cmd", "quit"}});
@@ -544,6 +676,32 @@ void checkBackend(const QString& folder, const QString& input, const QString& mo
           "then the job fails: this copy has no engine", heard.message);
     qputenv("POSESTUDIO_ENHANCE_HELPER", fakePath().toUtf8());
 
+    // A helper that is there and WILL NOT START (2026-12-13: a file that is no program — a damaged
+    // one, one another program has blocked). The operating system refuses it inside the start
+    // itself; the job's failure is said once, from the event loop, and nothing waits on for a
+    // helper that never was (it was said from inside start(), and a second time when the start
+    // timeout ran out).
+    {
+        // (The stand-in helper's own first bytes: a program's headers with no program behind them,
+        // refused at once. A file of plain text is taken for a 16-bit program on Windows, and
+        // refusing THAT took the system minutes when the check was run by CTest.)
+        const QString notAProgram = QDir(folder).filePath(QStringLiteral("not a program.exe"));
+        checktool::writeFile(notAProgram, checktool::readFile(fakePath()).left(1024));
+        qputenv("POSESTUDIO_ENHANCE_HELPER", notAProgram.toUtf8());
+        backend.setStartTimeoutMs(400);
+        heard.reset();
+        backend.start(job);
+        check(!heard.ended(), "a helper that will not start: nothing said from inside start()");
+        waitFor([&] { return heard.ended(); }, 5000);
+        check(heard.failed == 1 && heard.message.contains(QStringLiteral("could not be started")) && !backend.busy(),
+              "then the job fails, saying it could not be started", heard.message);
+        waitFor([] { return false; }, 900); // (past the start timeout)
+        check(heard.failed == 1, "and it is said once: no second failure when the start timeout runs out",
+              QString::number(heard.failed));
+        backend.setStartTimeoutMs(60000);
+        qputenv("POSESTUDIO_ENHANCE_HELPER", fakePath().toUtf8());
+    }
+
     // An idle helper quits by itself.
     backend.setIdleQuitMs(150);
     heard.reset();
@@ -568,9 +726,36 @@ int runOnce(int argc, char** argv) {
     job.model.vae = QString::fromLocal8Bit(argv[5]);
     job.input = QString::fromLocal8Bit(argv[6]);
     job.output = QString::fromLocal8Bit(argv[7]);
-    job.denoise = argc > 8 ? std::atof(argv[8]) : 0.6;
-    job.prompt = argc > 9 ? QString::fromLocal8Bit(argv[9])
-                          : QStringLiteral("Make this 3D render a hyperrealistic photograph of the same person and scene.");
+    // (After those: [denoise] [prompt], and any number of lora=<file>[@<weight>] anywhere among them.)
+    // (again=<output>: once the pass has finished, the same pass WITHOUT the LoRAs on the same
+    // helper — whether a run after a LoRA run is the model as it was.)
+    QStringList rest;
+    QStringList again;
+    for (int i = 8; i < argc; ++i) {
+        const QString word = QString::fromLocal8Bit(argv[i]);
+        if (word.startsWith(QLatin1String("again="))) {
+            again << word.mid(6);
+        } else if (word.startsWith(QLatin1String("lora="))) {
+            QString path = word.mid(5);
+            double weight = 1.0;
+            const qsizetype at = path.lastIndexOf(QLatin1Char('@'));
+            if (at > 0) {
+                bool ok = false;
+                const double said = path.mid(at + 1).toDouble(&ok);
+                if (ok) {
+                    weight = said;
+                    path.truncate(at);
+                }
+            }
+            job.loras.push_back({path, weight});
+            std::printf("with the LoRA %s at %.2f\n", path.toUtf8().constData(), weight);
+        } else {
+            rest << word;
+        }
+    }
+    job.denoise = rest.size() > 0 ? rest.at(0).toDouble() : 0.6;
+    job.prompt = rest.size() > 1 ? rest.at(1)
+                                 : QStringLiteral("Make this 3D render a hyperrealistic photograph of the same person and scene.");
     LocalEnhanceBackend backend;
     QElapsedTimer timer;
     timer.start();
@@ -582,6 +767,15 @@ int runOnce(int argc, char** argv) {
     QObject::connect(&backend, &LocalEnhanceBackend::finished, [&](const QString& output, int width, int height, double seconds) {
         std::printf("%7.2f s  done: %s, %d x %d (the helper says %.2f s)\n", timer.elapsed() / 1000.0,
                     output.toUtf8().constData(), width, height, seconds);
+        if (!again.isEmpty()) {
+            // (Started from the event loop: the backend says nothing from inside a call.)
+            EnhanceJob next = job;
+            next.loras.clear();
+            next.output = again.takeFirst();
+            std::printf("again, without the LoRAs: %s\n", next.output.toUtf8().constData());
+            QTimer::singleShot(0, &backend, [&backend, next] { backend.start(next); });
+            return;
+        }
         ended = true;
     });
     QObject::connect(&backend, &LocalEnhanceBackend::failed, [&](const QString& message) {
@@ -628,6 +822,7 @@ int main(int argc, char** argv) {
     note("test helper: %s", fakePath().toUtf8().constData());
 
     checkSizes();
+    checkShapes();
     checkProtocol(folder, input, model);
     checkBackend(folder, input, model, model2);
     return checktool::finish();

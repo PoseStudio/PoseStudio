@@ -177,7 +177,7 @@ inline bool isPanoramaFile(const QString& path) {
 }
 
 /// A picture the Environment tab can show as the IMAGE BACKDROP behind the scene (2026-12-11):
-/// what the backdrop menu lists and the decode reads (QImageReader — WebP and TIFF through Qt's
+/// what the Picture row's file dialog offers and the decode reads (QImageReader — WebP and TIFF through Qt's
 /// image-format plugins, which a package ships beside the application).
 inline const QStringList& backdropImageExtensions() {
     static const QStringList kExtensions = {QStringLiteral(".jpg"),  QStringLiteral(".jpeg"), QStringLiteral(".png"),

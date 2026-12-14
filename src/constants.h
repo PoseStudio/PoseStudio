@@ -53,8 +53,8 @@ namespace Constants {
     inline constexpr const char* LIBRARY_MATERIALS_DIRNAME = "Materials";
     // The IMAGE BACKDROPS (2026-12-11): photographs the viewport and a render can show behind the
     // scene (the Environment tab's Backdrop group, Mode = Image). In both libraries; in the
-    // built-in one its first level says where the pictures come from ("Backdrops/Pexels/
-    // Bedrooms/..."), as "HDRIs/Poly Haven" does. A picture anywhere in a folder of this name is
+    // built-in one its first level says where the pictures come from ("Backdrops/Wikimedia
+    // Commons/Bedrooms/..."), as "HDRIs/Poly Haven" does. A picture anywhere in a folder of this name is
     // a backdrop to the library browsers (assets/assetpaths.h): listed as an asset with itself as
     // its thumbnail, and set as the backdrop by a double-click.
     inline constexpr const char* LIBRARY_BACKDROPS_DIRNAME = "Backdrops";
@@ -150,9 +150,13 @@ namespace Constants {
     inline constexpr const char* PREF_RENDER_ENHANCE_NEGATIVE = "RenderEnhanceNegative";
     /// The pass's CLOSE-UPS of the hands and feet (2026-12-13): "1" (absent) on, "0" off.
     inline constexpr const char* PREF_RENDER_ENHANCE_CLOSEUPS = "RenderEnhanceCloseups";
+    /// The pass's LORAS (2026-12-13): a JSON array of {"path", "weight"} — a slot each (the file's
+    /// path, "" = none; the weight in percent). Absent = every slot empty. A saved prompt carries
+    /// its LoRAs as "loras" beside "prompt".
+    inline constexpr const char* PREF_RENDER_ENHANCE_LORAS = "RenderEnhanceLoras";
     /// The Render window's settings tab shown last (0 Render, 1 AI Enhance, 2 Cartoon).
     inline constexpr const char* PREF_RENDER_TAB = "RenderWindowTab";
-    /// Where the Environment tab's backdrop picker opened a picture last (its "Choose Image…").
+    /// Where a backdrop picture was last chosen (the Environment tab's Picture row, Browse…).
     inline constexpr const char* PREF_LAST_BACKDROP_DIR = "LastBackdropDir";
     /// Where the Materials tab's Add Overlay dialog opened last (2026-11-11): overlays — tattoos,
     /// makeup — live in a library of their own, apart from a figure's texture maps.

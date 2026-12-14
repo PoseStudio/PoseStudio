@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace testmodels {
@@ -96,6 +97,89 @@ inline bool writeSafetensors(const std::filesystem::path& path, const std::vecto
     out += header;
     out.append(static_cast<std::size_t>(offset), '\0');
     return detail::write(path, out);
+}
+
+/// A tensor with a shape: its name and its dimensions, outermost first (as safetensors orders them).
+struct Shaped {
+    std::string name;
+    std::vector<std::uint64_t> shape;
+};
+
+/// A GGUF (version 3) of @p tensors at their shapes — written innermost dimension first, as GGUF
+/// orders them — and the architecture @p architecture.
+inline bool writeGgufShaped(const std::filesystem::path& path, const std::vector<Shaped>& tensors,
+                            const std::string& architecture = std::string()) {
+    std::string out = "GGUF";
+    detail::put(out, 3, 4);
+    detail::put(out, tensors.size(), 8);
+    detail::put(out, architecture.empty() ? 0 : 1, 8);
+    if (!architecture.empty()) {
+        detail::putString(out, "general.architecture");
+        detail::put(out, 8, 4); // string
+        detail::putString(out, architecture);
+    }
+    std::uint64_t offset = 0;
+    for (const Shaped& tensor : tensors) {
+        detail::putString(out, tensor.name);
+        detail::put(out, tensor.shape.size(), 4);
+        std::uint64_t elements = 1;
+        for (auto d = tensor.shape.rbegin(); d != tensor.shape.rend(); ++d) {
+            detail::put(out, *d, 8);
+            elements *= *d;
+        }
+        detail::put(out, 0, 4); // f32
+        detail::put(out, offset, 8);
+        offset += 4 * elements;
+    }
+    out.append(static_cast<std::size_t>(offset), '\0');
+    return detail::write(path, out);
+}
+
+/// A safetensors file of @p tensors at their shapes (its data all zeros).
+inline bool writeSafetensorsShaped(const std::filesystem::path& path, const std::vector<Shaped>& tensors) {
+    std::string header = "{\"__metadata__\":{\"format\":\"pt\"}";
+    std::uint64_t offset = 0;
+    for (const Shaped& tensor : tensors) {
+        std::string dims;
+        std::uint64_t elements = 1;
+        for (const std::uint64_t d : tensor.shape) {
+            dims += (dims.empty() ? "" : ",") + std::to_string(d);
+            elements *= d;
+        }
+        header += ",\"" + tensor.name + "\":{\"dtype\":\"F32\",\"shape\":[" + dims + "],\"data_offsets\":["
+                  + std::to_string(offset) + "," + std::to_string(offset + 4 * elements) + "]}";
+        offset += 4 * elements;
+    }
+    header += "}";
+    std::string out;
+    detail::put(out, header.size(), 8);
+    out += header;
+    out.append(static_cast<std::size_t>(offset), '\0');
+    return detail::write(path, out);
+}
+
+/// A small diffusion model of a given width: three layers, (3w, w), (w, w) and (2w, w) — the kind
+/// a LoRA is matched to by its layers' sizes (engines/enhance/modelfile.h's THE SHAPES).
+inline std::vector<Shaped> shapedModel(std::uint64_t width) {
+    return {{"double_blocks.0.img_attn.qkv.weight", {3 * width, width}},
+            {"double_blocks.0.img_attn.proj.weight", {width, width}},
+            {"double_blocks.0.img_mlp.0.weight", {2 * width, width}},
+            {"double_blocks.0.img_attn.norm.query_norm.scale", {width}}};
+}
+
+/// A LoRA of rank 4 for shapedModel(@p width): a pair for each of its three layers, kohya's names,
+/// and an alpha each (one number: no layer).
+inline std::vector<Shaped> shapedLora(std::uint64_t width) {
+    std::vector<Shaped> out;
+    const std::pair<const char*, std::uint64_t> layers[] = {{"lora_unet_double_blocks_0_img_attn_qkv", 3 * width},
+                                                             {"lora_unet_double_blocks_0_img_attn_proj", width},
+                                                             {"lora_unet_double_blocks_0_img_mlp_0", 2 * width}};
+    for (const auto& [name, outputs] : layers) {
+        out.push_back({std::string(name) + ".lora_down.weight", {4, width}});
+        out.push_back({std::string(name) + ".lora_up.weight", {outputs, 4}});
+        out.push_back({std::string(name) + ".alpha", {}});
+    }
+    return out;
 }
 
 /// The tensor names of each kind of file, for the writers above.

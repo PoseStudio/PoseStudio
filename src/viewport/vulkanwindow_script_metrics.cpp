@@ -357,10 +357,22 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
             value = s.renderEnhanceParts;
         } else if (what == QLatin1String("enhancecloseups")) { // the close-ups the pass's result was made with
             value = s.renderEnhanceCloseups;
+        } else if (what == QLatin1String("enhanceloras")) { // the LoRAs the pass's result was made with
+            value = s.renderEnhanceLoras;
+        } else if (what == QLatin1String("enhanceloraleftout")) { // the LoRAs asked for that it left out
+            value = s.renderEnhanceLorasLeftOut;
         } else if (what == QLatin1String("enhancebackdropdiff")) { // over an image backdrop: the pass's change to the backdrop alone (-1: none)
             value = s.renderEnhanceBackdropDiff;
         } else if (what == QLatin1String("backdropcovered")) { // over an image backdrop: the share the render covers
             value = s.renderBackdropCovered;
+        } else if (what == QLatin1String("compare")) { // a Cartoon render's comparison (1: it has one)
+            value = s.renderCompare;
+        } else if (what == QLatin1String("comparemean")) {
+            value = s.renderCompareMean;
+        } else if (what == QLatin1String("comparediff")) { // … how far it and the picture differ, in levels
+            value = s.renderCompareDiff;
+        } else if (what == QLatin1String("comparecovered")) { // … the share of it that is not the backdrop
+            value = s.renderCompareCovered;
         } else if (what == QLatin1String("fromref")) {
             value = meanDifference(s.renderImage, s.renderReference); // (see `shotref`)
             return comparable(s.renderImage, s.renderReference);

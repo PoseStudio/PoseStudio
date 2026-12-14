@@ -18,6 +18,21 @@
  * mode); IMG2IMG gives it as the starting point alone. In both, `denoise` is the share of the
  * sampling schedule that is run (stable-diffusion.cpp's "strength").
  *
+ * THE SHARE IS RUN AS GIVEN, FOR FLUX.2 (2026-12-13; flux2Sigmas below). The runtime cuts its
+ * schedule at a WHOLE step — floor(steps x strength) + 1 of them — so at the standard model's 8
+ * steps every denoise from 0.50 up to 0.625 was one and the same run, and the Strength dial's 101
+ * values made four pictures (0-24, 25-56, 57-87, 88-100). For a model whose schedule this file
+ * knows — FLUX.2's, a time shift by the picture's size — the helper hands the runtime the
+ * schedule itself, begun AT the share: the first step is as long as it has to be, the others are
+ * the model's own. POSESTUDIO_ENHANCE_WHOLE_STEPS=1 is the runtime's cut, as before; any other
+ * family is run by it as ever.
+ *
+ * LORAS (2026-12-13): a run's LoRAs are handed to the runtime for that run alone (its "loras"
+ * option); it applies them to the loaded model as it runs — for a quantized model (the standard
+ * one) in each step's computation, for one it can merge into by a merged copy — so the model is
+ * never loaded again for a LoRA, and a run without one is the model as it was. The runtime logs
+ * how many of a LoRA's tensors it applied and how many it skipped as made for another model.
+ *
  * Built only with -DPOSESTUDIO_WITH_AI_ENHANCE=ON (cmake/EnhanceEngine.cmake), in a build tree
  * of its own with stable-diffusion.cpp's flags.
  */
@@ -26,6 +41,9 @@
 
 #include <stable-diffusion.h>
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -82,6 +100,49 @@ struct ResultFree {
     void operator()(sd_result_t* result) const { sd_result_free(result); }
 };
 using Result = std::unique_ptr<sd_result_t, ResultFree>;
+
+/// FLUX.2's sampling schedule for a picture of @p width x @p height in @p steps steps, begun at
+/// the share @p denoise of it (0..1]: the sigmas of the steps that are run, the last 0 — what
+/// stable-diffusion.cpp's Flux2Scheduler makes (src/runtime/denoiser.hpp at the pinned commit: the
+/// time t = i / steps shifted by e^mu / (e^mu + 1/t - 1), mu from the picture's token count and
+/// the step count), with its first entry at t = denoise instead of at the next whole step up.
+/// At a denoise that IS a whole step — 5/8 — these are the runtime's own numbers for the strength
+/// just under it, and the picture is the same to the pixel (checked: the plan's record).
+std::vector<float> flux2Sigmas(int steps, double denoise, int width, int height) {
+    const int   tokens = ((width + 15) / 16) * ((height + 15) / 16);
+    const float m200 = 0.00016927f * static_cast<float>(tokens) + 0.45666666f;
+    const float m10 = 8.73809524e-05f * static_cast<float>(tokens) + 1.89833333f;
+    const float slope = (m200 - m10) / 190.0f;
+    const float mu = tokens > 4300 ? m200 : slope * static_cast<float>(steps) + (m200 - 200.0f * slope);
+    const auto  shifted = [mu](float t) {
+        return t >= 1.0f ? 1.0f : std::exp(mu) / (std::exp(mu) + (1.0f / t - 1.0f));
+    };
+    const float start = static_cast<float>(std::clamp(denoise, 0.5 / steps, 1.0));
+    // (The whole steps under the start: a start a hair over one — rounding — is that step.)
+    const int   below = std::clamp(static_cast<int>(std::ceil(start * static_cast<float>(steps) - 1.0e-4f)) - 1, 0, steps - 1);
+    std::vector<float> sigmas;
+    sigmas.reserve(static_cast<std::size_t>(below) + 2);
+    sigmas.push_back(shifted(start));
+    for (int i = below; i >= 1; --i) {
+        const float sigma = shifted(static_cast<float>(i) / static_cast<float>(steps));
+        if (sigma < sigmas.back()) {
+            sigmas.push_back(sigma);
+        }
+    }
+    sigmas.push_back(0.0f);
+    return sigmas;
+}
+
+/// Whether @p family (the runtime's name of the loaded model) is one flux2Sigmas is the schedule of.
+bool isFlux2(const std::string& family) {
+    std::string lower;
+    for (const char c : family) {
+        if (c != ' ' && c != '.' && c != '-' && c != '_') {
+            lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+    }
+    return lower.rfind("flux2", 0) == 0;
+}
 
 class SdEngine final : public HelperEngine {
 public:
@@ -178,6 +239,7 @@ public:
             return false;
         }
         family = sd_get_model_version_name(context);
+        m_family = family;
         sd_progress_options_t progress{};
         progress.console_progress = false;
         sd_ctx_set_progress_callback(context, &SdEngine::progressCallback, this, &progress);
@@ -199,19 +261,42 @@ public:
         }
         Options options(sd_img_gen_opt_create());
         sd_opt_t* o = options.get();
+        // (The schedule begun at the share itself, where it is known: the file comment.)
+        static const bool wholeSteps = std::getenv("POSESTUDIO_ENHANCE_WHOLE_STEPS") != nullptr;
+        const bool ownSchedule = !wholeSteps && isFlux2(m_family) && request.steps >= 1 && request.denoise > 0.0
+                                 && request.denoise < 1.0;
         bool ok = sd_opt_set_string(o, "prompt", request.prompt.c_str()) == SD_STATUS_OK
                && sd_opt_set_string(o, "negative_prompt", request.negative.c_str()) == SD_STATUS_OK
                && sd_opt_set_int(o, "width", input.width) == SD_STATUS_OK
                && sd_opt_set_int(o, "height", input.height) == SD_STATUS_OK
                && sd_opt_set_int(o, "seed", request.seed) == SD_STATUS_OK
-               && sd_opt_set_float(o, "strength", request.denoise) == SD_STATUS_OK
+               && sd_opt_set_float(o, "strength", ownSchedule ? 1.0 : request.denoise) == SD_STATUS_OK
                && sd_opt_set_tensor(o, "init_image", picture.get()) == SD_STATUS_OK
                && sd_opt_set_int(o, "sample.steps", request.steps) == SD_STATUS_OK
                && sd_opt_set_string(o, "sample.method", request.sampler.c_str()) == SD_STATUS_OK
                && sd_opt_set_float(o, "sample.guidance.txt_cfg", request.cfg) == SD_STATUS_OK;
+        if (ok && ownSchedule) {
+            const std::vector<float> sigmas = flux2Sigmas(request.steps, request.denoise, input.width, input.height);
+            ok = sd_opt_set_floats(o, "sample.sigmas", sigmas.data(), sigmas.size()) == SD_STATUS_OK;
+            std::string line = "the schedule begun at " + std::to_string(request.denoise) + ":";
+            for (const float sigma : sigmas) {
+                line += " " + std::to_string(sigma);
+            }
+            logLine(line);
+        }
         if (ok && request.recipe == kRecipeEdit) {
             const sd_tensor_t* references[1] = {picture.get()};
             ok = sd_opt_set_tensors(o, "ref_images", references, 1) == SD_STATUS_OK;
+        }
+        if (ok && !request.loras.empty()) {
+            // (The runtime copies the paths: the request outlives the call anyway.)
+            std::vector<sd_lora_t> loras;
+            loras.reserve(request.loras.size());
+            for (const RunLora& lora : request.loras) {
+                loras.push_back({false, static_cast<float>(lora.weight), lora.path.c_str()});
+                logLine("with the LoRA " + lora.path + " at " + std::to_string(lora.weight));
+            }
+            ok = sd_opt_set_loras(o, "loras", loras.data(), loras.size()) == SD_STATUS_OK;
         }
         if (!ok) {
             error = lastError("a run option was refused");
@@ -270,6 +355,7 @@ private:
     }
 
     sd_ctx_t* m_context = nullptr;
+    std::string m_family; ///< the runtime's name of the loaded model (load)
     const Progress* m_progress = nullptr;
 };
 

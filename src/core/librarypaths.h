@@ -89,14 +89,10 @@ QString ensureHdriDirectory(Create when = Create::Always);
 
 /// The image backdrops folder inside the user library: <root>/Backdrops
 /// (Constants::LIBRARY_BACKDROPS_DIRNAME) — or the folder of that name the library already has, in
-/// whatever case. A path that may not exist yet; ensureBackdropDirectory() creates it. A picture
-/// in it (or in a subfolder, which becomes a heading) appears in the Environment tab's backdrop
-/// menu beside the built-in library's.
+/// whatever case. A path that may not exist yet (the first launch makes it, database.cpp). A picture
+/// in it is listed by backdropEntries() after the built-in library's, and is a backdrop asset in
+/// the library browsers (a double-click sets it).
 QString backdropDirectory();
-
-/// backdropDirectory(), created on disk if it is missing (see Create): what the backdrop menu's
-/// "Open Backdrops Folder…" opens (Create::Always).
-QString ensureBackdropDirectory(Create when = Create::Always);
 
 /// The materials folder inside the user library (<root>/Materials — or the folder of that name
 /// the library already has, in whatever case, as hdriDirectory() does): where a saved material
@@ -163,19 +159,15 @@ QList<HdriEntry> hdriEntries();
 /// found again (the stock set moved from the user's library into the built-in one after 0.4.4).
 QString hdriNamed(const QString& fileName);
 
-/// The Environment tab's backdrop menu: every picture (ImportFormats::backdropImageExtensions)
-/// under the built-in library's Backdrops folder and then the user's own, in the order and with
-/// the headings hdriEntriesIn() gives panoramas (the same rules: categories by folder, a copy in
-/// the later folder left out).
+/// Every backdrop picture (ImportFormats::backdropImageExtensions) under the built-in library's
+/// Backdrops folder and then the user's own, in the order and with the categories hdriEntriesIn()
+/// gives panoramas (the same rules: categories by folder, a copy in the later folder left out).
+/// (The Environment tab's thumbnail menu until 2026-12-13; read now by backdropNamed().)
 QList<HdriEntry> backdropEntries();
 
 /// The picture of backdropEntries() with this file name (case-insensitive), "" if there is none:
 /// how a backdrop a project names by a path that is no longer there is found again.
 QString backdropNamed(const QString& fileName);
-
-/// The picture a backdrop starts on when the Image mode is chosen with none chosen yet: the first
-/// of backdropEntries(), "" when there are none.
-QString defaultBackdrop();
 
 /// The startup/default panorama. An explicit override next to the executable wins — <appDir>/
 /// environment.hdr, then environment.exr (a developer/packaging lever for forcing one specific

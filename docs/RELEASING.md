@@ -119,10 +119,10 @@ in `packaging/`:
   processor remain); such a build needs none of the above. This is a maintainer's reading, not
   legal advice — have counsel look at it once.
 
-A copy built WITHOUT the engine (a build from source with the option off) still works: it renders
-with the Cartoon engine, its Render window's Engine picker reads *Cycles (not installed)*, and
-asking for a Cycles render or the Rendered shading mode says that this copy has no Cycles render
-engine.
+A copy built WITHOUT the engine (a build from source with the option off) still works: its Render
+window opens on the Cartoon tab and Render → Render Image makes a Cartoon render there, the
+Cycles tab's Render button is greyed (its tooltip says why), and choosing the Rendered shading
+mode says that this copy has no Cycles render engine.
 
 ## The AI Enhance helper
 

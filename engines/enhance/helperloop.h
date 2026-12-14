@@ -71,15 +71,17 @@ public:
     /// "totalBytes", "freeBytes"} (empty when it cannot say).
     virtual nlohmann::json devices() const { return nlohmann::json::array(); }
     /// The family of the model file @p file (`probed`'s), whose header — @p info — has been read
-    /// and holds no LoRA. False, with @p error, when it is no model the engine runs.
+    /// and holds no LoRA (a LoRA is answered from its header, never by the engine). False, with
+    /// @p error, when it is no model the engine runs.
     virtual bool probe(const std::string& file, const ModelFileInfo& info, std::string& family, std::string& error) = 0;
     /// Makes @p request the loaded model (the one before is let go of first). @p family says
     /// what was loaded. False, with @p error, on failure — then no model is loaded.
     virtual bool load(const LoadRequest& request, std::string& family, std::string& error) = 0;
     /// Called with (stage, step, steps) as a run goes on.
     using Progress = std::function<void(const std::string& stage, int step, int steps)>;
-    /// Makes @p output from @p input — already at the run's size — as @p request says. False,
-    /// with @p error, on failure.
+    /// Makes @p output from @p input — already at the run's size — as @p request says, with its
+    /// LoRAs applied for this run alone (their files are there: the loop has looked). False, with
+    /// @p error, on failure.
     virtual bool run(const RunRequest& request, const Picture& input, Picture& output,
                      const Progress& progress, std::string& error) = 0;
 };

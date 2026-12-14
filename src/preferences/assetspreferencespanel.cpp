@@ -87,12 +87,15 @@ AssetsPreferencesPanel::AssetsPreferencesPanel(QWidget* parent)
     });
 
     // THE AI ENHANCE MODELS FOLDER (render/enhance/enhancemodelstore.h): the one folder every AI
-    // Enhance model is in — the standard one, downloaded into it, and model files of the user's own.
+    // Enhance model is in — the standard one, downloaded into it, and model files of the user's own —
+    // laid out as a ComfyUI models folder is (since 2026-12-13), so that it may be ComfyUI's own.
     contentLayout()->addSpacing(12);
     addDescription(
-        tr("AI models folder: the Render window's AI Enhance pass finds its models here. The standard model is "
-           "downloaded into it, and a model file of your own put in it, or in a folder inside it, is in the pass's "
-           "Model list."));
+        tr("AI models folder: the Render window's AI Enhance pass finds its models here, laid out as ComfyUI's models "
+           "folder is (you may name ComfyUI's own). The standard model is downloaded into its diffusion_models, "
+           "text_encoders and vae folders; a model file of your own put in its checkpoints folder (or diffusion_models, "
+           "for a diffusion model alone) is in the pass's Model list, and a LoRA put in its loras folder in its LoRA "
+           "lists."));
     m_enhanceFolder = new QLineEdit(this);
     m_enhanceFolder->setObjectName(QStringLiteral("PreferencesPathField"));
     m_enhanceFolder->setReadOnly(true);

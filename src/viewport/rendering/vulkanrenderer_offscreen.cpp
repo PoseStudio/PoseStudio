@@ -24,9 +24,12 @@
 #include "vulkanbuffer.h"
 #include "vulkancommands.h"
 
+#include "colorcurves.h"
+#include "envlever.h"
 #include "parallelfor.h"
 
 #include "scene.h"
+#include "shademode.h"
 #include "toonsettings.h"
 
 #include <glm/gtc/packing.hpp>
@@ -125,6 +128,63 @@ void averageDown(const uint16_t* overBlack, const uint16_t* overWhite, uint32_t 
     });
 }
 
+/// POSESTUDIO_CARTOON_NO_COMPARE=1: a Cartoon render draws no comparison (the Render window's
+/// Compare stays greyed for it) — the A/B of the second draw's cost.
+const bool kNoCartoonComparison = envSet("POSESTUDIO_CARTOON_NO_COMPARE");
+
+/// The PBR backdrop a TRANSPARENT comparison's second draw is made over (linear, before the
+/// tonemap): grey enough that the ACES fit shows it well below its shoulder (0.62), where the fit
+/// is taken back exactly in half floats.
+constexpr float kComparisonBackdrop = 0.5f;
+
+/// A transparent COMPARISON's read-back (renderCartoonAt), averaged down as averageDown does — but
+/// the PBR mode's composite ENDS IN THE ACES FIT (@p aces; a clamp to 0..1 without it), which is
+/// not linear in the backdrop, so the difference of the two draws is no coverage as it stands.
+/// Each SAMPLE is first taken back through the fit (colorcurves::tonemapAcesInverse; the fit is
+/// one-to-one below white, and what it shows as white comes back as the light that just reaches
+/// white): over black that is the scene's own light × its coverage, over the grey
+/// kComparisonBackdrop that plus (1 − coverage) × the grey. So alpha = 1 − (the difference / the
+/// grey), and the color over black is the scene's LINEAR light premultiplied by it — what a
+/// transparent engine render hands the Render window (shown through the fit there: no
+/// tonemap twice, an exact edge).
+void averageDownUntoned(const uint16_t* overBlack, const uint16_t* overGrey, uint32_t width, uint32_t height,
+                        uint32_t factor, bool aces, std::vector<float>& rgba) {
+    rgba.assign(static_cast<std::size_t>(width) * height * 4u, 0.0f);
+    const float       share = 1.0f / static_cast<float>(factor * factor);
+    const std::size_t stride = static_cast<std::size_t>(width * factor) * 4u;
+    const auto        untone = [aces](uint16_t half) {
+        const float shown = std::clamp(glm::unpackHalf1x16(half), 0.0f, 1.0f);
+        return aces ? colorcurves::tonemapAcesInverse(shown) : shown;
+    };
+    parallelFor(static_cast<int>(height), [&](int y) {
+        float* row = rgba.data() + static_cast<std::size_t>(y) * width * 4u;
+        for (uint32_t x = 0; x < width; ++x) {
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            float covered = 0.0f;
+            for (uint32_t sy = 0; sy < factor; ++sy) {
+                const std::size_t at = (static_cast<std::size_t>(y) * factor + sy) * stride +
+                                       static_cast<std::size_t>(x) * factor * 4u;
+                for (uint32_t sx = 0; sx < factor; ++sx) {
+                    const uint16_t* p = overBlack + at + static_cast<std::size_t>(sx) * 4u;
+                    const uint16_t* q = overGrey + at + static_cast<std::size_t>(sx) * 4u;
+                    float           through = 0.0f;
+                    for (int c = 0; c < 3; ++c) {
+                        const float own = untone(p[c]);
+                        sum[c] += own;
+                        through += (untone(q[c]) - own) / 3.0f;
+                    }
+                    covered += std::clamp(1.0f - through / kComparisonBackdrop, 0.0f, 1.0f);
+                }
+            }
+            const float alpha = covered * share;
+            for (int c = 0; c < 3; ++c) {
+                row[x * 4u + c] = sum[c] * share; // (premultiplied: the light over black)
+            }
+            row[x * 4u + 3] = alpha;
+        }
+    });
+}
+
 } // namespace
 
 bool VulkanRenderer::renderSplatLayers(uint32_t width, uint32_t height, bool cutAtFloor, float floorHeight,
@@ -209,7 +269,8 @@ bool VulkanRenderer::renderSplatLayers(uint32_t width, uint32_t height, bool cut
     return true;
 }
 
-bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out) {
+bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out,
+                                   bool comparison) {
     if (width == 0 || height == 0) {
         return false;
     }
@@ -246,7 +307,7 @@ bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersam
     }
     for (;; --factor) {
         try {
-            renderCartoonAt(width, height, factor, transparent, out);
+            renderCartoonAt(width, height, factor, transparent, comparison, out);
             return true;
         } catch (const VulkanError&) {
             if (factor <= 1) {
@@ -258,7 +319,7 @@ bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersam
 }
 
 void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent,
-                                     CartoonImage& out) {
+                                     bool comparison, CartoonImage& out) {
     const uint32_t   slot = 0;
     const uint32_t   factor = static_cast<uint32_t>(supersample);
     const VkExtent2D extent{width * factor, height * factor};
@@ -299,53 +360,91 @@ void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supers
     }
 
     // 2. THE DRAWS: the frame's own passes into those targets, composited into the picture and
-    // copied out — once, or once per backdrop.
-    submitImmediate(m_context, [&](VkCommandBuffer cmd) {
-        m_scene->recordShadowPass(cmd, slot);
-        // @p extractGlow: this draw renders the bloom chain's targets (in the cartoon mode that is
-        // all `postEffects` gates); without it the composite below adds what an earlier draw left
-        // in them — nothing writes the bloom target in between.
-        const auto draw = [&](const glm::vec3* backdrop, VkBuffer into, bool extractGlow) {
-            recordScenePasses(cmd, camera, slot, SceneTargets{target, *m_outlineMask, post, toon}, extent,
-                              /*postEffects=*/extractGlow, /*asyncSplatSort=*/false, /*picture=*/true, backdrop);
-            VkRenderPassBeginInfo pass{};
-            pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            pass.renderPass = picture.pass.get();
-            pass.framebuffer = picture.framebuffer.get();
-            pass.renderArea.extent = extent;
-            vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
-            setFullViewport(cmd, extent);
-            PostProcess::CompositeOptions options; // (no sRGB encode: the picture is read back linear)
-            target.photoUvScale(options.photoUvScale);
-            options.edgeMode = kSplatEdgeBlend ? target.coverageMode() : 0;
-            const bool bloom = sceneBloom(true, options.bloomStrength);
-            post.recordComposite(cmd, /*tonemap=*/false, bloom, /*outlineWidthPx=*/0.0f, options);
-            vkCmdEndRenderPass(cmd);
-            VkBufferImageCopy region{};
-            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageExtent = {extent.width, extent.height, 1};
-            vkCmdCopyImageToBuffer(cmd, picture.image.image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, into, 1, &region);
-        };
-        if (transparent) {
-            const glm::vec3 black(0.0f);
-            const glm::vec3 white(1.0f);
-            draw(&black, first.handle(), /*extractGlow=*/true);
-            draw(&white, second.handle(), /*extractGlow=*/false);
-        } else {
-            draw(nullptr, first.handle(), /*extractGlow=*/true);
+    // copied out — once, or once per backdrop — in the scene's shade mode as it stands (the
+    // cartoon mode first, then the PBR Shaded mode for the comparison). @p extractBloom: this draw
+    // renders the bloom chain's targets; without it the composite adds what the draw before it
+    // left in them — nothing writes the bloom target in between — while the PBR mode's SSS blur
+    // still runs (it is in the light both draws must agree on).
+    const auto draws = [&](bool tonemap, const glm::vec3* firstBackdrop, const glm::vec3* secondBackdrop) {
+        submitImmediate(m_context, [&](VkCommandBuffer cmd) {
+            m_scene->recordShadowPass(cmd, slot);
+            const auto draw = [&](const glm::vec3* backdrop, VkBuffer into, bool extractBloom) {
+                recordScenePasses(cmd, camera, slot, SceneTargets{target, *m_outlineMask, post, toon}, extent,
+                                  /*postEffects=*/true, /*asyncSplatSort=*/false, /*picture=*/true, backdrop, extractBloom);
+                VkRenderPassBeginInfo pass{};
+                pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+                pass.renderPass = picture.pass.get();
+                pass.framebuffer = picture.framebuffer.get();
+                pass.renderArea.extent = extent;
+                vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
+                setFullViewport(cmd, extent);
+                PostProcess::CompositeOptions options; // (no sRGB encode: the picture is read back linear)
+                target.photoUvScale(options.photoUvScale);
+                options.edgeMode = kSplatEdgeBlend ? target.coverageMode() : 0;
+                const bool bloom = sceneBloom(true, options.bloomStrength);
+                post.recordComposite(cmd, tonemap, bloom, /*outlineWidthPx=*/0.0f, options);
+                vkCmdEndRenderPass(cmd);
+                VkBufferImageCopy region{};
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.imageExtent = {extent.width, extent.height, 1};
+                vkCmdCopyImageToBuffer(cmd, picture.image.image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, into, 1, &region);
+            };
+            draw(firstBackdrop, first.handle(), /*extractBloom=*/true);
+            if (transparent) {
+                draw(secondBackdrop, second.handle(), /*extractBloom=*/false);
+            }
+        });
+    };
+    const auto readBack = [&](const uint16_t*& overFirst, const uint16_t*& overSecond) {
+        overFirst = static_cast<const uint16_t*>(first.mappedData());
+        overSecond = transparent ? static_cast<const uint16_t*>(second.mappedData()) : nullptr;
+        if (overFirst == nullptr || (transparent && overSecond == nullptr)) {
+            throw VulkanError("The picture could not be read back from the graphics device.");
         }
-    });
+    };
+    const glm::vec3 black(0.0f);
+    const glm::vec3 white(1.0f);
 
-    // 3. THE AVERAGE: the samples of each pixel's block, in linear light.
-    const auto* overBlack = static_cast<const uint16_t*>(first.mappedData());
-    const auto* overWhite = transparent ? static_cast<const uint16_t*>(second.mappedData()) : nullptr;
-    if (overBlack == nullptr || (transparent && overWhite == nullptr)) {
-        throw VulkanError("The picture could not be read back from the graphics device.");
-    }
+    // 3. THE PICTURE (the cartoon mode: no tonemap, its colors are the colors shown), and THE
+    // AVERAGE: the samples of each pixel's block, in linear light.
+    draws(/*tonemap=*/false, transparent ? &black : nullptr, &white);
+    const uint16_t* overBlack = nullptr;
+    const uint16_t* overWhite = nullptr;
+    readBack(overBlack, overWhite);
     out.width = width;
     out.height = height;
     out.supersample = supersample;
     averageDown(overBlack, overWhite, width, height, factor, out.rgba);
+
+    // 4. THE COMPARISON (the Render window's Compare): the same view, targets and supersampling,
+    // in the PBR Shaded mode — the viewport's photoreal picture of what was cartooned. In a submit
+    // of its own: the camera block of frame slot 0 is written as a draw is RECORDED, and the
+    // cartoon mode's would be the PBR mode's by the time the first submit ran. Opaque, it is the
+    // composite's own output, ACES and all, exactly as the viewport shows it; transparent, it is
+    // drawn over black and a grey and the tonemap taken back out (averageDownUntoned).
+    out.comparison.clear();
+    out.comparisonTonemap = false;
+    // A comparison the device cannot draw costs the render nothing: the picture stands, with none.
+    if (comparison && !kNoCartoonComparison) {
+        const bool aces = m_scene->lightingSettings().tonemap;
+        m_scene->setShadeMode(kDefaultShadeMode);
+        try {
+            const glm::vec3 grey(kComparisonBackdrop);
+            draws(/*tonemap=*/aces, transparent ? &black : nullptr, &grey);
+            readBack(overBlack, overWhite);
+            if (transparent) {
+                averageDownUntoned(overBlack, overWhite, width, height, factor, aces, out.comparison);
+                out.comparisonTonemap = aces;
+            } else {
+                averageDown(overBlack, nullptr, width, height, factor, out.comparison);
+            }
+        } catch (const VulkanError&) {
+            vkDeviceWaitIdle(m_context.device());
+            out.comparison.clear();
+            out.comparisonTonemap = false;
+        }
+        m_scene->setShadeMode(cartoonShadeMode()); // (renderCartoon puts the viewport's own back)
+    }
 }
 
 } // namespace pose

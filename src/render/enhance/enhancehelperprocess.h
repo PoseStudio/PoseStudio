@@ -53,6 +53,11 @@ public:
     /// Asks the helper to quit and waits up to @p waitMs for it, then kills it (the end handler
     /// is not called).
     void quit(int waitMs = 3000);
+    /// Asks the helper to quit and returns AT ONCE (the end handler is not called): it goes in
+    /// its own time — a fifth of a second with a model on the card, which quit() spends waiting on
+    /// the caller's thread — and is killed if it has not gone after @p killAfterMs. For a helper
+    /// nothing waits to see gone; one whose card memory the next thing needs is quit().
+    void quitLater(int killAfterMs = 5000);
 
     bool running() const { return m_process != nullptr; }
     qint64 processId() const { return m_process != nullptr ? m_process->processId() : 0; }
@@ -75,6 +80,7 @@ private:
     EventHandler m_onEvent;
     EndHandler m_onEnd;
     QProcess* m_process = nullptr;
+    int m_launches = 0; ///< counts launch(): what a queued call of an earlier launch is told by
     QByteArray m_outBuffer;
     QByteArray m_errBuffer;
     QStringList m_logTail;

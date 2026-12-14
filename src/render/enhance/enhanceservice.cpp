@@ -13,11 +13,16 @@
 #include "enhancedownloader.h"
 #include "enhanceprober.h"
 #include "localenhancebackend.h"
+#include "pathrules.h"
 #include "runmode.h"
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDir>
+#include <QFileInfo>
 #include <QTimer>
+
+#include <algorithm>
 
 namespace pose {
 
@@ -81,10 +86,24 @@ void EnhanceService::readStore() {
         m_store = std::make_unique<EnhanceModelStore>(std::move(folders));
     }
     m_store->refresh();
+    // A standard model downloaded before the folder was laid out as ComfyUI's lies at its top: it
+    // is moved into the folders of its parts (never in an isolated run: the store moves nothing).
+    QStringList moved;
+    QStringList notMoved;
+    if (m_store->moveStandardFilesIntoPlace(&moved, &notMoved) > 0) {
+        for (const QString& file : moved) {
+            qInfo().noquote() << "[enhance] moved into place:" << QDir::toNativeSeparators(file);
+        }
+        m_store->refresh();
+    }
+    for (const QString& problem : notMoved) {
+        qInfo().noquote() << "[enhance]" << problem;
+    }
     for (const QString& problem : m_store->problems()) {
         qInfo().noquote() << "[enhance]" << problem;
     }
     m_choices = m_store->choices();
+    m_loras = m_store->loras();
     m_read = true;
 }
 
@@ -113,6 +132,7 @@ void EnhanceService::refresh() {
                 qInfo().noquote() << "[enhance] the model list's cache:" << error;
             }
             m_choices = m_store->choices();
+            m_loras = m_store->loras();
             emit choicesChanged();
         });
     }
@@ -166,6 +186,60 @@ QString EnhanceService::pickChoice(const QString& preferred) {
         key = all.front().key;
     }
     return key;
+}
+
+const QVector<EnhanceLoraChoice>& EnhanceService::loras() {
+    if (!m_read) {
+        readStore();
+    }
+    return m_loras;
+}
+
+const EnhanceLoraChoice* EnhanceService::lora(const QString& key) {
+    for (const EnhanceLoraChoice& l : loras()) {
+        if (PathRules::samePath(l.key, key)) {
+            return &l;
+        }
+    }
+    return nullptr;
+}
+
+EnhanceLoraFit EnhanceService::loraFit(const QString& loraKey, const QString& modelKey) {
+    const EnhanceLoraChoice* l = lora(loraKey);
+    const EnhanceModelChoice* model = choice(modelKey);
+    if (l == nullptr || model == nullptr) {
+        EnhanceLoraFit fit;
+        fit.note = l == nullptr ? tr("It is not in the LoRAs folder.") : tr("No model is chosen.");
+        if (l == nullptr) {
+            fit.verdict = EnhanceLoraFit::Verdict::DoesNotFit;
+        }
+        return fit;
+    }
+    return m_store->loraFit(*l, *model);
+}
+
+QVector<EnhanceJobLora> EnhanceService::lorasFor(const QString& modelKey, const QVector<QPair<QString, int>>& wanted,
+                                                 QStringList* leftOut) {
+    QVector<EnhanceJobLora> out;
+    for (const QPair<QString, int>& slot : wanted) {
+        if (slot.first.isEmpty()) {
+            continue;
+        }
+        const EnhanceLoraChoice* l = lora(slot.first);
+        const EnhanceLoraFit fit = loraFit(slot.first, modelKey);
+        if (l == nullptr || !fit.usable()) {
+            if (leftOut != nullptr) {
+                *leftOut << QStringLiteral("%1: %2").arg(l != nullptr ? l->name : QFileInfo(slot.first).completeBaseName(), fit.note);
+            }
+            continue;
+        }
+        const bool twice = std::any_of(out.cbegin(), out.cend(), [&](const EnhanceJobLora& j) { return PathRules::samePath(j.path, l->key); });
+        if (twice) {
+            continue; // (the same LoRA in two slots is the one LoRA: the first slot's weight)
+        }
+        out.push_back({l->key, std::clamp(slot.second, 0, kMostLoraWeightPercent) / 100.0});
+    }
+    return out;
 }
 
 LocalEnhanceBackend* EnhanceService::backend() {
@@ -300,6 +374,7 @@ bool EnhanceService::download(const QString& manifestId, QString* error) {
         return fail(tr("A model is already being downloaded."));
     }
     m_downloading = manifestId;
+    m_store->moveStandardFilesIntoPlace(); // (a file already downloaded to the folder's top is not fetched again)
     d->start(*manifest, m_store->folders().standard);
     return true;
 }

@@ -19,6 +19,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QVector>
 
 namespace pose {
 
@@ -38,6 +39,15 @@ struct EnhanceModel {
     bool operator!=(const EnhanceModel& other) const { return !(*this == other); }
 };
 
+/// A LoRA a job applies: its file and its weight (the runtime's multiplier: 1 = as trained).
+struct EnhanceJobLora {
+    QString path;
+    double  weight = 1.0;
+
+    bool operator==(const EnhanceJobLora& other) const { return path == other.path && weight == other.weight; }
+    bool operator!=(const EnhanceJobLora& other) const { return !(*this == other); }
+};
+
 /// One pass: a picture in, a picture out, and the recipe's numbers (docs/AI_ENHANCE_PLAN.md).
 struct EnhanceJob {
     EnhanceModel model;
@@ -52,6 +62,7 @@ struct EnhanceJob {
     QString sampler = QStringLiteral("euler");
     qint64  seed = 42;
     qint64  maxPixels = 1048576;
+    QVector<EnhanceJobLora> loras; ///< applied for this pass alone
 };
 
 class EnhanceBackend : public QObject {

@@ -213,7 +213,7 @@ DecodedImagePtr VulkanWindow::backdropWorkingNow() {
 void VulkanWindow::scriptBackdrop(const QStringList& w, const QString& line) {
     // backdrop <file> | none: the Environment tab's backdrop pick, as the tab makes it — the
     // picture and the Image mode, one undo entry (a relative path resolves like `texture`'s; a
-    // file name alone is looked up in the backdrop menu's folders). `none` leaves the Image mode
+    // file name alone is looked up in the libraries' Backdrops folders). `none` leaves the Image mode
     // and forgets the picture. Every dial is a `light` line (backdropImageFit, backdropImageZoom …).
     if (w.size() < 2) {
         return;
@@ -243,7 +243,7 @@ void VulkanWindow::scriptBackdrop(const QStringList& w, const QString& line) {
     setLightingSettings(lighting);
     registerLightingUndo(before, beforePath);
     emit lightingRestored(m_deferred.lighting);              // the Environment tab follows,
-    emit backdropImageRestored(m_deferred.backdropImagePath); // its picker's caption with it
+    emit backdropImageRestored(m_deferred.backdropImagePath); // its Picture field with it
 }
 
 bool VulkanWindow::scriptBackdropMetric(const QString& name, double& value) const {

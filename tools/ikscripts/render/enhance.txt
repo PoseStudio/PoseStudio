@@ -46,6 +46,19 @@ expect render.enhancediff > 0.2
 # (A model of the user's own makes no close-ups unless its settings file gives it them.)
 expect render.enhancecloseups == 0
 
+# THE LORAS (2026-12-13): a LoRA made for the run's model goes with the pass (the loras folder's
+# "Stand-in Style", made for the stand-in model by the sizes of its layers); one made for another
+# model is left out of the pass, and said.
+render lora 320 240 16 enhance 50 lora=stand-in_style@80
+expect render.ok == 1
+expect render.enhanced == 1
+expect render.enhanceloras == 1
+expect render.enhanceloraleftout == 0
+render loraother 320 240 16 enhance 50 lora=another
+expect render.enhanced == 1
+expect render.enhanceloras == 0
+expect render.enhanceloraleftout == 1
+
 # THE RENDER WINDOW (2026-12-12): no AI switch — the AI Enhance tab is always live, and the pass
 # runs only when Render AI, the Render button with that tab in front, is pressed. The button is
 # greyed while anything renders (renderactive counts a Cycles render and the pass alike); Esc stops.
@@ -110,14 +123,18 @@ expect renderactive == 0
 uishot 03_strength80
 
 # THE MODELS FOLDER (2026-12-12): one folder for every model — the stand-in standard model at its
-# top and, as a user's would, a model of their own in a folder of its own and a LoRA. The list is
+# diffusion_models, text_encoders and vae and, as a user's would, a model of their own in a
+# folder of its own in checkpoints, LoRAs in loras, and a model left at the top (THE LAYOUT OF A
+# COMFYUI MODELS FOLDER, 2026-12-13). The list is
 # always shown: the standard model, the user's model, and a greyed line saying a file is no model.
 expect uivisible.render.enhance.openmodels.0 == 1
 expect uienabled.render.enhance.openmodels.0 == 1
 ui click render.enhance.openmodels 0
 expect uivalue.render.enhance.model.0 == 0
-# (The greyed line cannot be chosen.)
+# (The greyed lines cannot be chosen: a file that is no model, a file at the top in no model folder.)
 ui pick render.enhance.model 0 2
+expect uivalue.render.enhance.model.0 == 0
+ui pick render.enhance.model 0 3
 expect uivalue.render.enhance.model.0 == 0
 
 # THE PROMPT: the model's own in the box ("a stand-in"), Reset greyed until it is changed. No
@@ -193,12 +210,60 @@ expect uivalue.render.enhance.negative.0 == 0
 expect uienabled.render.enhance.closeups.0 == 1
 uishot 05_models
 
+# THE LORAS: two slots, None to begin with, and the loras folder's own link (THE LORAS FOLDER,
+# 2026-12-13: the models folder's `loras`). The LoRA made for another model is greyed and
+# cannot be chosen; the one made for the stand-in model is chosen at the weight its settings file
+# gives (80); its trigger words are typed into the prompt by hand (the list shows them; the list
+# has no entry that adds them). The loras folder's VAE is the list's greyed last line. A LoRA
+# chosen is another result: Render AI is live again, and the pass runs with it.
+expect uicount.render.enhance.openloras == 1
+expect uivisible.render.enhance.openloras.0 == 1
+expect uienabled.render.enhance.openloras.0 == 1
+ui click render.enhance.openloras 0
+expect uicount.render.enhance.lora == 2
+expect uivalue.render.enhance.lora.0 == 0
+expect uivalue.render.enhance.lora.1 == 0
+expect uienabled.render.enhance.loraweight.0 == 0
+ui pick render.enhance.lora 0 1
+expect uivalue.render.enhance.lora.0 == 0
+ui pick render.enhance.lora 0 2
+expect renderactive == 0
+expect uivalue.render.enhance.lora.0 == 2
+expect uienabled.render.enhance.loraweight.0 == 1
+expect uivalue.render.enhance.loraweight.0 == 80
+ui type render.enhance.prompt 0 a stand-in, stand-in style
+expect uivalue.render.enhance.prompt.0 == 26
+ui set render.enhance.loraweight 0 60
+expect uivalue.render.enhance.loraweight.0 == 60
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+expect renderactive == 1
+wait 300
+expect renderactive == 0
+expect uienabled.render.start.0 == 0
+uishot 05_loras
+# Saved under a name, a prompt keeps its LoRAs: chosen again, they come back with it.
+ui call render.window 0 savePromptAs Styled
+ui pick render.enhance.lora 0 0
+expect uivalue.render.enhance.lora.0 == 0
+expect uienabled.render.enhance.loraweight.0 == 0
+ui pick render.enhance.promptpicker 0 1
+expect uivalue.render.enhance.lora.0 == 2
+expect uivalue.render.enhance.loraweight.0 == 60
+ui call render.window 0 deletePrompt Styled
+ui pick render.enhance.lora 0 0
+ui click render.enhance.prompt.reset 0
+expect uivalue.render.enhance.prompt.0 == 10
+expect uivalue.render.enhance.lora.0 == 0
+
 # RENDER AI WITH NO CYCLES RENDER SHOWN: a Cartoon picture (the Cartoon tab's Render Cartoon),
 # then Render AI — a Cycles render is made first, and the pass runs once it has finished.
 ui pick render.tabs 0 2
 ui click render.start 0
 expect renderactive == 0
-expect uienabled.render.enhance.compare.0 == 0
+# (Compare is live over a Cartoon render since 2026-12-13: held, it shows the same view in PBR
+# Shaded — gallery_cartoon.txt's section 9.)
+expect uienabled.render.enhance.compare.0 == 1
 ui pick render.tabs 0 1
 ui click render.start 0
 expect renderactive == 1
@@ -237,7 +302,7 @@ expect uienabled.render.start.0 == 1
 ui click render.start 0
 expect renderactive == 0
 expect uienabled.render.save.0 == 1
-expect uienabled.render.enhance.compare.0 == 0
+expect uienabled.render.enhance.compare.0 == 1
 # Greyed once made; a cartoon setting changed (the Cartoon tab's, read from the scene) brings it back.
 expect uienabled.render.start.0 == 0
 toon shadowSize 60

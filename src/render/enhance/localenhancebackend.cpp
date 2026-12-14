@@ -59,7 +59,7 @@ LocalEnhanceBackend::LocalEnhanceBackend(QObject* parent)
     m_idleTimer.setInterval(kIdleQuitMs);
     connect(&m_idleTimer, &QTimer::timeout, this, [this]() {
         if (!busy()) {
-            shutDown();
+            shutDown(false); // (nothing waits for an idle helper to be gone: the GUI thread does not either)
         }
     });
     m_startTimer.setSingleShot(true);
@@ -133,7 +133,7 @@ void LocalEnhanceBackend::cancel() {
     killHelper();
 }
 
-void LocalEnhanceBackend::shutDown() {
+void LocalEnhanceBackend::shutDown(bool wait) {
     m_idleTimer.stop();
     m_startTimer.stop();
     if (!m_helper.running()) {
@@ -143,7 +143,11 @@ void LocalEnhanceBackend::shutDown() {
         cancel();
         return;
     }
-    m_helper.quit();
+    if (wait) {
+        m_helper.quit();
+    } else {
+        m_helper.quitLater();
+    }
     m_modelLoaded = false;
     m_state = State::Stopped;
 }
@@ -201,6 +205,9 @@ void LocalEnhanceBackend::sendRun() {
     request.sampler = utf8(m_job.sampler);
     request.seed = m_job.seed;
     request.maxPixels = m_job.maxPixels;
+    for (const EnhanceJobLora& lora : m_job.loras) {
+        request.loras.push_back({utf8(lora.path), lora.weight});
+    }
     nlohmann::json command = enhance::toJson(request);
     m_waitingId = m_nextId++;
     command["cmd"] = enhance::kCmdRun;
@@ -270,10 +277,13 @@ void LocalEnhanceBackend::helperEnded(const QString& why) {
     m_startTimer.stop();
     m_idleTimer.stop();
     const bool inFlight = m_hasJob;
+    const bool starting = m_state == State::Starting;
     m_modelLoaded = false;
     m_state = State::Stopped;
     if (inFlight) {
-        fail(m_helper.withLog(tr("The AI Enhance engine stopped in the middle of the pass (%1).").arg(why)));
+        // (One that ended before it said `ready` never reached the pass: it did not start.)
+        fail(m_helper.withLog(starting ? tr("The AI Enhance engine did not start (%1).").arg(why)
+                                       : tr("The AI Enhance engine stopped in the middle of the pass (%1).").arg(why)));
     }
 }
 

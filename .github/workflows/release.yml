@@ -311,12 +311,18 @@ jobs:
           }
           # A checkout that brought the folders and not what is in them (a filter, a
           # broken clone) must not ship: the committed set has 178 materials, 35
-          # panoramas and 66 backdrop pictures, and far fewer is not the stock content.
+          # panoramas and 62 backdrop pictures (Backdrops\Wikimedia Commons, since
+          # 2026-12-13; 66 from Pexels before, never released), and far fewer is not the
+          # stock content.
           $materials = @(Get-ChildItem "dist\app\$builtIn\Materials" -Recurse -Filter *.psm).Count
           $panoramas = @(Get-ChildItem "dist\app\$builtIn\HDRIs" -Recurse -Include *.hdr, *.exr).Count
           $backdrops = @(Get-ChildItem "dist\app\$builtIn\Backdrops" -Recurse -Include *.jpg, *.jpeg, *.png).Count
-          if ($materials -lt 100 -or $panoramas -lt 20 -or $backdrops -lt 40) {
+          if ($materials -lt 100 -or $panoramas -lt 20 -or $backdrops -lt 20) {
             throw "The stock content is incomplete: $materials materials (.psm), $panoramas panoramas (.hdr / .exr) and $backdrops backdrop pictures."
+          }
+          # Each source's folder carries its license (licenses\NOTICES.txt names them).
+          foreach ($source in 'HDRIs\Poly Haven', 'Materials\Poly Haven', 'Materials\Physically Based', 'Backdrops\Wikimedia Commons') {
+            if (-not (Test-Path "dist\app\$builtIn\$source\license.txt")) { throw "The stock content's $source folder has no license.txt." }
           }
           Write-Host "Stock content: $materials materials, $panoramas panoramas, $backdrops backdrop pictures."
           & "$env:QT_ROOT_DIR\bin\windeployqt.exe" `

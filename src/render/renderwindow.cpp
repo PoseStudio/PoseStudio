@@ -14,6 +14,7 @@
 #include "enhanceservice.h"
 #include "enhancestage.h"
 #include "menupickerbutton.h"
+#include "pathrules.h"
 #include "preferencesmanager.h"
 #include "propertyrows.h"
 #include "runmode.h"
@@ -41,6 +42,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QToolButton>
@@ -101,6 +103,14 @@ struct BusyPointer {
     BusyPointer(const BusyPointer&) = delete;
     BusyPointer& operator=(const BusyPointer&) = delete;
 };
+
+/// Whether this copy has the AI Enhance helper beside it. Asked ONCE: the answer is two lookups in
+/// the file system, and the status line asked eight times an update — ten updates a second while a
+/// render runs.
+bool enhanceHelperPresent() {
+    static const bool present = EnhanceService::helperPresent();
+    return present;
+}
 
 } // namespace
 
@@ -287,12 +297,13 @@ RenderWindow::RenderWindow(QWidget* owner)
         }
         // The AI Enhance models this machine has — the user's own files read by a helper in the
         // background — so the Model picker lists them by the time a render has finished.
-        if (EnhanceService::helperPresent()) {
+        if (enhanceHelperPresent()) {
             if (EnhanceService* service = EnhanceService::instance()) {
                 if (!m_enhanceListening) {
                     m_enhanceListening = true;
                     connect(service, &EnhanceService::choicesChanged, this, [this] {
                         fillEnhanceModels();
+                        fillLoraPickers();
                         showStatus();
                     });
                 }
@@ -429,6 +440,9 @@ QWidget* RenderWindow::buildEnhanceTab() {
     // --- Model --- (made first: it is the tab's first group)
     QFormLayout* modelGroup = page->group(tr("Model"));
 
+    // --- LoRAs --- (THE LORAS in renderwindow.h)
+    buildLoraRows(page, page->group(tr("LoRAs")));
+
     // --- Options ---
     QFormLayout* passGroup = page->group(tr("Options"));
     propertyrows::ScrubRow strength =
@@ -466,13 +480,14 @@ QWidget* RenderWindow::buildEnhanceTab() {
     // (The Model group's rows: the group stands above Options.)
     m_model = new MenuPickerButton(page);
     m_model->setToolTip(tr("The AI model the pass runs: PoseStudio's standard one, or a model file of your own put in the "
-                           "AI models folder (Open Folder, below). The folder is looked through again each time this "
-                           "list is opened."));
+                           "AI models folder's checkpoints or diffusion_models folder (Open Models Folder, below). The "
+                           "folders are looked through again each time this list is opened."));
     m_model->setProperty("testId", QStringLiteral("render.enhance.model"));
     m_model->pickerMenu()->setProperty("uishot", QStringLiteral("modelmenu")); // (a script's uishot draws it)
     m_modelCaption = addPickerRow(page, modelGroup, tr("Model"), m_model);
-    // THE MODELS FOLDER: every model is in it — the standard one, downloaded there, and the
-    // user's own files, put there (enhancemodelstore.h). A link opens it.
+    // THE MODELS FOLDER: every model is in it, laid out as a ComfyUI models folder is — the
+    // standard one downloaded into the folders of its parts, the user's own files put in its
+    // checkpoints and diffusion_models folders (enhancemodelstore.h). A link opens it.
     auto* modelActions = new QWidget(page);
     auto* modelRow = new QHBoxLayout(modelActions);
     modelRow->setContentsMargins(0, 0, 0, 0);
@@ -481,7 +496,8 @@ QWidget* RenderWindow::buildEnhanceTab() {
     m_openModels->setObjectName(QStringLiteral("RenderLinkButton"));
     m_openModels->setCursor(Qt::PointingHandCursor);
     m_openModels->setToolTip(tr("Open the AI models folder, where the model list's models are. Put a model file of your "
-                                "own in it (.gguf or .safetensors) and it is in the list the next time the list is opened."));
+                                "own (.gguf or .safetensors) in its checkpoints folder, or in its diffusion_models folder if it "
+                                "is a diffusion model alone, and it is in the list the next time the list is opened."));
     m_openModels->setProperty("testId", QStringLiteral("render.enhance.openmodels"));
     modelRow->addWidget(m_openModels);
     modelRow->addStretch(1);
@@ -548,6 +564,48 @@ QWidget* RenderWindow::buildEnhanceTab() {
     return page;
 }
 
+// THE LORAS: a slot a picker (None, the LoRAs of the loras folder) and a weight row.
+void RenderWindow::buildLoraRows(RenderTabPage* page, QFormLayout* form) {
+    for (int i = 0; i < kLoraSlots; ++i) {
+        LoraSlot& slot = m_loraSlots[static_cast<std::size_t>(i)];
+        slot.picker = new MenuPickerButton(page);
+        slot.picker->setToolTip(tr("A LoRA the pass is run with: a small file that teaches the AI model a style, a look or a "
+                                   "subject. Put LoRA files in the loras folder (Open LoRAs Folder, below). Only a LoRA made "
+                                   "for the chosen model can be chosen; the list is looked through again each time it is "
+                                   "opened."));
+        slot.picker->setProperty("testId", QStringLiteral("render.enhance.lora"));
+        slot.picker->pickerMenu()->setProperty("uishot", QStringLiteral("loramenu%1").arg(i + 1));
+        slot.caption = addPickerRow(page, form, tr("LoRA %1").arg(i + 1), slot.picker);
+
+        propertyrows::ScrubRow weight =
+            propertyrows::makeScrubRow(tr("Weight (%)"),
+                                       tr("How strongly the LoRA acts: 100 is as it was trained (an author's weight of 0.8 is "
+                                          "80 here). Lower it when the LoRA changes the picture too much."),
+                                       0, kMostLoraWeightPercent, 5, 0);
+        slot.weight = weight.box;
+        slot.weight->setFineStep(1);
+        slot.weight->setValue(100);
+        slot.weight->setProperty("testId", QStringLiteral("render.enhance.loraweight"));
+        slot.weightCaption = weight.label;
+        slot.weightRestore = weight.restore;
+        page->scrubRow(form, weight);
+    }
+    // THE LORAS FOLDER (the models folder's `loras`, enhancemodelstore.h): the LoRA lists' files
+    // are in it. A link opens it.
+    auto* loraActions = new QWidget(page);
+    auto* loraRow = new QHBoxLayout(loraActions);
+    loraRow->setContentsMargins(0, 0, 0, 0);
+    m_openLoras = new QPushButton(tr("Open LoRAs Folder"), loraActions);
+    m_openLoras->setObjectName(QStringLiteral("RenderLinkButton"));
+    m_openLoras->setCursor(Qt::PointingHandCursor);
+    m_openLoras->setToolTip(tr("Open the AI models folder's loras folder, where the LoRA lists' LoRAs are. Put a LoRA file in "
+                               "it (.safetensors or .gguf) and it is in the lists the next time a list is opened."));
+    m_openLoras->setProperty("testId", QStringLiteral("render.enhance.openloras"));
+    loraRow->addWidget(m_openLoras);
+    loraRow->addStretch(1);
+    form->addRow(loraActions);
+}
+
 // The status line: what the render is doing, the engine's name, the progress bar.
 QWidget* RenderWindow::buildStatusBar() {
     auto* statusBar = new QWidget(this);
@@ -557,6 +615,10 @@ QWidget* RenderWindow::buildStatusBar() {
     statusLayout->setSpacing(12);
     m_statusText = new QLabel(statusBar);
     m_statusText->setObjectName(QStringLiteral("RenderStatusText"));
+    // (The line takes the room there is and never asks for more: a long message must not widen the
+    // window. What does not fit is in its tooltip: showStatus.)
+    m_statusText->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_statusText->setMinimumWidth(0);
     m_engineText = new QLabel(statusBar);
     m_engineText->setObjectName(QStringLiteral("RenderEngineText"));
     m_progress = new QProgressBar(statusBar);
@@ -617,12 +679,13 @@ void RenderWindow::connectControls() {
         }
         storeSettings();
         followDefaultPrompt(); // (a prompt that is the model's own follows the model)
+        fillLoraPickers();     // (which LoRAs fit follows the model too)
         applyEnhanceSettings();
     });
     // The models folder is looked through again whenever the list is opened: a file put in it a
     // moment ago is in the list (once a helper has read it, in the background: the list says so).
     connect(m_model->pickerMenu(), &QMenu::aboutToShow, this, [this] {
-        if (EnhanceService::helperPresent()) {
+        if (enhanceHelperPresent()) {
             if (EnhanceService* service = EnhanceService::instance()) {
                 service->refresh();
             }
@@ -630,6 +693,46 @@ void RenderWindow::connectControls() {
         fillEnhanceModels();
     });
     connect(m_openModels, &QPushButton::clicked, this, &RenderWindow::openModelsFolder);
+    connect(m_openLoras, &QPushButton::clicked, this, &RenderWindow::openLorasFolder);
+
+    // The LoRAs: a pick puts the LoRA in the slot at its own weight; the weight is stored when its
+    // gesture ends (a value set from outside a gesture is a whole gesture). Choosing runs nothing.
+    for (int i = 0; i < kLoraSlots; ++i) {
+        LoraSlot& slot = m_loraSlots[static_cast<std::size_t>(i)];
+        connect(slot.picker, &MenuPickerButton::currentChanged, this, [this, i](int index) {
+            const LoraSlot& s = m_loraSlots[static_cast<std::size_t>(i)];
+            if (index >= 0 && index < s.keys.size() && (index == 0 || !s.keys[index].isEmpty())) {
+                setLora(i, s.keys[index]);
+            }
+        });
+        // (The folder is looked through again whenever a list is opened, as the Model list's is.)
+        connect(slot.picker->pickerMenu(), &QMenu::aboutToShow, this, [this] {
+            if (enhanceHelperPresent()) {
+                if (EnhanceService* service = EnhanceService::instance()) {
+                    service->refresh();
+                }
+            }
+            fillLoraPickers();
+        });
+        connect(slot.weight, &DragNumberBox::editingStarted, this, [this, i] { m_loraSlots[static_cast<std::size_t>(i)].weightEditing = true; });
+        connect(slot.weight, &DragNumberBox::valueChanged, this, [this, i](double) {
+            if (!m_loraSlots[static_cast<std::size_t>(i)].weightEditing) {
+                storeSettings();
+                applyEnhanceSettings();
+            }
+        });
+        connect(slot.weight, &DragNumberBox::editingFinished, this, [this, i] {
+            m_loraSlots[static_cast<std::size_t>(i)].weightEditing = false;
+            storeSettings();
+            applyEnhanceSettings();
+        });
+        connect(slot.weightRestore, &QToolButton::clicked, this, [this, i] {
+            const LoraSlot& s = m_loraSlots[static_cast<std::size_t>(i)];
+            EnhanceService* service = enhanceHelperPresent() ? EnhanceService::existing() : nullptr;
+            const EnhanceLoraChoice* lora = service != nullptr ? service->lora(s.key) : nullptr;
+            s.weight->setValue(lora != nullptr ? lora->weight : 100);
+        });
+    }
 
     // The prompt row. The box's text is taken by Render AI (Ctrl+Enter), a pick or Reset: what the
     // box shows is what the pass runs with. Typing runs nothing.
@@ -656,9 +759,13 @@ void RenderWindow::connectControls() {
             resetPrompt();
         } else if (index - 1 < m_savedPrompts.size()) {
             const SavedPrompt& saved = m_savedPrompts[index - 1];
+            m_pickedPrompt = saved.name;
             setPromptText(saved.prompt);
             if (saved.hasNegative) {
                 setNegativeText(saved.negative);
+            }
+            if (saved.hasLoras) {
+                applyLoraSettings(saved.loras);
             }
             takeBoxPrompt();
         }
@@ -669,8 +776,9 @@ void RenderWindow::connectControls() {
         storeSettings();
         applyEnhanceSettings(); // (no run: what is shown is rebuilt with the backdrop kept, or not)
     });
-    connect(m_compare, &QPushButton::pressed, this, [this] { m_stage->setComparing(true); });
-    connect(m_compare, &QPushButton::released, this, [this] { m_stage->setComparing(false); });
+    // (The status line says which picture is shown while Compare is held.)
+    connect(m_compare, &QPushButton::pressed, this, [this] { holdCompare(1); });
+    connect(m_compare, &QPushButton::released, this, [this] { holdCompare(0); });
     connect(m_getModel, &QPushButton::clicked, this, [this] { offerEnhanceDownload(); });
 
     // The tab shown last is the one the window opens on next time.
@@ -721,15 +829,16 @@ void RenderWindow::applyEnhanceSettings() {
     settings.negative = m_negativeSetting;
     settings.keepBackdrop = !m_enhanceBackdrop->isChecked();
     settings.closeups = m_closeups->isChecked();
+    settings.loras = loraSettings();
     m_stage->setSettings(settings);
     showStatus();
 }
 
 QString RenderWindow::wantedEnhanceDownload() const {
-    if (!m_stage->wantsDownload().isEmpty()) {
-        return m_stage->wantsDownload();
-    }
-    if (!EnhanceService::helperPresent()) {
+    // (The CHOSEN model as it stands — not what the pass said when it last could not run: that word
+    // outlived another model being chosen, or the download itself, and Render AI then opened the
+    // download dialog for a model nobody had asked for, at every press until the next render.)
+    if (!enhanceHelperPresent()) {
         return QString();
     }
     EnhanceService* service = EnhanceService::instance();
@@ -757,10 +866,13 @@ void RenderWindow::fillEnhanceModels() {
         m_modelKeys << c.key;
     }
     // What else the folder holds, greyed — so a file put in it is never simply missing from the
-    // list: the files a helper is still reading, and the files that are no model the pass runs.
+    // list: the files a helper is still reading, the files that are no model the pass runs, and
+    // the files at the folder's top, in no model folder (where the user's own went before the
+    // folder was laid out as ComfyUI's).
     const int unread = static_cast<int>(service->store().unprobedFiles().size());
     const QVector<EnhanceRefusedFile> refused = service->store().refusedFiles();
-    if ((unread > 0 || !refused.isEmpty()) && !items.isEmpty()) {
+    const QStringList stray = service->store().strayFiles();
+    if ((unread > 0 || !refused.isEmpty() || !stray.isEmpty()) && !items.isEmpty()) {
         items.last().separatorAfter = true;
     }
     if (unread > 0) {
@@ -782,6 +894,24 @@ void RenderWindow::fillEnhanceModels() {
                       false, lines.join(QLatin1Char('\n')), false});
         m_modelKeys << QString();
     }
+    if (!stray.isEmpty()) {
+        constexpr int kMostListed = 20;
+        QStringList names;
+        for (int i = 0; i < stray.size() && i < kMostListed; ++i) {
+            names << QFileInfo(stray[i]).fileName();
+        }
+        if (stray.size() > kMostListed) {
+            names << tr("… and %1 more").arg(stray.size() - kMostListed);
+        }
+        items.append({stray.size() == 1 ? tr("1 file is in no model folder") : tr("%1 files are in no model folder").arg(stray.size()),
+                      false,
+                      tr("At the top of the AI models folder, where no model is looked for. Move a model into its "
+                         "checkpoints folder (or diffusion_models, for a diffusion model alone) and a LoRA into its loras "
+                         "folder:")
+                          + QChar(0x0A) + names.join(QChar(0x0A)),
+                      false});
+        m_modelKeys << QString();
+    }
     if (items.isEmpty()) {
         items.append({tr("No model"), false, tr("There is no AI Enhance model description beside the helper."), false});
         m_modelKeys << QString();
@@ -790,7 +920,8 @@ void RenderWindow::fillEnhanceModels() {
     m_model->setItems(items);
     m_model->setCurrentIndex(qMax(0, static_cast<int>(m_modelKeys.indexOf(key)))); // (silent)
     m_openModels->setToolTip(tr("Open the AI models folder, where the model list's models are: %1\n\nPut a model file of "
-                                "your own in it (.gguf or .safetensors) and it is in the list the next time the list is opened.")
+                                "your own (.gguf or .safetensors) in its checkpoints folder, or in its diffusion_models folder "
+                                "if it is a diffusion model alone, and it is in the list the next time the list is opened.")
                                  .arg(QDir::toNativeSeparators(service->modelsFolder())));
     // (The model's own prompt may have changed with the list: a model downloaded, its settings file read.)
     followDefaultPrompt();
@@ -834,7 +965,10 @@ QString RenderWindow::enhanceStatus() const {
             return tr("Showing the render without AI Enhance");
         }
     {
-        QString text = (m_stage->enhancedPrompt() != defaultPrompt() ? tr("AI Enhanced in %1 s at Strength %2, with your prompt")
+        // (Against the own prompt of the model the RESULT was made with: another one chosen since
+        // has another, and its result is not "with your prompt" for that.)
+        QString text = (m_stage->enhancedPrompt() != defaultPromptOf(m_stage->enhancedModel())
+                            ? tr("AI Enhanced in %1 s at Strength %2, with your prompt")
                                                                      : tr("AI Enhanced in %1 s at Strength %2"))
                            .arg(m_stage->seconds(), 0, 'f', 1)
                            .arg(m_stage->enhancedStrength());
@@ -842,6 +976,16 @@ QString RenderWindow::enhanceStatus() const {
             text += tr(", with a close-up");
         } else if (m_stage->closeupsMade() > 1) {
             text += tr(", with %1 close-ups").arg(m_stage->closeupsMade());
+        }
+        if (m_stage->enhancedLoras().size() == 1) {
+            text += tr(", with a LoRA");
+        } else if (m_stage->enhancedLoras().size() > 1) {
+            text += tr(", with %1 LoRAs").arg(m_stage->enhancedLoras().size());
+        }
+        if (!m_stage->leftOutLoras().isEmpty()) {
+            // (Its first line in the status bar; every one in its tooltip: showStatus.)
+            text += QChar(0x0A) + tr("LoRAs left out (made for another model, or not in the loras folder):") + QChar(0x0A)
+                  + m_stage->leftOutLoras().join(QChar(0x0A));
         }
         return text;
     }
@@ -857,7 +1001,23 @@ QString RenderWindow::enhanceStatus() const {
 }
 
 void RenderWindow::refreshPicture() {
-    m_view->setImage(m_session.image(), m_session.options().transparent);
+    // (Compare held over a Cartoon render: its comparison — the session's image() is the pass's
+    // own business for a Cycles render, where the stage shows the render's own picture.)
+    const bool comparison = m_comparingCartoon && m_session.cartoon() && !m_session.comparisonImage().isNull();
+    m_view->setImage(comparison ? m_session.comparisonImage() : m_session.image(), m_session.options().transparent);
+}
+
+void RenderWindow::holdCompare(int held) {
+    const bool on = held != 0;
+    // Over a Cartoon render its comparison is the window's to show; over a Cycles render the AI
+    // Enhance pass shows the render's own picture (the stage's compare). A let-go ends both.
+    const bool cartoon = m_session.cartoon() && !m_session.comparisonImage().isNull();
+    m_stage->setComparing(on && !m_session.cartoon());
+    if (m_comparingCartoon != (on && cartoon)) {
+        m_comparingCartoon = on && cartoon;
+        refreshPicture();
+    }
+    showStatus();
 }
 
 void RenderWindow::ensureDevices() {
@@ -917,6 +1077,16 @@ void RenderWindow::loadSettings() {
     m_closeups->setChecked(prefs.getValue(Constants::PREF_RENDER_ENHANCE_CLOSEUPS, QStringLiteral("1")).toString() != QLatin1String("0"));
     // (Absent: the backdrop kept — the default, chosen on test renders: docs/manual/rendering.md.)
     m_enhanceBackdrop->setChecked(prefs.getValue(Constants::PREF_RENDER_ENHANCE_BACKDROP).toString() == QLatin1String("enhance"));
+    {
+        QVector<QPair<QString, int>> loras;
+        const QJsonArray stored =
+            QJsonDocument::fromJson(prefs.getValue(Constants::PREF_RENDER_ENHANCE_LORAS).toString().toUtf8()).array();
+        for (const QJsonValue& value : stored) {
+            const QJsonObject o = value.toObject();
+            loras.push_back({o.value(QStringLiteral("path")).toString(), o.value(QStringLiteral("weight")).toInt(100)});
+        }
+        applyLoraSettings(loras);
+    }
     // (The device chosen last is put into its picker when the engine's list is: buildDevices.)
     // The tab shown last (the Cartoon tab once it is handed over: setCartoonPanel).
     const int tab = prefs.getValue(Constants::PREF_RENDER_TAB).toString().toInt(&ok);
@@ -926,24 +1096,39 @@ void RenderWindow::loadSettings() {
 }
 
 void RenderWindow::storeSettings() {
+    // ONLY WHAT CHANGED IS WRITTEN: this is called at every change of any control, at every render
+    // and — through the prompt boxes — up to three times at a Render AI, and each value written is a
+    // transaction of the preferences database (twelve of them a call, as it was).
     PreferencesManager& prefs = PreferencesManager::instance();
-    prefs.setValue(Constants::PREF_RENDER_SIZE, QString::number(qMax(m_size->currentIndex(), 0)));
-    prefs.setValue(Constants::PREF_RENDER_SAMPLES, QString::number(static_cast<int>(m_samples->value())));
-    prefs.setValue(Constants::PREF_RENDER_DENOISE, m_denoise->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
-    prefs.setValue(Constants::PREF_RENDER_TRANSPARENT, m_transparent->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
-    prefs.setValue(Constants::PREF_RENDER_ENHANCE_STRENGTH, QString::number(static_cast<int>(m_strength->value())));
+    const auto put = [&prefs](const QString& key, const QString& value) {
+        if (prefs.getValue(key).toString() != value) {
+            prefs.setValue(key, value);
+        }
+    };
+    put(Constants::PREF_RENDER_SIZE, QString::number(qMax(m_size->currentIndex(), 0)));
+    put(Constants::PREF_RENDER_SAMPLES, QString::number(static_cast<int>(m_samples->value())));
+    put(Constants::PREF_RENDER_DENOISE, m_denoise->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
+    put(Constants::PREF_RENDER_TRANSPARENT, m_transparent->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
+    put(Constants::PREF_RENDER_ENHANCE_STRENGTH, QString::number(static_cast<int>(m_strength->value())));
     if (!m_modelKey.isEmpty()) {
-        prefs.setValue(Constants::PREF_RENDER_ENHANCE_MODEL, m_modelKey);
+        put(Constants::PREF_RENDER_ENHANCE_MODEL, m_modelKey);
     }
-    prefs.setValue(Constants::PREF_RENDER_ENHANCE_BACKDROP,
+    put(Constants::PREF_RENDER_ENHANCE_BACKDROP,
                    m_enhanceBackdrop->isChecked() ? QStringLiteral("enhance") : QStringLiteral("keep"));
-    prefs.setValue(Constants::PREF_RENDER_ENHANCE_PROMPT, m_promptSetting);
-    prefs.setValue(Constants::PREF_RENDER_ENHANCE_NEGATIVE_OWN, m_negativeOwn ? QStringLiteral("1") : QStringLiteral("0"));
-    prefs.setValue(Constants::PREF_RENDER_ENHANCE_NEGATIVE, m_negativeSetting);
-    prefs.setValue(Constants::PREF_RENDER_ENHANCE_CLOSEUPS, m_closeups->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
+    put(Constants::PREF_RENDER_ENHANCE_PROMPT, m_promptSetting);
+    put(Constants::PREF_RENDER_ENHANCE_NEGATIVE_OWN, m_negativeOwn ? QStringLiteral("1") : QStringLiteral("0"));
+    put(Constants::PREF_RENDER_ENHANCE_NEGATIVE, m_negativeSetting);
+    put(Constants::PREF_RENDER_ENHANCE_CLOSEUPS, m_closeups->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
+    {
+        QJsonArray loras;
+        for (const QPair<QString, int>& slot : loraSettings()) {
+            loras.append(QJsonObject{{QStringLiteral("path"), slot.first}, {QStringLiteral("weight"), slot.second}});
+        }
+        put(Constants::PREF_RENDER_ENHANCE_LORAS, QString::fromUtf8(QJsonDocument(loras).toJson(QJsonDocument::Compact)));
+    }
     const int device = m_device->currentIndex();
     if (device >= 0 && device < m_devices.size()) {
-        prefs.setValue(Constants::PREF_RENDER_DEVICE, m_devices[device].id);
+        put(Constants::PREF_RENDER_DEVICE, m_devices[device].id);
     }
 }
 
@@ -1040,7 +1225,7 @@ void RenderWindow::startRender() {
 }
 
 void RenderWindow::startAiRender() {
-    if (!EnhanceService::helperPresent()) {
+    if (!enhanceHelperPresent()) {
         return;
     }
     takeBoxPrompt(); // (what the box holds is what the pass runs with)
@@ -1237,7 +1422,7 @@ QString RenderWindow::enhanceKey() const {
     return QStringList{QStringLiteral("enhance"), QString::number(static_cast<int>(m_strength->value())), m_modelKey,
                        QString::number(m_closeups->isChecked() ? 1 : 0),
                        QString::number(m_enhanceBackdrop->isChecked() ? 1 : 0), m_prompt->toPlainText().trimmed(),
-                       m_negative->toPlainText().trimmed()}
+                       m_negative->toPlainText().trimmed(), loraKeyText()}
         .join(QChar(0x1f)); // (a separator no prompt holds)
 }
 
@@ -1265,7 +1450,7 @@ void RenderWindow::syncRenderButton() {
     if (m_render == nullptr) {
         return;
     }
-    const bool helper = EnhanceService::helperPresent();
+    const bool helper = enhanceHelperPresent();
     // THE RENDER BUTTON FOLLOWS THE TAB IN FRONT, and is greyed while anything renders (Esc stops
     // it) and while what it would make is shown. For Cycles it is live while an engine is
     // INSTALLED — also one that would not load, or has not been asked yet: pressing Render says
@@ -1305,7 +1490,7 @@ void RenderWindow::syncControls() {
     const bool running = m_session.running();
     const bool cartoon = renderEngine() == Engine::Cartoon;
     const bool cycles = !m_devices.isEmpty();
-    const bool helper = EnhanceService::helperPresent();
+    const bool helper = enhanceHelperPresent();
     syncRenderButton();
     m_save->setEnabled(m_session.hasImage());
     // The Device list is the engine's: greyed until the engine has been asked and offered one.
@@ -1319,9 +1504,21 @@ void RenderWindow::syncControls() {
     m_modelCaption->setEnabled(helper);
     m_model->setEnabled(helper);
     m_enhanceBackdrop->setEnabled(helper);
-    m_compare->setEnabled(!m_stage->enhanced().isNull());
+    // COMPARE: over a Cartoon render with its comparison, the same view in PBR Shaded; over a
+    // Cycles render the AI Enhance pass has a result for, the render before the pass.
+    const bool compareCartoon = !running && m_session.cartoon() && !m_session.comparisonImage().isNull();
+    const bool compareEnhanced = !m_session.cartoon() && !m_stage->enhanced().isNull();
+    m_compare->setEnabled(compareCartoon || compareEnhanced);
+    m_compare->setToolTip(compareCartoon ? tr("Hold to see the same view as the viewport's PBR Shaded mode draws it, "
+                                              "the photoreal picture of what was cartooned")
+                                         : tr("Hold to see the render as it was before the AI Enhance pass"));
+    if (m_comparingCartoon && !compareCartoon) {
+        m_comparingCartoon = false; // (the picture it compared is gone: a render started, or another shown)
+        refreshPicture();
+    }
     m_getModel->setVisible(helper && !wantedEnhanceDownload().isEmpty());
     m_openModels->setEnabled(helper);
+    m_openLoras->setEnabled(helper);
     m_promptCaption->setEnabled(helper);
     m_promptPicker->setEnabled(helper);
     m_prompt->setEnabled(helper);
@@ -1344,6 +1541,7 @@ void RenderWindow::syncControls() {
                                : tr("The chosen model runs without guidance, so a negative prompt has no effect on it."));
     m_negativeCaption->setToolTip(m_negative->toolTip());
     syncPromptControls(); // (Reset: by the box, and by the row's own state just set)
+    syncLoraControls();
     // The engine named at the right of the status line is the engine of WHAT IS SHOWN — the render
     // running, else the picture in the window — and the tab's only while there is neither (the
     // Cartoon tab brought forward over a Cycles picture must not relabel that picture).
@@ -1384,6 +1582,9 @@ void RenderWindow::showStatus() {
                        .arg(m_session.options().width)
                        .arg(m_session.options().height)
                        .arg(status.seconds, 0, 'f', 1);
+            if (m_comparingCartoon) {
+                text += QStringLiteral("   ·   ") + tr("Compare: the same view in PBR Shaded");
+            }
             break;
         }
         text = tr("Finished in %1   ·   %2 × %3   ·   %4 samples")
@@ -1409,7 +1610,12 @@ void RenderWindow::showStatus() {
     if (!enhanced.isEmpty() && !m_session.cartoon()) {
         text += QStringLiteral("   ·   ") + enhanced;
     }
-    m_statusText->setText(text);
+    // ONE LINE: a pass whose helper died says so with the helper's last log lines under its message
+    // (LocalEnhanceBackend), and shown whole they made the status bar eight lines tall and the
+    // window as wide as the longest of them. The first line is shown; all of it is the tooltip.
+    const qsizetype lineEnd = text.indexOf(QLatin1Char('\n'));
+    m_statusText->setText(lineEnd < 0 ? text : text.left(lineEnd).trimmed() + QStringLiteral(" …"));
+    m_statusText->setToolTip(lineEnd < 0 ? QString() : text);
     if (m_stage->running()) {
         const int steps = m_stage->steps();
         m_progress->setRange(0, steps > 0 ? steps : 0); // (0, 0: busy, steps unknown)
@@ -1471,19 +1677,23 @@ bool RenderWindow::eventFilter(QObject* watched, QEvent* event) {
 // ---- the prompt row ------------------------------------------------------------------------
 
 QString RenderWindow::defaultPrompt() const {
-    if (!EnhanceService::helperPresent()) {
+    return defaultPromptOf(m_modelKey);
+}
+
+QString RenderWindow::defaultPromptOf(const QString& modelKey) const {
+    if (!enhanceHelperPresent()) {
         return QString();
     }
     EnhanceService* service = EnhanceService::instance();
     if (service == nullptr) {
         return QString();
     }
-    const EnhanceModelChoice* choice = service->choice(service->pickChoice(m_modelKey));
+    const EnhanceModelChoice* choice = service->choice(service->pickChoice(modelKey));
     return choice != nullptr ? choice->recipe.prompt.trimmed() : QString();
 }
 
 QString RenderWindow::defaultNegative() const {
-    if (!EnhanceService::helperPresent()) {
+    if (!enhanceHelperPresent()) {
         return QString();
     }
     EnhanceService* service = EnhanceService::instance();
@@ -1495,13 +1705,13 @@ QString RenderWindow::defaultNegative() const {
 }
 
 bool RenderWindow::negativeTakesEffect() const {
-    EnhanceService* service = EnhanceService::helperPresent() ? EnhanceService::instance() : nullptr;
+    EnhanceService* service = enhanceHelperPresent() ? EnhanceService::instance() : nullptr;
     const EnhanceModelChoice* choice = service != nullptr ? service->choice(service->pickChoice(m_modelKey)) : nullptr;
     return choice != nullptr && choice->recipe.negativeTakesEffect();
 }
 
 bool RenderWindow::modelMakesCloseups() const {
-    EnhanceService* service = EnhanceService::helperPresent() ? EnhanceService::instance() : nullptr;
+    EnhanceService* service = enhanceHelperPresent() ? EnhanceService::instance() : nullptr;
     const EnhanceModelChoice* choice = service != nullptr ? service->choice(service->pickChoice(m_modelKey)) : nullptr;
     return choice != nullptr && choice->recipe.hasCloseups();
 }
@@ -1555,12 +1765,18 @@ void RenderWindow::followDefaultPrompt() {
 int RenderWindow::savedPromptInBox() const {
     const QString box = m_prompt->toPlainText().trimmed();
     const QString negative = m_negative->toPlainText().trimmed();
+    // (Two saved prompts may hold the same text — one saved again under another name: the one that
+    // was picked, or saved last, is the one in the box, and the first by name only otherwise.)
+    int first = -1;
     for (int i = 0; i < m_savedPrompts.size(); ++i) {
         if (m_savedPrompts[i].prompt == box && (!m_savedPrompts[i].hasNegative || m_savedPrompts[i].negative == negative)) {
-            return i;
+            if (m_savedPrompts[i].name == m_pickedPrompt) {
+                return i;
+            }
+            first = first < 0 ? i : first;
         }
     }
-    return -1;
+    return first;
 }
 
 void RenderWindow::fillPromptPicker() {
@@ -1631,7 +1847,16 @@ void RenderWindow::loadSavedPrompts() {
         const QString prompt = o.value(QStringLiteral("prompt")).toString().trimmed();
         if (!name.isEmpty() && !prompt.isEmpty()) {
             const QJsonValue negative = o.value(QStringLiteral("negative"));
-            m_savedPrompts.push_back({name, prompt, negative.toString().trimmed(), negative.isString()});
+            SavedPrompt saved{name, prompt, negative.toString().trimmed(), negative.isString()};
+            const QJsonValue loras = o.value(QStringLiteral("loras"));
+            if (loras.isArray()) {
+                saved.hasLoras = true;
+                for (const QJsonValue& slot : loras.toArray()) {
+                    const QJsonObject l = slot.toObject();
+                    saved.loras.push_back({l.value(QStringLiteral("path")).toString(), l.value(QStringLiteral("weight")).toInt(100)});
+                }
+            }
+            m_savedPrompts.push_back(saved);
         }
     }
     std::sort(m_savedPrompts.begin(), m_savedPrompts.end(), [](const SavedPrompt& a, const SavedPrompt& b) {
@@ -1647,6 +1872,13 @@ void RenderWindow::storeSavedPrompts() {
         o.insert(QStringLiteral("prompt"), saved.prompt);
         if (saved.hasNegative) {
             o.insert(QStringLiteral("negative"), saved.negative);
+        }
+        if (saved.hasLoras) {
+            QJsonArray loras;
+            for (const QPair<QString, int>& slot : saved.loras) {
+                loras.append(QJsonObject{{QStringLiteral("path"), slot.first}, {QStringLiteral("weight"), slot.second}});
+            }
+            o.insert(QStringLiteral("loras"), loras);
         }
         array.append(o);
     }
@@ -1690,15 +1922,18 @@ void RenderWindow::savePromptAs(const QString& name) {
             saved.prompt = prompt;
             saved.negative = negative;
             saved.hasNegative = true;
+            saved.loras = loraSettings();
+            saved.hasLoras = true;
             replaced = true;
         }
     }
     if (!replaced) {
-        m_savedPrompts.push_back({trimmed, prompt, negative, true});
+        m_savedPrompts.push_back({trimmed, prompt, negative, true, loraSettings(), true});
     }
     std::sort(m_savedPrompts.begin(), m_savedPrompts.end(), [](const SavedPrompt& a, const SavedPrompt& b) {
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
     });
+    m_pickedPrompt = trimmed;
     storeSavedPrompts();
     fillPromptPicker();
 }
@@ -1727,12 +1962,195 @@ void RenderWindow::deletePrompt(const QString& name) {
     fillPromptPicker();
 }
 
+// ---- THE LORAS ------------------------------------------------------------------------------
+
+QVector<QPair<QString, int>> RenderWindow::loraSettings() const {
+    QVector<QPair<QString, int>> out;
+    for (const LoraSlot& slot : m_loraSlots) {
+        out.push_back({slot.key, static_cast<int>(slot.weight->value())});
+    }
+    return out;
+}
+
+QString RenderWindow::loraKeyText() const {
+    QStringList parts;
+    for (const QPair<QString, int>& slot : loraSettings()) {
+        parts << (slot.first.isEmpty() ? QString() : slot.first + QLatin1Char('@') + QString::number(slot.second));
+    }
+    return parts.join(QLatin1Char('+'));
+}
+
+void RenderWindow::applyLoraSettings(const QVector<QPair<QString, int>>& settings) {
+    for (int i = 0; i < kLoraSlots; ++i) {
+        LoraSlot& slot = m_loraSlots[static_cast<std::size_t>(i)];
+        const QPair<QString, int> wanted = i < settings.size() ? settings[i] : QPair<QString, int>();
+        slot.key = wanted.first.trimmed();
+        const QSignalBlocker quiet(slot.weight);
+        slot.weight->setValue(slot.key.isEmpty() ? 100 : qBound(0, wanted.second, kMostLoraWeightPercent));
+    }
+    fillLoraPickers();
+}
+
+void RenderWindow::setLora(int slotIndex, const QString& key) {
+    if (slotIndex < 0 || slotIndex >= kLoraSlots) {
+        return;
+    }
+    LoraSlot& slot = m_loraSlots[static_cast<std::size_t>(slotIndex)];
+    slot.key = key.trimmed();
+    // (A LoRA chosen is put in at its own weight: its settings file's, else 100.)
+    EnhanceService* service = enhanceHelperPresent() ? EnhanceService::existing() : nullptr;
+    const EnhanceLoraChoice* lora = service != nullptr && !slot.key.isEmpty() ? service->lora(slot.key) : nullptr;
+    {
+        const QSignalBlocker quiet(slot.weight);
+        slot.weight->setValue(lora != nullptr ? lora->weight : 100);
+    }
+    fillLoraPickers();
+    storeSettings();
+    applyEnhanceSettings();
+}
+
+void RenderWindow::fillLoraPickers() {
+    if (m_loraSlots.front().picker == nullptr) {
+        return;
+    }
+    EnhanceService* service = enhanceHelperPresent() ? EnhanceService::existing() : nullptr;
+    const QString modelKey = service != nullptr ? service->pickChoice(m_modelKey) : QString();
+    const QVector<EnhanceLoraChoice> loras = service != nullptr ? service->loras() : QVector<EnhanceLoraChoice>();
+    const int unread = service != nullptr ? static_cast<int>(service->store().unprobedFiles().size()) : 0;
+    const QVector<EnhanceRefusedFile> refused =
+        service != nullptr ? service->store().refusedLoraFiles() : QVector<EnhanceRefusedFile>();
+    if (m_openLoras != nullptr) {
+        const QString folder = service != nullptr ? service->lorasFolder()
+                                                  : QDir(EnhanceModelStore::defaultModelsFolder())
+                                                        .filePath(QLatin1String(EnhanceModelStore::kLorasFolderName));
+        m_openLoras->setToolTip(tr("Open the loras folder, where the LoRA lists' LoRAs are: %1\n\nPut a LoRA file in it "
+                                   "(.safetensors or .gguf) and it is in the lists the next time a list is opened.")
+                                    .arg(QDir::toNativeSeparators(folder)));
+    }
+    for (LoraSlot& slot : m_loraSlots) {
+        QList<MenuPickerButton::Item> items;
+        slot.keys.clear();
+        items.append({tr("None"), true, tr("No LoRA in this slot")});
+        slot.keys << QString();
+        int chosen = slot.key.isEmpty() ? 0 : -1;
+        for (const EnhanceLoraChoice& lora : loras) {
+            const EnhanceLoraFit fit = service->loraFit(lora.key, modelKey);
+            QStringList tip;
+            if (!fit.note.isEmpty()) {
+                tip << fit.note;
+            }
+            if (!lora.triggerWords.isEmpty()) {
+                tip << tr("Trigger words, for the prompt: %1").arg(lora.triggerWords);
+            }
+            if (lora.weight != 100) {
+                tip << tr("Its weight: %1").arg(lora.weight);
+            }
+            if (!lora.note.isEmpty()) {
+                tip << lora.note;
+            }
+            items.append({fit.usable() ? lora.name : tr("%1 (for another model)").arg(lora.name), false,
+                          tip.join(QChar(0x0A)), fit.usable()});
+            slot.keys << lora.key;
+            if (chosen < 0 && PathRules::samePath(lora.key, slot.key)) {
+                chosen = static_cast<int>(items.size()) - 1;
+            }
+        }
+        if (chosen < 0) {
+            // The LoRA chosen is not in the list: not read yet, or no longer in the folder. Its
+            // entry says which; a run leaves it out meanwhile (EnhanceService::lorasFor).
+            const bool there = QFileInfo(slot.key).isFile() && unread > 0;
+            items.append({there ? tr("%1 (being read…)").arg(QFileInfo(slot.key).completeBaseName())
+                                : tr("%1 (not in the loras folder)").arg(QFileInfo(slot.key).completeBaseName()),
+                          false,
+                          there ? tr("PoseStudio is reading the file; it can be used once it has been read.")
+                                : tr("The LoRA %1 is not in the loras folder: a run leaves it out.")
+                                      .arg(QDir::toNativeSeparators(slot.key)),
+                          false});
+            slot.keys << QString();
+            chosen = static_cast<int>(items.size()) - 1;
+        }
+        if (unread > 0) {
+            items.append({unread == 1 ? tr("Reading 1 new file…") : tr("Reading %1 new files…").arg(unread), false,
+                          tr("New files in the folders are being looked at; the ones that are LoRAs appear here."),
+                          false});
+            slot.keys << QString();
+        } else if (loras.isEmpty()) {
+            items.append({tr("No LoRA in the loras folder"), false,
+                          tr("Put a LoRA (.safetensors) made for the chosen model in the AI models folder's loras folder "
+                             "(Open LoRAs Folder, below), and it is in this list the next time the list is opened."),
+                          false});
+            slot.keys << QString();
+        }
+        if (!refused.isEmpty()) {
+            // (What else the loras folder holds — a model put there, a file that is no LoRA — greyed,
+            // so a file put in it is never simply missing from the list.)
+            constexpr int kMostListed = 20;
+            QStringList lines;
+            for (int r = 0; r < refused.size() && r < kMostListed; ++r) {
+                lines << QStringLiteral("%1: %2").arg(QFileInfo(refused[r].path).fileName(), refused[r].reason);
+            }
+            if (refused.size() > kMostListed) {
+                lines << tr("… and %1 more").arg(refused.size() - kMostListed);
+            }
+            items.append({refused.size() == 1 ? tr("1 other file is no LoRA") : tr("%1 other files are no LoRA").arg(refused.size()),
+                          false, lines.join(QLatin1Char('\n')), false});
+            slot.keys << QString();
+        }
+        slot.picker->setItems(items);
+        slot.picker->setCurrentIndex(chosen); // (silent)
+    }
+    syncLoraControls();
+}
+
+void RenderWindow::syncLoraControls() {
+    if (m_loraSlots.front().picker == nullptr) {
+        return;
+    }
+    const bool helper = enhanceHelperPresent();
+    EnhanceService* service = helper ? EnhanceService::existing() : nullptr;
+    const QString modelKey = service != nullptr ? service->pickChoice(m_modelKey) : QString();
+    for (LoraSlot& slot : m_loraSlots) {
+        const bool chosen = !slot.key.isEmpty();
+        slot.caption->setEnabled(helper);
+        slot.picker->setEnabled(helper);
+        slot.weightCaption->setEnabled(helper && chosen);
+        slot.weight->setEnabled(helper && chosen);
+        slot.weightRestore->setEnabled(helper && chosen);
+        const EnhanceLoraChoice* lora = service != nullptr && chosen ? service->lora(slot.key) : nullptr;
+        slot.weightRestore->setToolTip(tr("Back to %1").arg(lora != nullptr ? lora->weight : 100));
+        // (The caption says why a LoRA chosen will be left out: made for another model than the one
+        // chosen since, or gone from the folder.)
+        QString why;
+        if (chosen && service != nullptr) {
+            const EnhanceLoraFit fit = service->loraFit(slot.key, modelKey);
+            if (!fit.usable()) {
+                why = tr("Left out of a run: %1").arg(fit.note);
+            }
+        }
+        slot.caption->setToolTip(why.isEmpty() ? slot.picker->toolTip() : why);
+    }
+}
+
 void RenderWindow::openModelsFolder() {
-    EnhanceService* service = EnhanceService::helperPresent() ? EnhanceService::instance() : nullptr;
+    EnhanceService* service = enhanceHelperPresent() ? EnhanceService::instance() : nullptr;
     const QString folder = service != nullptr ? service->modelsFolder() : EnhanceModelStore::defaultModelsFolder();
     if (RunMode::isolated()) {
         // (A scripted run opens no window of another program: it says which folder it would open.)
         qInfo().noquote() << "[enhance] the models folder:" << QDir::toNativeSeparators(folder);
+        return;
+    }
+    QDir().mkpath(folder);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+}
+
+void RenderWindow::openLorasFolder() {
+    EnhanceService* service = enhanceHelperPresent() ? EnhanceService::instance() : nullptr;
+    const QString folder = service != nullptr ? service->lorasFolder()
+                                              : QDir(EnhanceModelStore::defaultModelsFolder())
+                                                    .filePath(QLatin1String(EnhanceModelStore::kLorasFolderName));
+    if (RunMode::isolated()) {
+        // (A scripted run opens no window of another program: it says which folder it would open.)
+        qInfo().noquote() << "[enhance] the LoRAs folder:" << QDir::toNativeSeparators(folder);
         return;
     }
     QDir().mkpath(folder);

@@ -952,3 +952,220 @@ millimetre. Found by the suite's picture compare and fixed: right after an impor
 - **The privacy page** names Hugging Face as where the model comes from (Milestone 2's note).
 - **The installer** already empties `{app}\engines` before an upgrade; the models are never there
   (they are downloaded into the user's AI models folder).
+
+## The review of 2026-12-13: bugs, the app's own share of a pass, a Strength that is a dial
+
+The whole feature read again (two audits, one of the models / helper / download side and one of
+the Render window / session / stage), every finding checked against the code, and the passes
+timed. What was found and changed:
+
+### A transparent render came back with a dark outline
+
+The pass is handed the render flattened onto the viewport's grey; the exposure keep was made
+against the render's OWN colors, which are black under an alpha of 0. So the keep read the empty
+part as a picture the pass had lightened by the whole grey, and took that out of the figure all
+along its outline: 14 levels darker in a band of a dozen pixels on a 1280 x 960 head render, the
+whole of a thin arm. The keep is made against what the pass SAW (the flattened picture, kept as
+`m_input`), and the render's alpha is given at the run's end (`giveRenderAlpha`): at a partly
+covered pixel the color is the render's own plus the change the pass made there (dividing the
+flatten color back out by the coverage was tried first and multiplied the pass's change at an
+outline by up to ten: 22 levels too light). Measured after: the band 1.4 levels from the render,
+the partly covered pixels 5. `POSESTUDIO_ENHANCE_KEEP_TO_RENDER=1` is the keep as it was.
+`enhance-stage-check` holds it on a disc of the flatten grey's own color (the stand-in helper
+turns contrast over, so a figure of another tone also shows what that does to an edge): two of
+its checks fail under the lever (8.4 and 28 levels).
+
+### The app's own share of a pass (measured with `POSESTUDIO_ENHANCE_TRACE=1`)
+
+At 4K the application spent 1.4 s of the GUI thread around a 4.3 s pass: 0.75 s writing the
+render as a PNG at Qt's default compression, 0.59 s in the exposure keep at the render's size.
+Now 0.3 s: the hand-off pictures are written uncompressed (they live for one run in a temporary
+folder: 0.18 s), once a picture (a run at another Strength or prompt is given the file the first
+run was), and the keep is made at the pass's own size, about a megapixel, before its picture is
+enlarged (an enlarged picture has no more in it than the small one: the two keeps differ by two
+levels at most, 0.04 on average; `POSESTUDIO_ENHANCE_KEEP_AT_RENDER_SIZE=1`). The backdrop's
+matte is made when a result is first shown by it, never for a render no pass is run on, and it
+and a close-up's mask are feathered by running sums (they were summed afresh at every pixel).
+The Render window asked the file system whether the helper is there eight times a status
+update, ten updates a second while a render runs (asked once now), and stored twelve settings,
+each a transaction, at every change of any control (only what changed is written now).
+
+Where a warm pass's 4.3 s go (RTX 4090, 1360 x 768): sampling 3.3 s (five steps), the two VAE
+encodes 0.42 s, the decode 0.38 s, the helper's PNG 0.12 s. Each close-up is about a second.
+NOT CHANGED, and the largest thing left: every Cycles render ends the helper to free the card,
+so the next Render AI loads the model again (about 3 s more). Keeping the helper where the card
+has room for both is a policy for final renders' safety and was left for a decision.
+
+### Strength is a dial: the schedule begun at the share itself
+
+stable-diffusion.cpp cuts its schedule at a whole step (floor(steps x strength) + 1), so at 8
+steps the dial made FOUR pictures: 0-24, 25-56, 57-87, 88-100. The helper now hands the runtime
+the schedule itself for a model whose schedule it knows (`flux2Sigmas` in
+`engines/enhance/enhancehelper.cpp`: FLUX.2's time shift by the picture's token count, as the
+pinned runtime's `Flux2Scheduler` makes it), begun AT the share, through `sample.sigmas` with a
+strength of 1: the first step is as long as it has to be. PROVEN before anything was looked at:
+at a share that is a whole step (0.625, 0.75) the picture is the runtime's own to the pixel
+(max difference 0 against `POSESTUDIO_ENHANCE_WHOLE_STEPS=1` at 0.60 and 0.66). The manifest's
+ranges are re-based so that the default and the top are the pictures they were: the whole pass
+0.375-0.875 (Strength 50 = 0.625 and 100 = 0.875, exactly the old 25-56 and 88-100 pictures; 0
+is gentler than the old 0 was), the close-ups 0.59375-0.65625 (0.625 at 50, the value they ran
+at). On a head render the series 0 / 25 / 50 / 65 / 75 / 100 differs from the render by
+0.50 / 0.60 / 0.79 / 0.95 / 1.03 / 1.47 levels: monotone, each step visible. A stored Strength
+of 57-87 gave the old 0.75 picture; that picture is at 75 now. Any other family is run by the
+runtime's own cut, as before.
+
+### The helper process, the models, the download
+
+- A helper that is there and WILL NOT START (a file that is no program, one another program
+  blocks) said so from inside `start()` on Windows, and a second time when the start timeout
+  ran out: reported once, from the event loop (`enhance-protocol-check`: two checks fail on the
+  direct connection).
+- An event whose field is of the wrong kind made nlohmann's `value()` throw out of a slot,
+  which ends the application: such an event is passed over. A line that never ends is cut off
+  at a megabyte.
+- `kill()` and `quit()` deleted the process object inside its own signal: left to the event
+  loop now. An idle helper is asked to quit without the GUI thread waiting for it (0.2 s with a
+  model on the card).
+- A settings file's `textEncoder` / `vae` on another computer (a path beginning with two
+  slashes) is not looked for: asking whether it is there is a connection made with the user's
+  account each time the list is read.
+- The models folder is walked only where a model can be (no dot folders, four levels): one
+  iterator over the whole tree spent its 20,000 entries in another tool's installation.
+- A reading the helper never finished (it died, or took over 60 s) is this run's word and is
+  not written to the cache: it had marked a good model "no model" until the next version.
+- The download: a 429 or a 408 is tried again like a dropped connection; a flush that fails
+  (a full drive) says so, where the checksum then called the host's file wrong and deleted it.
+- The helper checks a safetensors header's length against the file before making room for it,
+  and a file it cannot read is no model instead of the helper's end.
+
+### The Render window
+
+- Render AI opened the download dialog for a model nobody had asked for, at every press until
+  the next render, after a pass had once been refused for a missing model (the stage's word
+  outlived another model being chosen): the chosen model as it stands is asked.
+- A failed pass's message carries the helper's last log lines; shown whole they made the status
+  bar eight lines tall. One line is shown, all of it is the tooltip.
+- Compare's status text, "with your prompt" judged against the model the result was made with,
+  two saved prompts of one text, and a run stopped among several close-ups (kept as "made
+  without close-ups" with one laid in, and shown as that with no run).
+
+### Left
+
+- The enhanced picture of a render over a megapixel is a megapixel picture enlarged (a tiled
+  or two-pass run is the way; not built).
+- The helper is ended at every Cycles render (above).
+- A 206 from a byte other than the one asked for still reads its whole body before starting
+  over.
+
+## The default instruction, re-tested (2026-12-13)
+
+The user: "Take a look at the default prompt for the default AI model … Can this be improved at
+all? Also, we now have a negative prompt, should we add anything there by default?" A sweep on
+the real helper kept loaded (scratch `prompt_sweep3.py`; eight of Milestone 0's renders; denoise
+0.625, the default, and 0.375 / 0.75 / 0.875; the exposure keep applied as the app applies it;
+outputs `D:/PoseStudio/enhance-m3/prompts3`, local only), judged on enlarged crops and by a count
+of the small dark spots a pass adds to the render's skin.
+
+- **The instruction changed in ONE sentence**, the skin's: *"Realistic, healthy skin with subtle
+  natural texture, realistic eyes and lips."* became *"Natural skin with a soft matte finish, a
+  clear even complexion and subtle fine texture; natural eyes with real catchlights; natural
+  lips."* The opening and the keep clause are as they were. With it the pass adds far fewer of
+  the marks edit2 added (the red mole and the freckle patches on a face, a pimple on a cheek, a
+  scar on a chest), less gloss on a nose, no forehead lines on the man's head and less abdominal
+  definition — at every strength. Added dark spots, per mille of skin, old → new at the default:
+  the face +4.1 → +2.5, the haired face +8.8 → +1.7, the full figure +12.3 → +5.1, the man
+  +9.2 → +4.8, the torso +9.1 → +7.5; the dark-skinned figure the same (+10.5 → +10.2).
+- **Tried and not taken**: "the same age" and "the body's shape and softness" in the keep clause
+  (no gain); the keep clause FIRST ("Keep the person … Change only the surface look"): more
+  spots, and stubble on a bald head; "Turn this 3D render into a real photograph … taken with a
+  professional camera" (the same as the one taken, to the eye); and **"real hair" in the
+  instruction GREW HAIR on a bald figure** — never name a thing the render may not have.
+- **The default negative stays empty.** A negative costs every pass three quarters more (4.3 s →
+  7.6 s here: the model runs twice a step). With the OLD instruction, "blemishes, spots,
+  wrinkles" removed the marks but added an oily sheen and darker brows (the guidance of 1.5
+  strengthens the whole edit), and by the spot count no negative beat the new instruction run
+  alone. With the NEW instruction a long negative ("3D render, CGI, plastic skin, blemishes,
+  spots, moles, freckles, wrinkles, veins, oily shiny skin, added muscle definition") takes the
+  last mole off for a smooth, retouched look: an option, and the manual's example now.
+- The hand and foot close-ups' instructions were not re-tested and are as they were.
+
+## LoRAs (2026-12-13)
+
+The user asked whether the AI Enhance tab should take a LoRA file, whether more than one, and
+whether there is a CC0 LoRA to include by default. The answer given before the build: yes, two
+slots; which model a LoRA fits is read from the file, not asked; a saved prompt remembers its
+LoRAs; and **no default LoRA** — none for FLUX.2 klein 4B under CC0 was found, an Apache-2.0
+one brings its author's terms into the package, and the clean default is one PoseStudio trains
+itself, if ever.
+
+- **Protocol version 2** (`src/render/enhance/enhanceprotocol.h`): `probed` carries `kind`
+  (`model` / `lora`) and `shapes`, the (outputs, inputs) sizes of the layers a model holds or a
+  LoRA changes; `run` takes `loras` [{path, weight}] (at most 8, |weight| at most 4); a LoRA file
+  that is not there is the error `lora`.
+- **The shapes** (`engines/enhance/modelfile`): a LoRA's up/down pairs under kohya's and the
+  diffusers / PEFT names and its full differences, its text-encoder half left out; a model's
+  2-D-and-up weights outside the VAE and the text encoder; GGUF's dimensions turned to
+  safetensors' order.
+- **The helper** hands a run's LoRAs to the runtime for that run (`sd_opt_set_loras`). The
+  runtime builds a LoRA'd variant of the loaded model — per step for a quantized model, by a
+  merged copy otherwise — so nothing is loaded again for a LoRA and a run without one is the
+  model as it was.
+- **The store**: LoRAs are listed (`loras()`), named by a settings file `<lora>.json` (`name`,
+  `triggerWords`, `weight` 0-150) where there is one; `loraFit` is *fits* at 90 % of the LoRA's
+  distinct layer sizes in the model, *another model's* under it, *not known* (usable) where the
+  sizes are not known. The standard model's diffusion file is read for its sizes once it is
+  downloaded. The probe cache is version 2.
+- **The Render window**: a LoRAs group with two slots and a Weight (%) each; a LoRA for another
+  model greyed; Add Trigger Words to Prompt (taken out the same day: below); the LoRAs saved with
+  a prompt; the status line names a LoRA left out.
+
+### Run for real
+
+On the RTX 4090, over the user's models folder (read only): the standard model reads 11 kinds of
+layer, their SDXL checkpoint 23. An Apache-2.0 klein-4B style LoRA fits the standard model and
+not the SDXL one; an MIT klein-9B LoRA fits neither. In a pass the runtime applies all 160 of
+the LoRA's tensors (forward mode). A fresh pass takes 7.3 s without it and 9.0 s with it. A pass
+after a LoRA pass on the same helper is pixel-identical to a fresh pass without it. With the
+standard edit instruction a style LoRA shows faintly at Strength 50; with an instruction asking
+for the style, at a high Strength, the LoRA's trained look is plain beside the same pass without
+it. The test pictures stay in `D:/PoseStudio/enhance-lora`, local only.
+
+### Left
+
+- An edit model asked to keep everything shows a style LoRA faintly: the instruction must ask.
+- A LoRA for the klein *base* model reads as fitting the distilled standard model (the same
+  layers) and may act differently on it.
+- A LoRA whose layers cannot be read (a product kind) can be chosen and may change nothing; a
+  LoRA for another model with the same layer sizes cannot be told apart.
+- No LoRA ships with PoseStudio.
+
+### The models folder laid out as ComfyUI's (2026-12-13)
+
+The user, after the LoRAs were built: LoRAs in a folder of their own with a link of its own, no
+Add Trigger Words entry in the lists — and then "we should follow what ComfyUI does as for the file
+locations": `checkpoints`, `diffusion_models`, `loras`. Built so (enhancemodels.h's
+`EnhanceFolder`, `enhanceRoleFolders`, `enhanceDownloadPath`):
+
+- **The folders**: the user's models in `checkpoints` (whole checkpoints) and `diffusion_models`
+  (diffusion models alone), the LoRAs in `loras`, the standard model's files in the folder of
+  their role — `diffusion_models`, `text_encoders`, `vae` (ComfyUI's own names for them, so the
+  user can name ComfyUI's `models` folder in Preferences and share it). `unet` and `clip`,
+  ComfyUI's earlier names, are read too. Only those are walked: the rest of a ComfyUI folder
+  (upscalers, controlnets, embeddings) is never probed. The application makes the five folders the
+  first time AI Enhance is used.
+- **The standard model's files**: looked for in the folders of their role, then at the folder's
+  top (where PoseStudio downloaded them before), and downloaded into the first folder of their
+  role. A file at the top, at its size, is moved into place by the service the first time it
+  reads the folder (`moveStandardFilesIntoPlace`; never in an isolated run, never over a file
+  already there).
+- **Files left at the top**: any other model file there is in no folder that is read; the Model
+  list counts them on a greyed line whose tooltip says where each kind goes (`strayFiles`, never
+  probed). A LoRA among the models is refused "put it in the loras folder"; a model in `loras`
+  "put it in the checkpoints or diffusion_models folder".
+- **Trigger words** are shown in the LoRA's tooltip in the lists; the list has no entry that adds
+  them (the user's word). **Open LoRAs Folder** opens `loras`.
+- The user's own folder on the development machine was laid out by hand at their word: the
+  standard model's three files into `diffusion_models`, `text_encoders` and `vae`, their SDXL
+  checkpoint into `checkpoints`, their two LoRAs into `loras`; read back through the store with
+  the real helper (`--list`): the standard model and the checkpoint ready, both LoRAs fitting the
+  standard model.

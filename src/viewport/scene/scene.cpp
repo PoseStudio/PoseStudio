@@ -458,8 +458,10 @@ void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameInde
     // pipeline, so everything after simply draws over it. Runs even with no models — an empty
     // PBR viewport still shows the environment. Backdrop mode 0 ("Off", an Environment-panel
     // dial) skips it, leaving the flat viewport grey — and so does the IMAGE mode, whose picture
-    // the renderer has drawn already (BackdropLayer: in every shade mode).
-    if (isPbr() && (m_lighting.backdropMode == kBackdropEnvironment || m_lighting.backdropMode == kBackdropDome)) {
+    // the renderer has drawn already (BackdropLayer: in every shade mode). Nor a transparent
+    // picture's (setEnvironmentBackdropHeld).
+    if (isPbr() && !m_environmentBackdropHeld &&
+        (m_lighting.backdropMode == kBackdropEnvironment || m_lighting.backdropMode == kBackdropDome)) {
         const VulkanPipeline& background = m_pipelines->background();
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, background.handle());
         const VkDescriptorSet bgSets[2] = {cameraSet, iblSet};

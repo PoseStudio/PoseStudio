@@ -170,15 +170,22 @@ and are under the MIT License. Both texts: Lucide-LICENSE.txt.
 The built-in library (Built-In)
 -------------------------------
 The Built-In folder is PoseStudio's stock content. Its pictures and data
-come from three sources, none of them under PoseStudio's own license:
+come from these sources, none of them under PoseStudio's own license; each
+source's folder holds its license as license.txt:
   HDRIs\Poly Haven and Materials\Poly Haven - lighting environments and
     texture maps from Poly Haven, https://polyhaven.com - CC0 (public domain).
   Materials\Physically Based - material values from the Physically Based
-    database, https://physicallybased.info - CC0 (public domain).
-  Backdrops\Pexels - photographs from Pexels, https://www.pexels.com, each
-    file named after its photographer - under the Pexels License,
-    https://www.pexels.com/license/ (free to use and to change, no
-    attribution required; the photographs may not be sold unaltered or
-    redistributed as stock photographs). They are not CC0.
-The materials themselves (the .psm files and their icons) were made with
-PoseStudio for PoseStudio.
+    database, https://physicallybased.info - CC0 (public domain). The
+    materials' preview pictures are the database's own renders, which show
+    the shader ball of the ASWF USD Working Group (Academy Software
+    Foundation, https://github.com/usd-wg/assets), licensed under the
+    Creative Commons Attribution 4.0 International license (CC BY 4.0),
+    https://creativecommons.org/licenses/by/4.0/ - the renders were scaled
+    down to 255 x 255 pixels for PoseStudio.
+  Backdrops\Wikimedia Commons - photographs of rooms from Wikimedia
+    Commons, https://commons.wikimedia.org - each dedicated to the public
+    domain under CC0 1.0 Universal,
+    https://creativecommons.org/publicdomain/zero/1.0/. Each was cropped
+    and scaled for PoseStudio, landscape (01) and portrait (02).
+The .psm material files themselves, and the Poly Haven materials' icons,
+were made with PoseStudio for PoseStudio.

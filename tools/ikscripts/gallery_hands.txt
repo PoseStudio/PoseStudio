@@ -61,7 +61,7 @@ view front
 #    went through the temple). A knife edge of the stroke, not of a rule: a solver setting that
 #    takes it off this stroke puts it on another (IK_JS_CONTACT_DAMPING_FRESH=1: 45 here, 88 on
 #    the ninth of the twelve) or is paid for everywhere (IK_JS_CONTACT_CRAWL=0.0003: 55 here, the
-#    eleven others as they are, the tied gestures a sixth slower — and the same share applied
+#    eleven others as they are, the joined gestures a sixth slower — and the same share applied
 #    only while the target rides the head, built and removed the same day, changed nothing).
 press rHand
 dragw 0.51 0.66 -0.02 60 40

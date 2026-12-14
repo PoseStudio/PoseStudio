@@ -14,6 +14,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <system_error>
 #include <iostream>
 #include <mutex>
 #include <string>
@@ -91,6 +93,20 @@ double secondsSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
+bool fileThere(const std::string& path) {
+    std::error_code code;
+    return std::filesystem::is_regular_file(std::filesystem::u8path(path), code);
+}
+
+/// A header's shapes as the `probed` event gives them: [[out, in], ...].
+nlohmann::json shapesJson(const ModelFileInfo& info) {
+    nlohmann::json shapes = nlohmann::json::array();
+    for (const LayerShape& shape : info.shapes) {
+        shapes.push_back({shape[0], shape[1]});
+    }
+    return shapes;
+}
+
 void handleProbe(HelperEngine& engine, const nlohmann::json& command, const nlohmann::json& id) {
     const auto file = command.find("file");
     if (file == command.end() || !file->is_string() || file->get<std::string>().empty()) {
@@ -101,12 +117,28 @@ void handleProbe(HelperEngine& engine, const nlohmann::json& command, const nloh
     std::string family;
     std::string error;
     ModelFileInfo info;
-    if (!readModelFile(path, info, error)) {
-        sendEvent(errorEvent(id, kErrorLoadFailed, error));
+    bool read = false;
+    try {
+        read = readModelFile(path, info, error);
+    } catch (const std::exception& exception) {
+        // (No room for a header, a path the file system will not take: this file is no model, and
+        // the helper goes on to the next — uncaught, it ended the helper and cost a new one.)
+        error = exception.what();
+    }
+    if (!read) {
+        sendEvent(errorEvent(id, kErrorLoadFailed, error.empty() ? "the file could not be read" : error));
+        return;
+    }
+    if (info.lora) {
+        // A LoRA: no model, read from its header alone (the runtime is never asked: it takes a
+        // LoRA only with a model). Its shapes say which models it fits (modelfile.h).
+        sendEvent({{"event", kEventProbed}, {"id", id}, {"kind", kKindLora}, {"family", ""}, {"complete", false},
+                   {"parts", {{"diffusion", false}, {"vae", false}, {"textEncoder", false}}}, {"format", info.format},
+                   {"architecture", info.architecture}, {"tensors", info.tensors}, {"shapes", shapesJson(info)}});
         return;
     }
     if (info.partOnly()) {
-        const char* what = info.lora ? "a LoRA" : info.textEncoder ? "a text encoder" : "a VAE";
+        const char* what = info.textEncoder ? "a text encoder" : "a VAE";
         sendEvent(errorEvent(id, kErrorLoadFailed, std::string(what) + ", not a model: " + path));
         return;
     }
@@ -120,9 +152,10 @@ void handleProbe(HelperEngine& engine, const nlohmann::json& command, const nloh
         sendEvent(errorEvent(id, kErrorLoadFailed, error.empty() ? "the file is no model this helper reads" : error));
         return;
     }
-    sendEvent({{"event", kEventProbed}, {"id", id}, {"family", family}, {"complete", info.complete()},
+    sendEvent({{"event", kEventProbed}, {"id", id}, {"kind", kKindModel}, {"family", family}, {"complete", info.complete()},
                {"parts", {{"diffusion", info.diffusion}, {"vae", info.vae}, {"textEncoder", info.textEncoder}}},
-               {"format", info.format}, {"architecture", info.architecture}, {"tensors", info.tensors}});
+               {"format", info.format}, {"architecture", info.architecture}, {"tensors", info.tensors},
+               {"shapes", shapesJson(info)}});
 }
 
 /// @p loaded becomes whether a model is loaded — unless the command is malformed, which leaves
@@ -158,6 +191,12 @@ void handleRun(HelperEngine& engine, const nlohmann::json& command, const nlohma
     if (!fromJson(command, request, error)) {
         sendEvent(errorEvent(id, kErrorBadRequest, error));
         return;
+    }
+    for (const RunLora& lora : request.loras) {
+        if (!fileThere(lora.path)) {
+            sendEvent(errorEvent(id, kErrorLora, "no such LoRA file: " + lora.path));
+            return;
+        }
     }
     const auto start = std::chrono::steady_clock::now();
     Picture input;

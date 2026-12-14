@@ -88,7 +88,7 @@ QString materialsDirectory();
 
 /// The stock image backdrops: <root>/Backdrops (Constants::LIBRARY_BACKDROPS_DIRNAME). A pure
 /// path, which may not exist. Its first level names where the pictures come from
-/// (Backdrops/Pexels/<Category>/...), which the backdrop menu shows in each heading.
+/// (Backdrops/Wikimedia Commons/<Category>/...), as the Asset Manager's tree shows it.
 QString backdropDirectory();
 
 /// True if @p path is the built-in library's folder itself (any case, either separator).

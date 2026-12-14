@@ -138,6 +138,10 @@ public:
     /// (skeleton, pins, light markers, the floor line) and record() no selected-joint tint. Set around an
     /// offscreen render (VulkanRenderer::renderCartoon) and cleared after it.
     void setCleanFrame(bool clean) { m_cleanFrame = clean; }
+    /// THE PANORAMA BACKDROP HELD BACK (the PBR mode's Environment and Dome modes): record() then
+    /// draws no backdrop, whatever the mode says — a transparent picture is the scene over nothing
+    /// (VulkanRenderer::recordScenePasses sets it around a pass with a clear of its own).
+    void setEnvironmentBackdropHeld(bool held) { m_environmentBackdropHeld = held; }
 
     // --- The LIGHT OBJECTS (scenelight.h): point, spot, area and sun lights the user places ---
     /// The scene's light objects, in the order they were added. The PBR mode shades with the
@@ -648,6 +652,7 @@ private:
     LightingSettings m_lighting; // live exposure/diffuse/specular/fill/key/rotation/tonemap dials (Environment panel)
     ToonSettings     m_toon;     // the cartoon renderer's settings (Cartoon tab)
     bool             m_cleanFrame = false; // see setCleanFrame
+    bool             m_environmentBackdropHeld = false; // see setEnvironmentBackdropHeld
     std::vector<SceneLight> m_lights;          // the light objects (see lights())
     std::uint64_t           m_lightsRevision = 1;
     int                     m_selectedLight = -1;

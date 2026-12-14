@@ -1,4 +1,4 @@
-# WRISTS AND ANKLES TIED, AND A HELD DRAG AT REST (2026-12-04).
+# WRISTS AND ANKLES JOINED, AND A HELD DRAG AT REST (2026-12-04).
 #   A. a hand pushed INTO the belly and held there: it rests on the front of the belly, where it
 #      came from, and the drag comes to rest (`dragrest`: the ticks solve nothing until the cursor
 #      moves) — it jumped between the front of the body and the back for as long as it was held;
@@ -7,8 +7,8 @@
 #   C. a hand dragged in ONE STROKE from the hip to the top of the head: it meets the head's side on
 #      the way, slides on over it — the cursor is only a little way under the crown — and lies on
 #      top, palm down, and rests;
-#   D. the wrists tied in front of her AND the ankles tied — both pairs of joined pins — and the
-#      gestures a tied figure is posed with: the hands pulled into the lap, the hips taken down,
+#   D. the wrists joined in front of her AND the ankles joined — both pairs of joined pins — and the
+#      gestures such a figure is posed with: the hands pulled into the lap, the hips taken down,
 #      the chest bowed over the hands, a knee drawn out, a hand taken to the side. Each is held for
 #      two seconds: the ties keep their distance, no skin stands in skin, and the drag is at rest
 #      by the end of the hold.
@@ -58,7 +58,7 @@ shot 04_hand_on_top_of_the_head
 release
 reset
 
-# --- D. Wrists and ankles tied -----------------------------------------------------------------
+# --- D. Wrists and ankles joined ----------------------------------------------------------------
 view front
 press lHand
 dragw -0.46 0.10 0.22 40 20
@@ -99,7 +99,7 @@ orbit 60 -10
 shot 07_tied_crouch
 view front
 release
-# The chest bowed over the tied hands.
+# The chest bowed over the joined hands.
 press chest_2
 dragw 0.0 -0.12 0.25 40 120
 report tied_bow
@@ -128,7 +128,7 @@ release
 # 56-79 mm in the fastest of them: 56.5 before the arm rested on the trunk's own skin, 62 with it,
 # 76 with that switched off (IK_SKIN_NO_ARM_TRUNK=1), and 79, 74, 56 and 62 with the solver's
 # opt-in kink iteration capped at one, three, four and not at all (IK_JS_CONTACT_KINK_ROWS=1,
-# IK_JS_CONTACT_KINK_MOST). The gesture ends the gallery's whole chain of tied drags and its
+# IK_JS_CONTACT_KINK_MOST). The gesture ends the gallery's whole chain of joined drags and its
 # number moves with anything that moves an earlier one: the gate is the guard against a stall's
 # pop, which read 110.)
 press lHand

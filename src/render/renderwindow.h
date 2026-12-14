@@ -22,7 +22,10 @@
  *     window's until this layout; the shell hands it over (setCartoonPanel), since it needs the
  *     viewport this window does not know.
  * A FOOTER under the tab column holds what acts on the picture — Render, Compare, Save Image —
- * and the status line runs under the picture and the column both. THE RENDER BUTTON FOLLOWS THE
+ * and the status line runs under the picture and the column both. COMPARE, held, shows what the
+ * picture is compared with: before the AI Enhance pass, the Cycles render as it was; for a
+ * Cartoon render (2026-12-13), the same view as the viewport's PBR Shaded mode draws it, made
+ * with the Cartoon render (VulkanRenderer::renderCartoon's comparison). THE RENDER BUTTON FOLLOWS THE
  * TAB IN FRONT: on the Cycles tab it makes a Cycles render ("Render"); on the AI Enhance tab it
  * runs the AI Enhance pass ("Render AI") on the Cycles render shown, rendering one first with the
  * Cycles tab's settings when the picture shown is none or not of the scene as it is; on the
@@ -55,9 +58,13 @@
 
 #include "rendersession.h"
 
+#include <QPair>
 #include <QPointer>
+#include <QStringList>
+#include <QVector>
 #include <QWidget>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -71,6 +78,7 @@ class QProgressBar;
 class QPushButton;
 class QTabWidget;
 class QTimer;
+class QToolButton;
 
 namespace pose {
 
@@ -144,6 +152,12 @@ public slots:
     /// nothing was running.
     bool stopRender();
     void saveImage();
+    /// COMPARE held (@p held 1) or let go (0) — the footer's button, pressed and released; the
+    /// scripts' `ui call render.window 0 holdCompare <0|1>`. Over a Cartoon render, the same view
+    /// as the viewport's PBR Shaded mode draws it (RenderSession::comparisonImage); over a Cycles
+    /// render the AI Enhance pass was run on, that render as it was before the pass. Nothing when
+    /// the picture shown has nothing to compare with (the button is greyed).
+    void holdCompare(int held);
 
     // THE PROMPT (the AI Enhance tab's Prompt group): the prompt the AI Enhance pass runs with, in a
     // box of its own — the chosen model's own until it is changed — with the prompts the user has
@@ -158,6 +172,17 @@ public slots:
     /// Opens the AI models folder in the file manager (the Model picker's "Open Folder"). Made
     /// first if it is not there. A scripted run only says which folder it would open.
     void openModelsFolder();
+
+    // THE LORAS (the AI Enhance tab's LoRAs group, 2026-12-13): kLoraSlots slots, each a LoRA of
+    // the LoRAs folder — "None" until one is chosen — and its weight in percent. A LoRA made for
+    // another model than the chosen one is greyed in the list and left out of a run
+    // (EnhanceService::lorasFor). Render AI runs the pass with them; choosing runs nothing.
+    /// The LoRA @p key (its file's path; "" = none) into slot @p slot at its own weight — what a
+    /// pick in the slot's list does (a saved prompt's LoRAs, a script).
+    void setLora(int slot, const QString& key);
+    /// Opens the LoRAs folder in the file manager (the LoRAs group's "Open LoRAs Folder"). Made
+    /// first if it is not there. A scripted run only says which folder it would open.
+    void openLorasFolder();
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -236,6 +261,8 @@ private:
     // The prompt's parts (see THE PROMPT above).
     /// The chosen model's own prompt ("" while no model is known).
     QString defaultPrompt() const;
+    /// The own prompt of the model @p modelKey names ("" without a helper or a model).
+    QString defaultPromptOf(const QString& modelKey) const;
     /// The chosen model's own negative prompt ("" for none, or while no model is known).
     QString defaultNegative() const;
     /// Whether a negative prompt has an effect on the chosen model (a run with guidance).
@@ -267,6 +294,21 @@ private:
     void askDeletePrompt();
     /// The saved prompt the box holds exactly (-1: none).
     int savedPromptInBox() const;
+
+    // The LoRAs' parts (see THE LORAS above).
+    /// The LoRAs group's rows (the AI Enhance tab's constructor part).
+    void buildLoraRows(RenderTabPage* page, QFormLayout* form);
+    /// Each slot's list: None, the LoRAs of the models folder — greyed where one is for another
+    /// model — and what is still being read; the slot's choice as its caption.
+    void fillLoraPickers();
+    /// The slots' rows live or greyed, their tooltips and their trigger-word actions.
+    void syncLoraControls();
+    /// The slots as settings: each a key ("" = none) and a weight in percent.
+    QVector<QPair<QString, int>> loraSettings() const;
+    /// The slots as one piece of text, for enhanceKey.
+    QString loraKeyText() const;
+    /// The slots set from @p settings (a saved prompt's LoRAs, the stored ones), the list refilled.
+    void applyLoraSettings(const QVector<QPair<QString, int>>& settings);
 
     SceneSource        m_source;
     StampSource        m_stamp;
@@ -301,8 +343,10 @@ private:
     MenuPickerButton* m_model = nullptr;
     QCheckBox*        m_enhanceBackdrop = nullptr; // over an image backdrop: ticked, enhanced too; else kept as rendered
     QPushButton*      m_compare = nullptr;
+    bool              m_comparingCartoon = false;  // Compare is held over a Cartoon render: its comparison is shown
     QPushButton*      m_getModel = nullptr;
-    QPushButton*      m_openModels = nullptr;         // "Open Folder": the AI models folder
+    QPushButton*      m_openModels = nullptr;         // "Open Models Folder": the AI models folder
+    QPushButton*      m_openLoras = nullptr;          // "Open LoRAs Folder": the LoRAs folder
     QLabel*           m_promptCaption = nullptr;
     MenuPickerButton* m_promptPicker = nullptr;        // Default, the saved prompts
     QPlainTextEdit*   m_prompt = nullptr;              // the prompt, as it stands
@@ -323,8 +367,23 @@ private:
         QString prompt;
         QString negative;
         bool    hasNegative = false; ///< (a prompt saved before there was a negative box has none: it leaves the box as it is)
+        QVector<QPair<QString, int>> loras; ///< the LoRAs it was saved with
+        bool    hasLoras = false;    ///< (a prompt saved before there were LoRAs leaves the slots as they are)
     };
+    static constexpr int kLoraSlots = 2;
+    struct LoraSlot {
+        QLabel*           caption = nullptr;
+        MenuPickerButton* picker = nullptr;
+        QLabel*           weightCaption = nullptr;
+        DragNumberBox*    weight = nullptr;
+        QToolButton*      weightRestore = nullptr;
+        QStringList       keys;                      // the list's entries' keys ("" = None, or a line that says something)
+        QString           key;                       // the LoRA chosen ("" = none)
+        bool              weightEditing = false;     // a scrub or a type-in of the weight is open
+    };
+    std::array<LoraSlot, kLoraSlots> m_loraSlots;
     QVector<SavedPrompt> m_savedPrompts;               // by name
+    QString              m_pickedPrompt;               // the saved prompt picked or saved last (savedPromptInBox)
     EnhanceStage*     m_stage = nullptr;           // the session's pass
     QStringList       m_modelKeys;                 // the Model picker's items' keys
     QString           m_modelKey;                  // the model chosen ("" = the service's pick)

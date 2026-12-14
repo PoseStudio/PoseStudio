@@ -54,9 +54,10 @@ public:
     /// Whether the helper program is there.
     static bool present();
 
-    /// Asks an idle helper to quit, and waits a moment for it; a busy one is killed (its job
-    /// says nothing more). The next job starts a new one.
-    void shutDown();
+    /// Asks an idle helper to quit, and waits a moment for it — its card memory is free when this
+    /// returns — unless @p wait is false (the idle timer's: nothing needs it gone at once); a
+    /// busy one is killed (its job says nothing more). The next job starts a new one.
+    void shutDown(bool wait = true);
 
     /// How long an idle helper is kept before it is asked to quit (default five minutes).
     void setIdleQuitMs(int ms);

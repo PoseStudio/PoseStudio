@@ -53,6 +53,11 @@
  * another; a model run at cfg 1 is given its recipe's negativeCfg when there is one
  * (EnhanceRecipe::cfgFor).
  *
+ * THE LORAS (EnhanceSettings::loras, 2026-12-13): the LoRAs chosen, each at its weight, applied to
+ * the whole pass and to its close-ups alike. A LoRA made for another model than the run's, or no
+ * longer in the models folder, is LEFT OUT of the run (leftOutLoras() says which, and why:
+ * EnhanceService::lorasFor). They are part of what a result is made with, as the prompt is.
+ *
  * GUI thread only. QtGui (QImage).
  */
 
@@ -65,8 +70,11 @@
 
 #include <QImage>
 #include <QObject>
+#include <QPair>
 #include <QRect>
 #include <QString>
+#include <QStringList>
+#include <QVector>
 
 #include <memory>
 #include <vector>
@@ -90,6 +98,9 @@ struct EnhanceSettings {
     bool keepBackdrop = true;
     /// THE CLOSE-UPS of the hands and feet (the file comment), for a model that makes them.
     bool closeups = true;
+    /// THE LORAS (the file comment): each a LoRA's key (its file's clean path; "" = an empty slot)
+    /// and its weight in percent.
+    QVector<QPair<QString, int>> loras;
 };
 
 class EnhanceStage final : public QObject {
@@ -123,7 +134,7 @@ public:
     void setPicture(const QImage& plain, const QImage& coverage = QImage(),
                     const std::vector<RenderPart>& parts = {});
     /// Whether the picture has a backdrop to keep (setPicture's coverage).
-    bool hasBackdropMatte() const { return !m_matte.isNull(); }
+    bool hasBackdropMatte() const { return !m_coverage.isNull(); }
     /// Whether there is a render to run the pass on (setPicture, and no clear() since).
     bool hasPicture() const { return !m_plain.isNull(); }
     /// Runs the pass on the picture with the settings (Render AI). A result of these settings
@@ -160,6 +171,10 @@ public:
     static QString effectiveNegative(const EnhanceSettings& settings, const EnhanceRecipe& recipe);
     /// The negative prompt of the last result, as the helper was given it.
     QString enhancedNegative() const { return m_enhancedNegative; }
+    /// The LoRAs the last result was made with, as the helper was given them.
+    const QVector<EnhanceJobLora>& enhancedLoras() const { return m_enhancedLoras; }
+    /// The LoRAs chosen that the run in flight, or the last run started, left out: "<name>: <why>".
+    QStringList leftOutLoras() const { return m_leftOutLoras; }
     /// The hands and feet the picture has (setPicture's parts).
     int parts() const { return static_cast<int>(m_parts.size()); }
     /// How many close-ups the last result was made with.
@@ -214,7 +229,8 @@ private:
 
     EnhanceSettings m_settings;
     QImage m_plain;
-    QImage m_matte; ///< the render's coverage, feathered (Grayscale8): where the pass's picture is kept
+    QImage m_coverage; ///< the render's coverage over a picture backdrop, as handed over (null: none to keep)
+    QImage m_matte;    ///< m_coverage feathered (Grayscale8), made when a result is first shown by it
     QImage m_enhanced;
     int m_enhancedStrength = -1;
     QString m_enhancedModel;
@@ -236,11 +252,16 @@ private:
     QString m_runPrompt;
     QString m_runNegative;
     bool m_runCloseups = false;
+    QVector<EnhanceJobLora> m_runLoras;
+    QVector<EnhanceJobLora> m_enhancedLoras;
+    QStringList m_leftOutLoras;
     QString m_enhancedNegative;
     bool m_enhancedCloseups = false;
     int m_enhancedCloseupCount = 0;
     std::vector<RenderPart> m_parts;
-    QImage m_input;   ///< the render as the pass sees it (flattened), for the close-ups' crops
+    /// The render as the pass sees it — flattened onto the grey, RGBX8888 — made and written once a
+    /// picture: what the pass is handed, what its picture is kept to, and the close-ups' crops.
+    QImage m_input;
     QImage m_working; ///< the run's picture so far: the whole pass's, the close-ups laid in
     Phase m_phase = Phase::Whole;
     std::vector<Closeup> m_closeupQueue;

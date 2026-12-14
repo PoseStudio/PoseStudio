@@ -19,20 +19,29 @@
  * last lines of it for a failure's message). Pictures never travel through the pipe: they are
  * PNG files in a folder of the run's own, named by path.
  *
- *   helper starts               -> {"event":"ready","protocol":1,"helper":"<name and version>",
+ *   helper starts               -> {"event":"ready","protocol":2,"helper":"<name and version>",
  *                                   "devices":[{"name":"Vulkan0","description":…,"totalBytes":…,"freeBytes":…}]}
  *   {"cmd":"probe","id":1,"file":"<model file>"}
- *                               -> {"event":"probed","id":1,"family":"<the runtime's name for it>",
- *                                   "complete":<bool>,"parts":{"diffusion":…,"vae":…,"textEncoder":…},
- *                                   "format":"gguf"|"safetensors","architecture":…,"tensors":…}
+ *                               -> {"event":"probed","id":1,"kind":"model","family":"<the runtime's name
+ *                                   for it>","complete":<bool>,"parts":{"diffusion":…,"vae":…,"textEncoder":…},
+ *                                   "format":"gguf"|"safetensors","architecture":…,"tensors":…,
+ *                                   "shapes":[[out,in],…]}
  *                                  (complete: the file carries its own text encoder and VAE —
  *                                  read from its tensors' names, engines/enhance/modelfile.h; a
- *                                  text encoder, a VAE or a LoRA alone is an error: no model)
+ *                                  text encoder or a VAE alone is an error: no model)
+ *                               -> {"event":"probed","id":1,"kind":"lora","family":"",…,"shapes":[[out,in],…]}
+ *                                  (a LoRA: no model, read from its header alone, never by the runtime)
+ *                                  SHAPES are the sizes of the layers — (outputs, inputs), distinct,
+ *                                  sorted — a model's diffusion weights, or the layers a LoRA changes:
+ *                                  a LoRA fits a model whose layers have its sizes (modelfile.h)
  *   {"cmd":"load","id":2,"files":{"diffusion":…,"textEncoder":…,"vae":…},
  *    "backend":"","flashAttention":true,"maxVramGiB":0}
  *                               -> {"event":"loaded","id":2,"family":…,"seconds":…}
  *   {"cmd":"run","id":3,"input":…,"output":…,"recipe":"edit","prompt":…,"negative":"",
- *    "denoise":0.6,"steps":8,"cfg":1,"sampler":"euler","seed":42,"maxPixels":1048576}
+ *    "denoise":0.6,"steps":8,"cfg":1,"sampler":"euler","seed":42,"maxPixels":1048576,
+ *    "loras":[{"path":…,"weight":1.0},…]}
+ *                                  (loras: applied to the loaded model for this run alone, each at
+ *                                  its weight — the runtime's multiplier; none, or no field: none)
  *                               -> {"event":"progress","id":3,"stage":"sampling","step":2,"steps":5}
  *                                  … (none or many)
  *                               -> {"event":"done","id":3,"output":…,"width":…,"height":…,"seconds":…}
@@ -67,14 +76,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 namespace pose::enhance {
 
-/// The protocol's version, in the `ready` event. See the file comment.
-inline constexpr int kProtocolVersion = 1;
+/// The protocol's version, in the `ready` event. See the file comment. (2, 2026-12-13: a LoRA is
+/// probed as one, every probe gives the layers' shapes, a run may name LoRAs.)
+inline constexpr int kProtocolVersion = 2;
 
 // ---- the names ------------------------------------------------------------------------------
 
@@ -106,6 +118,16 @@ inline constexpr const char* kErrorInput = "input";
 inline constexpr const char* kErrorOutput = "output";
 /// The runtime failed during a run.
 inline constexpr const char* kErrorRunFailed = "run-failed";
+/// A LoRA a run names is not there.
+inline constexpr const char* kErrorLora = "lora";
+
+/// What a `probed` event says a file is.
+inline constexpr const char* kKindModel = "model";
+inline constexpr const char* kKindLora = "lora";
+
+/// The most LoRAs one run may name, and the most a LoRA's weight may be either way.
+inline constexpr std::size_t kMostLoras = 8;
+inline constexpr double kMostLoraWeight = 4.0;
 
 /// The recipes a `run` names. EDIT: the picture is the starting point AND a reference the
 /// model sees beside the instruction (an edit model: what Milestone 0 chose). IMG2IMG: the
@@ -128,6 +150,12 @@ struct LoadRequest {
     double maxVramGiB = 0.0;  ///< 0 = no limit (the runtime then fits what it can)
 };
 
+/// A LoRA a `run` applies: its file and its weight (the runtime's multiplier: 1 = as trained).
+struct RunLora {
+    std::string path;
+    double weight = 1.0;
+};
+
 /// What `run` names: the pictures and the recipe's numbers.
 struct RunRequest {
     std::string input;                ///< the PNG to enhance; required
@@ -141,6 +169,7 @@ struct RunRequest {
     std::string sampler = "euler";    ///< the runtime's sampler name
     std::int64_t seed = 42;
     std::int64_t maxPixels = 1048576; ///< the largest picture the model is run at
+    std::vector<RunLora> loras;       ///< applied for this run alone (at most kMostLoras)
 };
 
 // ---- JSON ---------------------------------------------------------------------------------------
@@ -160,11 +189,15 @@ inline nlohmann::json toJson(const LoadRequest& request) {
 }
 
 inline nlohmann::json toJson(const RunRequest& request) {
+    nlohmann::json loras = nlohmann::json::array();
+    for (const RunLora& lora : request.loras) {
+        loras.push_back({{"path", lora.path}, {"weight", lora.weight}});
+    }
     return nlohmann::json{
         {"input", request.input},       {"output", request.output},   {"recipe", request.recipe},
         {"prompt", request.prompt},     {"negative", request.negative}, {"denoise", request.denoise},
         {"steps", request.steps},       {"cfg", request.cfg},         {"sampler", request.sampler},
-        {"seed", request.seed},         {"maxPixels", request.maxPixels},
+        {"seed", request.seed},         {"maxPixels", request.maxPixels}, {"loras", loras},
     };
 }
 
@@ -264,6 +297,37 @@ inline bool fromJson(const nlohmann::json& command, RunRequest& out, std::string
     if (request.maxPixels < 64 * 64) {
         error = "maxPixels must be at least 4096";
         return false;
+    }
+    const auto loras = command.find("loras");
+    if (loras != command.end() && !loras->is_null()) {
+        if (!loras->is_array()) {
+            error = "the field \"loras\" is of the wrong kind";
+            return false;
+        }
+        if (loras->size() > kMostLoras) {
+            error = "a run may name at most " + std::to_string(kMostLoras) + " LoRAs";
+            return false;
+        }
+        for (const nlohmann::json& item : *loras) {
+            RunLora lora;
+            if (!item.is_object()) {
+                error = "a LoRA of \"loras\" is no object";
+                return false;
+            }
+            if (!detail::optionalField(item, "path", lora.path, error)
+                || !detail::optionalField(item, "weight", lora.weight, error)) {
+                return false;
+            }
+            if (lora.path.empty()) {
+                error = "a LoRA of \"loras\" names no \"path\"";
+                return false;
+            }
+            if (!std::isfinite(lora.weight) || std::abs(lora.weight) > kMostLoraWeight) {
+                error = "a LoRA's weight must be within -4 and 4";
+                return false;
+            }
+            request.loras.push_back(lora);
+        }
     }
     out = request;
     return true;

@@ -597,6 +597,8 @@ posestudio_check_tool(PoseStudioEnhanceCheck enhance-protocol-check
     SOURCES
         tools/enhance/check_enhance.cpp
         tools/enhance/testmodelfiles.h
+        engines/enhance/modelfile.cpp
+        engines/enhance/modelfile.h
         src/render/enhance/enhancebackend.h
         src/render/enhance/enhancehelperprocess.cpp
         src/render/enhance/enhancehelperprocess.h
@@ -604,6 +606,7 @@ posestudio_check_tool(PoseStudioEnhanceCheck enhance-protocol-check
         src/render/enhance/localenhancebackend.h
         src/render/enhance/enhanceprotocol.h
     INCLUDES
+        engines/enhance
         src/render/enhance
         ${nlohmann_json_SOURCE_DIR}/single_include
     DEFINITIONS

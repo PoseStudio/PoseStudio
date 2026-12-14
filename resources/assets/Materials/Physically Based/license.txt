@@ -1,0 +1,5 @@
+PhysicallyBased CC0 License
+
+The database is made available under the CC0 1.0 license, which means you are free to use, modify, and distribute its content without any restrictions, even for commercial purposes.
+
+Shader ball used for renders is from ASWF USD WG and is licensed under CC BY 4.0

@@ -9,7 +9,9 @@
  * It is the REAL helper's command loop (engines/enhance/helperloop.cpp) over an engine that
  * loads nothing and only alters the picture: each pixel value v becomes
  *     v * (1 - denoise) + (255 - v) * denoise
- * (rounded), so a test can say exactly what a run must give. It takes
+ * (rounded), so a test can say exactly what a run must give — and then, for its LoRAs, each value
+ * raised by round(20 * the sum of their weights), within 0..255 (so a test can say that a run's
+ * LoRAs arrived, and at what weights). It takes
  * `min(steps, floor(steps * denoise) + 1)` sampling steps and reports them as the runtime does
  * (measured on the real helper with stable-diffusion.cpp: 5 steps for 8 at a denoise of 0.6) —
  * a `progress` event at step 0, then one for each step done.
@@ -118,9 +120,16 @@ public:
         }
         output = input;
         const double keep = 1.0 - request.denoise;
+        double loraWeights = 0.0;
+        for (const RunLora& lora : request.loras) {
+            logLine("fake: with the LoRA " + std::filesystem::u8path(lora.path).filename().u8string() + " at "
+                    + std::to_string(lora.weight));
+            loraWeights += lora.weight;
+        }
+        const long lift = std::lround(20.0 * loraWeights);
         for (std::uint8_t& value : output.rgb) {
             const double mixed = value * keep + (255 - value) * request.denoise;
-            value = static_cast<std::uint8_t>(std::lround(mixed));
+            value = static_cast<std::uint8_t>(std::clamp(std::lround(mixed) + lift, 0L, 255L));
         }
         return true;
     }

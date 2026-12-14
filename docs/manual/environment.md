@@ -51,7 +51,7 @@ The **Image** mode puts a photograph — a room, a street, a studio wall — beh
 
 | Setting | Range | Default | What it does |
 | --- | --- | --- | --- |
-| **Picture** | | the first picture of the menu | The picture, chosen from a menu with a thumbnail of each (see below). Choosing one turns the Image mode on. |
+| **Picture** | | none | The picture's file name. **Browse…** chooses one (see below), and choosing one turns the Image mode on; the **×** at the row's end removes it. |
 | **Fit** | Fill / Fit / Stretch | Fill | How the picture meets the frame's shape. *Fill* covers the whole frame and crops what is over; *Fit* shows the whole picture with the viewport's grey beside it; *Stretch* distorts it to the frame. |
 | **Zoom (%)** | 10 – 400 | 100 | Enlarges the picture about the middle of the frame; 100 is the size the fit gives it. |
 | **Offset X (%)** | −100 – 100 | 0 | Moves the picture right (positive) or left, as a share of the frame's width. |
@@ -63,16 +63,13 @@ The **Image** mode puts a photograph — a room, a street, a studio wall — beh
 
 There is no rotation: a backdrop is upright, as it was photographed.
 
-**Where the pictures come from.** The **Picture** button's menu lists, with a thumbnail each:
+**Choosing the picture.** The Image mode starts with no picture: chosen with none, it shows the plain viewport grey until you pick one. The **Picture** row shows the chosen file's name (point at it for the whole path), or *None*. **Browse…** opens your system's file dialog: any `.jpg`, `.png`, `.webp`, `.bmp` or `.tif` on disk will do. The dialog opens on the picture already chosen; with none chosen it opens where you last chose one, or else in the stock pictures' folder. A picture can also be set from a library: in the [Asset Manager](asset-manager.md), a picture inside a `Backdrops` folder is listed as an asset of its own, and double-clicking it makes it the backdrop. A large picture is read in the background, and the viewport shows it a moment later.
 
-- **The stock pictures** that ship with PoseStudio, in the `Backdrops` folder of the *Built-In* library: photographs of bedrooms, corridors, dungeons and warehouses from [Pexels](https://www.pexels.com/), in `Backdrops\Pexels`, each named after its photographer. They are used under the [Pexels License](https://www.pexels.com/license/), not under PoseStudio's own license (see the package's `licenses\NOTICES.txt`).
-- **Your own**, in the `Backdrops` folder of *My PoseStudio Library*. Put a picture there (`.jpg`, `.png`, `.webp`, `.bmp` or `.tif`) and it is in the menu; subfolders are categories, as for panoramas. **Open Backdrops Folder…** at the bottom of the menu opens the folder.
+**The stock pictures** ship with PoseStudio, in the `Backdrops` folder of the *Built-In* library: photographs of rooms from [Wikimedia Commons](https://commons.wikimedia.org/), in `Backdrops\Wikimedia Commons`, in six categories — *Apartments*, *Bathrooms*, *Bedrooms*, *Grunge* (run-down rooms), *Industrial* (warehouses and parking garages) and *Studios* — each in a landscape (`01`) and a portrait (`02`) crop. Their authors dedicated them to the public domain (CC0); see the folder's `license.txt` and the package's `licenses\NOTICES.txt`. *My PoseStudio Library* has a `Backdrops` folder of its own for your pictures: the Asset Manager lists them there beside the stock ones.
 
-**Choose Image…** at the bottom of the menu takes any picture on disk. A picture can also be set from a library: in the [Asset Manager](asset-manager.md), a picture inside a `Backdrops` folder is listed as an asset of its own, and double-clicking it makes it the backdrop. A large picture is read in the background, and the viewport shows it a moment later.
+**Restore All Defaults** turns the Image mode off and returns its settings to the table's, but keeps the picture chosen — choose the Image mode again and it is there. The Mode's restore button does the same. The **×** at the end of the Picture row removes the picture and leaves the Image mode on, showing the plain grey; like every change here it is one undo step. (A project saved in the Image mode with no picture opens that way.)
 
-**Restore All Defaults** turns the Image mode off and returns its settings to the table's, but keeps the picture chosen — choose the Image mode again and it is there. The Mode's restore button does the same. The Picture row's restore button goes back to the menu's first picture.
-
-**Saved with the project.** A [project](project-files.md) remembers the Image mode, the picture and every setting. If the picture is no longer where the project says — a project opened on another computer, or a library moved — PoseStudio looks for a picture of the same file name in the backdrop menu's folders and uses it; found nowhere, the backdrop is turned off and the log says so. A project saved before there were picture backdrops opens with the backdrop as it was saved.
+**Saved with the project.** A [project](project-files.md) remembers the Image mode, the picture and every setting. If the picture is no longer where the project says — a project opened on another computer, or a library moved — PoseStudio looks for a picture of the same file name in the `Backdrops` folders of the *Built-In* library and of your own and uses it; found nowhere, the backdrop is turned off and the log says so. A project saved before there were picture backdrops opens with the backdrop as it was saved.
 
 **In VR Mode** the headset shows no picture backdrop (a picture fixed to the eyes is no backdrop to a head that turns): it shows the viewport's grey behind the figure, and the desktop window does the same while VR Mode is on.
 

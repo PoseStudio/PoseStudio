@@ -44,8 +44,10 @@
 #include "enhancemodelstore.h"
 
 #include <QObject>
+#include <QPair>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <functional>
@@ -83,6 +85,8 @@ public:
     /// The models folder the store reads now (the model list's "Open Folder"): the store's
     /// Folders::standard.
     QString modelsFolder() const { return m_store->folders().standard; }
+    /// The LoRAs folder the store reads now (the LoRA group's "Open LoRAs Folder").
+    QString lorasFolder() const { return m_store->folders().loras; }
 
     // ---- the models -----------------------------------------------------------------------
 
@@ -101,6 +105,21 @@ public:
     /// @p preferred if it is listed, else the first standard model that can run, else the first
     /// model that can run, else the first standard model, else "" (nothing listed).
     QString pickChoice(const QString& preferred);
+
+    // ---- the LoRAs ------------------------------------------------------------------------
+
+    /// The LoRAs the pickers list (the last refresh's: enhancemodelstore.h's THE LORAS).
+    const QVector<EnhanceLoraChoice>& loras();
+    /// The LoRA of that key (its file's clean path), or null.
+    const EnhanceLoraChoice* lora(const QString& key);
+    /// Whether the LoRA @p loraKey fits the model @p modelKey (an unknown LoRA or model: Unknown,
+    /// with the reason).
+    EnhanceLoraFit loraFit(const QString& loraKey, const QString& modelKey);
+    /// What a run with the model @p modelKey applies of the LoRAs @p wanted (each a key and a weight
+    /// in percent; an empty key is an empty slot): every LoRA that is there and does not fit
+    /// another model, at its weight / 100. The others go to @p leftOut, each "<name>: <why>".
+    QVector<EnhanceJobLora> lorasFor(const QString& modelKey, const QVector<QPair<QString, int>>& wanted,
+                                     QStringList* leftOut = nullptr);
 
     // ---- the pass -------------------------------------------------------------------------
 
@@ -148,6 +167,7 @@ private:
 
     std::unique_ptr<EnhanceModelStore> m_store;
     QVector<EnhanceModelChoice> m_choices;
+    QVector<EnhanceLoraChoice> m_loras;
     bool m_read = false;
     LocalEnhanceBackend* m_backend = nullptr; // (children: destroyed with the service)
     EnhanceProber* m_prober = nullptr;

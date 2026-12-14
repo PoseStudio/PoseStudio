@@ -56,6 +56,13 @@ struct CartoonPicture {
     bool               transparent = false;
     double             seconds = 0.0;   ///< how long it took
     std::vector<float> linear;
+    /// THE COMPARISON the Render window's Compare shows while it is held: the same view, at the
+    /// same size, drawn as the viewport's PBR Shaded mode draws it — the photoreal picture of what
+    /// was cartooned. Laid out as `linear`; display-referred (shown through the sRGB curve alone)
+    /// unless `comparisonTonemap`, when it is linear light to be shown through the ACES fit, as a
+    /// transparent engine render is (VulkanRenderer::CartoonImage says when). Empty: none.
+    std::vector<float> comparison;
+    bool               comparisonTonemap = false;
 };
 
 class RenderSceneHolder {

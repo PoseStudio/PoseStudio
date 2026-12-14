@@ -6,9 +6,10 @@
  * @brief Downloads a standard AI Enhance model's files: resumable, and checked against the
  *        manifest's SHA-256 before a file takes its name.
  *
- * start(manifest, folder) fetches every file of the manifest the folder does not have at its
- * size, one after the other, from the manifest's URL (pinned to a commit of its repository, so
- * the bytes cannot change under the checksum):
+ * start(manifest, folder) fetches every file of the manifest the models folder does not have at
+ * its size, one after the other, from the manifest's URL (pinned to a commit of its repository,
+ * so the bytes cannot change under the checksum), each into the folder of its role
+ * (enhanceDownloadPath(): `diffusion_models`, `text_encoders`, `vae` — enhancemodels.h's layout):
  *
  *  - A file is written as `<name>.partial`. A partial file left by a download that stopped —
  *    a lost connection, cancel(), the application closed — is CONTINUED: the request asks for

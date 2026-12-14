@@ -17,10 +17,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <system_error>
+#include <utility>
 
 namespace pose::enhance {
 
@@ -32,6 +35,7 @@ constexpr std::uint64_t kMostString = 1u << 20;
 constexpr std::uint64_t kMostArray = 1ull << 28;
 constexpr std::uint64_t kMostDimensions = 8;
 constexpr std::uint64_t kMostSafetensorsHeader = 256ull << 20;
+constexpr std::size_t kMostShapes = 4096;
 
 bool startsWith(const std::string& text, const char* prefix) {
     return text.rfind(prefix, 0) == 0;
@@ -134,7 +138,7 @@ private:
     bool m_ok = true;
 };
 
-bool readGguf(std::ifstream& in, ModelFileInfo& info, std::vector<std::string>& names, std::string& error) {
+bool readGguf(std::ifstream& in, ModelFileInfo& info, std::vector<TensorInfo>& tensorsOut, std::string& error) {
     Reader reader(in);
     const std::uint32_t version = reader.read<std::uint32_t>();
     const std::uint64_t tensors = reader.read<std::uint64_t>();
@@ -152,15 +156,21 @@ bool readGguf(std::ifstream& in, ModelFileInfo& info, std::vector<std::string>& 
             reader.skipValue(type);
         }
     }
-    names.reserve(static_cast<std::size_t>(tensors));
+    tensorsOut.reserve(static_cast<std::size_t>(tensors));
     for (std::uint64_t i = 0; i < tensors && reader.ok(); ++i) {
-        names.push_back(reader.readString());
+        TensorInfo tensor;
+        tensor.name = reader.readString();
         const std::uint32_t dimensions = reader.read<std::uint32_t>();
         if (dimensions > kMostDimensions) {
             error = "a damaged GGUF tensor table";
             return false;
         }
-        reader.skip(8ull * dimensions + 4 + 8); // dimensions, type, offset
+        // (GGUF gives the innermost dimension first: turned round to safetensors' order.)
+        for (std::uint32_t d = 0; d < dimensions; ++d) {
+            tensor.dims.insert(tensor.dims.begin(), reader.read<std::uint64_t>());
+        }
+        reader.skip(4 + 8); // type, offset
+        tensorsOut.push_back(std::move(tensor));
     }
     if (!reader.ok()) {
         error = "a damaged or cut-short GGUF header";
@@ -170,11 +180,19 @@ bool readGguf(std::ifstream& in, ModelFileInfo& info, std::vector<std::string>& 
     return true;
 }
 
-bool readSafetensors(std::ifstream& in, ModelFileInfo& info, std::vector<std::string>& names, std::string& error) {
+bool readSafetensors(std::ifstream& in, std::uint64_t fileBytes, ModelFileInfo& info, std::vector<TensorInfo>& tensors,
+                     std::string& error) {
     Reader reader(in);
     const std::uint64_t length = reader.read<std::uint64_t>();
     if (!reader.ok() || length < 2 || length > kMostSafetensorsHeader) {
         error = "not a safetensors file";
+        return false;
+    }
+    // (Against the file's own size BEFORE the header's room is made: any file's first eight bytes
+    // read as some length, and a text file's as hundreds of megabytes — made and zeroed, for a
+    // header a few bytes of file could never hold.)
+    if (fileBytes > 0 && length > fileBytes - std::min<std::uint64_t>(fileBytes, 8)) {
+        error = "a cut-short safetensors header";
         return false;
     }
     std::string header(static_cast<std::size_t>(length), '\0');
@@ -188,11 +206,24 @@ bool readSafetensors(std::ifstream& in, ModelFileInfo& info, std::vector<std::st
         error = "a damaged safetensors header";
         return false;
     }
-    names.reserve(json.size());
+    tensors.reserve(json.size());
     for (auto it = json.begin(); it != json.end(); ++it) {
-        if (it.key() != "__metadata__") {
-            names.push_back(it.key());
+        if (it.key() == "__metadata__") {
+            continue;
         }
+        TensorInfo tensor;
+        tensor.name = it.key();
+        if (it->is_object()) {
+            const auto shape = it->find("shape");
+            if (shape != it->end() && shape->is_array() && shape->size() <= kMostDimensions) {
+                for (const nlohmann::json& dim : *shape) {
+                    if (dim.is_number_unsigned() || (dim.is_number_integer() && dim.get<std::int64_t>() >= 0)) {
+                        tensor.dims.push_back(dim.get<std::uint64_t>());
+                    }
+                }
+            }
+        }
+        tensors.push_back(std::move(tensor));
     }
     info.format = "safetensors";
     return true;
@@ -200,42 +231,169 @@ bool readSafetensors(std::ifstream& in, ModelFileInfo& info, std::vector<std::st
 
 } // namespace
 
+namespace {
+
+/// What part of a model one tensor belongs to, by its name (the file comment's rules).
+enum class Part { Lora, Vae, TextEncoder, StandaloneTextEncoder, StandaloneVae, Diffusion, Other };
+
+Part partOf(const std::string& name) {
+    if (startsWith(name, "lora_unet_") || startsWith(name, "lora_te") || contains(name, ".lora_up.")
+        || contains(name, ".lora_down.") || contains(name, ".lora_A.") || contains(name, ".lora_B.")) {
+        return Part::Lora;
+    }
+    if (startsWith(name, "first_stage_model.") || startsWith(name, "vae.")) {
+        return Part::Vae;
+    }
+    if (startsWith(name, "cond_stage_model.") || startsWith(name, "conditioner.") || startsWith(name, "text_encoders.")
+        || startsWith(name, "te.")) {
+        return Part::TextEncoder;
+    }
+    if (startsWith(name, "text_model.") || startsWith(name, "encoder.block.") || startsWith(name, "model.embed_tokens.")
+        || startsWith(name, "token_embd.") || startsWith(name, "blk.")) {
+        // A text encoder file of its own (CLIP, T5, a language model as Hugging Face or a GGUF
+        // names it): not a part of a checkpoint, and no model.
+        return Part::StandaloneTextEncoder;
+    }
+    if (startsWith(name, "decoder.conv_in.") || startsWith(name, "encoder.conv_in.") || startsWith(name, "decoder.up_blocks.")
+        || startsWith(name, "encoder.down_blocks.") || startsWith(name, "quant_conv.") || startsWith(name, "post_quant_conv.")) {
+        // A VAE file of its own.
+        return Part::StandaloneVae;
+    }
+    if (startsWith(name, "model.diffusion_model.") || startsWith(name, "diffusion_model.") || startsWith(name, "double_blocks.")
+        || startsWith(name, "single_blocks.") || startsWith(name, "transformer_blocks.") || startsWith(name, "joint_blocks.")
+        || startsWith(name, "input_blocks.") || startsWith(name, "middle_block.") || startsWith(name, "output_blocks.")
+        || startsWith(name, "down_blocks.") || startsWith(name, "up_blocks.") || startsWith(name, "mid_block.")) {
+        return Part::Diffusion;
+    }
+    return Part::Other;
+}
+
+/// Whether a LoRA's layer @p base (its name up to the pair's marker) is one of a TEXT ENCODER:
+/// LoRAs may change the text encoder too, whose layers are none of the diffusion model's.
+bool textEncoderLayer(const std::string& base) {
+    std::string lower;
+    lower.reserve(base.size());
+    for (const char c : base) {
+        lower.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+    }
+    for (const char* prefix : {"lora_te", "text_encoder", "te.", "te1", "te2", "te_", "cond_stage_model", "conditioner",
+                               "text_model", "clip_l", "clip_g", "t5xxl", "llm."}) {
+        if (startsWith(lower, prefix)) {
+            return true;
+        }
+    }
+    return contains(lower, "text_model") || contains(lower, "text_encoder");
+}
+
+/// The markers a LoRA's pair of matrices are filed under: the down (inputs) and the up (outputs).
+constexpr const char* kDownMarkers[] = {".lora_down.", ".lora_A.", ".lora.down.", "_lora.down."};
+constexpr const char* kUpMarkers[] = {".lora_up.", ".lora_B.", ".lora.up.", "_lora.up."};
+
+/// The layer @p name is one matrix of (its name up to the marker), or "" when it is neither.
+std::string pairBase(const std::string& name, const char* const (&markers)[4]) {
+    for (const char* marker : markers) {
+        const std::size_t at = name.find(marker);
+        if (at != std::string::npos) {
+            return name.substr(0, at);
+        }
+    }
+    return std::string();
+}
+
+void addShape(std::vector<LayerShape>& shapes, std::uint64_t out, std::uint64_t in) {
+    if (out > 0 && in > 0 && shapes.size() < kMostShapes) {
+        shapes.push_back({out, in});
+    }
+}
+
+} // namespace
+
 void classifyTensorNames(const std::vector<std::string>& names, ModelFileInfo& info) {
     info.tensors = names.size();
     for (const std::string& name : names) {
-        if (startsWith(name, "lora_unet_") || startsWith(name, "lora_te") || contains(name, ".lora_up.")
-            || contains(name, ".lora_down.") || contains(name, ".lora_A.") || contains(name, ".lora_B.")) {
-            info.lora = true;
-        } else if (startsWith(name, "first_stage_model.") || startsWith(name, "vae.")) {
-            info.vae = true;
-        } else if (startsWith(name, "cond_stage_model.") || startsWith(name, "conditioner.")
-                   || startsWith(name, "text_encoders.") || startsWith(name, "te.")) {
-            info.textEncoder = true;
-        } else if (startsWith(name, "text_model.") || startsWith(name, "encoder.block.")
-                   || startsWith(name, "model.embed_tokens.") || startsWith(name, "token_embd.")
-                   || startsWith(name, "blk.")) {
-            // A text encoder file of its own (CLIP, T5, a language model as Hugging Face or a
-            // GGUF names it): not a part of a checkpoint, and no model.
+        switch (partOf(name)) {
+        case Part::Lora: info.lora = true; break;
+        case Part::Vae: info.vae = true; break;
+        case Part::TextEncoder: info.textEncoder = true; break;
+        case Part::StandaloneTextEncoder:
             info.textEncoder = true;
             info.standalonePart = true;
-        } else if (startsWith(name, "decoder.conv_in.") || startsWith(name, "encoder.conv_in.")
-                   || startsWith(name, "decoder.up_blocks.") || startsWith(name, "encoder.down_blocks.")
-                   || startsWith(name, "quant_conv.") || startsWith(name, "post_quant_conv.")) {
-            // A VAE file of its own.
+            break;
+        case Part::StandaloneVae:
             info.vae = true;
             info.standalonePart = true;
-        } else if (startsWith(name, "model.diffusion_model.") || startsWith(name, "diffusion_model.")
-                   || startsWith(name, "double_blocks.") || startsWith(name, "single_blocks.")
-                   || startsWith(name, "transformer_blocks.") || startsWith(name, "joint_blocks.")
-                   || startsWith(name, "input_blocks.") || startsWith(name, "middle_block.")
-                   || startsWith(name, "output_blocks.") || startsWith(name, "down_blocks.")
-                   || startsWith(name, "up_blocks.") || startsWith(name, "mid_block.")) {
-            info.diffusion = true;
+            break;
+        case Part::Diffusion: info.diffusion = true; break;
+        case Part::Other: break;
         }
     }
     if (info.lora || (info.standalonePart && !info.diffusion)) {
         info.diffusion = false;
     }
+}
+
+void classifyTensors(const std::vector<TensorInfo>& tensors, ModelFileInfo& info) {
+    std::vector<std::string> names;
+    names.reserve(tensors.size());
+    for (const TensorInfo& tensor : tensors) {
+        names.push_back(tensor.name);
+    }
+    classifyTensorNames(names, info);
+
+    std::vector<LayerShape> shapes;
+    if (info.lora) {
+        // A LoRA's layers: each pair's up outputs and down inputs, matched by the layer's name.
+        std::vector<std::pair<std::string, const TensorInfo*>> downs;
+        std::vector<std::pair<std::string, const TensorInfo*>> ups;
+        for (const TensorInfo& tensor : tensors) {
+            if (tensor.dims.size() < 2) {
+                continue;
+            }
+            std::string base = pairBase(tensor.name, kDownMarkers);
+            if (!base.empty()) {
+                if (!textEncoderLayer(base)) {
+                    downs.emplace_back(base, &tensor);
+                }
+                continue;
+            }
+            base = pairBase(tensor.name, kUpMarkers);
+            if (!base.empty()) {
+                if (!textEncoderLayer(base)) {
+                    ups.emplace_back(base, &tensor);
+                }
+                continue;
+            }
+            const std::string suffix = ".diff";
+            if (tensor.name.size() > suffix.size()
+                && tensor.name.compare(tensor.name.size() - suffix.size(), suffix.size(), suffix) == 0
+                && !textEncoderLayer(tensor.name)) {
+                addShape(shapes, tensor.dims[0], tensor.dims[1]);
+            }
+        }
+        std::sort(ups.begin(), ups.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [base, down] : downs) {
+            const auto up = std::lower_bound(ups.begin(), ups.end(), base,
+                                             [](const auto& entry, const std::string& key) { return entry.first < key; });
+            if (up != ups.end() && up->first == base) {
+                addShape(shapes, up->second->dims[0], down->dims[1]);
+            }
+        }
+    } else {
+        // A model's diffusion layers: every weight of two dimensions or more, less a checkpoint's
+        // text encoder and VAE.
+        for (const TensorInfo& tensor : tensors) {
+            if (tensor.dims.size() < 2) {
+                continue;
+            }
+            const Part part = partOf(tensor.name);
+            if (part == Part::Diffusion || part == Part::Other) {
+                addShape(shapes, tensor.dims[0], tensor.dims[1]);
+            }
+        }
+    }
+    std::sort(shapes.begin(), shapes.end());
+    shapes.erase(std::unique(shapes.begin(), shapes.end()), shapes.end());
+    info.shapes = std::move(shapes);
 }
 
 bool readModelFile(const std::string& path, ModelFileInfo& info, std::string& error) {
@@ -251,19 +409,21 @@ bool readModelFile(const std::string& path, ModelFileInfo& info, std::string& er
         error = "not a model file (too short): " + path;
         return false;
     }
-    std::vector<std::string> names;
+    std::vector<TensorInfo> tensors;
     bool ok = false;
     if (magic[0] == 'G' && magic[1] == 'G' && magic[2] == 'U' && magic[3] == 'F') {
-        ok = readGguf(in, info, names, error);
+        ok = readGguf(in, info, tensors, error);
     } else {
         in.seekg(0);
-        ok = readSafetensors(in, info, names, error);
+        std::error_code sizeError;
+        const std::uintmax_t fileBytes = std::filesystem::file_size(std::filesystem::u8path(path), sizeError);
+        ok = readSafetensors(in, sizeError ? 0 : static_cast<std::uint64_t>(fileBytes), info, tensors, error);
     }
     if (!ok) {
         error += ": " + path;
         return false;
     }
-    classifyTensorNames(names, info);
+    classifyTensors(tensors, info);
     return true;
 }
 

@@ -294,6 +294,12 @@ wait 3
 render 30_anime cartoon 1280 720
 expect render.ok == 1
 expect render.covered > 0.5
+# … made WITH ITS COMPARISON (2026-12-13; render/<name>_compare.png): the same view as the
+# viewport's PBR Shaded mode draws it, what the Render window's Compare shows while held — of
+# the same framing (the backdrop's share alike), and another picture than the cartoon.
+expect render.compare == 1
+expect render.comparediff > 2
+expect render.comparecovered > 0.5
 renderref
 toon style 1
 render 31_classic_cel cartoon 1280 720
@@ -311,6 +317,10 @@ expect render.mean > 150
 toon style 0
 render 33_anime_transparent cartoon 1024 1024 transparent
 expect render.ok == 1
+# A transparent render's comparison is transparent too: the backdrop left out, the figure and
+# her floor shadow as coverage (the PBR mode's tonemap taken back out of two draws).
+expect render.compare == 1
+expect render.comparecovered > 0.5
 # … and WITH GLOW it keeps its alpha: the glow is taken once, from the draw over black. Taken
 # from the draw over white too, the white backdrop's bloom lowered the alpha over every partly
 # covered pixel — the figure's edge and her floor shadow went see-through, and the saved
@@ -329,3 +339,20 @@ expect render.covered > 20
 view home
 wait 3
 shot 35_pbr_after_renders
+
+# 9. COMPARE IN THE RENDER WINDOW (2026-12-13): the Cartoon tab's Render Cartoon makes the picture
+# with its comparison, and the footer's Compare — greyed for a Cartoon render until then — is
+# live: held, the picture area shows the same view in PBR Shaded (the window's picture is what
+# to LOOK at: ui/36_*_render.png). A render started greys it again until it has a picture.
+renderwindow
+wait 5
+ui pick render.tabs 0 2
+ui click render.start 0
+expect renderactive == 0
+expect uienabled.render.enhance.compare.0 == 1
+uishot 36_cartoon_shown
+ui call render.window 0 holdCompare 1
+uishot 36b_compare_held
+ui call render.window 0 holdCompare 0
+uishot 36c_compare_let_go
+ui key render.window 0 esc

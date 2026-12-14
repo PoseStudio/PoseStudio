@@ -151,14 +151,6 @@ QString LibraryPaths::backdropDirectory() {
     return root.filePath(QLatin1String(Constants::LIBRARY_BACKDROPS_DIRNAME));
 }
 
-QString LibraryPaths::ensureBackdropDirectory(Create when) {
-    const QString dir = backdropDirectory();
-    if (mayCreate(when)) {
-        QDir().mkpath(dir);
-    }
-    return dir;
-}
-
 QString LibraryPaths::materialsDirectory() {
     if (const QString lever = qEnvironmentVariable("POSESTUDIO_MATERIALS_DIR"); !lever.isEmpty()) {
         return cleanedPath(lever);
@@ -235,7 +227,7 @@ QString LibraryPaths::libraryRootOf(const QString& folder) {
 
 namespace {
 
-// THE ONE SCAN of the two image menus (the HDRI menu's panoramas, the backdrop menu's pictures):
+// THE ONE SCAN of the two image lists (the HDRI menu's panoramas, the backdrop pictures):
 // every file matching @p patterns under @p folders, as LibraryPaths::hdriEntriesIn says.
 QList<LibraryPaths::HdriEntry> imageEntriesIn(const QStringList& imageFolders, const QStringList& patterns,
                                               bool skipOtherFilesPictures = false);
@@ -247,7 +239,8 @@ QList<LibraryPaths::HdriEntry> LibraryPaths::hdriEntriesIn(const QStringList& hd
 }
 
 QList<LibraryPaths::HdriEntry> LibraryPaths::backdropEntries() {
-    // (A picture that is another file's thumbnail — a link's "Pexels.png" beside its "Pexels.html",
+    // (A picture that is another file's thumbnail — a link's "Wikimedia Commons.png" beside its
+    // "Wikimedia Commons.html",
     // a material's icon — is no backdrop: skipOtherFilesPictures.)
     return imageEntriesIn(QStringList{BuiltInLibrary::backdropDirectory(), backdropDirectory()},
                           pose::ImportFormats::namePatterns(pose::ImportFormats::backdropImageExtensions()), true);
@@ -266,15 +259,11 @@ QString LibraryPaths::backdropNamed(const QString& fileName) {
     return {};
 }
 
-QString LibraryPaths::defaultBackdrop() {
-    const QList<HdriEntry> entries = backdropEntries();
-    return entries.isEmpty() ? QString() : entries.first().path;
-}
-
 namespace {
 
 /// Whether @p file is ANOTHER FILE'S PICTURE — the Asset Manager's thumbnail rule (assetscan.h):
-/// a file of another kind beside it under its name ("Pexels.html" for "Pexels.png"), or the file
+/// a file of another kind beside it under its name ("Wikimedia Commons.html" for "Wikimedia
+/// Commons.png"), or the file
 /// its name names ("Chrome.psm" for "Chrome.psm.png").
 bool isAnotherFilesPicture(const QFileInfo& file, const QStringList& patterns) {
     const QDir    dir = file.dir();

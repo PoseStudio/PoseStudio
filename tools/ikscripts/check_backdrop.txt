@@ -1,9 +1,11 @@
 # THE IMAGE BACKDROP (2026-12-11): a picture behind the figure — the Environment tab's Backdrop
-# Mode `Image`, its picture menu (the built-in library's Backdrops folder and the user's), Fit,
+# Mode `Image` (with no picture until one is chosen), its Picture (a file field with Browse… and
+# an x that removes the picture, since 2026-12-13: the field is read here,
+# `uivalue.environment.backdropimage.0` = the length of the file name it shows), Fit,
 # Zoom, Offset X / Y, Brightness, Contrast, Saturation and Blur — in every shading mode, through
 # undo, a project's save and open, and a double-click on a picture in the library.
-# `backdrop <file> | none` is the tab's pick (a file name alone is looked up in the backdrop
-# menu's folders); the dials are driven through the tab's own controls with `ui`, the dials'
+# `backdrop <file> | none` is the tab's pick (a file name alone is looked up in the built-in and
+# the user library's Backdrops folders); the dials are driven through the tab's own controls with `ui`, the dials'
 # order the tab's: environment.dial 4 Zoom, 5 Offset X, 6 Offset Y, 7 Brightness, 8 Contrast,
 # 9 Saturation, 10 Blur. The pictures come with PoseStudio (resources/assets/Backdrops: no
 # vendor content). Shots LOOKED AT on the sheet; the renders are render/backdrop.txt's.
@@ -15,22 +17,32 @@ shotref
 expect backdrop.mode == 0
 expect backdrop.on == 0
 expect uivalue.environment.backdrop.0 == 0
-# The Image mode chosen in the tab with no picture yet takes the menu's first picture. (The
-# picture is read on a worker: a shot waits for it, so `backdrop.on` and the size are read after
-# one.)
+expect uivalue.environment.backdropimage.0 == 0
+# The Image mode chosen in the tab with no picture yet shows none (since 2026-12-13: it took the
+# library's first picture until then): the frame as with no backdrop, the Picture field empty and
+# its x (remove) greyed.
 ui pick environment.backdrop 0 3
 expect backdrop.mode == 3
+expect backdrop.image == 0
+expect uivalue.environment.backdropimage.0 == 0
+expect uienabled.environment.backdropclear.0 == 0
+shot 01_image_no_picture
+expect backdrop.on == 0
+expect shot.fromref < 1
+# A picture picked by name (what Browse… hands the tab), in Image mode already: the field shows
+# the file's name, "Bed In Hotel Room 01.jpg" (24 characters), and the x is live. (The picture is
+# read on a worker: a shot waits for it, so `backdrop.on` and the size are read after one.)
+backdrop Bed In Hotel Room 01.jpg
+expect backdrop.mode == 3
 expect backdrop.image == 1
-shot 01_first_picture
+expect uivalue.environment.backdrop.0 == 3
+expect uivalue.environment.backdropimage.0 == 24
+expect uienabled.environment.backdropclear.0 == 1
+shot 02_pbr
 expect backdrop.on == 1
 expect backdrop.failed == 0
 expect backdrop.width > 1000
 expect shot.fromref > 20
-# A picture picked by name (the menu's pick), in Image mode already.
-backdrop Engin Akyurt 001.jpg
-expect backdrop.mode == 3
-expect uivalue.environment.backdrop.0 == 3
-shot 02_pbr
 shotref
 # It shows in every shading mode, the grid's lines hidden behind it.
 shade 2
@@ -105,11 +117,30 @@ backdrop none
 expect backdrop.mode == 0
 expect backdrop.image == 0
 expect backdrop.on == 0
+expect uivalue.environment.backdropimage.0 == 0
 shot 19_none
 undo
 expect backdrop.mode == 3
 expect backdrop.image == 1
+expect uivalue.environment.backdropimage.0 == 24
 shot 20_undone
+expect shot.fromref < 1
+# The Picture row's x removes the picture and keeps the Image mode (the plain grey shows), one
+# undo step; undone, the picture comes back.
+ui click environment.backdropclear 0
+expect backdrop.mode == 3
+expect backdrop.image == 0
+expect backdrop.on == 0
+expect uivalue.environment.backdropimage.0 == 0
+expect uienabled.environment.backdropclear.0 == 0
+shot 20b_picture_removed
+undo
+expect backdrop.mode == 3
+expect backdrop.image == 1
+expect uivalue.environment.backdropimage.0 == 24
+expect uienabled.environment.backdropclear.0 == 1
+shot 20c_removal_undone
+expect backdrop.on == 1
 expect shot.fromref < 1
 # The Environment and Dome modes do not show the picture, and the picture is kept for when the
 # Image mode is chosen again.
@@ -148,7 +179,7 @@ expect dirty == 1
 # A DOUBLE-CLICK on a picture in a library's Backdrops folder sets it as the backdrop (a picture
 # anywhere else opens with the operating system, as before).
 backdrop none
-asset openfile Backdrops/Pexels/Corridors/Adrien Olichon 001.jpg
+asset openfile Backdrops/Wikimedia Commons/Apartments/Living Room 01.jpg
 expect backdrop.mode == 3
 expect backdrop.image == 1
 shot 24_from_the_library

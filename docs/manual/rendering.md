@@ -25,7 +25,7 @@ The picture fills the left of the window. On the right, a column of tabs holds t
 | Button | What it does |
 | --- | --- |
 | **Render** | What it does follows the tab in front (`F12` in this window does the same): on the **Cycles** tab it makes a Cycles render of the scene as the viewport shows it now, with that tab's settings; on the **AI Enhance** tab it reads **Render AI** and runs [AI Enhance](#ai-enhance); on the **Cartoon** tab it reads **Render Cartoon** and makes a Cartoon render. It is greyed while anything renders — and once the picture it would make is the one shown: after a render has finished it stays greyed until you change the scene (a pose, a material, the lighting, the camera, the size of the viewport), change one of the tab's settings, or bring another tab to the front. Pointing at it says so. |
-| **Compare** | Hold to see the render as it was before AI Enhance. |
+| **Compare** | Hold to see what the picture is compared with: after AI Enhance, the render as it was before it; over a [Cartoon render](cartoon.md#making-a-cartoon-render), the same view as the viewport's PBR Shaded mode draws it. Greyed when there is nothing to compare with. |
 | **Save Image…** | Saves the picture (`Ctrl+S`). |
 
 `Esc` stops a render that is running and keeps the picture so far. While AI Enhance is working, `Esc` stops it, and the window shows what it showed before. With nothing running, `Esc` closes the window.
@@ -49,6 +49,8 @@ A Cartoon render is made on the Cartoon tab, below.
 | **Model** | **Model** | Which AI model AI Enhance runs: every model in the AI models folder. See [The model](#the-model). |
 | | **Open Models Folder** | Opens the AI models folder, where the **Model** list's models are. |
 | | **Download Model…** | Shown when AI Enhance needs a model that is not on this computer yet. |
+| **LoRAs** | **LoRA 1**, **LoRA 2** | Up to two LoRAs the pass runs with, each with its **Weight (%)**. See [LoRAs](#loras). |
+| | **Open LoRAs Folder** | Opens the AI models folder's `loras` folder, where the LoRA lists' LoRAs are. |
 | **Options** | **Strength** | How far AI Enhance may change the picture; the arrow beside it brings back 50. See [AI Enhance](#ai-enhance). |
 | | **Enhance backdrop** | Over a backdrop picture: ticked, AI Enhance may change the picture too; unticked (the default), the picture stays as rendered. See [A picture behind the figure](#a-picture-behind-the-figure). |
 | | **Close-ups of hands and feet** | A pass of its own for each hand and foot in view. See [AI Enhance](#ai-enhance). |
@@ -169,25 +171,37 @@ The picture AI Enhance makes takes the render's place in the window. The status 
 
 AI Enhance runs only when you click **Render AI**. Changing the tab's settings, rendering from the Cycles tab, or choosing another prompt runs nothing; click **Render AI** again to see a change. With nothing changed since its last picture, **Render AI** is greyed.
 
-- **Strength** sets how far the picture may change: lower keeps closer to the render, higher makes more of it photographic (50 is the default).
+- **Strength** sets how far the picture may change: lower keeps closer to the render, higher makes more of it photographic (50 is the default). It is a dial, not a few settings: every step up changes the picture a little more, from 0, the gentlest pass, to 100, where skin gets its strongest detail and shine.
 - **Close-ups of hands and feet** (on by default): after the whole picture, each hand and foot in view is enlarged and given a pass of its own, which adds knuckles, skin creases and nails that the whole picture is too small for, and is then laid back in over that hand's or foot's own skin — nothing around it changes. It costs about a second a hand or foot, and the status line counts them (*close-up 2 of 4*). A hand or foot that already fills much of the picture gets none, and nor does one hidden behind something. Untick it for the whole-picture pass alone.
 - **Compare**, in the footer under the tabs, shows the render as it was for as long as you hold the button.
 - **Save Image…** saves the picture you are looking at: once AI Enhance has run, the enhanced one. An OpenEXR file then holds the enhanced picture's values taken back through the display transform, since the AI model works on the displayed picture, not on the renderer's linear values.
 - Over a [picture backdrop](#a-picture-behind-the-figure), the tab's **Enhance backdrop** checkbox keeps the picture as it is (unticked, the default) or enhances it too (ticked). Changing it shows the difference at once, with no new run.
 
-The pass keeps the render's own **tone**: the AI model's picture is given the render's brightness and color back, region by region, so the exposure and the white balance you set in the viewport hold. What the model adds is the detail.
+The pass keeps the render's own **tone**: the AI model's picture is given the render's brightness and color back, region by region, so the exposure and the white balance you set in the viewport hold. What the model adds is the detail. A render with a **transparent background** is enhanced as it is and keeps its transparency, outline included.
 
 **It runs on this computer.** Nothing of your scene or your pictures is sent anywhere. It runs on the graphics card, separately from the rest of PoseStudio, and takes several seconds a picture on a fast card (more the first time, while the model loads). A Cycles render needs the card too: starting a render ends an AI Enhance pass that is still running, and frees the memory the model held, so the next pass loads it again. The **Rendered** shading mode pauses while a pass runs.
 
 ### The model
 
-Every AI Enhance model is in one folder, the **AI models folder**: PoseStudio's standard model is downloaded into it, and a model file of your own goes into it too. **Open Models Folder**, under the **Model** list, opens it. It is `AppData\Local\PoseStudio\AI Models` in your user profile unless you choose another under **Edit → Preferences → Assets → AI models folder** — on a drive with more room, for example. It is not in your library in Documents on purpose: models are gigabytes, and a Documents folder is often one a cloud service copies.
+Every AI Enhance model is in one folder, the **AI models folder**: PoseStudio's standard model is downloaded into it, and model files of your own go into it too. **Open Models Folder**, under the **Model** list, opens it. It is `AppData\Local\PoseStudio\AI Models` in your user profile unless you choose another under **Edit → Preferences → Assets → AI models folder** — on a drive with more room, for example. It is not in your library in Documents on purpose: models are gigabytes, and a Documents folder is often one a cloud service copies.
+
+**It is laid out as ComfyUI's models folder is**, so you can choose ComfyUI's own `models` folder in Preferences and share its models with PoseStudio:
+
+| Folder | What goes in it |
+| --- | --- |
+| `checkpoints` | A model of your own that is a whole checkpoint (its text encoder and VAE inside it). |
+| `diffusion_models` | A model of your own that is a diffusion model alone, and the standard model's diffusion model. |
+| `loras` | Your LoRAs. See [LoRAs](#loras). |
+| `text_encoders` | The standard model's text encoder. |
+| `vae` | The standard model's VAE. |
+
+PoseStudio makes these folders the first time AI Enhance is used. It also reads `unet` and `clip`, ComfyUI's older names for `diffusion_models` and `text_encoders`. Folders of your own inside `checkpoints`, `diffusion_models` and `loras` are fine. A model file left at the top of the AI models folder is in no folder PoseStudio looks in: the **Model** list says so on a greyed line, and pointing at it names the files and where they go. A standard model downloaded by an earlier PoseStudio lies at the top; PoseStudio moves it into its folders by itself the first time it reads the folder.
 
 The first time you click **Render AI** AI Enhance needs its model: about 5 GB, downloaded once. A window says what the files are, how big, under which licenses and from where, and downloads them when you click **Download**; once they are here, Render AI goes on. **Download Model…**, beside the models folder's link, is there while the chosen model is not downloaded. A download that is stopped — **Cancel**, or a dropped connection — keeps what has arrived, and the next one goes on from there. Every file is checked when it has arrived.
 
-**The Model list** has every model in the folder. It is looked through again each time you open the list, so a file you have just put in the folder is there. PoseStudio reads what a new file is in the background, and for a moment the list says *Reading 1 new file…*; then the file is in the list if it is a model the pass can run. A model that cannot run yet says why when you point at it (*not downloaded*, or a part it needs that is missing). A file that is no model the pass can run — a LoRA, a text encoder or a VAE on its own, a video model — is counted on a greyed line at the end, and pointing at that line lists each one with the reason.
+**The Model list** has every model in the folder. It is looked through again each time you open the list, so a file you have just put in the folder is there. PoseStudio reads what a new file is in the background, and for a moment the list says *Reading 1 new file…*; then the file is in the list if it is a model the pass can run. A model that cannot run yet says why when you point at it (*not downloaded*, or a part it needs that is missing). A file that is no model the pass can run — a text encoder or a VAE on its own, a video model, a LoRA put among the models — is counted on a greyed line at the end, and pointing at that line lists each one with the reason.
 
-**A model of your own**: put the model file (`.gguf` or `.safetensors`) in the AI models folder, or in a folder of your own inside it. A model whose file holds only the diffusion part borrows the standard model's other parts for its family; a settings file beside it, `<model file name>.json`, can give it a name, its own parts and its own prompt, and set how it runs. Keep the standard model's own files at the top of the folder under the names they were downloaded with: that is how PoseStudio knows them.
+**A model of your own**: put the model file (`.gguf` or `.safetensors`) in the AI models folder's `checkpoints` folder, or in its `diffusion_models` folder if it holds only the diffusion part. Such a model borrows the standard model's other parts for its family; a settings file beside it, `<model file name>.json`, can give it a name, its own parts and its own prompt, and set how it runs. Keep the standard model's own files in their folders under the names they were downloaded with: that is how PoseStudio knows them.
 
 The settings file is a small JSON file. Every key in it is optional:
 
@@ -208,9 +222,33 @@ The settings file is a small JSON file. Every key in it is optional:
 }
 ```
 
-`textEncoder` and `vae` are paths relative to the model file. `cfg` is the guidance: 1 runs without it (a negative prompt then has no effect), more steers between the prompt and the negative prompt; `negativeCfg` is the guidance to use only when a negative prompt is given to a model whose `cfg` is 1. `denoise` is how much of the picture may change at Strength 0 and at 100. `closeups` gives the model the hand and foot close-ups, with their own prompts, `denoise` and enlarged `size` (a multiple of 16, from 256 to 1536); without it a model of your own makes none. A key the file does not name keeps the value PoseStudio uses for that model's family, and with a mistake in the file the model is listed but cannot run: pointing at it in the Model list names the mistake.
+`textEncoder` and `vae` are paths relative to the model file. `cfg` is the guidance: 1 runs without it (a negative prompt then has no effect), more steers between the prompt and the negative prompt; `negativeCfg` is the guidance to use only when a negative prompt is given to a model whose `cfg` is 1. `denoise` is how much of the picture may change at Strength 0 and at 100: the share of the model's steps that are run, from 0 to 1. A model of the FLUX.2 family runs exactly that share; any other model runs the next whole step up, so with few steps several Strength values make the same picture. `closeups` gives the model the hand and foot close-ups, with their own prompts, `denoise` and enlarged `size` (a multiple of 16, from 256 to 1536); without it a model of your own makes none. A key the file does not name keeps the value PoseStudio uses for that model's family, and with a mistake in the file the model is listed but cannot run: pointing at it in the Model list names the mistake.
 
 A model of your own is usually an **image model** rather than an editing model like the standard one: it makes its picture by redrawing the render. A whole checkpoint, with its text encoder and VAE inside it, works as it is. Such a model keeps the pose, the framing and the light, but draws a face and a body of its own kind. At a high Strength it adds what is not in the render, such as hair on a bald figure. Keep its Strength low (the default, 50, is a light pass), and use the standard model when the character must stay exactly as it is.
+
+### LoRAs
+
+A **LoRA** is a small file — tens to a few hundred megabytes — that teaches an AI model one thing more: a style, a look, a kind of skin or light. The **LoRAs** group of the AI Enhance tab has two slots, **LoRA 1** and **LoRA 2**; each is *None* or a LoRA, and every LoRA chosen is applied to the whole pass and to the hand and foot close-ups alike.
+
+- **Where they go**: put the LoRA file (`.safetensors` or `.gguf`) in the AI models folder's `loras` folder, or in a folder of your own inside it. **Open LoRAs Folder**, under the two slots, opens it. The LoRA lists are looked through again each time you open one, so a file you have just put there is listed once PoseStudio has read it (*Reading 1 new file…* meanwhile). A file in the `loras` folder that is no LoRA — a model put there by mistake — is counted on a greyed line at the end of the lists; a LoRA put among the models is counted on the **Model** list's.
+- **Only a LoRA made for the chosen model can be chosen.** A LoRA is made for one model and does nothing useful with another, so PoseStudio reads from the file which model it fits, by the sizes of the layers it changes. A LoRA made for another model is listed greyed, with *(for another model)* after its name, and pointing at it says why. Choose another model in the **Model** list and the lists say which LoRAs fit that one: a LoRA already chosen that does not fit stays in its slot, greyed, and is left out of the pass; pointing at the slot's name says why. A LoRA whose file does not say which model it is for can be chosen; if it was made for another model, it changes nothing much.
+- **Weight (%)**: how strongly the LoRA acts. 100 is as it was trained; a LoRA's author who suggests a weight of 0.8 means 80 here. Lower it when the LoRA changes the picture too much; up to 150. The arrow beside it brings back the LoRA's own weight.
+- **Trigger words**: many LoRAs act only when the prompt holds a word or two they were trained with. Point at a LoRA in a slot's list to see its trigger words (when its settings file gives them, below), and type them into the prompt box.
+- **A LoRA's own settings**: a small JSON file beside the LoRA, `<LoRA file name>.json`, can give it a name for the lists, its trigger words and the weight it is chosen at. Every key is optional:
+
+```
+{
+  "name": "Film grain",
+  "triggerWords": "film grain photo",
+  "weight": 80
+}
+```
+
+A file with a mistake in it is passed over: the LoRA is listed under its file's name, at 100, and pointing at it names the mistake.
+
+Choosing a LoRA, or changing its weight, is a change like any other on the tab: it runs nothing until you click **Render AI**. The status line says *with a LoRA* or *with 2 LoRAs* for a picture made with them, and names any LoRA that was left out. A **saved prompt** remembers the LoRAs and their weights that were chosen when it was saved, and choosing it chooses them again.
+
+PoseStudio comes with no LoRA. Mind each LoRA's license: many are free for any use, some are for personal use only, and a LoRA trained on a person's likeness or on someone's art carries their rights too.
 
 ### The prompt
 
@@ -223,7 +261,7 @@ The **Prompt** group of the AI Enhance tab shows what the AI model is asked to d
 - **Saved prompts**: the **Saved** list above the box has **Model's Own** — the chosen model's prompts — and the prompts you have saved. **Save Prompt As…** at the end of the list keeps the prompt and the negative prompt in the boxes under a name; choosing a saved prompt puts them back; **Delete Saved Prompt…** forgets the saved prompt that is in the box. The list's caption says what is in the boxes: *Model's Own*, a saved prompt's name, or *Edited*.
 - A prompt of your own stays when you choose another model. When the box holds the model's own prompt, it follows the model: another model's own prompt takes its place.
 - **What is remembered**: the boxes are kept for the next time PoseStudio starts. An edited prompt you have not saved stays until you choose **Model's Own** or click **Reset**, which forget it for good.
-- **Negative prompt**: the second box says what the picture should *not* have — for example *blemishes, spots, wrinkles*, which keeps the small marks the pass can add off a face. The standard model's own negative prompt is empty. A negative prompt makes the pass take about twice as long, since the model then makes its picture twice over, once with each prompt, and steers between them. With a model that cannot be steered that way the box is greyed and its tooltip says so. It is kept, saved and reset with the prompt, and it follows the model the same way.
+- **Negative prompt**: the second box says what the picture should *not* have — for example *3D render, CGI, plastic skin, blemishes, spots, moles, freckles, wrinkles, veins, oily shiny skin*, which takes the last small marks off the skin for a smooth, retouched look. The standard model's own negative prompt is empty: its prompt already asks for a clear complexion, and a negative prompt makes the pass take nearly twice as long, since the model then makes its picture twice over, once with each prompt, and steers between them. With a model that cannot be steered that way the box is greyed and its tooltip says so. It is kept, saved and reset with the prompt, and it follows the model the same way.
 
 The pass's line in the status bar says *with your prompt* when the picture was made with a prompt that is not the model's own. A prompt is no guarantee: the model takes it as a request, and wording that asks for something the render does not have — a change of pose, of body or of clothing — is followed loosely or not at all.
 

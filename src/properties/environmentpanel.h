@@ -43,6 +43,8 @@
 
 class QCheckBox;
 class QFormLayout;
+class QLineEdit;
+class QToolButton;
 
 namespace pose {
 
@@ -64,7 +66,7 @@ public:
     /// and a panorama named on the command line.
     void setEnvironmentFile(const QString& path);
 
-    /// Makes the picture at @p path the IMAGE BACKDROP, as a pick in the backdrop menu does — the
+    /// Makes the picture at @p path the IMAGE BACKDROP, as Browse… does — the
     /// picture and the Image mode, one undo step. What a library tab asks for a picture opened
     /// in a Backdrops folder (AssetManagerWidget::backdropRequested).
     void setBackdropImageFile(const QString& path);
@@ -85,11 +87,18 @@ private:
     void buildBackdropModeRow(QFormLayout* form);
     void setBackdropMode(int mode);
     void syncBackdropModeUi();
-    // The Image mode's own rows: the picture (an HdriSelector of Kind::Backdrops) and the fit
-    // (Fill / Fit / Stretch: a MenuPickerButton). chooseBackdropImage is the picture's one
-    // mutation path (undo-bracketed, the Image mode with it); setBackdropFit the fit's.
+    // The Image mode's own rows: the picture (a file field with a Browse… button: the system's
+    // open dialog, since 2026-12-13 — a thumbnail menu until then) and the fit (Fill / Fit /
+    // Stretch: a MenuPickerButton). chooseBackdropImage is the picture's one mutation path
+    // (undo-bracketed, the Image mode with it; an empty path removes the picture, the mode
+    // kept: the row's x); setBackdropFit the fit's. browseBackdropImage asks for a file and
+    // hands it to chooseBackdropImage; showBackdropImage mirrors a path in the field (the file's
+    // name, the whole path as its tooltip, the x greyed with no picture) and emits nothing. The
+    // backdrop starts with no picture, and the Image mode chosen with none shows the plain grey.
     void buildBackdropImageRows(QFormLayout* form);
     void chooseBackdropImage(const QString& path);
+    void browseBackdropImage();
+    void showBackdropImage(const QString& path);
     void setBackdropFit(int fit);
     /// GREYS THE ROWS THAT DO NOTHING in the state shown, their values kept and shown: the
     /// backdrop's Blur and Brightness with the backdrop Off, the Dome radius in any mode but Dome,
@@ -141,7 +150,8 @@ private:
 
     HdriSelector*     m_hdri = nullptr;         // the HDRI row's picker (see hdriselector.h)
     MenuPickerButton* m_backdropMode = nullptr; // Off / Environment / Dome / Image
-    HdriSelector*     m_backdropPicture = nullptr; // the Image mode's picture (Kind::Backdrops)
+    QLineEdit*        m_backdropPicture = nullptr; // the Image mode's picture: its file name, read only
+    QToolButton*      m_backdropClear = nullptr;   // the Picture row's x: removes the picture
     MenuPickerButton* m_backdropFit = nullptr;     // Fill / Fit / Stretch
     QFormLayout*      m_backdropForm = nullptr;    // the Backdrop group's form (its rows shown by mode)
 

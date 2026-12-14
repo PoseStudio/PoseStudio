@@ -87,8 +87,17 @@ struct IkScript {
     double      renderEnhanceDiff = 0.0;
     double      renderEnhanceParts = 0.0;    ///< the hands and feet the last render showed (AI Enhance's close-ups)
     double      renderEnhanceCloseups = 0.0; ///< … and how many close-ups the pass's result was made with
+    double      renderEnhanceLoras = 0.0;    ///< … the LoRAs it was made with (`lora=`)
+    double      renderEnhanceLorasLeftOut = 0.0; ///< … and the LoRAs asked for that the pass left out
     double      renderEnhanceBackdropDiff = -1.0; ///< the same over the backdrop alone (render coverage 0); -1: no image backdrop
     double      renderBackdropCovered = 0.0;      ///< the share of the picture the render covers over an image backdrop
+    // … and a CARTOON render's comparison (`render … cartoon`: the same view in PBR Shaded, what
+    // the Render window's Compare shows): 1 if it has one, its mean display value, how far it and
+    // the picture differ (the mean absolute difference per channel, in levels), its covered share.
+    double      renderCompare = 0.0;
+    double      renderCompareMean = 0.0;
+    double      renderCompareDiff = 0.0;
+    double      renderCompareCovered = 0.0;
     QImage      renderImage;         ///< The last render's picture (the `probe`'s reading)
     ToonSettings toonBefore;         ///< The cartoon settings before the last `toon` line (`toon undo` registers them)
     QImage      shotImage;           ///< The last `shot`'s picture (`shot.darkest`, `shot.below.<n>`)

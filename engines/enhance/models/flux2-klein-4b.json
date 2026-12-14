@@ -39,12 +39,12 @@
     "steps": 8,
     "cfg": 1.0,
     "sampler": "euler",
-    "prompt": "Make this 3D render look like a real photograph of the same person. Realistic, healthy skin with subtle natural texture, realistic eyes and lips. Keep everything else exactly the same: the face, identity, hair, the body and its anatomy, anything worn or not worn, pose, hands, framing, lighting and background.",
+    "prompt": "Make this 3D render look like a real photograph of the same person. Natural skin with a soft matte finish, a clear even complexion and subtle fine texture; natural eyes with real catchlights; natural lips. Keep everything else exactly the same: the face, identity, hair, the body and its anatomy, anything worn or not worn, pose, hands, framing, lighting and background.",
     "negative": "",
     "negativeCfg": 1.5,
     "denoise": [
-      0.4,
-      0.8
+      0.375,
+      0.875
     ],
     "strength": 50,
     "maxPixels": 1048576,
@@ -53,8 +53,8 @@
       "hand": "Make this 3D render look like a real photograph of the same hand. Realistic skin with subtle natural texture, natural knuckles, fine skin creases and natural fingernails. Keep its shape, size and pose, the number of fingers and everything else in the picture exactly the same.",
       "foot": "Make this 3D render look like a real photograph of the same foot. Realistic skin with subtle natural texture, natural toes, fine skin creases and natural toenails. Keep its shape, size and pose, the number of toes and everything else in the picture exactly the same.",
       "denoise": [
-        0.4,
-        0.6
+        0.59375,
+        0.65625
       ],
       "size": 512
     }

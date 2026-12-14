@@ -32,11 +32,15 @@
 #include "enhanceservice.h"
 #include "enhancestage.h"
 #include "exposurekeep.h"
+#include "pathrules.h"
 #include "renderparts.h"
+#include "testmodelfiles.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QThread>
@@ -338,8 +342,15 @@ void checkRenderParts() {
 
 void writeModels(const QString& manifests, const QString& standard, bool installed) {
     QDir().mkpath(manifests);
-    QDir().mkpath(standard);
-    const QByteArray manifest = R"({
+    // (The models folder laid out as a ComfyUI models folder is: each file in the folder of its role.)
+    for (const char* folder : {"diffusion_models", "text_encoders", "vae"})
+        QDir().mkpath(QDir(standard).filePath(QLatin1String(folder)));
+    // (The diffusion file is a small model whose layers have sizes, so a LoRA can be matched to it:
+    // enhancemodelstore.h's THE LORAS. The manifest's "bytes" is its size.)
+    const QString diffusion = QDir(standard).filePath(QStringLiteral("diffusion_models/test-diffusion.gguf"));
+    testmodels::writeGgufShaped(diffusion.toStdWString(), testmodels::shapedModel(32), "flux");
+    const qint64 diffusionBytes = QFileInfo(diffusion).size();
+    QByteArray manifest = R"({
   "format": "posestudio.enhance-model", "version": 1, "id": "test-model", "name": "Test Model", "family": "Flux.2 klein",
   "about": "A stand-in.",
   "files": [
@@ -351,18 +362,18 @@ void writeModels(const QString& manifests, const QString& standard, bool install
                "negativeCfg": 1.5, "denoise": [0.4, 0.8], "strength": 50, "maxPixels": 1048576, "flashAttention": true,
                "closeups": {"hand": "a test hand", "foot": "a test foot", "denoise": [0.4, 0.6], "size": 512}}
 })";
+    manifest.replace("\"bytes\": 64", "\"bytes\": " + QByteArray::number(diffusionBytes));
     checktool::writeFile(QDir(manifests).filePath(QStringLiteral("test-model.json")), manifest);
     checktool::writeFile(QDir(manifests).filePath(QStringLiteral("families.json")),
                          R"({"format": "posestudio.enhance-families", "version": 1, "families": {},
                              "default": {"recipe": "img2img", "steps": 20, "cfg": 5.0, "sampler": "euler",
                                          "prompt": "a test", "negative": "", "denoise": [0.3, 0.6], "strength": 50,
                                          "maxPixels": 1048576, "flashAttention": true}})");
-    checktool::writeFile(QDir(standard).filePath(QStringLiteral("test-diffusion.gguf")), QByteArray(64, 'd'));
-    checktool::writeFile(QDir(standard).filePath(QStringLiteral("test-encoder.gguf")), QByteArray(48, 't'));
+    checktool::writeFile(QDir(standard).filePath(QStringLiteral("text_encoders/test-encoder.gguf")), QByteArray(48, 't'));
     if (installed) {
-        checktool::writeFile(QDir(standard).filePath(QStringLiteral("test-vae.safetensors")), QByteArray(32, 'v'));
+        checktool::writeFile(QDir(standard).filePath(QStringLiteral("vae/test-vae.safetensors")), QByteArray(32, 'v'));
     } else {
-        QFile::remove(QDir(standard).filePath(QStringLiteral("test-vae.safetensors")));
+        QFile::remove(QDir(standard).filePath(QStringLiteral("vae/test-vae.safetensors")));
     }
 }
 
@@ -419,6 +430,9 @@ void checkStage(const QString& root) {
                    + (choice != nullptr ? QStringLiteral(" ") + choice->note : QString()))) {
         return;
     }
+    // (A copy: the service's list is read again whenever it reads its files — the standard model's
+    // diffusion file among them, for the LoRAs — and a pointer into it does not outlive that.)
+    const EnhanceRecipe recipe = choice->recipe;
 
     // (The pass's picture as it is: the stand-in only changes the picture's TONE, which the
     // exposure keep takes back — checked on its own below.)
@@ -499,6 +513,74 @@ void checkStage(const QString& root) {
         const double meanShift = sum / (3.0 * render.width() * render.height());
         check(std::abs(meanShift) < 2.0, "the exposure keep takes the stand-in's change of tone back (mean within 2 levels)",
               QStringLiteral("%1 levels").arg(meanShift, 0, 'f', 2));
+    }
+
+    // A TRANSPARENT RENDER (2026-12-13): black under an alpha of 0 where the scene covers nothing,
+    // where the pass — given the render flattened — saw the viewport's grey. The keep is made
+    // against what the pass SAW: made against the render's own colors it read the empty part as a
+    // picture the pass had lightened by the whole grey, and took that out of the figure all along
+    // its outline (a dark line round every transparent render: POSESTUDIO_ENHANCE_KEEP_TO_RENDER).
+    {
+        const int side = 256;
+        const double radius = 80.0;
+        QImage cutout(side, side, QImage::Format_RGBA8888);
+        cutout.fill(Qt::transparent);
+        for (int y = 0; y < side; ++y) {
+            uchar* row = cutout.scanLine(y);
+            for (int x = 0; x < side; ++x) {
+                // (A disc with an antialiased outline three pixels wide, OF THE FLATTEN GREY ITSELF:
+                // flattened, the picture is one even grey, the stand-in changes all of it alike, and
+                // the whole of that change is tone the keep takes back — so anything left at the
+                // outline is the keep's own doing. A figure of another tone would also show what
+                // the stand-in, which turns contrast over, does to an edge: not the matter here.)
+                const double d = std::hypot(x - 127.5, y - 127.5);
+                const int alpha = static_cast<int>(std::lround(255.0 * std::clamp((radius + 1.5 - d) / 3.0, 0.0, 1.0)));
+                if (alpha > 0) {
+                    row[4 * x + 0] = 0x3E;
+                    row[4 * x + 1] = 0x40;
+                    row[4 * x + 2] = 0x42;
+                    row[4 * x + 3] = static_cast<uchar>(alpha);
+                }
+            }
+        }
+        EnhanceStage transparent;
+        transparent.setSettings(settings); // (at 60, with the keep)
+        transparent.setPicture(cutout);
+        transparent.run();
+        check(waitIdle(transparent) && transparent.state() == EnhanceStage::State::Done, "a transparent render's pass finishes",
+              transparent.message());
+        const QImage result = transparent.shown().convertToFormat(QImage::Format_RGBA8888);
+        double band = 0.0, middle = 0.0, edge = 0.0;
+        int    bandCount = 0, middleCount = 0, edgeCount = 0;
+        bool   alphaSame = result.size() == cutout.size();
+        for (int y = 0; alphaSame && y < side; ++y) {
+            const uchar* r = result.constScanLine(y);
+            const uchar* c = cutout.constScanLine(y);
+            for (int x = 0; x < side; ++x) {
+                alphaSame = alphaSame && r[4 * x + 3] == c[4 * x + 3];
+                const double d = std::hypot(x - 127.5, y - 127.5);
+                const double off = (r[4 * x] - c[4 * x] + r[4 * x + 1] - c[4 * x + 1] + r[4 * x + 2] - c[4 * x + 2]) / 3.0;
+                if (c[4 * x + 3] > 0 && c[4 * x + 3] < 255) {
+                    edge += std::abs(off);
+                    ++edgeCount;
+                } else if (c[4 * x + 3] == 255 && d > radius - 12.0) {
+                    band += off;
+                    ++bandCount;
+                } else if (d < 40.0) {
+                    middle += off;
+                    ++middleCount;
+                }
+            }
+        }
+        band /= std::max(1, bandCount);
+        middle /= std::max(1, middleCount);
+        edge /= std::max(1, edgeCount);
+        check(alphaSame, "… with the render's alpha");
+        check(std::abs(middle) < 3.0, "its middle keeps the render's tone", QStringLiteral("%1 levels").arg(middle, 0, 'f', 2));
+        check(std::abs(band - middle) < 3.0, "and so does the figure along its outline: no dark line round it",
+              QStringLiteral("%1 levels against the middle's %2").arg(band, 0, 'f', 2).arg(middle, 0, 'f', 2));
+        check(edge < 8.0, "the partly covered pixels of the outline keep the figure's color, not its mix with the flatten grey",
+              QStringLiteral("%1 levels").arg(edge, 0, 'f', 2));
     }
 
     // THE BACKDROP KEPT: a render over an image backdrop hands the stage its coverage, and with
@@ -595,13 +677,13 @@ void checkStage(const QString& root) {
     // THE NEGATIVE PROMPT: the model's own (none here) until the settings say another; another
     // one is another result, run when asked; the model runs at cfg 1, and gets its negativeCfg
     // for a run with one.
-    check(EnhanceStage::effectiveNegative(settings, choice->recipe).isEmpty(), "the model's own negative prompt: none");
-    check(choice->recipe.cfgFor(QString()) == 1.0 && choice->recipe.cfgFor(QStringLiteral("spots")) == 1.5,
+    check(EnhanceStage::effectiveNegative(settings, recipe).isEmpty(), "the model's own negative prompt: none");
+    check(recipe.cfgFor(QString()) == 1.0 && recipe.cfgFor(QStringLiteral("spots")) == 1.5,
           "the model runs at cfg 1, and at its negativeCfg 1.5 with a negative prompt");
     settings.negativeIsOwn = false;
     settings.negative = QStringLiteral("  blemishes, spots  ");
     stage.setSettings(settings);
-    check(!stage.running() && EnhanceStage::effectiveNegative(settings, choice->recipe) == QLatin1String("blemishes, spots"),
+    check(!stage.running() && EnhanceStage::effectiveNegative(settings, recipe) == QLatin1String("blemishes, spots"),
           "a negative prompt set: nothing runs; it is given trimmed");
     stage.run();
     check(stage.running(), "asked: a run (a result without it is no result with it)");
@@ -611,6 +693,87 @@ void checkStage(const QString& root) {
     settings.negativeIsOwn = true;
     settings.negative.clear();
     stage.setSettings(settings);
+
+    // THE LORAS (2026-12-13): the chosen LoRAs that fit the run's model go with it at their weights
+    // (the stand-in raises every value by 20 x the sum of the weights); one made for another model
+    // is left out and named; a result is kept with its LoRAs, and others are another result.
+    {
+        qputenv("POSESTUDIO_ENHANCE_NO_KEEP", "1"); // (the keep would take the stand-in's lift back)
+        const QString fits = QDir(standard).filePath(QStringLiteral("loras/Fits.safetensors"));
+        const QString other = QDir(standard).filePath(QStringLiteral("loras/Other.safetensors"));
+        QDir().mkpath(QFileInfo(fits).path());
+        check(testmodels::writeSafetensorsShaped(fits.toStdWString(), testmodels::shapedLora(32))
+                  && testmodels::writeSafetensorsShaped(other.toStdWString(), testmodels::shapedLora(48)),
+              "two LoRAs in the loras folder: one for this model, one for another");
+        service->refresh();
+        const QString fitsKey = PathRules::cleanedPath(fits);
+        const QString otherKey = PathRules::cleanedPath(other);
+        const bool read = waitFor([&] {
+            return !service->probing() && service->lora(fitsKey) != nullptr && service->lora(otherKey) != nullptr;
+        }, 30000);
+        check(read && service->loras().size() == 2, "the service lists them once the helper has read them",
+              QString::number(service->loras().size()));
+        check(service->loraFit(fitsKey, key).verdict == EnhanceLoraFit::Verdict::Fits
+                  && service->loraFit(otherKey, key).verdict == EnhanceLoraFit::Verdict::DoesNotFit,
+              "the one fits the standard model, the other is for another model", service->loraFit(otherKey, key).note);
+        check(service->loraFit(QDir(standard).filePath(QStringLiteral("loras/gone.safetensors")), key).verdict
+                  == EnhanceLoraFit::Verdict::DoesNotFit,
+              "a LoRA that is not in the loras folder is no LoRA to run with");
+
+        settings.strength = 50;
+        settings.loras.clear();
+        stage.setSettings(settings);
+        stage.run();
+        check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && stage.enhancedLoras().isEmpty(),
+              "a result at 50 with no LoRA");
+        const QImage withoutLoras = stage.enhanced();
+
+        settings.loras = {{fitsKey, 50}, {QString(), 100}};
+        stage.setSettings(settings);
+        check(!stage.running(), "a LoRA chosen: nothing runs");
+        stage.run();
+        check(stage.running(), "asked: a run (a result without it is no result with it)");
+        check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done, "… which finishes", stage.message());
+        check(stage.enhancedLoras().size() == 1 && PathRules::samePath(stage.enhancedLoras().front().path, fits)
+                  && std::abs(stage.enhancedLoras().front().weight - 0.5) < 1e-9 && stage.leftOutLoras().isEmpty(),
+              "the result is kept with the LoRA it was made with, at 50 % = 0.5; the empty slot is no LoRA");
+        check(maxDifference(stage.enhanced(), withoutLoras) == 10,
+              "the helper ran with it: every value raised by 20 x 0.5",
+              QString::number(maxDifference(stage.enhanced(), withoutLoras)));
+        check(stage.run() && !stage.running(), "asked again: the result kept, no run");
+
+        settings.loras = {{fitsKey, 50}, {otherKey, 100}};
+        stage.setSettings(settings);
+        stage.run();
+        check(stage.running() || stage.state() == EnhanceStage::State::Done,
+              "another LoRA chosen beside it: asked, it is another result");
+        waitIdle(stage);
+        check(stage.state() == EnhanceStage::State::Done && stage.enhancedLoras().size() == 1
+                  && stage.leftOutLoras().size() == 1 && stage.leftOutLoras().front().startsWith(QLatin1String("Other"))
+                  && maxDifference(stage.enhanced(), withoutLoras) == 10,
+              "a LoRA made for another model is left out of the run, and named with why",
+              stage.leftOutLoras().join(QStringLiteral("; ")));
+
+        settings.loras = {{fitsKey, 100}, {fitsKey, 50}};
+        stage.setSettings(settings);
+        stage.run();
+        waitIdle(stage); // (first: the detail below is read when the check is made)
+        check(stage.enhancedLoras().size() == 1 && std::abs(stage.enhancedLoras().front().weight - 1.0) < 1e-9
+                  && maxDifference(stage.enhanced(), withoutLoras) == 20,
+              "the same LoRA in both slots goes once, at the first slot's weight",
+              QString::number(maxDifference(stage.enhanced(), withoutLoras)));
+
+        settings.loras.clear();
+        stage.setSettings(settings);
+        stage.run();
+        check(waitIdle(stage) && stage.enhancedLoras().isEmpty() && maxDifference(stage.enhanced(), withoutLoras) == 0,
+              "the LoRAs taken off: the picture without them, to the pixel");
+        QFile::remove(fits);
+        QFile::remove(other);
+        service->refresh();
+        waitFor([&] { return !service->probing(); }, 30000);
+        qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");
+    }
 
     // One stage's job ended by another's.
     qputenv("POSESTUDIO_ENHANCE_FAKE_STEP_MS", "200");
@@ -780,6 +943,29 @@ void checkCloseups() {
           "stopped there: the whole pass's picture shown, no close-up in it");
     check(stage.run() && stage.running(), "asked again: the close-ups are made (the result kept has none)");
     stage.stop();
+
+    // Stopped among SEVERAL close-ups (2026-12-13): the picture kept has the first laid in and not
+    // the second. It is the result of neither setting — with close-ups, or without — so either
+    // runs again (it was kept as "made without close-ups", and shown as that with no run).
+    RenderPart foot = hand;
+    foot.label = kRenderPartLeftFoot;
+    foot.x = 64;
+    foot.y = 30;
+    stage.setPicture(render, QImage(), {hand, foot});
+    settings.closeups = true;
+    stage.setSettings(settings);
+    stage.run();
+    const bool second = waitFor([&] { return stage.closeupIndex() == 2 || !stage.running(); }, 30000);
+    check(second && stage.closeupIndex() == 2, "a slow run of two close-ups reaches its second");
+    stage.stop();
+    check(stage.state() == EnhanceStage::State::Stopped && stage.closeupsMade() == 1,
+          "stopped there: the picture kept has one close-up of the two", QString::number(stage.closeupsMade()));
+    settings.closeups = false;
+    stage.setSettings(settings);
+    check(stage.run() && stage.running(), "asked for the pass WITHOUT close-ups: it runs (the picture kept has one in it)");
+    stage.stop();
+    settings.closeups = true;
+    stage.setSettings(settings);
     qunsetenv("POSESTUDIO_ENHANCE_FAKE_STEP_MS");
     service->releaseCard(QStringLiteral("back to the quick helper"));
     qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");

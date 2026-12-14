@@ -28,16 +28,38 @@
  * Two formats: GGUF (its tensor table, after its metadata, which is skipped value by value) and
  * safetensors (an 8-byte length and a JSON header). Only the header is read, never the weights.
  * Std and nlohmann/json only.
+ *
+ * THE SHAPES (2026-12-13, for the LoRAs): which model a LoRA is for is said in no standard place
+ * of its file, and the names its tensors are filed under differ from one trainer to the next — but
+ * a LoRA changes LAYERS, and a layer has a size: (outputs, inputs). A model's shapes are those of
+ * its diffusion weights (every weight of two dimensions or more, less a checkpoint's text encoder
+ * and VAE: the first two dimensions as safetensors orders them, GGUF's turned round); a LoRA's are
+ * the layers it changes — a pair's up and down (lora_up / lora_B with lora_down / lora_A: the up's
+ * outputs, the down's inputs), a full difference's own (.diff) — less the text encoder's. A LoRA
+ * FITS a model whose layers have its sizes (the application asks: enhancemodelstore.h). The
+ * product kinds of adapter (LoHa, LoKr) give no shapes: such a LoRA's model is not known.
  */
 
 #ifndef POSESTUDIO_ENHANCE_MODELFILE_H
 #define POSESTUDIO_ENHANCE_MODELFILE_H
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace pose::enhance {
+
+/// A layer's size: (outputs, inputs).
+using LayerShape = std::array<std::uint64_t, 2>;
+
+/// One tensor of a header: its name and its dimensions, outermost first (as safetensors orders
+/// them — a GGUF's are turned round when read).
+struct TensorInfo {
+    std::string name;
+    std::vector<std::uint64_t> dims;
+};
 
 struct ModelFileInfo {
     std::string format;        ///< "gguf" or "safetensors"
@@ -48,6 +70,9 @@ struct ModelFileInfo {
     bool textEncoder = false;  ///< it holds a text encoder's (filed as a checkpoint's part)
     bool lora = false;         ///< it is a LoRA (an adapter, no model)
     bool standalonePart = false; ///< it holds a text encoder or a VAE filed as a file of its own
+    /// THE SHAPES (the file comment): a model's diffusion layers, a LoRA's changed ones — distinct,
+    /// sorted. Empty when the header says none (a LoRA of a product kind).
+    std::vector<LayerShape> shapes;
 
     /// Whether the file is a PART of a model alone — a text encoder, a VAE, a LoRA — and no model.
     bool partOnly() const { return lora || (standalonePart && !diffusion); }
@@ -58,6 +83,8 @@ struct ModelFileInfo {
 
 /// Sorts the tensor names @p names into @p info's parts (the rules of the file comment).
 void classifyTensorNames(const std::vector<std::string>& names, ModelFileInfo& info);
+/// Sorts @p tensors into @p info's parts and gives its shapes (the file comment).
+void classifyTensors(const std::vector<TensorInfo>& tensors, ModelFileInfo& info);
 
 /// Reads the header of the model file at the UTF-8 @p path. False, with @p error saying why, for
 /// a file that is no GGUF or safetensors file, or whose header is damaged.

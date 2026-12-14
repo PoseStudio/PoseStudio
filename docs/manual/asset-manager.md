@@ -27,7 +27,7 @@ Where several pictures are named after one asset, the largest file is its thumbn
 
 Most character content is delivered this way — every preset comes with its own preview — so a content folder added as a library is browsable at once.
 
-**One exception: a `Backdrops` folder.** In a folder named `Backdrops` (in any case), and the folders inside it, a picture is an asset of its own — a backdrop — shown with itself as its thumbnail. Double-click one and it becomes the [picture behind the figure](environment.md#a-picture-behind-the-figure). A picture that is some other file's thumbnail (the *Pexels* link's picture beside its link) is still that file's. A lone picture anywhere else is not listed, as above.
+**One exception: a `Backdrops` folder.** In a folder named `Backdrops` (in any case), and the folders inside it, a picture is an asset of its own — a backdrop — shown with itself as its thumbnail. Double-click one and it becomes the [picture behind the figure](environment.md#a-picture-behind-the-figure). A picture that is some other file's thumbnail (the *Wikimedia Commons* link's picture beside its link) is still that file's. A lone picture anywhere else is not listed, as above.
 
 ## Hiding files and folders
 

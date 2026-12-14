@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <QtDebug>
 
+#include <algorithm>
 #include <string>
 
 namespace pose {
@@ -166,6 +167,24 @@ void EnhanceProber::handleEvent(const nlohmann::json& event)
 
     EnhanceProbeResult result;
     if (name == enhance::kEventProbed) {
+        // (The layers' shapes: what a LoRA is matched to a model by. A pair of whole numbers each;
+        // anything else in the list is passed over.)
+        const nlohmann::json shapes = event.value("shapes", nlohmann::json::array());
+        if (shapes.is_array()) {
+            for (const nlohmann::json& shape : shapes) {
+                if (shape.is_array() && shape.size() == 2 && shape[0].is_number_unsigned() && shape[1].is_number_unsigned()) {
+                    result.shapes.push_back({shape[0].get<qint64>(), shape[1].get<qint64>()});
+                }
+            }
+            // (Sorted and without repeats, as the store's fit test reads them, whatever the helper sent.)
+            std::sort(result.shapes.begin(), result.shapes.end());
+            result.shapes.erase(std::unique(result.shapes.begin(), result.shapes.end()), result.shapes.end());
+        }
+        if (event.value("kind", std::string()) == enhance::kKindLora) {
+            result.lora = true; // (no model: ok stays false; the LoRA pickers list it)
+            report(result);
+            return;
+        }
         result.ok = true;
         result.family = fromUtf8(event.value("family", std::string()));
         result.complete = event.value("complete", false);
@@ -191,7 +210,7 @@ void EnhanceProber::report(const EnhanceProbeResult& result)
 {
     const QString file = m_files.at(m_index);
     ++m_index;
-    if (!result.ok)
+    if (!result.ok && !result.lora)
         qInfo().noquote() << "[enhance] not a model:" << QFileInfo(file).fileName() << "-" << result.error;
     const int batch = m_batch;
     emit probed(file, result);
@@ -219,6 +238,7 @@ void EnhanceProber::helperEnded(const QString& why)
     m_waitingId = 0;
     EnhanceProbeResult result;
     result.error = tr("The AI Enhance engine stopped while reading it (%1).").arg(why);
+    result.unfinished = true;
     report(result);
 }
 
@@ -231,6 +251,7 @@ void EnhanceProber::fileTimedOut()
     m_waitingId = 0;
     EnhanceProbeResult result;
     result.error = tr("Reading it took longer than %1 seconds.").arg(m_fileTimer.interval() / 1000.0, 0, 'g', 3);
+    result.unfinished = true;
     report(result);
 }
 

@@ -314,6 +314,8 @@ void ViewportWidget::scriptUiQuery(const QString& what, const QString& id, int i
         *value = label->text().toDouble(ok); // (a label that is a number: a count)
     } else if (auto* text = qobject_cast<QPlainTextEdit*>(target)) {
         *value = static_cast<double>(text->toPlainText().trimmed().size()); // (a text box: its length)
+    } else if (auto* line = qobject_cast<QLineEdit*>(target)) {
+        *value = static_cast<double>(line->text().size()); // (a one-line field: its length)
     } else if (auto* box = qobject_cast<DragNumberBox*>(target)) {
         *value = box->value();
     } else if (auto* check = qobject_cast<QCheckBox*>(target)) {

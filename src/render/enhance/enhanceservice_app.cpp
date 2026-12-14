@@ -33,9 +33,16 @@ EnhanceModelStore::Folders EnhanceService::applicationFolders() {
         return EnhanceModelStore::defaultFolders(QString(), lever);
     }
     EnhanceModelStore::Folders folders = EnhanceModelStore::defaultFolders(configuredModelsFolder());
-    // The models folder, where a model put in is found and the standard one is downloaded to:
-    // made the first time the pass is used, so that "Open Folder" has a folder to open.
+    // The models folder and its folders, laid out as ComfyUI's (enhancemodels.h's EnhanceFolder):
+    // made the first time the pass is used, so that the Render window's "Open Models Folder" and
+    // "Open LoRAs Folder" open folders that say where a file goes. (Folders already there — the
+    // user's ComfyUI models folder, named in Preferences — are left as they are.)
     QDir().mkpath(folders.standard);
+    const QDir root(folders.standard);
+    for (const char* name : {EnhanceFolder::kCheckpoints, EnhanceFolder::kDiffusionModels, EnhanceFolder::kLoras,
+                             EnhanceFolder::kTextEncoders, EnhanceFolder::kVae}) {
+        QDir().mkpath(root.filePath(QLatin1String(name)));
+    }
     return folders;
 }
 

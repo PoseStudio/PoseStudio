@@ -74,7 +74,7 @@ The seven tabs sit on the panel's left edge.
 - **Environment** — the lighting controls: the HDRI picker, the backdrop, exposure and tone, image-based lighting, the key light, shadows, and skin and rim accents. See [Lighting and Environment](environment.md).
 - **Lights** — the scene's light objects: point, spot, area and sun lights, added, placed and set. See [Lights](lights.md).
 
-The cartoon renderer's settings are a tab of the **Render window**, beside its Render and AI Enhance tabs, laid out the same way: open them with **Render → Cartoon Settings…** (see [Cartoon Rendering](cartoon.md) and [The Render window](rendering.md#the-render-window)).
+The cartoon renderer's settings are a tab of the **Render window**, beside its Cycles and AI Enhance tabs, laid out the same way: open them with **Render → Cartoon Settings…** (see [Cartoon Rendering](cartoon.md) and [The Render window](rendering.md#the-render-window)).
 
 Drag the divider between the tree and the grid inside the Asset Manager or the Materials Library to give either more room.
 

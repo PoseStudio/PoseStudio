@@ -151,6 +151,18 @@ QWidget[propertyTab="true"] #PropertyHint { color: #8b9096; }
 #LightsPanel #LightNameEdit:focus { border-color: #5b87cc; }
 #LightsPanel #LightNameEdit:disabled { color: #6f7073; border-color: #3a3b3d; }
 
+/* A file field (the Environment tab's backdrop Picture: the chosen file's name, read only, beside
+ * its Browse… button): the input look, its placeholder ("None") dimmed. */
+#PropertyFileField {
+    background-color: #2a2b2d;
+    color: #e0e0e0;
+    border: 1px solid #4a4b4d;
+    border-radius: 4px;
+    padding: 3px 6px;
+    font-size: 12px;
+}
+#PropertyFileField:disabled { color: #6f7073; border-color: #3a3b3d; }
+
 /* Section frames. */
 #PropertyGroup {
     border: 1px solid #3a3b3d;

@@ -15,7 +15,10 @@
 #include "parallelfor.h"
 
 #include <QColor>
+#include <QDebug>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QPainter>
 #include <QTemporaryDir>
 
@@ -31,12 +34,75 @@ namespace {
 /// grey (rendering/viewportcolors.h's kViewportGreyLinear as it is displayed, #3E4042).
 const QColor kFlattenColor(0x3E, 0x40, 0x42);
 
+/// THE PICTURES HANDED TO THE HELPER ARE WRITTEN FAST, NOT SMALL: they live for one run in a
+/// temporary folder on this machine, and at Qt's default compression a 4K render took three
+/// quarters of a second of the GUI thread to write (measured: 751 ms, and 180 at this quality, at
+/// which Qt's PNG writer does not compress at all). The helper reads either alike.
+constexpr int kHandoffPngQuality = 100;
+
 /// The seed of every run: the same render at the same settings gives the same picture
 /// (POSESTUDIO_ENHANCE_SEED names another).
 qint64 runSeed() {
     bool ok = false;
     const qint64 lever = qEnvironmentVariable("POSESTUDIO_ENHANCE_SEED").toLongLong(&ok);
     return ok ? lever : 42;
+}
+
+/// Gives @p picture (RGBA8888, opaque: the pass's picture of the FLATTENED render) the alpha of
+/// @p render (RGBA8888, straight alpha, the same size). Where the render is covered in part — the
+/// antialiased outline of a transparent render — the pass's pixel is a picture of the scene MIXED
+/// WITH THE FLATTEN COLOR, which must not stay in a straight-alpha color (the outline would carry
+/// a dark grey line wherever the picture is laid over something lighter): such a pixel is the
+/// render's own color with the CHANGE the pass made there, pass − @p flattened (what the pass
+/// was given: RGBX8888, the same size). (Dividing the flatten color back out by the coverage was
+/// tried first: it multiplies whatever the pass moved at an outline by up to ten, and the partly
+/// covered pixels came out 22 levels too light on average.)
+void giveRenderAlpha(QImage& picture, const QImage& render, const QImage& flattened) {
+    const int width = picture.width();
+    const bool haveFlattened = flattened.size() == picture.size();
+    const uchar* renderBits = render.constBits();
+    const uchar* flattenedBits = haveFlattened ? flattened.constBits() : nullptr;
+    uchar* bits = picture.bits();
+    const qsizetype renderStride = render.bytesPerLine();
+    const qsizetype flattenedStride = haveFlattened ? flattened.bytesPerLine() : 0;
+    const qsizetype stride = picture.bytesPerLine();
+    parallelFor(picture.height(), [&](int y) {
+        const uchar* r = renderBits + y * renderStride;
+        const uchar* f = haveFlattened ? flattenedBits + y * flattenedStride : nullptr;
+        uchar* p = bits + y * stride;
+        for (int x = 0; x < width; ++x, r += 4, p += 4) {
+            const int alpha = r[3];
+            p[3] = static_cast<uchar>(alpha);
+            if (alpha == 255 || alpha == 0 || f == nullptr) {
+                continue;
+            }
+            for (int c = 0; c < 3; ++c) {
+                const int v = static_cast<int>(r[c]) + static_cast<int>(p[c]) - static_cast<int>(f[4 * x + c]);
+                p[c] = static_cast<uchar>(std::clamp(v, 0, 255));
+            }
+        }
+    });
+}
+
+/// POSESTUDIO_ENHANCE_KEEP_TO_RENDER=1 is the keep as it was until 2026-12-13: made at the render's
+/// size against the render's OWN colors (black where a transparent render is empty) instead of
+/// the flattened picture the pass saw, and the result given the render's alpha with nothing else
+/// — the A/B of the dark outline on a transparent render (broughtBack, giveRenderAlpha).
+bool keepToRender() {
+    static const bool on = qEnvironmentVariableIsSet("POSESTUDIO_ENHANCE_KEEP_TO_RENDER");
+    return on;
+}
+
+/// POSESTUDIO_ENHANCE_TRACE=1 prints what the application's own share of a pass costs (the
+/// render written for the helper, its picture read and brought back, the matte, the mix).
+void traceTime(const char* what, const QElapsedTimer& timer, const QSize& size = QSize()) {
+    static const bool on = qEnvironmentVariableIsSet("POSESTUDIO_ENHANCE_TRACE");
+    if (on) {
+        qInfo().noquote() << QStringLiteral("[enhance-time] %1: %2 ms%3")
+                                 .arg(QLatin1String(what))
+                                 .arg(timer.nsecsElapsed() / 1.0e6, 0, 'f', 1)
+                                 .arg(size.isValid() ? QStringLiteral(" (%1 x %2)").arg(size.width()).arg(size.height()) : QString());
+    }
 }
 
 } // namespace
@@ -132,8 +198,14 @@ bool EnhanceStage::run() {
     const QString prompt = choice != nullptr ? effectivePrompt(m_settings, choice->recipe) : m_settings.prompt.trimmed();
     const QString negative = choice != nullptr ? effectiveNegative(m_settings, choice->recipe) : m_settings.negative.trimmed();
     const bool closeups = choice != nullptr && m_settings.closeups && choice->recipe.hasCloseups();
+    QStringList leftOut;
+    const QVector<EnhanceJobLora> loras =
+        service != nullptr ? service->lorasFor(key, m_settings.loras, &leftOut) : QVector<EnhanceJobLora>();
+    // (Said whether or not a run starts: a LoRA chosen for another model, beside a result kept that
+    // was made without it, is left out of what is shown as much as of a new run.)
+    m_leftOutLoras = leftOut;
     if (m_state == State::Running && m_runStrength == m_settings.strength && m_runModel == key && m_runPrompt == prompt
-        && m_runNegative == negative && m_runCloseups == closeups) {
+        && m_runNegative == negative && m_runCloseups == closeups && m_runLoras == loras) {
         return true;
     }
     if (m_state == State::Running) {
@@ -142,8 +214,12 @@ bool EnhanceStage::run() {
         }
         m_phase = Phase::Whole;
     }
+    // (A result kept from a run that was stopped or failed AMONG its close-ups has some of them laid
+    // in: it is the result of neither setting, and either runs again.)
+    const bool partial = !m_enhancedCloseups && m_enhancedCloseupCount > 0;
     if (!m_enhanced.isNull() && m_enhancedStrength == m_settings.strength && m_enhancedModel == key && !key.isEmpty()
-        && m_enhancedPrompt == prompt && m_enhancedNegative == negative && m_enhancedCloseups == closeups) {
+        && m_enhancedPrompt == prompt && m_enhancedNegative == negative && m_enhancedCloseups == closeups
+        && m_enhancedLoras == loras && !partial) {
         setState(State::Done);
         rebuildShown();
         return true;
@@ -154,61 +230,87 @@ bool EnhanceStage::run() {
 
 namespace {
 
-/// THE MATTE the backdrop is kept by: the render's coverage, lightly feathered — two box blurs a
-/// way (near a Gaussian) of a radius a 500th of the picture's longer side, at least a pixel and a
-/// half — so the seam between the pass's figure and the render's backdrop is no cut line.
-QImage featheredMatte(const QImage& coverage) {
-    QImage matte = coverage.convertToFormat(QImage::Format_Grayscale8);
-    const int w = matte.width();
-    const int h = matte.height();
-    if (w < 2 || h < 2) {
-        return matte;
+/// A FEATHER: @p plane (w x h values of 0..255) blurred in place by two box blurs a way — near a
+/// Gaussian — of @p radius pixels, the picture's edge repeated beyond it. Each box is a RUNNING
+/// SUM (one value in and one out a pixel, whatever the radius; in double, so a row of thousands
+/// drifts by nothing): summed afresh at every pixel, as it was, a 4K matte cost 17 readings a
+/// pixel a pass and a close-up's mask grew with the cube of its side.
+void featherPlane(std::vector<float>& plane, int w, int h, int radius) {
+    if (radius <= 0 || w < 1 || h < 1 || plane.size() != static_cast<std::size_t>(w) * h) {
+        return;
     }
-    const int radius = std::max(2, static_cast<int>(std::lround(std::max(w, h) / 500.0)));
-    std::vector<float> a(static_cast<std::size_t>(w) * h);
-    std::vector<float> b(a.size());
-    for (int y = 0; y < h; ++y) {
-        const uchar* row = matte.constScanLine(y);
-        for (int x = 0; x < w; ++x) {
-            a[static_cast<std::size_t>(y) * w + x] = row[x];
-        }
-    }
+    const double       share = 1.0 / static_cast<double>(2 * radius + 1);
+    std::vector<float> other(plane.size());
     const auto boxRows = [&](const std::vector<float>& in, std::vector<float>& out) {
         parallelFor(h, [&](int y) {
             const float* src = &in[static_cast<std::size_t>(y) * w];
             float*       dst = &out[static_cast<std::size_t>(y) * w];
+            double       sum = 0.0;
+            for (int k = -radius; k <= radius; ++k) {
+                sum += src[std::clamp(k, 0, w - 1)];
+            }
             for (int x = 0; x < w; ++x) {
-                float sum = 0.0f;
-                for (int k = -radius; k <= radius; ++k) {
-                    sum += src[std::clamp(x + k, 0, w - 1)];
-                }
-                dst[x] = sum / static_cast<float>(2 * radius + 1);
+                dst[x] = static_cast<float>(sum * share);
+                sum += static_cast<double>(src[std::min(x + radius + 1, w - 1)]) - static_cast<double>(src[std::max(x - radius, 0)]);
             }
         });
     };
     const auto boxColumns = [&](const std::vector<float>& in, std::vector<float>& out) {
-        parallelFor(h, [&](int y) {
-            float* dst = &out[static_cast<std::size_t>(y) * w];
+        // (A row of sums, a row taken in and a row let go a step: rows are read along, never down.)
+        std::vector<double> sums(static_cast<std::size_t>(w), 0.0);
+        for (int k = -radius; k <= radius; ++k) {
+            const float* row = &in[static_cast<std::size_t>(std::clamp(k, 0, h - 1)) * w];
             for (int x = 0; x < w; ++x) {
-                float sum = 0.0f;
-                for (int k = -radius; k <= radius; ++k) {
-                    sum += in[static_cast<std::size_t>(std::clamp(y + k, 0, h - 1)) * w + x];
-                }
-                dst[x] = sum / static_cast<float>(2 * radius + 1);
+                sums[static_cast<std::size_t>(x)] += row[x];
             }
-        });
+        }
+        for (int y = 0; y < h; ++y) {
+            float*       dst = &out[static_cast<std::size_t>(y) * w];
+            const float* comes = &in[static_cast<std::size_t>(std::min(y + radius + 1, h - 1)) * w];
+            const float* goes = &in[static_cast<std::size_t>(std::max(y - radius, 0)) * w];
+            for (int x = 0; x < w; ++x) {
+                dst[x] = static_cast<float>(sums[static_cast<std::size_t>(x)] * share);
+                sums[static_cast<std::size_t>(x)] += static_cast<double>(comes[x]) - static_cast<double>(goes[x]);
+            }
+        }
     };
     for (int pass = 0; pass < 2; ++pass) {
-        boxRows(a, b);
-        boxColumns(b, a);
+        boxRows(plane, other);
+        boxColumns(other, plane);
     }
+}
+
+/// @p plane as a Grayscale8 picture.
+QImage planeAsGrey(const std::vector<float>& plane, int w, int h) {
+    QImage grey(w, h, QImage::Format_Grayscale8);
     for (int y = 0; y < h; ++y) {
-        uchar* row = matte.scanLine(y);
+        uchar* row = grey.scanLine(y);
         for (int x = 0; x < w; ++x) {
-            row[x] = static_cast<uchar>(std::lround(std::clamp(a[static_cast<std::size_t>(y) * w + x], 0.0f, 255.0f)));
+            row[x] = static_cast<uchar>(std::lround(std::clamp(plane[static_cast<std::size_t>(y) * w + x], 0.0f, 255.0f)));
         }
     }
-    return matte;
+    return grey;
+}
+
+/// THE MATTE the backdrop is kept by: the render's coverage, lightly feathered — by a radius a
+/// 500th of the picture's longer side, at least two pixels — so the seam between the pass's figure
+/// and the render's backdrop is no cut line.
+QImage featheredMatte(const QImage& coverage) {
+    const QImage grey = coverage.convertToFormat(QImage::Format_Grayscale8);
+    const int w = grey.width();
+    const int h = grey.height();
+    if (w < 2 || h < 2) {
+        return grey;
+    }
+    std::vector<float> plane(static_cast<std::size_t>(w) * h);
+    for (int y = 0; y < h; ++y) {
+        const uchar* row = grey.constScanLine(y);
+        for (int x = 0; x < w; ++x) {
+            plane[static_cast<std::size_t>(y) * w + x] = row[x];
+        }
+    }
+    featherPlane(plane, w, h, std::max(2, static_cast<int>(std::lround(std::max(w, h) / 500.0))));
+    return planeAsGrey(plane, w, h);
 }
 
 } // namespace
@@ -219,8 +321,14 @@ void EnhanceStage::setPicture(const QImage& plain, const QImage& coverage, const
             service->cancel(this);
         }
     }
+    QElapsedTimer timer;
+    timer.start();
     m_plain = plain.convertToFormat(QImage::Format_RGBA8888);
-    m_matte = (!coverage.isNull() && coverage.size() == m_plain.size()) ? featheredMatte(coverage) : QImage();
+    // (The coverage alone is taken: its feathered matte is made when a result is first shown with
+    // the backdrop kept — rebuildShown — and never for a render no pass is run on.)
+    m_coverage = (!coverage.isNull() && coverage.size() == m_plain.size()) ? coverage : QImage();
+    m_matte = QImage();
+    traceTime("the picture taken", timer, m_plain.size());
     m_parts.clear();
     for (const RenderPart& part : parts) {
         // (Masks of a picture of another size would be laid in at the wrong place: none.)
@@ -238,6 +346,7 @@ void EnhanceStage::setPicture(const QImage& plain, const QImage& coverage, const
     m_enhancedModel.clear();
     m_enhancedPrompt.clear();
     m_enhancedNegative.clear();
+    m_enhancedLoras.clear();
     m_enhancedCloseups = false;
     m_enhancedCloseupCount = 0;
     setState(State::Idle);
@@ -251,6 +360,7 @@ void EnhanceStage::clear() {
         }
     }
     m_plain = QImage();
+    m_coverage = QImage();
     m_matte = QImage();
     m_parts.clear();
     m_enhanced = QImage();
@@ -261,6 +371,7 @@ void EnhanceStage::clear() {
     m_enhancedModel.clear();
     m_enhancedPrompt.clear();
     m_enhancedNegative.clear();
+    m_enhancedLoras.clear();
     m_enhancedCloseups = false;
     m_enhancedCloseupCount = 0;
     m_comparing = false;
@@ -278,7 +389,7 @@ void EnhanceStage::stop() {
     if (m_phase == Phase::Closeup && !m_working.isNull()) {
         // (Stopped among the close-ups: the whole pass's picture is a result — without them.)
         const int made = m_closeupIndex;
-        finishRun(m_working, false);
+        finishRun(std::move(m_working), false);
         m_enhancedCloseupCount = made;
     }
     m_phase = Phase::Whole;
@@ -322,19 +433,30 @@ void EnhanceStage::start() {
         rebuildShown();
         return;
     }
-    // The render as the pass sees it: flattened onto the viewport's grey.
-    QImage input(m_plain.size(), QImage::Format_RGB888);
-    input.fill(kFlattenColor);
-    {
-        QPainter painter(&input);
-        painter.drawImage(0, 0, m_plain);
-    }
-    m_input = input;
+    // The render as the pass sees it: flattened onto the viewport's grey — made and written ONCE A
+    // PICTURE (m_input is let go with the picture): a run at another Strength, prompt or model is
+    // given the file the first run was.
     const QString inputPath = m_temp->filePath(QStringLiteral("render.png"));
-    if (!input.save(inputPath, "PNG")) {
-        setState(State::Failed, tr("The render could not be written for the AI Enhance pass."));
-        rebuildShown();
-        return;
+    if (m_input.size() != m_plain.size() || !QFileInfo::exists(inputPath)) {
+        QElapsedTimer timer;
+        timer.start();
+        // (Four bytes a pixel, the fourth unused: the exposure keep reads it as it reads the render.)
+        QImage input(m_plain.size(), QImage::Format_RGBX8888);
+        input.fill(kFlattenColor);
+        {
+            QPainter painter(&input);
+            painter.drawImage(0, 0, m_plain);
+        }
+        traceTime("the render flattened", timer, input.size());
+        timer.restart();
+        m_input = QImage();
+        if (!input.save(inputPath, "PNG", kHandoffPngQuality)) {
+            setState(State::Failed, tr("The render could not be written for the AI Enhance pass."));
+            rebuildShown();
+            return;
+        }
+        m_input = input;
+        traceTime("the render written", timer, input.size());
     }
 
     const EnhanceRecipe& recipe = choice->recipe;
@@ -352,11 +474,17 @@ void EnhanceStage::start() {
     job.sampler = recipe.sampler;
     job.seed = runSeed();
     job.maxPixels = recipe.maxPixels;
+    m_leftOutLoras.clear();
+    job.loras = service->lorasFor(key, m_settings.loras, &m_leftOutLoras);
+    for (const QString& gone : std::as_const(m_leftOutLoras)) {
+        qInfo().noquote() << "[enhance] a LoRA left out of the pass:" << gone;
+    }
 
     m_runStrength = m_settings.strength;
     m_runModel = key;
     m_runPrompt = job.prompt;
     m_runNegative = job.negative;
+    m_runLoras = job.loras;
     m_runCloseups = m_settings.closeups && recipe.hasCloseups();
     m_closeupQueue = m_runCloseups ? planCloseups(recipe) : std::vector<Closeup>();
     m_closeupIndex = 0;
@@ -376,38 +504,55 @@ void EnhanceStage::start() {
 }
 
 QImage EnhanceStage::broughtBack(const QString& output) const {
+    QElapsedTimer timer;
+    timer.start();
     QImage result(output);
-    if (result.isNull()) {
-        return result;
+    if (result.isNull() || m_input.size() != m_plain.size()) {
+        return QImage();
     }
     result = result.convertToFormat(QImage::Format_RGBA8888);
-    if (result.size() != m_plain.size()) {
-        // (The pass runs at about a megapixel — the recipe's maxPixels — and the picture shown is
-        // the render's size.)
-        result = result.scaled(m_plain.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                     .convertToFormat(QImage::Format_RGBA8888);
-    }
-    if (!qEnvironmentVariableIsSet("POSESTUDIO_ENHANCE_NO_KEEP")) {
-        enhance::ExposureKeepSettings keep;
+    traceTime("the pass's picture read", timer, result.size());
+    timer.restart();
+    // THE KEEP IS MADE AT THE PASS'S SIZE, against what the pass SAW. The pass runs at about a
+    // megapixel (the recipe's maxPixels) and its picture is then enlarged to the render's size: an
+    // enlarged picture has no more in it than the small one, so the keep of the small one, enlarged,
+    // is the keep of the large one (on a 4K render the two differ by two levels at most and by 0.04
+    // on average: measured) at an eighth of the work — 0.6 s of the GUI thread at 4K. And the
+    // render it is kept to is the FLATTENED one (m_input), the picture the pass was given: kept to
+    // the render's own colors, a transparent render — black where it is empty, where the pass saw
+    // the flatten grey — had the figure darkened all along its outline (14 levels in a band of a
+    // dozen pixels, the whole of a thin arm).
+    const bool keep = !qEnvironmentVariableIsSet("POSESTUDIO_ENHANCE_NO_KEEP");
+    if (keep) {
+        const bool atPassSize = result.size() != m_plain.size() && !keepToRender()
+                                && !qEnvironmentVariableIsSet("POSESTUDIO_ENHANCE_KEEP_AT_RENDER_SIZE");
+        QImage seen = keepToRender() ? m_plain : m_input;
+        if (atPassSize) {
+            seen = m_input.scaled(result.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBX8888);
+        } else if (result.size() != m_plain.size()) {
+            result = result.scaled(m_plain.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                         .convertToFormat(QImage::Format_RGBA8888);
+        }
+        enhance::ExposureKeepSettings settings;
         if (qEnvironmentVariableIsSet("POSESTUDIO_ENHANCE_KEEP_AS_FIRST")) {
             // (The keep as first built: guided by the render, every pixel weighing the same. It
             // paints the render's silhouette back where the pass moved one: exposurekeep.h.)
-            keep.moveTolerance = 0.0;
-            keep.guideByRender = true;
+            settings.moveTolerance = 0.0;
+            settings.guideByRender = true;
         }
-        enhance::keepExposure(m_plain.constBits(), static_cast<std::size_t>(m_plain.bytesPerLine()), result.constBits(),
+        enhance::keepExposure(seen.constBits(), static_cast<std::size_t>(seen.bytesPerLine()), result.constBits(),
                               static_cast<std::size_t>(result.bytesPerLine()), result.bits(),
-                              static_cast<std::size_t>(result.bytesPerLine()), result.width(), result.height(), keep);
-    } else {
-        // (The render's alpha all the same: the pass's picture has none.)
-        for (int y = 0; y < result.height(); ++y) {
-            const uchar* a = m_plain.constScanLine(y);
-            uchar* b = result.scanLine(y);
-            for (int x = 0; x < result.width(); ++x) {
-                b[4 * x + 3] = a[4 * x + 3];
-            }
-        }
+                              static_cast<std::size_t>(result.bytesPerLine()), result.width(), result.height(), settings);
+        traceTime("the exposure keep", timer, result.size());
+        timer.restart();
     }
+    if (result.size() != m_plain.size()) {
+        result = result.scaled(m_plain.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                     .convertToFormat(QImage::Format_RGBA8888);
+    }
+    // (Still the picture of the FLATTENED render, opaque: the render's alpha is given at the run's
+    // end — finishRun — once the close-ups, pictures of the flattened render too, are laid in.)
+    traceTime("brought to the render's size", timer, result.size());
     return result;
 }
 
@@ -441,6 +586,12 @@ void EnhanceStage::jobFinished(const QString& output, double seconds) {
 }
 
 void EnhanceStage::finishRun(QImage result, bool withCloseups) {
+    if (!result.isNull() && result.size() == m_plain.size()) {
+        QElapsedTimer timer;
+        timer.start();
+        giveRenderAlpha(result, m_plain, keepToRender() ? QImage() : m_input);
+        traceTime("the render's alpha given", timer, result.size());
+    }
     m_enhanced = std::move(result);
     m_working = QImage();
     m_phase = Phase::Whole;
@@ -448,6 +599,7 @@ void EnhanceStage::finishRun(QImage result, bool withCloseups) {
     m_enhancedModel = m_runModel;
     m_enhancedPrompt = m_runPrompt;
     m_enhancedNegative = m_runNegative;
+    m_enhancedLoras = m_runLoras;
     m_enhancedCloseups = withCloseups;
     m_enhancedCloseupCount = withCloseups ? static_cast<int>(m_closeupQueue.size()) : 0;
     if (m_state == State::Running) {
@@ -459,7 +611,7 @@ void EnhanceStage::finishRun(QImage result, bool withCloseups) {
 namespace {
 
 /// What a part's box covers of its square (the close-up's crop), as a Grayscale8 picture of the
-/// square's size, feathered by two box blurs a way of @p radius pixels.
+/// square's size, feathered by @p radius pixels (featherPlane).
 QImage closeupMask(const RenderPart& part, const QRect& crop, int radius) {
     const int w = crop.width();
     const int h = crop.height();
@@ -476,35 +628,8 @@ QImage closeupMask(const RenderPart& part, const QRect& crop, int radius) {
             }
         }
     }
-    std::vector<float> b(a.size());
-    for (int pass = 0; pass < 2 && radius > 0; ++pass) {
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                float sum = 0.0f;
-                for (int k = -radius; k <= radius; ++k) {
-                    sum += a[static_cast<std::size_t>(y) * w + std::clamp(x + k, 0, w - 1)];
-                }
-                b[static_cast<std::size_t>(y) * w + x] = sum / static_cast<float>(2 * radius + 1);
-            }
-        }
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                float sum = 0.0f;
-                for (int k = -radius; k <= radius; ++k) {
-                    sum += b[static_cast<std::size_t>(std::clamp(y + k, 0, h - 1)) * w + x];
-                }
-                a[static_cast<std::size_t>(y) * w + x] = sum / static_cast<float>(2 * radius + 1);
-            }
-        }
-    }
-    QImage mask(w, h, QImage::Format_Grayscale8);
-    for (int y = 0; y < h; ++y) {
-        uchar* row = mask.scanLine(y);
-        for (int x = 0; x < w; ++x) {
-            row[x] = static_cast<uchar>(std::lround(std::clamp(a[static_cast<std::size_t>(y) * w + x], 0.0f, 255.0f)));
-        }
-    }
-    return mask;
+    featherPlane(a, w, h, radius);
+    return planeAsGrey(a, w, h);
 }
 
 /// A close-up's square is 2.2 times its part's extent (at least kLeastCloseupSide pixels).
@@ -563,12 +688,12 @@ std::vector<EnhanceStage::Closeup> EnhanceStage::planCloseups(const EnhanceRecip
 
 void EnhanceStage::startNextCloseup() {
     if (m_closeupIndex >= static_cast<int>(m_closeupQueue.size())) {
-        finishRun(m_working, true);
+        finishRun(std::move(m_working), true);
         return;
     }
     EnhanceService* service = EnhanceService::existing();
     if (service == nullptr || !m_temp || m_input.isNull()) {
-        finishRun(m_working, false);
+        finishRun(std::move(m_working), false);
         return;
     }
     const Closeup& closeup = m_closeupQueue[static_cast<std::size_t>(m_closeupIndex)];
@@ -578,8 +703,8 @@ void EnhanceStage::startNextCloseup() {
     const QImage crop = m_input.copy(closeup.crop).scaled(m_closeupSize, m_closeupSize, Qt::IgnoreAspectRatio,
                                                           Qt::SmoothTransformation);
     const QString inputPath = m_temp->filePath(QStringLiteral("closeup.png"));
-    if (!crop.save(inputPath, "PNG")) {
-        finishRun(m_working, false);
+    if (!crop.save(inputPath, "PNG", kHandoffPngQuality)) {
+        finishRun(std::move(m_working), false);
         return;
     }
     EnhanceJob job = m_closeupBase;
@@ -597,6 +722,8 @@ bool EnhanceStage::layCloseup(const QString& output) {
     const Closeup& closeup = m_closeupQueue[static_cast<std::size_t>(m_closeupIndex)];
     const RenderPart& part = m_parts[static_cast<std::size_t>(closeup.part)];
     const QRect& r = closeup.crop;
+    QElapsedTimer timer;
+    timer.start();
     QImage result(output);
     if (result.isNull() || m_working.isNull()) {
         return false;
@@ -604,7 +731,8 @@ bool EnhanceStage::layCloseup(const QString& output) {
     result = result.convertToFormat(QImage::Format_RGBA8888)
                  .scaled(r.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                  .convertToFormat(QImage::Format_RGBA8888);
-    const QImage renderCrop = m_plain.copy(r);
+    // (Kept to what the close-up's pass SAW: the flattened render's square, as the whole pass is.)
+    const QImage renderCrop = (keepToRender() ? m_plain : m_input).copy(r);
     if (!qEnvironmentVariableIsSet("POSESTUDIO_ENHANCE_NO_KEEP")) {
         enhance::keepExposure(renderCrop.constBits(), static_cast<std::size_t>(renderCrop.bytesPerLine()),
                               result.constBits(), static_cast<std::size_t>(result.bytesPerLine()), result.bits(),
@@ -627,6 +755,7 @@ bool EnhanceStage::layCloseup(const QString& output) {
             }
         }
     }
+    traceTime("a close-up laid in", timer, r.size());
     return true;
 }
 
@@ -634,9 +763,14 @@ void EnhanceStage::jobEnded(const QString& message) {
     if (m_phase == Phase::Closeup && !m_working.isNull()) {
         // (A close-up failed or was ended: the whole pass's picture is a result — without them.)
         const int made = m_closeupIndex;
-        finishRun(m_working, false);
+        finishRun(std::move(m_working), false);
         m_enhancedCloseupCount = made;
-        setState(State::Failed, tr("%1 The whole picture's pass is shown, without its close-ups.").arg(message));
+        // (The note after the message's own first line: what follows that may be the helper's last
+        // log lines, which the window shows apart.)
+        const qsizetype lineEnd = message.indexOf(QLatin1Char('\n'));
+        const QString   note = tr("%1 The whole picture's pass is shown, without all of its close-ups.")
+                                   .arg(lineEnd < 0 ? message : message.left(lineEnd));
+        setState(State::Failed, lineEnd < 0 ? note : note + message.mid(lineEnd));
         return;
     }
     m_phase = Phase::Whole;
@@ -663,10 +797,18 @@ void EnhanceStage::rebuildShown() {
         return;
     }
     // (The backdrop kept: the pass's picture by the render's coverage, the render's own beside it.)
-    const bool keep = m_settings.keepBackdrop && !m_matte.isNull() && m_matte.size() == m_plain.size();
+    const bool keep = m_settings.keepBackdrop && !m_coverage.isNull() && m_coverage.size() == m_plain.size();
+    if (keep && m_matte.size() != m_plain.size()) {
+        QElapsedTimer timer;
+        timer.start();
+        m_matte = featheredMatte(m_coverage);
+        traceTime("the backdrop's matte", timer, m_matte.size());
+    }
     if (!keep) {
         m_shown = m_enhanced;
     } else {
+        QElapsedTimer timer;
+        timer.start();
         QImage mixed(m_plain.size(), QImage::Format_RGBA8888);
         const int width = m_plain.width();
         // (Raw rows taken here: scanLine() on a QImage from the workers would each ask it to detach.)
@@ -690,6 +832,7 @@ void EnhanceStage::rebuildShown() {
             }
         });
         m_shown = std::move(mixed);
+        traceTime("the backdrop kept (the mix)", timer, m_shown.size());
     }
     m_showsEnhanced = true;
     emit shownChanged();

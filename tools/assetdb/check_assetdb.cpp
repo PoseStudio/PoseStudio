@@ -730,34 +730,33 @@ void checkTwoLibraries(const QString& base, const QString& stock, const QString&
 
     // --- THE BACKDROPS: the built-in library's and the user's pictures, one list -------------------
     bool pictures = true;
-    pictures = sized(stock + "/Backdrops/Pexels/Rooms/Room 001.jpg", 10) && pictures;
-    pictures = sized(stock + "/Backdrops/Pexels/Rooms/Room 002.png", 11) && pictures;
-    pictures = sized(stock + "/Backdrops/Pexels/Pexels.png", 4) && pictures;  // a link's picture …
-    pictures = sized(stock + "/Backdrops/Pexels/Pexels.html", 5) && pictures; // … beside its link: no backdrop
-    pictures = sized(stock + "/Backdrops/Pexels/.drafts/Hidden.jpg", 5) && pictures;
-    pictures = sized(stock + "/Backdrops/Pexels/Rooms/notes.txt", 3) && pictures; // (no picture at all)
+    pictures = sized(stock + "/Backdrops/Wikimedia Commons/Rooms/Room 001.jpg", 10) && pictures;
+    pictures = sized(stock + "/Backdrops/Wikimedia Commons/Rooms/Room 002.png", 11) && pictures;
+    pictures = sized(stock + "/Backdrops/Wikimedia Commons/Wikimedia Commons.png", 4) && pictures;  // a link's picture …
+    pictures = sized(stock + "/Backdrops/Wikimedia Commons/Wikimedia Commons.html", 5) && pictures; // … beside its link: no backdrop
+    pictures = sized(stock + "/Backdrops/Wikimedia Commons/.drafts/Hidden.jpg", 5) && pictures;
+    pictures = sized(stock + "/Backdrops/Wikimedia Commons/Rooms/notes.txt", 3) && pictures; // (no picture at all)
+    pictures = sized(stock + "/Backdrops/Wikimedia Commons/license.txt", 9) && pictures;     // (a source's license: no picture either)
     pictures = sized(user + "/Backdrops/Studio/Mine.jpg", 7) && pictures;
     pictures = sized(stock + "/Pictures/Lone.jpg", 6) && pictures; // a lone picture outside a Backdrops folder
     check(pictures, "the test's backdrop pictures could be written");
     check(BuiltInLibrary::backdropDirectory() == stock + "/Backdrops" && LibraryPaths::backdropDirectory() == user + "/Backdrops",
           "the backdrop pictures are in each library's Backdrops folder");
     check(listed(LibraryPaths::backdropEntries(), stock) ==
-              QStringList({"Pexels/Rooms|Room 001|S", "Pexels/Rooms|Room 002|S", "Studio|Mine|U"}),
-          "the backdrop menu lists both libraries' pictures by category — never a link's picture, a hidden one or a file "
-          "that is no picture");
-    check(LibraryPaths::defaultBackdrop() == stock + "/Backdrops/Pexels/Rooms/Room 001.jpg",
-          "the default picture (the Image mode chosen with none) is the menu's first");
-    check(LibraryPaths::backdropNamed("room 002.PNG") == stock + "/Backdrops/Pexels/Rooms/Room 002.png" &&
+              QStringList({"Studio|Mine|U", "Wikimedia Commons/Rooms|Room 001|S", "Wikimedia Commons/Rooms|Room 002|S"}),
+          "the backdrop pictures are both libraries' by category, the categories in one alphabet — never a link's "
+          "picture, a hidden one or a file that is no picture (a source's license.txt)");
+    check(LibraryPaths::backdropNamed("room 002.PNG") == stock + "/Backdrops/Wikimedia Commons/Rooms/Room 002.png" &&
               LibraryPaths::backdropNamed("Mine.jpg") == user + "/Backdrops/Studio/Mine.jpg" &&
               LibraryPaths::backdropNamed("Elsewhere.jpg").isEmpty(),
           "a project's backdrop picture is found again by its file name");
     // … and in the library browsers a picture in a Backdrops folder is an asset of its own, wearing
     // itself (AssetScan::inBackdropsFolder) — and only there.
-    check(AssetScan::inBackdropsFolder(stock + "/Backdrops/Pexels/Rooms") && AssetScan::inBackdropsFolder(QDir::toNativeSeparators(user + "/BACKDROPS")) &&
+    check(AssetScan::inBackdropsFolder(stock + "/Backdrops/Wikimedia Commons/Rooms") && AssetScan::inBackdropsFolder(QDir::toNativeSeparators(user + "/BACKDROPS")) &&
               !AssetScan::inBackdropsFolder(stock + "/Pictures") && !AssetScan::inBackdropsFolder(stock + "/Backdrops Old"),
           "a folder in or under one named Backdrops (any case) is a backdrop folder; one beside it under a longer name is not");
     {
-        const QList<AssetScan::AssetHit> rooms = AssetScan::scanFolderAssets(stock + "/Backdrops/Pexels/Rooms");
+        const QList<AssetScan::AssetHit> rooms = AssetScan::scanFolderAssets(stock + "/Backdrops/Wikimedia Commons/Rooms");
         QStringList                      names;
         for (const AssetScan::AssetHit& hit : rooms) {
             names << hit.assetFileName + "=" + hit.bestImage;
@@ -765,16 +764,16 @@ void checkTwoLibraries(const QString& base, const QString& stock, const QString&
         names.sort();
         check(names == QStringList({"Room 001.jpg=Room 001.jpg", "Room 002.png=Room 002.png"}),
               "in a Backdrops folder each lone picture is an asset that wears itself");
-        const QList<AssetScan::AssetHit> pexels = AssetScan::scanFolderAssets(stock + "/Backdrops/Pexels");
-        check(pexels.size() == 1 && pexels.first().assetFileName == "Pexels.html" && pexels.first().bestImage == "Pexels.png",
+        const QList<AssetScan::AssetHit> commons = AssetScan::scanFolderAssets(stock + "/Backdrops/Wikimedia Commons");
+        check(commons.size() == 1 && commons.first().assetFileName == "Wikimedia Commons.html" && commons.first().bestImage == "Wikimedia Commons.png",
               "… and a picture beside a file of its name is still that file's thumbnail (the link)");
         check(AssetScan::scanFolderAssets(stock + "/Pictures").isEmpty(),
               "outside a Backdrops folder a lone picture is no asset, as ever");
-        check(AssetScan::classifyFolder(stock + "/Backdrops/Pexels/Rooms", {}).value(stock + "/Backdrops/Pexels/Rooms") ==
+        check(AssetScan::classifyFolder(stock + "/Backdrops/Wikimedia Commons/Rooms", {}).value(stock + "/Backdrops/Wikimedia Commons/Rooms") ==
                       AssetScan::HitState::DirectHit &&
                   AssetScan::classifyFolder(stock + "/Pictures", {}).value(stock + "/Pictures") == AssetScan::HitState::NoHit,
               "the tree marks a Backdrops folder of pictures as holding assets, and a folder of pictures elsewhere as not");
-        const QList<AssetScan::AssetHit> filed = AssetScan::resolveAssetHits({stock + "/Backdrops/Pexels/Rooms/Room 001.jpg"});
+        const QList<AssetScan::AssetHit> filed = AssetScan::resolveAssetHits({stock + "/Backdrops/Wikimedia Commons/Rooms/Room 001.jpg"});
         check(filed.size() == 1 && filed.first().bestImage == "Room 001.jpg",
               "a backdrop filed in Favorites or a collection is listed, wearing itself");
     }

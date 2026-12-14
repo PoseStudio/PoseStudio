@@ -30,6 +30,8 @@ The lines are as wide in a render as in the viewport, in proportion: their width
 
 A Cartoon render needs no render engine installed. It is made by the viewport's own renderer, on the graphics card.
 
+**Compare**, in the footer, shows the scene before it was cartooned: hold it, and the window shows the same view, at the same size, as the viewport's **PBR Shaded** mode draws it; let go, and the cartoon is back. The photoreal picture is made with the Cartoon render, so it is of the same moment and framing, and a transparent render's is transparent too. It is only for looking: **Save Image…** saves the cartoon.
+
 ## The Cartoon tab
 
 The Cartoon tab is a tab of the **Render window** (in earlier versions it was a tab of the main window's side panel): open it with **Render → Cartoon Settings…**, or from the tab column at the Render window's right. The window can stay open beside the main one while you work: the viewport's Cartoon Shaded mode shows every change as you make it.

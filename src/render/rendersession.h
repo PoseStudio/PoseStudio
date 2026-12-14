@@ -129,6 +129,11 @@ public:
     bool showPicture(CartoonPicture picture);
     /// Whether the picture shown is a Cartoon render's (showPicture), not an engine's.
     bool cartoon() const { return m_cartoon; }
+    /// A Cartoon render's COMPARISON (renderscene.h: CartoonPicture::comparison) as the 8-bit
+    /// picture the Render window shows while Compare is held: the same view as the viewport's PBR
+    /// Shaded mode draws it. Null for any other picture, and for a Cartoon render made without one.
+    /// Not what Save writes.
+    const QImage& comparisonImage() const { return m_comparison; }
 
     bool                     running() const { return m_running; }
     const renderapi::Status& status() const { return m_status; }
@@ -176,6 +181,8 @@ private:
     /// m_linear (premultiplied RGBA floats) as the 8-bit picture m_image, already of its size:
     /// through the display transform (@p tonemap: the ACES fit first), alpha kept or opaque.
     void makeDisplayPicture(bool tonemap, bool keepAlpha);
+    /// The same for any linear picture @p linear of @p w × @p h into @p into (already of its size).
+    static void displayPictureOf(const float* linear, int w, int h, QImage& into, bool tonemap, bool keepAlpha);
     void finishRun();
 
     QTimer                             m_timer;
@@ -193,6 +200,7 @@ private:
     quint64                            m_shownVersion = 0;
     std::vector<float>                 m_linear; // the picture's linear pixels: RGBA, row 0 = top
     QImage                             m_image;
+    QImage                             m_comparison; // a Cartoon render's comparison (comparisonImage)
     std::unique_ptr<SplatComposite>    m_composite; // a scene with Gaussian splats, while its render runs (splatcomposite.h)
     bool                               m_composited = false; // … and whether the picture has them composited in (kept after it)
     QImage                             m_coverage;           // backdropCoverage()

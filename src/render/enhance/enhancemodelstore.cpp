@@ -14,21 +14,25 @@
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <functional>
 
 namespace pose {
 
 namespace {
 
 constexpr const char* kProbeFormat = "posestudio.enhance-probes";
+/// The probe cache's version: 2 (2026-12-13) keeps the LoRAs and the layers' sizes — results kept
+/// by version 1, which read a LoRA as no model and kept no sizes, are read again.
+constexpr int kProbeVersion = 2;
 constexpr const char* kFamiliesFile = "families.json";
 // How deep the user's folders are walked, and how many entries one walk may visit: a folder
 // listed by mistake (a whole drive) must not stall the Model picker.
@@ -51,12 +55,31 @@ QString sizeText(qint64 bytes)
     return QString::number(bytes / (1024.0 * 1024.0 * 1024.0), 'f', 1) + QStringLiteral(" GB");
 }
 
+/// The helper's reason for a file, less the file's own name (which a list names already).
+QString reasonOf(const QString& file, const EnhanceProbeResult& result)
+{
+    QString reason = result.error;
+    for (const QString& spelled : {file, QDir::toNativeSeparators(file)})
+        reason.remove(spelled);
+    while (reason.endsWith(QLatin1Char(':')) || reason.endsWith(QLatin1Char(' ')))
+        reason.chop(1);
+    return reason;
+}
+
 QJsonObject probeToJson(qint64 size, qint64 modified, const EnhanceProbeResult& r)
 {
     QJsonObject o;
     o.insert(QStringLiteral("size"), double(size));
     o.insert(QStringLiteral("modified"), double(modified));
     o.insert(QStringLiteral("ok"), r.ok);
+    if (r.lora)
+        o.insert(QStringLiteral("lora"), true);
+    if (!r.shapes.isEmpty()) {
+        QJsonArray shapes;
+        for (const QPair<qint64, qint64>& shape : r.shapes)
+            shapes.append(QJsonArray{double(shape.first), double(shape.second)});
+        o.insert(QStringLiteral("shapes"), shapes);
+    }
     if (r.ok) {
         o.insert(QStringLiteral("family"), r.family);
         o.insert(QStringLiteral("complete"), r.complete);
@@ -90,16 +113,24 @@ EnhanceModelStore::Folders EnhanceModelStore::defaultFolders(const QString& mode
     folders.standard = PathRules::cleanedPath(!lever.isEmpty()                    ? lever
                                               : !modelsFolder.trimmed().isEmpty() ? modelsFolder
                                                                                   : defaultModelsFolder());
+    const QDir root(folders.standard);
+    folders.loras = PathRules::cleanedPath(root.filePath(QLatin1String(kLorasFolderName)));
     folders.probeCache = QDir(data).filePath(QStringLiteral("ai-model-probes.json"));
     folders.probeStamp = QCoreApplication::applicationVersion();
 
-    folders.user << folders.standard;
+    // The user's models: ComfyUI's model folders (enhancemodels.h's layout), `unet` its earlier
+    // name for diffusion_models.
+    for (const char* name : {EnhanceFolder::kCheckpoints, EnhanceFolder::kDiffusionModels, EnhanceFolder::kUnet})
+        folders.user << PathRules::cleanedPath(root.filePath(QLatin1String(name)));
     for (const QString& folder : extra) {
         if (folder.trimmed().isEmpty())
             continue;
-        const bool known = std::any_of(folders.user.cbegin(), folders.user.cend(), [&](const QString& f) {
-            return PathRules::samePath(f, folder);
-        });
+        // (The models folder itself is read by its folders: walked whole, its text_encoders and vae
+        // and its top would be read as models of the user's.)
+        const bool known = PathRules::samePath(folder, folders.standard)
+                           || std::any_of(folders.user.cbegin(), folders.user.cend(), [&](const QString& f) {
+                                  return PathRules::samePath(f, folder);
+                              });
         if (!known)
             folders.user << PathRules::cleanedPath(folder);
     }
@@ -114,6 +145,22 @@ void EnhanceModelStore::refresh()
     readDescriptions();
     readProbeCache();
     walkUserFolders();
+    findStandardFiles();
+}
+
+void EnhanceModelStore::findStandardFiles()
+{
+    m_standardFiles.clear();
+    for (const EnhanceManifest& m : m_manifests) {
+        const EnhanceModelFile* diffusion = m.file(QStringLiteral("diffusion"));
+        if (diffusion == nullptr)
+            continue;
+        const QString path = PathRules::cleanedPath(standardFilePath(*diffusion));
+        const QFileInfo info(path);
+        // (Downloaded: there at its size. A file still arriving is read once it has.)
+        if (info.isFile() && info.size() == diffusion->bytes && !m_standardFiles.contains(path))
+            m_standardFiles << path;
+    }
 }
 
 void EnhanceModelStore::readDescriptions()
@@ -177,8 +224,9 @@ void EnhanceModelStore::readProbeCache()
         return;  // none yet
     const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
     if (root.value(QStringLiteral("format")).toString() != QLatin1String(kProbeFormat)
-        || root.value(QStringLiteral("stamp")).toString() != m_folders.probeStamp)
-        return;  // another PoseStudio's results: read again
+        || root.value(QStringLiteral("stamp")).toString() != m_folders.probeStamp
+        || root.value(QStringLiteral("version")).toInt() != kProbeVersion)
+        return;  // another PoseStudio's results, or kept another way: read again
     const QJsonObject files = root.value(QStringLiteral("files")).toObject();
     for (auto it = files.constBegin(); it != files.constEnd(); ++it) {
         const QJsonObject o = it.value().toObject();
@@ -193,6 +241,12 @@ void EnhanceModelStore::readProbeCache()
         r.textEncoder = o.value(QStringLiteral("textEncoder")).toBool();
         r.vae = o.value(QStringLiteral("vae")).toBool();
         r.error = o.value(QStringLiteral("error")).toString();
+        r.lora = o.value(QStringLiteral("lora")).toBool();
+        for (const QJsonValue& shape : o.value(QStringLiteral("shapes")).toArray()) {
+            const QJsonArray pair = shape.toArray();
+            if (pair.size() == 2 && pair.at(0).toDouble() > 0 && pair.at(1).toDouble() > 0)
+                r.shapes.push_back({qint64(pair.at(0).toDouble()), qint64(pair.at(1).toDouble())});
+        }
         const QString key = PathRules::cleanedPath(it.key());
         if (probe.size >= 0 && (!r.ok || !r.family.isEmpty()) && !m_probes.contains(key))
             m_probes.insert(key, probe);
@@ -202,53 +256,132 @@ void EnhanceModelStore::readProbeCache()
 void EnhanceModelStore::walkUserFolders()
 {
     m_userFiles.clear();
-    for (const QString& folder : std::as_const(m_folders.user)) {
-        const QString root = PathRules::cleanedPath(folder);
-        if (!QFileInfo(root).isDir())
-            continue;  // not made yet, or a drive that is not there: nothing to list
-        QDirIterator it(root, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks,
-                        QDirIterator::Subdirectories);
-        int visited = 0;
-        while (it.hasNext()) {
-            const QString path = PathRules::cleanedPath(it.next());
+    m_loraFiles.clear();
+    m_strayFiles.clear();
+    // Model files at the models folder's top, the user's place for them before the layout: in no
+    // folder that is read, and said (strayFiles()). A standard model's file there is that file.
+    if (!m_folders.standard.isEmpty()) {
+        const QFileInfoList top = QDir(m_folders.standard).entryInfoList(QDir::Files | QDir::NoSymLinks, QDir::Name);
+        for (const QFileInfo& info : top) {
+            if (HiddenNames::isHidden(info.fileName()) || !isModelFile(info.fileName()))
+                continue;
+            const QString path = PathRules::cleanedPath(info.filePath());
+            if (!isStandardFile(path))
+                m_strayFiles << path;
+        }
+    }
+    // (A folder named among the user's that holds the loras folder — a check tool's, which walks
+    // the whole models folder — does not go into it.)
+    for (const QString& folder : std::as_const(m_folders.user))
+        walkFolder(folder, m_folders.loras, true, m_userFiles);
+    if (!m_folders.loras.isEmpty())
+        walkFolder(m_folders.loras, QString(), false, m_loraFiles);
+    for (QStringList* files : {&m_userFiles, &m_loraFiles}) {
+        std::sort(files->begin(), files->end(), [](const QString& a, const QString& b) {
+            return QFileInfo(a).fileName().compare(QFileInfo(b).fileName(), Qt::CaseInsensitive) < 0;
+        });
+    }
+}
+
+void EnhanceModelStore::walkFolder(const QString& folder, const QString& skip, bool standardTop, QStringList& out)
+{
+    const QString root = PathRules::cleanedPath(folder);
+    if (!QFileInfo(root).isDir())
+        return;  // not made yet, or a drive that is not there: nothing to list
+    // A folder is listed, and only the folders that can hold a model are gone into: none with
+    // a dot name, none deeper than kMostDepth. (One iterator over the whole tree, as it was,
+    // walked everything first and left out afterwards: a models folder with another tool's
+    // whole installation in it — a Python environment under a dot folder, six levels of
+    // packages — spent its kMostEntries there and never reached the models.)
+    int  visited = 0;
+    bool cut = false;
+    const std::function<void(const QString&, int)> walk = [&](const QString& folderPath, int depth) {
+        const QFileInfoList entries =
+            QDir(folderPath).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+        for (const QFileInfo& info : entries) {
+            if (cut)
+                return;
             if (++visited > kMostEntries) {
                 m_problems << tr("%1 has too many files to look through; only part of it was.").arg(root);
-                break;
+                cut = true;
+                return;
             }
-            const QFileInfo info = it.fileInfo();
+            if (HiddenNames::isHidden(info.fileName()))
+                continue;
+            if (info.isDir()) {
+                if (depth < kMostDepth && (skip.isEmpty() || !PathRules::samePath(info.filePath(), skip)))
+                    walk(info.filePath(), depth + 1);
+                continue;
+            }
             if (!info.isFile() || !isModelFile(info.fileName()))
                 continue;
-            if (HiddenNames::inHiddenPath(path, root))
-                continue;
-            const int depth = int(QDir(root).relativeFilePath(path).count(QLatin1Char('/')));
-            if (depth > kMostDepth)
-                continue;
-            if (isStandardFile(path))
+            const QString path = PathRules::cleanedPath(info.filePath());
+            if (standardTop && isStandardFile(path))
                 continue;  // a standard model's own file: it is that model, never one of the user's
-            const bool known = std::any_of(m_userFiles.cbegin(), m_userFiles.cend(), [&](const QString& f) {
+            const bool known = std::any_of(out.cbegin(), out.cend(), [&](const QString& f) {
                 return PathRules::samePath(f, path);
             });
             if (!known)
-                m_userFiles << path;
+                out << path;
         }
-    }
-    std::sort(m_userFiles.begin(), m_userFiles.end(), [](const QString& a, const QString& b) {
-        return QFileInfo(a).fileName().compare(QFileInfo(b).fileName(), Qt::CaseInsensitive) < 0;
-    });
+    };
+    walk(root, 0);
 }
 
 bool EnhanceModelStore::isStandardFile(const QString& path) const
 {
     const QFileInfo info(path);
-    if (!PathRules::samePath(info.absolutePath(), m_folders.standard))
-        return false;
     for (const EnhanceManifest& m : m_manifests) {
         for (const EnhanceModelFile& f : m.files) {
-            if (f.name.compare(info.fileName(), Qt::CaseInsensitive) == 0)
-                return true;
+            if (f.name.compare(info.fileName(), Qt::CaseInsensitive) != 0)
+                continue;
+            for (const QString& place : standardFileCandidates(f)) {
+                if (PathRules::samePath(QFileInfo(place).absolutePath(), info.absolutePath()))
+                    return true;
+            }
         }
     }
     return false;
+}
+
+QStringList EnhanceModelStore::standardFileCandidates(const EnhanceModelFile& file) const
+{
+    const QDir root(m_folders.standard);
+    QStringList out;
+    for (const QString& folder : enhanceRoleFolders(file.role))
+        out << QDir(root.filePath(folder)).filePath(file.name);
+    out << root.filePath(file.name);  // (downloaded there before the layout)
+    return out;
+}
+
+int EnhanceModelStore::moveStandardFilesIntoPlace(QStringList* moved, QStringList* failed) const
+{
+    if (RunMode::isolated() || m_folders.standard.isEmpty())
+        return 0;
+    int count = 0;
+    for (const EnhanceManifest& m : m_manifests) {
+        for (const EnhanceModelFile& f : m.files) {
+            const QString top = QDir(m_folders.standard).filePath(f.name);
+            const QString place = enhanceDownloadPath(m_folders.standard, f);
+            if (PathRules::samePath(top, place))
+                continue;
+            const QFileInfo found(top);
+            // (Only a file at its size, the download's: a file still arriving, or another file of
+            // that name, is left where it is. And never over a file already in place.)
+            if (!found.isFile() || found.size() != f.bytes || QFileInfo::exists(place))
+                continue;
+            if (!QDir().mkpath(QFileInfo(place).path()) || !QFile::rename(top, place)) {
+                if (failed != nullptr)
+                    *failed << tr("%1 could not be moved into %2.")
+                                   .arg(QDir::toNativeSeparators(top), QDir::toNativeSeparators(QFileInfo(place).path()));
+                continue;
+            }
+            ++count;
+            if (moved != nullptr)
+                *moved << PathRules::cleanedPath(place);
+        }
+    }
+    return count;
 }
 
 const EnhanceManifest* EnhanceModelStore::manifest(const QString& id) const
@@ -262,7 +395,19 @@ const EnhanceManifest* EnhanceModelStore::manifest(const QString& id) const
 
 QString EnhanceModelStore::standardFilePath(const EnhanceModelFile& file) const
 {
-    return QDir(m_folders.standard).filePath(file.name);
+    const QStringList places = standardFileCandidates(file);
+    for (const QString& place : places) {
+        const QFileInfo info(place);
+        if (info.isFile() && info.size() == file.bytes)
+            return place;
+    }
+    // None whole: where one is arriving (a file of the name that is not whole yet), else where it
+    // will be downloaded to.
+    for (const QString& place : places) {
+        if (QFileInfo(place).isFile())
+            return place;
+    }
+    return enhanceDownloadPath(m_folders.standard, file);
 }
 
 qint64 EnhanceModelStore::missingBytes(const EnhanceManifest& manifest) const
@@ -280,9 +425,11 @@ QStringList EnhanceModelStore::unprobedFiles() const
 {
     QStringList out;
     EnhanceProbeResult unused;
-    for (const QString& file : m_userFiles) {
-        if (!probeResult(file, unused))
-            out << file;
+    for (const QStringList* files : {&m_userFiles, &m_loraFiles, &m_standardFiles}) {
+        for (const QString& file : *files) {
+            if (!probeResult(file, unused) && !out.contains(file))
+                out << file;
+        }
     }
     return out;
 }
@@ -315,14 +462,18 @@ bool EnhanceModelStore::saveProbeCache(QString* error) const
     if (m_folders.probeCache.isEmpty() || RunMode::isolated())
         return true;
     QJsonObject files;
-    for (const QString& file : m_userFiles) {
-        const auto found = m_probes.constFind(PathRules::cleanedPath(file));
-        if (found != m_probes.constEnd())
-            files.insert(found.key(), probeToJson(found->size, found->modified, found->result));
+    for (const QStringList* list : {&m_userFiles, &m_loraFiles, &m_standardFiles}) {
+        for (const QString& file : *list) {
+            const auto found = m_probes.constFind(PathRules::cleanedPath(file));
+            // (A reading that never ended — the helper died or was too slow, for whatever reason —
+            // is this run's word, not the file's: the next run reads the file again.)
+            if (found != m_probes.constEnd() && !found->result.unfinished)
+                files.insert(found.key(), probeToJson(found->size, found->modified, found->result));
+        }
     }
     QJsonObject root;
     root.insert(QStringLiteral("format"), QLatin1String(kProbeFormat));
-    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("version"), kProbeVersion);
     root.insert(QStringLiteral("stamp"), m_folders.probeStamp);
     root.insert(QStringLiteral("files"), files);
 
@@ -417,6 +568,17 @@ bool EnhanceModelStore::userChoice(const QString& file, const EnhanceProbeResult
     auto ownPart = [&](const QString& given, QString& out, bool carried) {
         if (carried || given.isEmpty())
             return;
+        // (A settings file is read as data, and may have come with a model from anywhere: a part
+        // it names on ANOTHER COMPUTER — a share, a path that begins with two slashes — is not
+        // looked for. Asking whether such a file is there is a connection to that computer, made
+        // with the user's account, each time the model list is read. The models folder itself may
+        // be on a share: the user chose it.)
+        const QString written = QDir::fromNativeSeparators(given.trimmed());
+        if (written.startsWith(QLatin1String("//"))) {
+            choice.note = tr("The file %1 its settings name is on another computer, which is not read.").arg(given);
+            missingPart = true;
+            return;
+        }
         const QString path = info.dir().filePath(given);
         if (QFileInfo(path).isFile()) {
             out = QFileInfo(path).absoluteFilePath();
@@ -496,20 +658,114 @@ QVector<EnhanceRefusedFile> EnhanceModelStore::refusedFiles() const
         EnhanceProbeResult result;
         if (!probeResult(file, result) || result.ok)
             continue;
+        if (result.lora) {
+            // (A LoRA among the models: the LoRA pickers list the loras folder alone.)
+            out.push_back({file, tr("a LoRA: put it in the loras folder")});
+            continue;
+        }
         const bool part = std::any_of(parts.cbegin(), parts.cend(), [&](const QString& p) {
             return PathRules::samePath(p, file);
         });
         if (part)
             continue;
-        // (The helper's words name the file, which the list names already: "a LoRA, not a model".)
-        QString reason = result.error;
-        for (const QString& spelled : {file, QDir::toNativeSeparators(file)})
-            reason.remove(spelled);
-        while (reason.endsWith(QLatin1Char(':')) || reason.endsWith(QLatin1Char(' ')))
-            reason.chop(1);
+        const QString reason = reasonOf(file, result);
         out.push_back({file, reason.isEmpty() ? tr("not a model PoseStudio can run") : reason});
     }
     return out;
+}
+
+QVector<EnhanceRefusedFile> EnhanceModelStore::refusedLoraFiles() const
+{
+    QVector<EnhanceRefusedFile> out;
+    for (const QString& file : m_loraFiles) {
+        EnhanceProbeResult result;
+        if (!probeResult(file, result) || result.lora)
+            continue;
+        if (result.ok) {
+            out.push_back({file, tr("a model, not a LoRA: put it in the checkpoints or diffusion_models folder")});
+            continue;
+        }
+        const QString reason = reasonOf(file, result);
+        out.push_back({file, reason.isEmpty() ? tr("not a LoRA") : reason});
+    }
+    return out;
+}
+
+QVector<EnhanceLoraChoice> EnhanceModelStore::loras() const
+{
+    QVector<EnhanceLoraChoice> out;
+    for (const QString& file : m_loraFiles) {
+        EnhanceProbeResult result;
+        if (!probeResult(file, result) || !result.lora)
+            continue;
+        const QFileInfo info(file);
+        EnhanceLoraChoice lora;
+        lora.key = PathRules::cleanedPath(file);
+        lora.name = info.completeBaseName();
+        lora.shapes = result.shapes;
+        const QString settingsPath = info.dir().filePath(info.completeBaseName() + QStringLiteral(".json"));
+        if (QFileInfo(settingsPath).isFile()) {
+            QFile settingsFile(settingsPath);
+            EnhanceLoraSettings said;
+            QString error;
+            if (!settingsFile.open(QIODevice::ReadOnly))
+                error = settingsFile.errorString();
+            else if (!readEnhanceLoraSettings(settingsFile.readAll(), said, &error)) {
+                // (error set)
+            }
+            if (error.isEmpty()) {
+                if (!said.name.isEmpty())
+                    lora.name = said.name;
+                lora.triggerWords = said.triggerWords;
+                lora.weight = said.weight;
+            } else {
+                // (Listed all the same, at the usual weight: the file is the LoRA, its settings an aid.)
+                lora.note = tr("Its settings file %1 could not be read: %2").arg(QDir::toNativeSeparators(settingsPath), error);
+            }
+        }
+        out.push_back(lora);
+    }
+    return out;
+}
+
+EnhanceLoraFit EnhanceModelStore::loraFit(const EnhanceLoraChoice& lora, const EnhanceModelChoice& model) const
+{
+    EnhanceLoraFit fit;
+    if (lora.shapes.isEmpty()) {
+        fit.note = tr("Which model it is for cannot be read from its file.");
+        return fit;
+    }
+    EnhanceProbeResult modelResult;
+    if (model.model.diffusion.isEmpty() || !probeResult(model.model.diffusion, modelResult)) {
+        fit.note = tr("%1 has not been read yet: whether the LoRA fits it is not known.").arg(model.name);
+        return fit;
+    }
+    if (modelResult.shapes.isEmpty()) {
+        fit.note = tr("The sizes of %1's layers cannot be read from its file: whether the LoRA fits it is not known.")
+                       .arg(model.name);
+        return fit;
+    }
+    // (Both lists are sorted: a walk of the two.)
+    int matched = 0;
+    auto at = modelResult.shapes.cbegin();
+    for (const QPair<qint64, qint64>& shape : lora.shapes) {
+        at = std::lower_bound(at, modelResult.shapes.cend(), shape);
+        if (at != modelResult.shapes.cend() && *at == shape)
+            ++matched;
+    }
+    const int count = static_cast<int>(lora.shapes.size());
+    if (matched >= kLoraFitShare * count) {
+        fit.verdict = EnhanceLoraFit::Verdict::Fits;
+        return fit;
+    }
+    fit.verdict = EnhanceLoraFit::Verdict::DoesNotFit;
+    fit.note = matched == 0
+                   ? tr("Made for another model: none of the layers it changes are in %1.").arg(model.name)
+                   : tr("Made for another model: %1 of the %2 kinds of layer it changes are not in %3.")
+                         .arg(count - matched)
+                         .arg(count)
+                         .arg(model.name);
+    return fit;
 }
 
 QVector<EnhanceModelChoice> EnhanceModelStore::choices() const

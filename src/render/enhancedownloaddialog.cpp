@@ -86,7 +86,7 @@ EnhanceDownloadDialog::EnhanceDownloadDialog(QWidget* parent, const QString& man
     files->setOpenExternalLinks(true);
     files->setWordWrap(true);
     files->setText(rows.join(QStringLiteral("<br>")) + QStringLiteral("<br><br>")
-                   + tr("From: %1<br>Into: %2")
+                   + tr("From: %1<br>Into the folders of their parts (diffusion_models, text_encoders, vae) in: %2")
                          .arg(hostList.join(QStringLiteral(", ")).toHtmlEscaped(),
                               QDir::toNativeSeparators(service->store().folders().standard).toHtmlEscaped()));
     layout->addWidget(files);

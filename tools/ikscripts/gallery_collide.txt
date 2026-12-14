@@ -1,13 +1,13 @@
-# BODY COLLISION — THE SKIN SHELL: a body part dragged, pinned or tied against another stops at its
-# SKIN (hands and forearms against the legs, a leg against the other leg, tied limbs
+# BODY COLLISION — THE SKIN SHELL: a body part dragged, pinned or joined against another stops at its
+# SKIN (hands and forearms against the legs, a leg against the other leg, joined limbs
 # against each other) instead of passing through it. `skindepth`: how far one part's skin stands
 # inside another's as the pose stands (mm; the deepest over every pair of parts, fingers left out —
 # fingers give); `skindepthfingers` counts them.
 #   A. a hand pushed into a thigh, then on through to the other thigh;
-#   B. the wrists tied (joined pins) and pulled down into the lap, then a crouch with them tied;
+#   B. the wrists joined (a joined pin) and pulled down into the lap, then a crouch with them joined;
 #   C. a foot dragged straight through the other foot (it stops against it, and slides round);
-#   D. the ankles tied, one foot taken across the other and back;
-#   E. a hand tied to its thigh, the hips taken down (the forearm against the thigh).
+#   D. the ankles joined, one foot taken across the other and back;
+#   E. a hand joined to its thigh, the hips taken down (the forearm against the thigh).
 # Run with IK_JS_NO_SKIN_ROWS=1 IK_JS_NO_SKIN_CLAMP=1 for the poses as they were — the same gestures,
 # parts through parts, and the measure still reads them (IK_NO_SKIN_SHELL=1 builds no shell at all:
 # `skindepth` then reads 0).
@@ -32,7 +32,7 @@ release
 expect skindepth < 3
 reset
 
-# --- B. The wrists tied ----------------------------------------------------------------------
+# --- B. The wrists joined ---------------------------------------------------------------------
 view front
 press lHand
 dragw -0.46 0.10 0.22 40 20
@@ -42,7 +42,7 @@ dragw 0.46 0.10 0.22 40 20
 release
 join lHand rHand
 expect joined == 1
-# Pulled down and back, into the lap: the tied hands stop on the thighs.
+# Pulled down and back, into the lap: the joined hands stop on the thighs.
 press lHand
 dragw 0.0 -0.32 -0.20 40 30
 expect joinerror < 0.5
@@ -52,7 +52,7 @@ shot 03_tied_wrists_in_the_lap
 view front
 release
 expect skindepth < 3
-# A crouch with the wrists tied: the thighs come up under the forearms.
+# A crouch with the wrists joined: the thighs come up under the forearms.
 press hip
 dragw 0.0 -0.40 0.0 50 30
 expect joinerror < 0.5
@@ -79,7 +79,7 @@ release
 expect skindepth < 3
 reset
 
-# --- D. The ankles tied -----------------------------------------------------------------------
+# --- D. The ankles joined ----------------------------------------------------------------------
 view front
 press lFoot
 dragw -0.26 0.0 0.0 40 20
@@ -96,7 +96,7 @@ view home
 view front
 release
 expect skindepth < 3
-# ... and the knees bent with the ankles tied.
+# ... and the knees bent with the ankles joined.
 press hip
 dragw 0.0 -0.30 0.0 40 30
 expect joinerror < 0.5
@@ -109,7 +109,7 @@ expect skindepth < 3
 unjoin lFoot rFoot
 reset
 
-# --- E. A hand tied to its thigh ---------------------------------------------------------------
+# --- E. A hand joined to its thigh --------------------------------------------------------------
 view front
 press lHand
 dragw -0.30 -0.25 0.10 40 20

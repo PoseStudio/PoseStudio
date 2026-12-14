@@ -294,6 +294,7 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     }
     m_linear.assign(static_cast<std::size_t>(m_options.width) * static_cast<std::size_t>(m_options.height) * 4u, 0.0f);
     m_image = QImage();
+    m_comparison = QImage();
     m_shownVersion = 0;
     // (Said: the stop() above showed the render it ended one last time, and a listener that shows
     // image() — the Render window — would keep that picture up, under the new render's status,
@@ -345,6 +346,20 @@ bool RenderSession::showPicture(CartoonPicture picture) {
     // (Premultiplied by its coverage, as an engine's transparent render. No tonemap: the cartoon
     // renderer's colors are the colors shown.)
     makeDisplayPicture(/*tonemap=*/false, /*keepAlpha=*/picture.transparent);
+    // THE COMPARISON (Compare): the PBR Shaded mode's picture of the same view, made into the
+    // 8-bit picture the window shows while Compare is held — through the sRGB curve, or the ACES
+    // fit first where it is linear light (a transparent one: renderscene.h). None if it is not
+    // a picture of the same size.
+    m_comparison = QImage();
+    const std::size_t pixels = static_cast<std::size_t>(picture.width) * static_cast<std::size_t>(picture.height);
+    if (picture.comparison.size() >= pixels * 4u) {
+        QImage comparison(picture.width, picture.height, QImage::Format_RGBA8888);
+        if (!comparison.isNull()) {
+            displayPictureOf(picture.comparison.data(), picture.width, picture.height, comparison,
+                             picture.comparisonTonemap, picture.transparent);
+            m_comparison = std::move(comparison);
+        }
+    }
     m_status = renderapi::Status{};
     m_status.state = renderapi::State::Finished;
     m_status.progress = 1.0f;
@@ -508,13 +523,14 @@ void RenderSession::refreshImage() {
 }
 
 void RenderSession::makeDisplayPicture(bool tonemap, bool keepAlpha) {
+    displayPictureOf(m_linear.data(), m_options.width, m_options.height, m_image, tonemap, keepAlpha);
+}
+
+void RenderSession::displayPictureOf(const float* linear, int w, int h, QImage& into, bool tonemap, bool keepAlpha) {
     // The viewport's last step, per channel, as 8 bits: splatcomposite.h's displayEncode — ONE
     // definition of it, so a render with a capture composited in and one without agree to the level.
-    const int       w = m_options.width;
-    const int       h = m_options.height;
-    uchar*          bits = m_image.bits();
-    const qsizetype stride = m_image.bytesPerLine();
-    const float*    linear = m_linear.data();
+    uchar*          bits = into.bits();
+    const qsizetype stride = into.bytesPerLine();
     parallelFor(h, [&](int y) {
         const float* in = linear + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u;
         uchar*       out = bits + static_cast<qsizetype>(y) * stride;

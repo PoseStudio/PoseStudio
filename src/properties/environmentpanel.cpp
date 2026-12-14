@@ -8,18 +8,26 @@
 
 #include "environmentpanel.h"
 
+#include "builtinlibrary.h"
+#include "constants.h"
 #include "dragnumberbox.h"
 #include "hdriselector.h"
+#include "importformats.h"
 #include "librarypaths.h"
 #include "menupickerbutton.h"
+#include "preferencesmanager.h"
 #include "propertyrows.h"
 #include "runmode.h"
 #include "viewportwidget.h"
 
 #include <QCheckBox>
+#include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QShowEvent>
@@ -314,18 +322,42 @@ void EnvironmentPanel::buildBackdropModeRow(QFormLayout* form) {
 }
 
 void EnvironmentPanel::buildBackdropImageRows(QFormLayout* form) {
-    // --- The picture: the HDRI menu's machinery over the Backdrops folders (hdriselector.h).
-    m_backdropPicture = new HdriSelector(nullptr, HdriSelector::Kind::Backdrops);
+    // --- The picture: a file field (the chosen file's name, read only) and Browse…, which opens
+    // the system's file dialog — a plain file choice, at the user's word (2026-12-13; it was the
+    // HDRI menu's thumbnail list over the Backdrops folders). The stock pictures are reached by
+    // the dialog starting in their folder, and from the library browsers (a double-click).
+    m_backdropPicture = new QLineEdit;
+    m_backdropPicture->setObjectName(QStringLiteral("PropertyFileField"));
+    m_backdropPicture->setReadOnly(true);
+    // (No focus: a focused field would keep letters the window's shortcuts want — B / S / T —
+    // and there is nothing to type here. The whole path is the tooltip.)
+    m_backdropPicture->setFocusPolicy(Qt::NoFocus);
+    m_backdropPicture->setPlaceholderText(tr("None"));
     m_backdropPicture->setProperty("testId", QStringLiteral("environment.backdropimage"));
-    const QString pictureTip = tr("The picture behind the figure, from the Backdrops folders of the built-in library and "
-                                  "your own library, or any picture on disk (Choose Image…). Choosing one turns the Image "
-                                  "mode on.");
-    m_backdropPicture->setToolTip(pictureTip);
-    connect(m_backdropPicture, &HdriSelector::chosen, this, &EnvironmentPanel::chooseBackdropImage);
-    auto* pictureRestore = makeRestoreButton();
-    connect(pictureRestore, &QToolButton::clicked, this,
-            [this]() { chooseBackdropImage(LibraryPaths::defaultBackdrop()); });
-    QWidget* pictureField = rowWithRestore(m_backdropPicture, pictureRestore);
+    const QString pictureTip = tr("The picture behind the figure: any picture on disk, chosen with Browse… (the built-in "
+                                  "library's are in its Backdrops folder, where the dialog first opens). Choosing one turns "
+                                  "the Image mode on; the cross removes it.");
+    auto* browse = new QPushButton(tr("Browse…"));
+    browse->setObjectName(QStringLiteral("PropertyResetButton")); // (the side panel's one plain-button look)
+    browse->setProperty("testId", QStringLiteral("environment.backdropbrowse"));
+    browse->setToolTip(tr("Choose the backdrop's picture with the system's file dialog"));
+    connect(browse, &QPushButton::clicked, this, &EnvironmentPanel::browseBackdropImage);
+    // The row's end button REMOVES the picture (the user's word, 2026-12-13: an x, not a restore
+    // — the backdrop starts with no picture, so there is nothing to restore to). The Image mode
+    // stays, showing the plain grey; greyed while there is no picture (showBackdropImage).
+    m_backdropClear = makeRestoreButton(); // (the restore button's look and size, another icon)
+    m_backdropClear->setIcon(QIcon(QStringLiteral(":/resources/icons/clear.png")));
+    m_backdropClear->setToolTip(tr("Remove the picture"));
+    m_backdropClear->setProperty("testId", QStringLiteral("environment.backdropclear"));
+    connect(m_backdropClear, &QToolButton::clicked, this, [this]() { chooseBackdropImage(QString()); });
+    auto* pictureField = new QWidget;
+    auto* pictureRow = new QHBoxLayout(pictureField);
+    pictureRow->setContentsMargins(0, 0, 0, 0);
+    pictureRow->setSpacing(4);
+    pictureRow->addWidget(m_backdropPicture, 1);
+    pictureRow->addWidget(browse, 0);
+    pictureRow->addWidget(m_backdropClear, 0);
+    showBackdropImage(m_backdropImage);
     form->addRow(tr("Picture"), pictureField);
     if (auto* label = qobject_cast<QLabel*>(form->labelForField(pictureField))) {
         label->setToolTip(pictureTip);
@@ -356,12 +388,14 @@ void EnvironmentPanel::buildBackdropImageRows(QFormLayout* form) {
 }
 
 void EnvironmentPanel::chooseBackdropImage(const QString& path) {
-    // A picture chosen is a picture SHOWN: the Image mode comes on with it, one undo step.
+    // A picture chosen is a picture SHOWN: the Image mode comes on with it, one undo step. An
+    // empty path removes the picture and leaves the mode as it is (the row's x).
+    if (path == m_backdropImage && (path.isEmpty() || m_settings.backdropMode == kBackdropImage)) {
+        return; // nothing changes: no edit, no undo entry
+    }
     beginSettingsEdit();
     m_backdropImage = path;
-    if (m_backdropPicture != nullptr) {
-        m_backdropPicture->setCurrentPath(path); // (the caption: a restore button's pick goes through here too)
-    }
+    showBackdropImage(path); // (the field: a restore button's pick goes through here too)
     if (!path.isEmpty()) {
         m_settings.backdropMode = kBackdropImage;
     }
@@ -372,6 +406,41 @@ void EnvironmentPanel::chooseBackdropImage(const QString& path) {
     pushSettings();
     commitSettingsEdit();
     syncRowStates();
+}
+
+void EnvironmentPanel::showBackdropImage(const QString& path) {
+    if (m_backdropPicture == nullptr) {
+        return;
+    }
+    m_backdropPicture->setText(path.isEmpty() ? QString() : QFileInfo(path).fileName());
+    m_backdropPicture->setCursorPosition(0); // (a long name shows its start)
+    m_backdropPicture->setToolTip(path.isEmpty() ? tr("No picture chosen") : QDir::toNativeSeparators(path));
+    if (m_backdropClear != nullptr) {
+        m_backdropClear->setEnabled(!path.isEmpty());
+    }
+}
+
+void EnvironmentPanel::browseBackdropImage() {
+    // Where the dialog opens: on the picture shown (its folder, the file selected), else where a
+    // picture was last chosen, else the built-in library's Backdrops folder — the stock pictures —
+    // or, in a copy without them, the user library's.
+    PreferencesManager& prefs = PreferencesManager::instance();
+    QString start;
+    if (!m_backdropImage.isEmpty() && QFileInfo::exists(m_backdropImage)) {
+        start = m_backdropImage;
+    } else {
+        const QString stock = BuiltInLibrary::backdropDirectory();
+        start = prefs.rememberedDirectory(Constants::PREF_LAST_BACKDROP_DIR,
+                                          QFileInfo::exists(stock) ? stock : LibraryPaths::backdropDirectory());
+    }
+    const QString file = QFileDialog::getOpenFileName(
+        window(), tr("Choose a Backdrop Picture"), start,
+        tr("Pictures (%1)").arg(ImportFormats::namePatterns(ImportFormats::backdropImageExtensions()).join(QLatin1Char(' '))));
+    if (file.isEmpty()) {
+        return; // cancelled
+    }
+    prefs.setValue(Constants::PREF_LAST_BACKDROP_DIR, QFileInfo(file).absolutePath());
+    chooseBackdropImage(QDir::cleanPath(file)); // (the picture already shown changes nothing there)
 }
 
 void EnvironmentPanel::setBackdropImageFile(const QString& path) {
@@ -401,20 +470,8 @@ void EnvironmentPanel::setBackdropMode(int mode) {
     mode = std::clamp(mode, 0, kBackdropModeCount - 1);
     beginSettingsEdit(); // one undo entry per change (no-op entry when already at this mode)
     m_settings.backdropMode = mode;
-    // The Image mode with no picture yet takes the library's first (the default), in the same
-    // gesture: a mode that shows nothing would read as broken.
-    if (mode == kBackdropImage && m_backdropImage.isEmpty()) {
-        const QString first = LibraryPaths::defaultBackdrop();
-        if (!first.isEmpty()) {
-            m_backdropImage = first;
-            if (m_backdropPicture != nullptr) {
-                m_backdropPicture->setCurrentPath(first);
-            }
-            if (m_viewport) {
-                m_viewport->setBackdropImage(first);
-            }
-        }
-    }
+    // (The Image mode with no picture chosen shows none — the plain grey — until one is: the
+    // user's word, 2026-12-13. It took the library's first picture until then.)
     syncBackdropModeUi();
     pushSettings();
     commitSettingsEdit();
@@ -579,9 +636,7 @@ void EnvironmentPanel::applyRestoredBackdrop(const QString& path) {
         open->backdropImage = path;
     }
     m_backdropImage = path;
-    if (m_backdropPicture != nullptr) {
-        m_backdropPicture->setCurrentPath(path); // the caption alone (never re-fires chosen)
-    }
+    showBackdropImage(path); // the field alone (chooses nothing)
 }
 
 } // namespace pose
