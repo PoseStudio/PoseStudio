@@ -3,7 +3,8 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file backdropimage.cpp
- * @brief The image backdrop's placement, adjustments, blur and render plate. See backdropimage.h.
+ * @brief The image backdrop's placement, adjustments, blur and render plate, and the color
+ *        backdrop's fill. See backdropimage.h.
  */
 
 #include "backdropimage.h"
@@ -313,6 +314,110 @@ std::vector<float> composeBackdropPlate(const DecodedImage& working, const Light
             const float a = colorcurves::clamp01(rgba[3]);
             for (int c = 0; c < 3; ++c) {
                 out[c] = flatDisplay[c] + (rgb[c] - flatDisplay[c]) * a;
+            }
+        }
+    });
+    return plate;
+}
+
+ColorFill colorFillOf(const LightingSettings& settings, float frameWidth, float frameHeight, float frameSaturation) {
+    ColorFill f;
+    f.kind = std::clamp(settings.backdropColorFill, 0, kBackdropFillCount - 1);
+    const float linearA[3] = {settings.backdropColorR, settings.backdropColorG, settings.backdropColorB};
+    const float linearB[3] = {settings.backdropColor2R, settings.backdropColor2G, settings.backdropColor2B};
+    for (int c = 0; c < 3; ++c) {
+        f.a[c] = linearToSrgb(std::max(linearA[c], 0.0f)); // (linearToSrgb clamps at 1)
+        f.b[c] = linearToSrgb(std::max(linearB[c], 0.0f));
+    }
+    // The frame's saturation (a grey cartoon greys its backdrop with it), as adjustDisplay's.
+    const float saturation = std::max(frameSaturation, 0.0f);
+    if (saturation != 1.0f) {
+        for (float* rgb : {f.a, f.b}) {
+            const float luma = colorcurves::luminance709(rgb[0], rgb[1], rgb[2]);
+            for (int c = 0; c < 3; ++c) {
+                rgb[c] = colorcurves::clamp01(luma + (rgb[c] - luma) * saturation);
+            }
+        }
+    }
+    const float w = std::max(frameWidth, 1.0f);
+    const float h = std::max(frameHeight, 1.0f);
+    f.centre[0] = settings.backdropGradientCenterX / 100.0f;
+    f.centre[1] = 1.0f - settings.backdropGradientCenterY / 100.0f; // (the dial runs up; frame UVs run down)
+    f.start = settings.backdropGradientStart / 100.0f;
+    f.end = settings.backdropGradientEnd / 100.0f;
+    if (f.kind == kBackdropFillLinear) {
+        // The direction in pixels with y DOWN (the angle's 0 is up): (sin a, -cos a). The length
+        // is the frame's extent along it, so a centred gradient spans corner to corner.
+        const float a = settings.backdropGradientAngle * 3.14159265f / 180.0f;
+        const float s = std::sin(a);
+        const float c = std::cos(a);
+        const float length = std::max(std::abs(w * s) + std::abs(h * c), 1.0f);
+        f.axis[0] = w * s / length;
+        f.axis[1] = -h * c / length;
+    } else if (f.kind == kBackdropFillRadial) {
+        // 100 % at the corner farthest from the centre, in pixels (a circle, not an ellipse).
+        float most = 0.0f;
+        for (const float cx : {0.0f, 1.0f}) {
+            for (const float cy : {0.0f, 1.0f}) {
+                most = std::max(most, std::hypot((cx - f.centre[0]) * w, (cy - f.centre[1]) * h));
+            }
+        }
+        most = std::max(most, 1.0f);
+        f.axis[0] = w / most;
+        f.axis[1] = h / most;
+    }
+    return f;
+}
+
+float colorFillShare(const ColorFill& fill, float u, float v) {
+    if (fill.kind == kBackdropFillSolid) {
+        return 0.0f;
+    }
+    const float du = u - fill.centre[0];
+    const float dv = v - fill.centre[1];
+    const float t = fill.kind == kBackdropFillLinear ? du * fill.axis[0] + dv * fill.axis[1] + 0.5f
+                                                     : std::hypot(du * fill.axis[0], dv * fill.axis[1]);
+    const float span = fill.end - fill.start;
+    if (std::abs(span) < 1.0e-4f) { // the stops meet: a hard edge
+        return (span >= 0.0f ? t >= fill.start : t < fill.start) ? 1.0f : 0.0f;
+    }
+    return colorcurves::clamp01((t - fill.start) / span);
+}
+
+void colorFillAt(const ColorFill& fill, float u, float v, float rgb[3]) {
+    const float share = colorFillShare(fill, u, v);
+    for (int c = 0; c < 3; ++c) {
+        rgb[c] = fill.a[c] + (fill.b[c] - fill.a[c]) * share;
+    }
+}
+
+float colorFillDither(int x, int y) {
+    // Interleaved gradient noise (Jimenez) at the pixel's centre, as gl_FragCoord gives it: a
+    // value in 0..1, here a level's share either way. (backdropimage.frag's dither().)
+    const float fx = static_cast<float>(x) + 0.5f;
+    const float fy = static_cast<float>(y) + 0.5f;
+    const float inner = fx * 0.06711056f + fy * 0.00583715f;
+    const float noise = 52.9829189f * (inner - std::floor(inner));
+    return ((noise - std::floor(noise)) - 0.5f) / 255.0f;
+}
+
+std::vector<float> composeColorPlate(const LightingSettings& settings, int width, int height, float frameSaturation) {
+    std::vector<float> plate(static_cast<std::size_t>(std::max(width, 0)) * static_cast<std::size_t>(std::max(height, 0)) * 3u);
+    if (width <= 0 || height <= 0) {
+        return plate;
+    }
+    const ColorFill fill = colorFillOf(settings, static_cast<float>(width), static_cast<float>(height), frameSaturation);
+    const bool      dithered = fill.kind != kBackdropFillSolid;
+    parallelFor(height, [&](int y) {
+        float*      out = &plate[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 3u];
+        const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
+        for (int x = 0; x < width; ++x, out += 3) {
+            colorFillAt(fill, (static_cast<float>(x) + 0.5f) / static_cast<float>(width), v, out);
+            if (dithered) {
+                const float d = colorFillDither(x, y);
+                for (int c = 0; c < 3; ++c) {
+                    out[c] = colorcurves::clamp01(out[c] + d);
+                }
             }
         }
     });

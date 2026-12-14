@@ -7,8 +7,9 @@
  *
  * A self-contained docker panel (its own module, like AssetManagerWidget and the Preferences
  * panels) that drives the viewport's lighting: the HDRI environment (through HdriSelector), the
- * backdrop drawn behind the figure (mode / blur / brightness / dome radius — and, in the IMAGE
- * mode, a picture with its fit, zoom, offset, brightness, contrast, saturation and blur:
+ * backdrop drawn behind the figure (mode / blur / brightness / dome radius — in the IMAGE mode, a
+ * picture with its fit, zoom, offset, brightness, contrast, saturation and blur, and in the COLOR
+ * mode one color or two in a linear or radial gradient with its stops, angle and centre:
  * scene/backdropimage.h), exposure and the
  * tonemap toggle, the IBL diffuse/specular levels, an ambient fill, the key light (intensity +
  * aim) and its shadows (enable / intensity / softness / reach), the skin and rim accents, and the
@@ -17,7 +18,8 @@
  * defaults. It talks to the viewport through the ViewportWidget facade; it owns no Vulkan state.
  *
  * Undo: every completed edit gesture (a scrub or type-in, a per-row restore button, a toggle, the
- * backdrop-mode pick, a backdrop picture's pick, restore-all) is ONE entry on the viewport's
+ * backdrop-mode pick, a backdrop picture's pick, a color picked in the dialog, a gradient stop
+ * or the angle dragged, restore-all) is ONE entry on the viewport's
  * unified undo stack. The panel brackets each gesture with beginSettingsEdit/commitSettingsEdit —
  * depth-counted, so composite gestures fold into one entry — and registers the pre-edit
  * LightingSettings with the backdrop's picture as it was (EnvironmentEdit); an undo/redo that
@@ -33,6 +35,7 @@
 #ifndef ENVIRONMENTPANEL_H
 #define ENVIRONMENTPANEL_H
 
+#include "colorswatch.h"
 #include "editbracket.h"
 #include "lightingsettings.h"
 #include "propertyrows.h"
@@ -43,14 +46,19 @@
 
 class QCheckBox;
 class QFormLayout;
+class QLabel;
 class QLineEdit;
+class QPushButton;
 class QToolButton;
 
 namespace pose {
 
+class AngleDial;
 class DragNumberBox;
+class GradientBar;
 class HdriSelector;
 class MenuPickerButton;
+class SegmentedButtons;
 class ViewportWidget;
 
 class EnvironmentPanel : public QWidget {
@@ -70,6 +78,13 @@ public:
     /// picture and the Image mode, one undo step. What a library tab asks for a picture opened
     /// in a Backdrops folder (AssetManagerWidget::backdropRequested).
     void setBackdropImageFile(const QString& path);
+
+public slots:
+    /// What an accepted pick of the Color mode's color 1 (2) runs: that color, as the screen shows
+    /// it (0xRRGGBB), one undo step — the scripted test's door, as the color dialog is modal
+    /// (`ui call environment.panel 0 setBackdropColor1Rgb <0xRRGGBB as a decimal number>`).
+    void setBackdropColor1Rgb(int rgb);
+    void setBackdropColor2Rgb(int rgb);
 
 protected:
     /// The first show: one label column over the tab's groups (propertyrows::LabelColumn).
@@ -100,12 +115,26 @@ private:
     void browseBackdropImage();
     void showBackdropImage(const QString& path);
     void setBackdropFit(int fit);
+    // The Color mode's own rows (2026-12-14): the Fill (Solid / Linear / Radial: a segmented
+    // choice), the two colors as swatches (color 2 a gradient's alone), and the Gradient — a bar
+    // showing it, a handle for each color's stop (drag: move the stop; click: the color's
+    // dialog) and the two stops' number boxes under it. The Angle (with its dial) and the Centre
+    // are ordinary dials (m_dials). setBackdropFill is the fill's one mutation path, pickBackdrop-
+    // Color a color's (the dialog: live, one undo step, Cancel puts back), setGradientStops the
+    // stops' (live, in the caller's bracket); syncBackdropColorUi mirrors m_settings into those
+    // widgets, signals blocked.
+    void buildBackdropColorRows(QFormLayout* form);
+    void setBackdropFill(int fill);
+    void pickBackdropColor(int which);
+    void setGradientStops(double start, double end);
+    void syncBackdropColorUi();
     /// GREYS THE ROWS THAT DO NOTHING in the state shown, their values kept and shown: the
     /// backdrop's Blur and Brightness with the backdrop Off, the Dome radius in any mode but Dome,
     /// the shadow's Intensity, Softness and Reach with the shadows off. Called wherever a mode or
-    /// a switch may have changed. The backdrop's rows of the OTHER kind are hidden, not greyed:
-    /// the environment's Blur, Brightness and Dome radius in the Image mode, the picture's rows
-    /// in every other.
+    /// a switch may have changed. The backdrop's rows of the OTHER kinds are hidden, not greyed:
+    /// the environment's Blur, Brightness and Dome radius in the Image and Color modes, the
+    /// picture's rows but in the Image mode, the color's but in the Color mode (and of those the
+    /// gradient's with a Solid fill, the Angle with a Radial one).
     void syncRowStates();
 
     // Undo bracketing: every committed edit gesture (a dial scrub or type-in, a restore button,
@@ -154,6 +183,18 @@ private:
     QToolButton*      m_backdropClear = nullptr;   // the Picture row's x: removes the picture
     MenuPickerButton* m_backdropFit = nullptr;     // Fill / Fit / Stretch
     QFormLayout*      m_backdropForm = nullptr;    // the Backdrop group's form (its rows shown by mode)
+    // The Color mode's (buildBackdropColorRows). [0] color 1, [1] color 2.
+    SegmentedButtons*      m_backdropFill = nullptr;   // Solid / Linear / Radial
+    QWidget*               m_fillField = nullptr;      // its row's field
+    QLabel*                m_colorLabel[2] = {};       // "Color" (Solid) / "Color 1", and "Color 2"
+    QPushButton*           m_colorSwatch[2] = {};
+    QWidget*               m_colorField[2] = {};
+    GradientBar*           m_gradientBar = nullptr;
+    DragNumberBox*         m_stopBox[2] = {};          // the stops, under the bar's two ends
+    QLabel*                m_gradientLabel = nullptr;
+    QWidget*               m_gradientField = nullptr;
+    AngleDial*             m_angleDial = nullptr;      // beside the Angle row's box
+    colorswatch::ColorPick m_colorPick;                // the one color dialog of the tab
 
     /// A dial bound to one float member of LightingSettings: its row's widgets (propertyrows.h)
     /// and the member.

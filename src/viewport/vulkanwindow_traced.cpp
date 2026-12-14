@@ -92,7 +92,7 @@ struct SceneSignature {
     std::vector<ModelSignature> models;
     std::uint64_t               revision = 0;      // Scene::modelsRevision: which models those addresses are
     float                       subsurface = 0.0f; // (the Subsurface dial is a material's, to a renderer)
-    /// An IMAGE BACKDROP is shown (VulkanRenderer::imageBackdropShown): the engine then renders
+    /// An IMAGE or a COLOR BACKDROP is shown (VulkanRenderer::frameBackdropShown): the engine then renders
     /// over nothing, its floor's shadow kept as coverage, and the picture is laid over the
     /// backdrop in the scene pass. The film's transparency is the engine's whole scene's
     /// (scenebuilder.cpp sets it in a build), so a change of it is a scene update.
@@ -375,7 +375,7 @@ void VulkanWindow::tracedReadNow(const QSize& pixels, TracedNow& now) {
     }
     sceneNow.revision = live.modelsRevision();
     sceneNow.subsurface = live.lightingSettings().subsurface;
-    sceneNow.overBackdrop = m_renderer->imageBackdropShown();
+    sceneNow.overBackdrop = m_renderer->frameBackdropShown();
     LightingSignature& lightingNow = now.lighting;
     // (Only the dials a render READS: Specular, Rim, the shadow's Intensity and Reach, the
     // backdrop's Blur, the tonemap — the composite's own — change nothing in a path-traced

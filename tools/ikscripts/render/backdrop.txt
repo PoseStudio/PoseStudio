@@ -113,6 +113,59 @@ undo
 expect backdrop.image == 1
 expect uienabled.environment.backdropclear.0 == 1
 
+# THE COLOR BACKDROP IN A RENDER (2026-12-14): a linear gradient from #B03030 on the left to
+# #2040C0 on the right (Backdrop Mode `Color`, set through the tab: the Fill, the colors as an
+# accepted color pick sets them, the Angle's dial), laid under a Cycles render as a picture is —
+# the render's top corners read as the two colors — in the Rendered mode, under a Cartoon render
+# (in place of the paper), left out of a transparent render, and kept by AI Enhance as a picture is.
+ui pick environment.backdrop 0 4
+ui call environment.backdropfill 0 choose 1
+ui call environment.panel 0 setBackdropColor1Rgb 11546672
+ui call environment.panel 0 setBackdropColor2Rgb 2113728
+ui call environment.angledial 0 turnTo 90
+expect backdrop.on == 1
+render color 480 360 32
+expect render.ok == 1
+expect render.px.r.2.2 > 165
+expect render.px.b.2.2 < 70
+expect render.px.b.98.2 > 180
+expect render.px.r.98.2 < 50
+expect render.backdropcovered > 0.05
+expect render.backdropcovered < 0.5
+render color_transparent 480 360 32 transparent
+expect render.px.a.2.2 < 1
+expect render.backdropcovered == 0
+render color_cartoon cartoon 480 360
+expect render.px.r.2.2 > 165
+expect render.px.b.98.2 > 180
+render color_keep 320 240 16 enhance 50 keepbackdrop
+expect render.enhanced == 1
+expect render.enhancebackdropdiff >= 0
+expect render.enhancebackdropdiff < 0.5
+# Enhanced, it changes, though less than a photograph does: the exposure keep gives a pass's
+# picture back the render's tone region by region, and a smooth gradient is nearly all tone
+# (1.4 levels here against 0.09 kept).
+render color_enhance_all 320 240 16 enhance 50 enhancebackdrop
+expect render.enhanced == 1
+expect render.enhancebackdropdiff > 0.5
+shade 1
+tracedwait
+expect traced.done == 1
+shot 05_color_rendered_mode
+expect shot.px.r.2.2 > 165
+expect shot.px.b.98.2 > 180
+shade 0
+# Its floor shadow, as on a picture: the point in her legs' shadow is darker with the shadows on
+# (84 of 255 against 93 without: nine tenths, as the picture's 192 against 210).
+probe -0.47 0 -0.171
+render color_shadow 480 360 32
+expect render.probe.lum < 89
+light shadowsEnabled 0
+render color_no_shadow 480 360 32
+expect render.probe.lum > 89
+light shadowsEnabled 1
+ui pick environment.backdrop 0 3
+
 # PROJECTS whose picture has gone (they name no figure: last, as they empty the scene).
 openproject backdrop_moved.pss
 expect figures == 0

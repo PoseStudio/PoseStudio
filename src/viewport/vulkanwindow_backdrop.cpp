@@ -248,8 +248,8 @@ void VulkanWindow::scriptBackdrop(const QStringList& w, const QString& line) {
 
 bool VulkanWindow::scriptBackdropMetric(const QString& name, double& value) const {
     const QString key = name.mid(static_cast<int>(std::strlen("backdrop."))).toLower();
-    if (key == QLatin1String("on")) { // the frame shows the image backdrop
-        value = (m_renderer && m_renderer->imageBackdropShown()) ? 1.0 : 0.0;
+    if (key == QLatin1String("on")) { // the frame shows the image or the color backdrop
+        value = (m_renderer && m_renderer->frameBackdropShown()) ? 1.0 : 0.0;
     } else if (key == QLatin1String("image")) { // a picture is chosen
         value = m_deferred.backdropImagePath.isEmpty() ? 0.0 : 1.0;
     } else if (key == QLatin1String("mode")) {

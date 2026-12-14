@@ -5,7 +5,8 @@
  * @file backdropimage.h
  * @brief THE IMAGE BACKDROP (2026-12-11): a picture behind the scene — the Environment tab's
  *        Backdrop group with Mode = Image — placed, adjusted and blurred the ONE way, for the
- *        viewport's shader and a render's plate alike.
+ *        viewport's shader and a render's plate alike; and THE COLOR BACKDROP (2026-12-14, Mode =
+ *        Color): one color, or two in a linear or radial gradient, worked out the same one way.
  *
  * A backdrop picture is a PHOTOGRAPH: display-referred colors, shown as they are. Where it is
  * drawn it comes out of the frame as its file holds it (after the tab's adjustments), whatever
@@ -26,7 +27,11 @@
  *     cheap at any size: the reduction does the wide part, the Gaussian the smooth part, and the
  *     sampler's filtering enlarges it back);
  *   - composeBackdropPlate(): the picture placed, adjusted and sampled at a render's size, as
- *     display colors — what a Cycles render is laid over.
+ *     display colors — what a Cycles render is laid over;
+ *   - colorFillOf() / colorFillAt(): the COLOR backdrop — Solid, or a Linear or Radial gradient
+ *     from color 1 to color 2 — as a few numbers for a frame of a given size, and its display
+ *     color at a point of that frame (backdropimage.frag's colorFill() is the twin of the
+ *     second); composeColorPlate(): the same over a render's whole picture.
  *
  * The working image is display-referred RGBA8 (an sRGB-encoded picture, as its file was): the
  * viewport uploads it as an sRGB texture, so its filtering is in linear light, and the CPU
@@ -90,6 +95,43 @@ DecodedImagePtr workingImage(const DecodedImagePtr& source, float blurPercent);
 /// RGB, top row first — with @p flatDisplay (a display color) beside the picture.
 std::vector<float> composeBackdropPlate(const DecodedImage& working, const LightingSettings& settings, int width,
                                         int height, const float flatDisplay[3], float frameSaturation = 1.0f);
+
+/// THE COLOR BACKDROP in a frame of a given size: what backdropimage.frag is pushed and what
+/// colorFillAt reads. A gradient is blended in DISPLAY values (sRGB-encoded), as an image editor
+/// and CSS blend one — the colors as the tab shows them, midway between them half way — and both
+/// colors have the frame's saturation (the cartoon renderer's) already applied.
+///
+/// THE GEOMETRY, as CSS draws a gradient: LINEAR — a line through the centre at the Angle (0 =
+/// up, 90 = to the right), as long as the frame's extent along it (|w sin a| + |h cos a|), so
+/// that with the centre in the middle 0 % and 100 % fall on two opposite corners; a point's place
+/// along the gradient is t = dot(uv - centre, axis) + 0.5. RADIAL — a circle about the centre
+/// (round in PIXELS, whatever the frame's shape), 100 % at the farthest corner: t = |(uv -
+/// centre) · axis|. The stops then give color 1 up to Start, color 2 from End, a blend between
+/// (stops that cross blend the other way; stops that meet make a hard edge).
+struct ColorFill {
+    int   kind = kBackdropFillSolid; ///< kBackdropFill*: Solid (color 1 alone), Linear, Radial
+    float a[3] = {0.0f, 0.0f, 0.0f}; ///< color 1, display
+    float b[3] = {0.0f, 0.0f, 0.0f}; ///< color 2, display
+    float centre[2] = {0.5f, 0.5f};  ///< frame UV, from the top left
+    float axis[2] = {0.0f, 1.0f};    ///< see above, in frame UV
+    float start = 0.0f;              ///< t where color 1 stands
+    float end = 1.0f;                ///< t where color 2 stands
+};
+/// The color backdrop of @p settings in a @p frameWidth × @p frameHeight frame (the settings'
+/// Color mode dials: backdropColor*, backdropGradient*), its colors greyed by @p frameSaturation
+/// below 1.
+ColorFill colorFillOf(const LightingSettings& settings, float frameWidth, float frameHeight, float frameSaturation = 1.0f);
+/// How far from color 1 toward color 2 the point at frame UV (@p u, @p v) lies: 0 .. 1.
+float colorFillShare(const ColorFill& fill, float u, float v);
+/// The display color at frame UV (@p u, @p v), into @p rgb.
+void colorFillAt(const ColorFill& fill, float u, float v, float rgb[3]);
+/// The DITHER a gradient is drawn with, in display values (a fraction of one 8-bit level either
+/// way, by the pixel): two colors a few levels apart across a whole frame would show their steps
+/// as bands. The shader's twin is backdropimage.frag's dither(); interleaved gradient noise.
+float colorFillDither(int x, int y);
+/// The color backdrop of a @p width × @p height picture as DISPLAY colors — RGB, top row first,
+/// dithered as the viewport draws it — what a Cycles render is laid over.
+std::vector<float> composeColorPlate(const LightingSettings& settings, int width, int height, float frameSaturation = 1.0f);
 
 } // namespace pose::backdrop
 

@@ -1542,7 +1542,8 @@ private:
     /// a null image for none) — the layers' backdrop where @p withBackdrop, and with no splat
     /// scene the layers' whole content.
     struct BackdropCapture {
-        DecodedImagePtr  working;
+        DecodedImagePtr  working;       // the image backdrop's picture (null: none)
+        bool             color = false; // … or the COLOR backdrop (its dials are the lighting's)
         LightingSettings lighting;
         float            frameSaturation = 1.0f;
     };

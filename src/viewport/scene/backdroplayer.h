@@ -4,7 +4,8 @@
 /**
  * @file backdroplayer.h
  * @brief THE IMAGE BACKDROP on the GPU: the picture as a texture, and the one fullscreen draw that
- *        puts it behind the scene (backdropimage.frag). The renderer owns one and draws it FIRST
+ *        puts it behind the scene (backdropimage.frag) — and the COLOR backdrop's, the same draw
+ *        with a color fill in the picture's place (no texture needed: a 1 × 1 stands in). The renderer owns one and draws it FIRST
  *        in the HDR scene pass — in every shade mode, in the Rendered mode under the path-traced
  *        picture, in a Cartoon render in place of the paper — never in a headset (a picture fixed
  *        to the eye) or a transparent render.
@@ -40,8 +41,12 @@ struct BackdropPushConstants {
     float adjust[4]; // brightness, contrast, saturation; w = 1: take the color back through the ACES fit
     float flat[4];   // rgb = the flat backdrop beside the picture (linear)
     float shadow[4]; // the Shadow dials (intensity, softness, reach); w = 1: darken the picture by the floor's shadow
+    float fillA[4];  // rgb = color 1 (display); w = the fill: 0 the picture, 1 solid, 2 linear, 3 radial
+    float fillB[4];  // rgb = color 2 (display); w = the stop of color 1
+    float fillAxis[4]; // xy = the centre (frame UV), zw = the axis (backdropimage.h: ColorFill)
+    float fillEnd[4];  // x = the stop of color 2
 };
-static_assert(sizeof(BackdropPushConstants) == 64, "BackdropPushConstants must match backdropimage.frag");
+static_assert(sizeof(BackdropPushConstants) == 128, "BackdropPushConstants must match backdropimage.frag");
 
 class BackdropLayer {
 public:
@@ -58,7 +63,7 @@ public:
     BackdropLayer(const BackdropLayer&) = delete;
     BackdropLayer& operator=(const BackdropLayer&) = delete;
 
-    /// The picture from now on (null: none — nothing is drawn). Uploads on its own submit; the
+    /// The picture from now on (null: none — no picture is drawn). Uploads on its own submit; the
     /// CALLER has made the device idle (the old texture may still be sampled by a frame in
     /// flight). The same image as the last one changes nothing.
     void setImage(const DecodedImagePtr& image);
@@ -75,10 +80,12 @@ public:
     /// dials and, in w, whether the floor's shadow is laid on the picture (backdropimage.frag).
     /// @p tracedSet: the Rendered mode's picture (TracedView::set) to lay over the backdrop in
     /// the picture's own light — the variant pipeline (@p overTracedFragSpirv, set 3); null: the
-    /// backdrop alone.
+    /// backdrop alone. @p fill: THE COLOR BACKDROP in the picture's place (the placement and the
+    /// adjustments are then unread, and no picture is needed); null: the picture, if there is one.
     void record(VkCommandBuffer cmd, const backdrop::Placement& place, const backdrop::Adjust& adjust, bool acesInverse,
                 const glm::vec3& flatLinear, VkDescriptorSet cameraSet, VkDescriptorSet iblSet,
-                const glm::vec4& shadow, VkDescriptorSet tracedSet = VK_NULL_HANDLE) const;
+                const glm::vec4& shadow, const backdrop::ColorFill* fill = nullptr,
+                VkDescriptorSet tracedSet = VK_NULL_HANDLE) const;
 
 private:
     VulkanContext&                  m_context;
@@ -89,6 +96,7 @@ private:
     std::unique_ptr<VulkanPipeline> m_pipeline;
     std::unique_ptr<VulkanPipeline> m_overTraced; // the BACKDROP_OVER_TRACED variant (sets 0-3)
     std::unique_ptr<VulkanTexture>  m_texture;
+    std::unique_ptr<VulkanTexture>  m_blank; // the 1 × 1 the set holds while there is no picture (a color fill reads none)
     DecodedImagePtr                 m_image; // the one the texture was made from (identity: setImage's no-op)
     uint32_t                        m_width = 0;
     uint32_t                        m_height = 0;

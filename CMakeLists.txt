@@ -414,6 +414,12 @@ add_executable(
     src/widgets/dragnumberbox.h
     src/widgets/menupickerbutton.cpp      # push button + exclusive QMenu (the app's "dropdown")
     src/widgets/menupickerbutton.h
+    src/widgets/segmentedbuttons.cpp      # a few choices side by side, one lit (Solid | Linear | Radial)
+    src/widgets/segmentedbuttons.h
+    src/widgets/gradientbar.cpp           # a two-stop gradient: drag a stop, click it for its color
+    src/widgets/gradientbar.h
+    src/widgets/angledial.cpp             # an angle as a dial (a gradient's direction)
+    src/widgets/angledial.h
 
     # --- Properties panels (right-docker tabs) ---
     src/properties/environmentpanel.cpp

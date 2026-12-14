@@ -132,7 +132,7 @@ The **Rendered** shading mode shows a capture too, laid over the traced picture 
 
 ## A picture behind the figure
 
-With the Environment tab's backdrop in the [Image mode](environment.md#a-picture-behind-the-figure), a render puts the picture behind the figure as the viewport does — placed, zoomed, blurred and adjusted the same — and lays the path-traced scene into it as film lays a character into a photographed place:
+With the Environment tab's backdrop in the [Image mode](environment.md#a-picture-behind-the-figure), a render puts the picture behind the figure as the viewport does — placed, zoomed, blurred and adjusted the same — and lays the path-traced scene into it as film lays a character into a photographed place. The [Color mode](environment.md#a-color-or-a-gradient-behind-the-figure)'s color or gradient is laid under a render the same way, at the render's size:
 
 - **The scene is rendered over nothing**, and laid over the picture: her edges, her hair and her lashes are blended against the picture itself, with no line of grey around them.
 - **Her shadow falls on the picture.** With **Shadows** on, the shadow she casts on the floor darkens the picture where it falls, as light does — on whatever the picture shows there.

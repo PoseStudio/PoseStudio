@@ -547,13 +547,17 @@ void VulkanRenderer::setBackdropImage(const DecodedImagePtr& image) {
     m_backdrop->setImage(image);
 }
 
-bool VulkanRenderer::imageBackdropShown() const {
-    return m_backdrop && m_backdrop->hasImage() && m_scene && m_scene->lightingSettings().backdropMode == kBackdropImage;
+bool VulkanRenderer::frameBackdropShown() const {
+    if (!m_backdrop || !m_scene) {
+        return false;
+    }
+    const int mode = m_scene->lightingSettings().backdropMode;
+    return mode == kBackdropColor || (mode == kBackdropImage && m_backdrop->hasImage());
 }
 
 bool VulkanRenderer::recordBackdrop(VkCommandBuffer cmd, VkExtent2D extent, const glm::vec3& flat, uint32_t frameSlot,
                                     bool floorShadow, VkDescriptorSet tracedSet) {
-    if (m_backdropHeld || !imageBackdropShown()) {
+    if (m_backdropHeld || !frameBackdropShown()) {
         return false;
     }
     const LightingSettings& lighting = m_scene->lightingSettings();
@@ -564,8 +568,14 @@ bool VulkanRenderer::recordBackdrop(VkCommandBuffer cmd, VkExtent2D extent, cons
     const float frameSaturation = m_scene->isCartoon() ? std::min(m_scene->toonSettings().saturation, 1.0f) : 1.0f;
     const bool  aces = m_scene->isPbr() && lighting.tonemap;
     const glm::vec4 shadow(lighting.shadowIntensity, lighting.shadowSoftness, lighting.shadowReach, floorShadow ? 1.0f : 0.0f);
+    // The COLOR backdrop is the same draw with its fill in the picture's place.
+    backdrop::ColorFill fill;
+    const bool          color = lighting.backdropMode == kBackdropColor;
+    if (color) {
+        fill = backdrop::colorFillOf(lighting, static_cast<float>(extent.width), static_cast<float>(extent.height), frameSaturation);
+    }
     m_backdrop->record(cmd, place, backdrop::adjustOf(lighting, frameSaturation), aces, flat, m_scene->cameraSet(frameSlot),
-                       m_scene->iblSet(), shadow, tracedSet);
+                       m_scene->iblSet(), shadow, color ? &fill : nullptr, tracedSet);
     return true;
 }
 

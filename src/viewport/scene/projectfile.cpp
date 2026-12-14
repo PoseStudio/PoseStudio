@@ -142,7 +142,12 @@ bool readLightingSettings(const json& j, LightingSettings& s, std::string& at) {
             return false;
         }
     }
-    return readNamed(j, kLightingBackdropModeKey, s.backdropMode, at) && readNamed(j, kLightingBackdropFitKey, s.backdropImageFit, at);
+    for (const LightingChoice& dial : kLightingChoices) {
+        if (!readNamed(j, dial.key, s.*dial.member, at)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// One figure entry: `source` (a non-empty string), `pose` rows of [name, rx, ry, rz], `pins`
@@ -574,8 +579,9 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
     for (const LightingSwitch& dial : kLightingSwitches) {
         settings[dial.key] = s.*dial.member;
     }
-    settings[kLightingBackdropModeKey] = s.backdropMode;
-    settings[kLightingBackdropFitKey] = s.backdropImageFit;
+    for (const LightingChoice& dial : kLightingChoices) {
+        settings[dial.key] = s.*dial.member;
+    }
     root["environment"] = {
         {"hdri", doc.environment.hdri},
         {"settings", std::move(settings)},

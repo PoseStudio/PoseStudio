@@ -144,6 +144,7 @@ bool longestChildDirection(const Armature& arm, int bone, glm::vec3& direction) 
 ///   toon.*                            the cartoon renderer    (scriptToonMetric, vulkanwindow_toon.cpp)
 ///   lamps, lampselected, lamp.*       the light objects       (scriptLampMetric, vulkanwindow_lights.cpp)
 ///   backdrop.*                        the image backdrop      (scriptBackdropMetric, vulkanwindow_backdrop.cpp)
+///   light.*                           the Environment tab's dials, by their keys (lightingsettings.h's tables)
 ///   figures, dirty, shademode, selection, exists.*, count.*   the document and the run's folder
 ///   shot.*, render.*, matfile.*, maticon.*                    pictures read as numbers
 ///   zones, zone, zonename.*, matlinked, mat.*, matimported.*, matmap.*, mattex.*, matstore.*,
@@ -163,6 +164,32 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     // THE IMAGE BACKDROP: backdrop.on / .image / .mode / .width / .height / .failed.
     if (name.startsWith(QLatin1String("backdrop."), Qt::CaseInsensitive)) {
         return scriptBackdropMetric(name, value);
+    }
+    // THE ENVIRONMENT TAB'S DIALS: light.<key>, any dial by its key in lightingsettings.h's
+    // tables (a switch reads 0 / 1, a choice its index) — what the tab's last gesture left.
+    if (name.startsWith(QLatin1String("light."), Qt::CaseInsensitive)) {
+        const QString           key = name.mid(6);
+        const LightingSettings& lighting = m_deferred.lighting;
+        const auto              named = [&key](const char* k) { return key.compare(QLatin1String(k), Qt::CaseInsensitive) == 0; };
+        for (const LightingFloat& dial : kLightingFloats) {
+            if (named(dial.key)) {
+                value = lighting.*dial.member;
+                return true;
+            }
+        }
+        for (const LightingSwitch& dial : kLightingSwitches) {
+            if (named(dial.key)) {
+                value = (lighting.*dial.member) ? 1.0 : 0.0;
+                return true;
+            }
+        }
+        for (const LightingChoice& dial : kLightingChoices) {
+            if (named(dial.key)) {
+                value = lighting.*dial.member;
+                return true;
+            }
+        }
+        return false;
     }
     // THE LIGHT OBJECTS: lamps, lampselected, lamp.<n>.<field> (scriptLampMetric).
     if (name.startsWith(QLatin1String("lamp"), Qt::CaseInsensitive)) {
@@ -250,6 +277,28 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
         if (what == QLatin1String("likeref")) {
             value = changeCorrelation(s.shotImage, s.shotReference, s.shotBase); // (see `shotbase`)
             return comparable(s.shotImage, s.shotReference) && comparable(s.shotImage, s.shotBase);
+        }
+        // shot.px.<r|g|b>.<x>.<y>: the shot at x, y percent of its width and height — the mean of
+        // a 5 × 5 block, 8-bit display values (lum: the three channels' mean).
+        if (what.startsWith(QLatin1String("px."))) {
+            const QStringList part = what.mid(3).split(QLatin1Char('.'));
+            const int         channel = part.isEmpty() ? -1 : channelIndex(part[0]);
+            if (part.size() != 3 || (channel < 0 && part[0] != QLatin1String("lum")) || channel == 3 || s.shotImage.isNull()) {
+                return false;
+            }
+            const int w = s.shotImage.width();
+            const int h = s.shotImage.height();
+            const int cx = std::clamp(static_cast<int>(part[1].toDouble() / 100.0 * w), 2, w - 3);
+            const int cy = std::clamp(static_cast<int>(part[2].toDouble() / 100.0 * h), 2, h - 3);
+            double    sum = 0.0;
+            for (int y = cy - 2; y <= cy + 2; ++y) {
+                const uchar* row = s.shotImage.constScanLine(y); // (RGB888)
+                for (int x = cx - 2; x <= cx + 2; ++x) {
+                    sum += channel < 0 ? (row[3 * x] + row[3 * x + 1] + row[3 * x + 2]) / 3.0 : row[3 * x + channel];
+                }
+            }
+            value = sum / 25.0;
+            return true;
         }
         const bool    darkest = what == QLatin1String("darkest");
         bool          numbered = false;
@@ -381,6 +430,31 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
         } else if (what == QLatin1String("likeref")) {
             value = changeCorrelation(s.renderImage, s.renderReference, s.renderBase); // (see `shotbase`)
             return comparable(s.renderImage, s.renderReference) && comparable(s.renderImage, s.renderBase);
+        } else if (what.startsWith(QLatin1String("px."))) {
+            // render.px.<r|g|b|a|lum>.<x>.<y>: the render at x, y percent of its width and
+            // height — the mean of a 5 × 5 block, 8-bit display values.
+            const QStringList part = what.mid(3).split(QLatin1Char('.'));
+            const int         channel = part.isEmpty() ? -1 : channelIndex(part[0]);
+            if (part.size() != 3 || (channel < 0 && part[0] != QLatin1String("lum")) || s.renderImage.isNull() ||
+                s.renderImage.width() < 5 || s.renderImage.height() < 5) {
+                return false;
+            }
+            const int w = s.renderImage.width();
+            const int h = s.renderImage.height();
+            const int cx = std::clamp(static_cast<int>(part[1].toDouble() / 100.0 * w), 2, w - 3);
+            const int cy = std::clamp(static_cast<int>(part[2].toDouble() / 100.0 * h), 2, h - 3);
+            double    sum = 0.0;
+            for (int y = cy - 2; y <= cy + 2; ++y) {
+                for (int x = cx - 2; x <= cx + 2; ++x) {
+                    const QRgb pixel = s.renderImage.pixel(x, y);
+                    sum += channel == 0   ? qRed(pixel)
+                           : channel == 1 ? qGreen(pixel)
+                           : channel == 2 ? qBlue(pixel)
+                           : channel == 3 ? qAlpha(pixel)
+                                          : (qRed(pixel) + qGreen(pixel) + qBlue(pixel)) / 3.0;
+                }
+            }
+            value = sum / 25.0;
         } else if (what.startsWith(QLatin1String("probe."))) {
             // The last render where the probe's world point is seen: the mean of a 5 x 5 block,
             // as 8-bit display values (lum: the three channels' mean). UNKNOWN — the expectation

@@ -184,3 +184,120 @@ expect backdrop.mode == 3
 expect backdrop.image == 1
 shot 24_from_the_library
 expect backdrop.on == 1
+# THE COLOR BACKDROP (2026-12-14): Backdrop Mode `Color` — one color (Fill: Solid), or two in a
+# Linear or a Radial gradient — in every shading mode, through undo and a project. Driven through
+# the tab's own controls: the Fill (`environment.backdropfill`, `choose`: 0 Solid, 1 Linear,
+# 2 Radial), the colors (`ui call environment.panel 0 setBackdropColor1Rgb <0xRRGGBB as a
+# decimal number>`: what an accepted pick in the color dialog runs), the gradient's stops (its
+# bar's handles, `moveStartTo` / `moveEndTo`, and the two boxes under it,
+# `environment.gradientstop` 0 / 1), the Angle (its dial, `turnTo`, and its box,
+# `environment.dial 11`) and the Center (`environment.dial 12`, `13`). The frame is read off the
+# shots along their top row, `shot.px.<channel>.<x%>.<y%>`, above the figure's head. The tab is
+# brought forward for the rows' visibility (`uivisible`).
+ui pick sidepanel 0 5
+view home
+backdrop none
+ui pick environment.backdrop 0 4
+expect backdrop.mode == 4
+expect backdrop.on == 1
+expect light.backdropColorFill == 0
+expect uivisible.environment.backdropfill.0 == 1
+expect uivisible.environment.backdropcolor.0 == 1
+expect uivisible.environment.backdropcolor.1 == 0
+expect uivisible.environment.gradient.0 == 0
+expect uivisible.environment.backdropimage.0 == 0
+expect uivisible.environment.dial.1 == 0
+# Solid: color 1 over the whole frame, as the screen shows the color (#B03030).
+ui call environment.panel 0 setBackdropColor1Rgb 11546672
+shot 30_color_solid
+expect shot.px.r.2.2 > 172
+expect shot.px.r.2.2 < 180
+expect shot.px.g.2.2 > 44
+expect shot.px.g.2.2 < 52
+expect shot.px.r.98.2 > 172
+# The grid is not drawn over it; the figure is drawn in front of it.
+expect shot.px.r.50.50 < 172
+# Linear: color 2 (#2040C0) joins; the gradient runs at the Angle — 180 (down) at first, then
+# turned on the dial to 90: color 1 on the left, color 2 on the right, the box following the dial.
+ui call environment.backdropfill 0 choose 1
+ui call environment.panel 0 setBackdropColor2Rgb 2113728
+expect light.backdropColorFill == 1
+expect uivisible.environment.backdropcolor.1 == 1
+expect uivisible.environment.gradient.0 == 1
+expect uivisible.environment.dial.11 == 1
+expect uivisible.environment.dial.12 == 1
+shot 31_linear_down
+expect shot.px.r.2.2 > 160
+expect shot.px.r.98.2 > 160
+ui call environment.angledial 0 turnTo 90
+expect light.backdropGradientAngle == 90
+expect uivalue.environment.dial.11 == 90
+shot 32_linear_right
+expect shot.px.r.2.2 > 160
+expect shot.px.b.2.2 < 70
+expect shot.px.r.98.2 < 50
+expect shot.px.b.98.2 > 180
+# The stops: both moved to the middle make a hard edge there (the bar's handles, one undo step
+# each, the boxes following); then put back through the boxes.
+ui call environment.gradient 0 moveStartTo 50
+ui call environment.gradient 0 moveEndTo 50
+expect light.backdropGradientStart == 50
+expect uivalue.environment.gradientstop.0 == 50
+expect uivalue.environment.gradientstop.1 == 50
+shot 33_hard_edge
+expect shot.px.r.40.2 > 172
+expect shot.px.b.60.2 > 188
+undo
+expect light.backdropGradientEnd == 100
+expect uivalue.environment.gradientstop.1 == 100
+ui set environment.gradientstop 0 0
+expect light.backdropGradientStart == 0
+# Radial: about the Center — moved to the frame's top-left corner — color 1 there, color 2 at the
+# farthest corner; the Angle is a linear gradient's alone.
+ui call environment.backdropfill 0 choose 2
+expect uivisible.environment.dial.11 == 0
+ui set environment.dial 12 0
+ui set environment.dial 13 100
+expect light.backdropGradientCenterX == 0
+expect light.backdropGradientCenterY == 100
+shot 34_radial_corner
+expect shot.px.r.2.2 > 165
+expect shot.px.b.98.2 > 150
+ui click environment.restore 12
+ui click environment.restore 13
+shot 35_radial_centre
+expect shot.px.b.2.2 > 150
+# In other shading modes (the paper of the cartoon one replaced, as by a picture).
+shade 4
+shot 36_cartoon
+expect shot.px.b.2.2 > 150
+shade 6
+shot 37_clay
+expect shot.px.b.2.2 > 150
+shade 0
+# The fill's restore: Solid again, one undo step; undone, Radial again.
+ui click environment.fillrestore 0
+expect light.backdropColorFill == 0
+expect uivisible.environment.gradient.0 == 0
+undo
+expect light.backdropColorFill == 2
+expect uivisible.environment.gradient.0 == 1
+# THE PROJECT carries the Color mode and every one of its dials, and the tab follows the open.
+ui set environment.dial 12 30
+saveproject color.pss
+expect dirty == 0
+new
+expect backdrop.mode == 0
+openproject color.pss
+expect backdrop.mode == 4
+expect backdrop.on == 1
+expect dirty == 0
+expect light.backdropColorFill == 2
+expect light.backdropGradientCenterX == 30
+expect light.backdropColorR > 0.43
+expect light.backdropColorR < 0.44
+expect uivalue.environment.dial.12 == 30
+expect uivisible.environment.gradient.0 == 1
+shot 38_project_reopened
+expect shot.px.r.2.2 > 80
+expect shot.px.r.2.2 < 125

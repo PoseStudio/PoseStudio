@@ -246,6 +246,20 @@ ProjectDocument makeDoc() {
     ls.backdropImageContrast = 118.75f;
     ls.backdropImageSaturation = 43.25f;
     ls.backdropImageBlur = 27.5f;
+    // … and the COLOR BACKDROP's (2026-12-14): the fill, the two colors, the gradient's angle,
+    // centre and stops.
+    ls.backdropColorFill = 2;
+    ls.backdropColorR = 0.625f;
+    ls.backdropColorG = 0.125f;
+    ls.backdropColorB = 0.0625f;
+    ls.backdropColor2R = 0.03125f;
+    ls.backdropColor2G = 0.25f;
+    ls.backdropColor2B = 0.75f;
+    ls.backdropGradientAngle = 135.0f;
+    ls.backdropGradientCenterX = 22.5f;
+    ls.backdropGradientCenterY = 81.25f;
+    ls.backdropGradientStart = 12.5f;
+    ls.backdropGradientEnd = 87.5f;
 
     // Four light objects: a spotlight with every field off its default, an area light switched
     // off that casts no shadow, a sun, and one left as it is made.
@@ -397,6 +411,10 @@ void checkRoundTrip() {
     check(out.environment.settings.backdropImageFit == 2 && out.environment.settings.backdropImageZoom == 137.5f &&
               out.environment.settings.backdropImageBlur == 27.5f,
           "the image backdrop's fit and dials");
+    check(out.environment.settings.backdropColorFill == 2 && out.environment.settings.backdropColor2B == 0.75f &&
+              out.environment.settings.backdropGradientAngle == 135.0f &&
+              out.environment.settings.backdropGradientCenterY == 81.25f && out.environment.settings.backdropGradientEnd == 87.5f,
+          "the color backdrop's fill, colors and gradient");
     const pose::LightingSettings& ls = out.environment.settings;
     check(ls.exposure == 0.9f && ls.keyIntensity == 1.4f && !ls.tonemap && !ls.shadowsEnabled && ls.backdropMode == 2,
           "environment settings (incl. the bool dials and the backdrop's mode)");
@@ -406,8 +424,10 @@ void checkRoundTrip() {
         // (… which compares a dial only if the document moved it: every one of the settings' own
         // tables must be off its default there.)
         const pose::LightingSettings fresh;
-        bool                         allMoved = in.environment.settings.backdropMode != fresh.backdropMode &&
-                           in.environment.settings.backdropImageFit != fresh.backdropImageFit;
+        bool                         allMoved = true;
+        for (const pose::LightingChoice& dial : pose::kLightingChoices) {
+            allMoved = allMoved && in.environment.settings.*dial.member != fresh.*dial.member;
+        }
         for (const pose::LightingFloat& dial : pose::kLightingFloats) {
             allMoved = allMoved && in.environment.settings.*dial.member != fresh.*dial.member;
         }
@@ -544,6 +564,9 @@ void checkErrorsSayWhere() {
           "error: a backdrop picture that is no path is named");
     check(rejected("where7c.json", R"("environment":{"settings":{"backdropImageFit":"wide"}})") && has("\"backdropImageFit\""),
           "error: ... and a fit that is no number");
+    check(rejected("where7d.json", R"("environment":{"settings":{"backdropColorFill":"radial"}})") &&
+              has("\"backdropColorFill\""),
+          "error: ... and a color fill that is no number");
     check(rejected("where8.json", R"("camera":{"distance":"far"})") && has("camera") && has("\"distance\""),
           "error: a bad camera value is named");
     check(rejected("where9.json", R"("cartoon":{"lineWidth":"thick"})") && has("cartoon") && has("\"lineWidth\""),
@@ -671,6 +694,10 @@ void checkForwardCompatibility() {
     check(d.environment.backdropImage.empty() && d.environment.settings.backdropImageFit == 0 &&
               d.environment.settings.backdropImageZoom == 100.0f && d.environment.settings.backdropMode == 0,
           "a project from before image backdrops has none, its dials at their defaults");
+    check(d.environment.settings.backdropColorFill == 0 &&
+              d.environment.settings.backdropColorR == pose::LightingSettings().backdropColorR &&
+              d.environment.settings.backdropGradientEnd == 100.0f,
+          "... nor color backdrop dials: those at their defaults too");
     // (Joined pins: a file from before there were any names none; one that is no pair of names
     // rejects the file, as a pin that is no name does.)
     check(d.figures.size() == 1 && d.figures[0].joinedPins.empty(), "a figure that names no joined pins has none");

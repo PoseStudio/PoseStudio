@@ -140,6 +140,7 @@ int main(int argc, char *argv[]) {
     documents->setViewportWidget(viewport); // (the window title follows the document from here on)
 
     QTabWidget *sidePanel = new QTabWidget(mainSplitter);
+    sidePanel->setProperty("testId", QStringLiteral("sidepanel")); // (a script's `ui pick sidepanel 0 <tab>` brings a tab forward)
     sidePanel->setTabPosition(QTabWidget::West);
 
     AssetManagerWidget *assetsTab = new AssetManagerWidget();

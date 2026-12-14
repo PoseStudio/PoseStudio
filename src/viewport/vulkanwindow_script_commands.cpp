@@ -1158,7 +1158,7 @@ ScriptFlow VulkanWindow::scriptLightingCommand(const QString& cmd, const QString
     if (command.is("light", 3)) {
         // light <dial> <value>: one of the Environment tab's dials, as the tab sets it (no undo
         // entry; the tab's own widgets are not told). THE DIALS ARE lightingsettings.h's TABLES
-        // — kLightingFloats, kLightingSwitches and the backdrop mode: a dial is named by its key
+        // — kLightingFloats, kLightingSwitches and kLightingChoices: a dial is named by its key
         // there (the project file's own name for it, in any case: `light shadowReach 3`), so a
         // dial added to the struct is a dial the scripts can set, with nothing to add here. What
         // is kept here is only the scripts' SHORT NAMES for some of them.
@@ -1194,13 +1194,11 @@ ScriptFlow VulkanWindow::scriptLightingCommand(const QString& cmd, const QString
                 known = true;
             }
         }
-        if (named(kLightingBackdropModeKey)) {
-            lighting.backdropMode = static_cast<int>(value);
-            known = true;
-        }
-        if (named(kLightingBackdropFitKey)) {
-            lighting.backdropImageFit = static_cast<int>(value);
-            known = true;
+        for (const LightingChoice& entry : kLightingChoices) {
+            if (named(entry.key)) {
+                lighting.*entry.member = static_cast<int>(value);
+                known = true;
+            }
         }
         if (!known) {
             say("[ikscript]   unknown light dial '%s'\n", qPrintable(w[1]));

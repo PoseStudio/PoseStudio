@@ -6,7 +6,13 @@
 
 // THE IMAGE BACKDROP (scene/backdropimage.h): a picture behind the scene, in every shade mode,
 // drawn FIRST in the HDR scene pass so that everything after — the meshes, the floor's shadow,
-// a path-traced picture with a transparent film — lies over it in linear light.
+// a path-traced picture with a transparent film — lies over it in linear light. AND THE COLOR
+// BACKDROP (2026-12-14): one color, or two in a linear or radial gradient, in the picture's
+// place — drawn by this same shader as a picture with no texels (pc.fillA.w names the fill), so
+// it comes out of the frame as the tab shows it, takes the floor's shadow and lies under a
+// render exactly as a picture does. The gradient's geometry is worked out on the CPU
+// (backdropimage.h: colorFillOf) and blended here in display values, dithered by a fraction of a
+// level (colorFillDither is dither()'s twin) so that a slow gradient shows no bands.
 //
 // The picture is a photograph: DISPLAY colors, to come out of the frame as its file holds them.
 // So what is written is the display color taken back through the frame's own display transform
@@ -34,7 +40,7 @@
 // Inputs:  set 0 the camera block (the eye ray, the key light's matrix); set 1.0 the picture (an
 //          sRGB texture with mips: sampled as linear light); set 2 bindings 2/3 the scene's
 //          shadow map (the scene's set-3 layout); push: the placement, the adjustments and the
-//          decode, the flat backdrop, the shadow dials.
+//          decode, the flat backdrop, the shadow dials, the color fill (w = 0: the picture).
 // Outputs: location 0 -> the HDR color (linear; alpha = minus the picture's coverage).
 //
 // THE VARIANT backdroptraced.frag (BACKDROP_OVER_TRACED; cmake/Shaders.cmake's SHADER_VARIANTS):
@@ -67,6 +73,10 @@ layout(push_constant) uniform PC {
     vec4 flatColor; // rgb = the flat backdrop beside the picture (LINEAR: the frame's clear color)
     vec4 shadow;    // x = intensity, y = softness, z = reach (the Shadow dials); w = 1: draw the
                     // floor's shadow (0: a path-traced picture brings its own)
+    vec4 fillA;     // rgb = color 1 (DISPLAY); w = the fill: 0 the picture, 1 solid, 2 linear, 3 radial
+    vec4 fillB;     // rgb = color 2 (display); w = the stop of color 1 (t)
+    vec4 fillAxis;  // xy = the centre (frame UV), zw = the axis (backdropimage.h: ColorFill)
+    vec4 fillEnd;   // x = the stop of color 2 (t)
 } pc;
 
 layout(location = 0) in vec2 vUv;
@@ -140,6 +150,26 @@ vec3 frameOf(vec3 shown) {
     return pc.adjust.w > 0.5 ? acesInverse(shown) : shown;
 }
 
+// backdropimage.cpp's colorFillShare(): how far from color 1 toward color 2 this pixel lies.
+float colorFillShare(vec2 frameUv) {
+    if (pc.fillA.w < 1.5) {
+        return 0.0; // solid
+    }
+    vec2  d = frameUv - pc.fillAxis.xy;
+    float t = pc.fillA.w < 2.5 ? dot(d, pc.fillAxis.zw) + 0.5 : length(d * pc.fillAxis.zw);
+    float span = pc.fillEnd.x - pc.fillB.w;
+    if (abs(span) < 1e-4) {
+        return (span >= 0.0 ? t >= pc.fillB.w : t < pc.fillB.w) ? 1.0 : 0.0; // the stops meet: a hard edge
+    }
+    return clamp((t - pc.fillB.w) / span, 0.0, 1.0);
+}
+
+// backdropimage.cpp's colorFillDither(): interleaved gradient noise, a level's share either way.
+float dither() {
+    float noise = 52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)));
+    return (fract(noise) - 0.5) / 255.0;
+}
+
 void main() {
     vec2 uv = vUv * pc.place.xy + pc.place.zw;
     // (The footprint is taken before the per-pixel branch below: under it an implicit level of
@@ -151,7 +181,15 @@ void main() {
     // beside it the frame's flat backdrop; the floor's shadow takes its share of that light.
     vec3  shown = shownOf(pc.flatColor.rgb);
     float cover = 0.0;
-    if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+    if (pc.fillA.w > 0.5) {
+        // The COLOR backdrop: the whole frame, in display values (a gradient dithered).
+        vec3 display = mix(pc.fillA.rgb, pc.fillB.rgb, colorFillShare(vUv));
+        if (pc.fillA.w > 1.5) {
+            display = clamp(display + dither(), vec3(0.0), vec3(1.0));
+        }
+        shown = decodeSrgb(display);
+        cover = 1.0;
+    } else if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
         // (Held off the picture's edge by half a texel: the sampler repeats, and the texel beyond
         // the border is the opposite edge's.)
         vec2 texel = 0.5 / vec2(textureSize(uPicture, 0));

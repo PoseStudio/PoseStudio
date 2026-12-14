@@ -4,7 +4,7 @@ The **Environment** tab on the side panel lights the scene. In the PBR shading m
 
 For lamps, spotlights and softboxes of your own, placed in the scene, see [Lights](lights.md): they add to everything on this page.
 
-Every dial is a **scrub field**: drag left or right across it to change the value, or click it once to type a number. Hold **Shift** while you drag for fine control — a tenth of the step, at a tenth of the speed (see [Fine control](interface.md#value-fields-and-fine-control)). Each row has a small **restore** button that returns that one setting to its default, and **Restore All Defaults** at the bottom resets everything. Rest the pointer on a row for a line about what it does. A row that has nothing to act on at the moment is greyed, with its value kept: the backdrop's Blur and Brightness while the backdrop is Off, Dome radius in any mode but Dome, and the shadow's Intensity, Softness and Reach while shadows are off. The [backdrop picture](#a-picture-behind-the-figure)'s rows are shown only in the Image mode, and the panorama backdrop's only outside it. Changes show immediately, and each one is an undo step (`Ctrl+Z`) like a pose edit — except choosing an HDRI, which is not undoable. (Choosing a backdrop picture is.)
+Every dial is a **scrub field**: drag left or right across it to change the value, or click it once to type a number. Hold **Shift** while you drag for fine control — a tenth of the step, at a tenth of the speed (see [Fine control](interface.md#value-fields-and-fine-control)). Each row has a small **restore** button that returns that one setting to its default, and **Restore All Defaults** at the bottom resets everything. Rest the pointer on a row for a line about what it does. A row that has nothing to act on at the moment is greyed, with its value kept: the backdrop's Blur and Brightness while the backdrop is Off, Dome radius in any mode but Dome, and the shadow's Intensity, Softness and Reach while shadows are off. The [backdrop picture](#a-picture-behind-the-figure)'s rows are shown only in the Image mode, the [backdrop color](#a-color-or-a-gradient-behind-the-figure)'s only in the Color mode, and the panorama backdrop's only outside both. Changes show immediately, and each one is an undo step (`Ctrl+Z`) like a pose edit — except choosing an HDRI, which is not undoable. (Choosing a backdrop picture is.)
 
 ## Choosing an HDRI
 
@@ -40,7 +40,7 @@ What is drawn *behind* the figure. Lighting is unaffected by the backdrop mode: 
 
 | Setting | Range | Default | What it does |
 | --- | --- | --- | --- |
-| **Mode** | Off / Environment / Dome / Image | Off | *Off* keeps the plain viewport grey. *Environment* shows the panorama all around, as an infinite sphere. *Dome* projects the panorama's ground onto the floor, so the figure stands on the environment's floor and its shadow falls on it. *Image* puts a picture behind the figure, in every shading mode and in a render — see below. Environment and Dome show in the PBR mode only. |
+| **Mode** | Off / Environment / Dome / Image / Color | Off | *Off* keeps the plain viewport grey. *Environment* shows the panorama all around, as an infinite sphere. *Dome* projects the panorama's ground onto the floor, so the figure stands on the environment's floor and its shadow falls on it. *Image* puts a picture behind the figure, and *Color* one color or a two-color gradient, in every shading mode and in a render — see below. Environment and Dome show in the PBR mode only. |
 | **Blur** | 0 – 4 | 1 | Defocuses the backdrop, in steps; 0 is sharp. |
 | **Brightness** | 0 – 2 | 1 | The backdrop's own exposure — turn the background a stop down without darkening the figure. |
 | **Dome radius** | 2 – 100 | 12 | The size of the dome in metres. Smaller domes bring the floor's features closer. |
@@ -72,6 +72,30 @@ There is no rotation: a backdrop is upright, as it was photographed.
 **Saved with the project.** A [project](project-files.md) remembers the Image mode, the picture and every setting. If the picture is no longer where the project says — a project opened on another computer, or a library moved — PoseStudio looks for a picture of the same file name in the `Backdrops` folders of the *Built-In* library and of your own and uses it; found nowhere, the backdrop is turned off and the log says so. A project saved before there were picture backdrops opens with the backdrop as it was saved.
 
 **In VR Mode** the headset shows no picture backdrop (a picture fixed to the eyes is no backdrop to a head that turns): it shows the viewport's grey behind the figure, and the desktop window does the same while VR Mode is on.
+
+### A color or a gradient behind the figure
+
+The **Color** mode puts one color behind the figure, or two colors blended across the frame — a studio's seamless paper, a sky, a spotlight's pool on a dark wall. It behaves as a [picture](#a-picture-behind-the-figure) does: it shows in every shading mode, in the [Rendered](shading.md#the-rendered-mode) mode and in a [render](rendering.md#a-picture-behind-the-figure), it is the back of the frame whatever the view, the figure's floor shadow falls on it, and it lights nothing. The colors come out as you choose them, whatever the exposure.
+
+| Setting | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Fill** | Solid / Linear / Radial | Solid | *Solid* fills the frame with one color. *Linear* blends two colors along a line across the frame, at the **Angle**. *Radial* blends them out from the **Center** in a circle. |
+| **Color** (**Color 1**) | | light grey | The backdrop's color — with a gradient, the color it starts with. Click the swatch to choose it. |
+| **Color 2** | | dark grey | The color a gradient ends with. Shown with a gradient only. |
+| **Gradient** | 0 – 100, 0 – 100 | 0, 100 | Where each color stands along the gradient, in percent — see below. Shown with a gradient only. |
+| **Angle (°)** | 0 – 360 | 180 | The way a *Linear* gradient runs from color 1 to color 2: 0 is upward, 90 to the right, 180 downward. Shown with a linear gradient only. |
+| **Center X (%)** | 0 – 100 | 50 | A linear gradient's middle, or a radial gradient's centre: across the frame from its left edge (0) to its right (100). |
+| **Center Y (%)** | 0 – 100 | 50 | The same up the frame, from its bottom edge (0) to its top (100). |
+
+**The gradient row** shows the gradient as it is drawn, with a handle for each color on it. **Drag a handle** to move where its color stands — hold **Shift** to move it by tenths — and **click a handle** to choose its color, as the swatches above do. The two numbers under the bar are the same two places, to type or scrub: before the first, the frame is color 1; beyond the second, color 2; between them the two blend. Put both on one number for a hard edge between the colors; cross them, and the blend runs the other way.
+
+**What 0 and 100 are.** A *linear* gradient runs through its Center at the Angle, from one corner of the frame to the opposite one: with the Center in the middle, 0 falls on one corner and 100 on the other, whatever the frame's shape. A *radial* gradient is a circle about its Center — round on screen, whatever the frame's shape — with 0 at the Center and 100 at the frame's farthest corner. Pull the second handle in for a smaller pool of color 1 with color 2 all round it.
+
+**The Angle** has a dial beside its number: press on the dial and drag round it to point the gradient, with **Shift** in steps of 15°.
+
+The colors blend as they look on screen, as an image editor and a web page blend them. A gradient is drawn with a fine dither — a fraction of one level of brightness, pixel by pixel — so that a slow gradient across the whole frame shows no bands.
+
+**Restore All Defaults** turns the Color mode off and returns its settings to the table's; each row has its restore button. Every change is an undo step — a color chosen in the dialog, a handle dragged, the dial turned. A [project](project-files.md) remembers the Color mode and every setting. **In VR Mode** the headset shows no color backdrop, as it shows no picture.
 
 ## Exposure and tone
 
@@ -123,4 +147,5 @@ The key light's shadow, both on the figure and on the floor. The floor shadow is
 - For a quick portrait: pick a studio panorama, set the backdrop to *Off* or a blurred *Environment*, and bring the key light's elevation up to 30–40°.
 - For an outdoor scene: choose an outdoor panorama with a visible sun, set the backdrop to *Dome* so she stands on its ground, and let the auto-aimed key light cast the shadow.
 - To put her in a photographed room: set the backdrop to *Image*, choose the picture, aim the key light from where the picture's window or lamp is, so her shadow falls the way the room's shadows do, and move the camera until her feet stand on the room's floor.
+- For a studio look: set the backdrop to *Color* with a *Radial* fill, a light color 1 behind her and a darker color 2 at the edges, and pull the second stop in until the pool of light frames her; or a *Linear* fill at 180°, light above and darker toward the floor, like a lit paper sweep.
 - The lighting dials are on the same undo history as poses, so `Ctrl+Z` after a lighting change undoes the lighting change, not your last pose edit.

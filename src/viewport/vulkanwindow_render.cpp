@@ -277,13 +277,14 @@ void VulkanWindow::captureRenderLighting(RenderSnapshot& snapshotRef) const {
 std::shared_ptr<RenderSplatLayers> VulkanWindow::captureSplatLayers(int width, int height,
                                                                     const renderapi::Environment& environment, bool floorShadows,
                                                                     const BackdropCapture& backdrop, bool withBackdrop) {
-    const bool picture = withBackdrop && backdrop.working != nullptr;
+    const bool picture = withBackdrop && (backdrop.working != nullptr || backdrop.color);
     if (!m_renderer || width < 1 || height < 1 || (!scene().hasSplats() && !picture)) {
         return nullptr;
     }
     // THE IMAGE BACKDROP: the picture placed and adjusted for this render (scene/backdropimage.h),
     // as display colors, taken back to the radiance (before the exposure) that the composite
     // shows as them — and beside it the render's flat backdrop, as the viewport shows its grey.
+    // THE COLOR BACKDROP likewise: its fill at the render's size (composeColorPlate).
     std::vector<float> plate;
     if (picture) {
         const bool  tonemap = backdrop.lighting.tonemap;
@@ -293,7 +294,9 @@ std::shared_ptr<RenderSplatLayers> VulkanWindow::captureSplatLayers(int width, i
             flat[c] = displayEncode(environment.backdropColor[c] * exposure, tonemap);
         }
         const std::vector<float> display =
-            backdrop::composeBackdropPlate(*backdrop.working, backdrop.lighting, width, height, flat, backdrop.frameSaturation);
+            backdrop.color ? backdrop::composeColorPlate(backdrop.lighting, width, height, backdrop.frameSaturation)
+                           : backdrop::composeBackdropPlate(*backdrop.working, backdrop.lighting, width, height, flat,
+                                                            backdrop.frameSaturation);
         plate.resize(display.size());
         parallelFor(height, [&](int y) {
             const std::size_t row = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 3u;
@@ -424,7 +427,7 @@ std::uint64_t VulkanWindow::renderStamp(bool cartoon) {
     const bool  sceneSame = s.read && models == s.models && live.modelsRevision() == s.modelsRevision &&
                            live.lightingSettings() == s.lighting && live.lights() == s.lights &&
                            m_appliedEnvironmentPath == s.environment && m_appliedEnvironmentScale == s.environmentScale &&
-                           m_deferred.backdropImagePath == s.backdrop && m_renderer->imageBackdropShown() == s.backdropShown &&
+                           m_deferred.backdropImagePath == s.backdrop && m_renderer->frameBackdropShown() == s.backdropShown &&
                            m_renderer->camera().view() == s.view && m_renderer->camera().projection() == s.projection &&
                            pixels.width() == s.width && pixels.height() == s.height;
     if (!sceneSame) {
@@ -435,7 +438,7 @@ std::uint64_t VulkanWindow::renderStamp(bool cartoon) {
         s.environment = m_appliedEnvironmentPath;
         s.environmentScale = m_appliedEnvironmentScale;
         s.backdrop = m_deferred.backdropImagePath;
-        s.backdropShown = m_renderer->imageBackdropShown();
+        s.backdropShown = m_renderer->frameBackdropShown();
         s.view = m_renderer->camera().view();
         s.projection = m_renderer->camera().projection();
         s.width = pixels.width();
@@ -717,14 +720,19 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
 
     // The scene's Gaussian splats: a render composites them from layers this window draws when
     // the render's size is known (captureSplatLayers) — and the IMAGE BACKDROP the same way, the
-    // picture as the capture found it (its working image and dials, held by the source).
+    // picture as the capture found it (its working image and dials, held by the source), and the
+    // COLOR BACKDROP (its dials alone).
     BackdropCapture backdrop;
-    if (m_renderer->imageBackdropShown() || backdropWanted()) {
+    if (lighting.backdropMode == kBackdropColor) {
+        backdrop.color = true;
+        backdrop.lighting = lighting;
+        backdrop.frameSaturation = scene().isCartoon() ? std::min(m_deferred.toon.saturation, 1.0f) : 1.0f;
+    } else if (m_renderer->frameBackdropShown() || backdropWanted()) {
         backdrop.working = backdropWorkingNow();
         backdrop.lighting = lighting;
         backdrop.frameSaturation = scene().isCartoon() ? std::min(m_deferred.toon.saturation, 1.0f) : 1.0f;
     }
-    if (snapshot->splatScenes > 0 || backdrop.working) {
+    if (snapshot->splatScenes > 0 || backdrop.working || backdrop.color) {
         const QPointer<VulkanWindow>  self(this);
         const renderapi::Environment  environment = snapshot->description.environment; // (file: the snapshot's string, which the session holds)
         const bool                    floorShadows = snapshot->description.floorShadows != 0;

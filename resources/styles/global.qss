@@ -132,6 +132,47 @@ QCheckBox::indicator:checked {
 }
 
 /* ========================================================================= */
+/* [ SEGMENTED CHOICES (widgets/segmentedbuttons.h) ]                        */
+/* ========================================================================= */
+/* A few words side by side in one rounded field, the chosen one lit in the selection blue (the
+   Environment tab's backdrop fill: Solid | Linear | Radial). The segments share their borders:
+   all but the first draw no left edge; the ends are rounded by the `segment` property. */
+#SegmentedButtons QToolButton {
+    background-color: #2a2b2d;
+    color: #d0d0d3;
+    border: 1px solid #4a4b4d;
+    border-left: none;
+    border-radius: 0px;
+    padding: 4px 8px;
+    min-height: 18px;
+    font-size: 12px;
+}
+#SegmentedButtons QToolButton[segment="first"] {
+    border-left: 1px solid #4a4b4d;
+    border-top-left-radius: 4px;
+    border-bottom-left-radius: 4px;
+}
+#SegmentedButtons QToolButton[segment="last"] {
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+}
+#SegmentedButtons QToolButton[segment="only"] {
+    border-left: 1px solid #4a4b4d;
+    border-radius: 4px;
+}
+#SegmentedButtons QToolButton:hover {
+    color: #ffffff;
+}
+#SegmentedButtons QToolButton:checked {
+    background-color: #314D7A;
+    color: #ffffff;
+}
+#SegmentedButtons QToolButton:disabled {
+    color: #6f7073;
+    background-color: #262729;
+}
+
+/* ========================================================================= */
 /* [ DIALOGS (QMessageBox, etc.) ]                                          */
 /* ========================================================================= */
 

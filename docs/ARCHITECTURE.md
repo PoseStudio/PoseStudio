@@ -35,7 +35,7 @@ src/main.cpp                 wiring only: the startup order, the tabs, the signa
   assets/                    the library browsers        ┐ the tabs of the
   properties/                the property tabs           ┘ side panel
   preferences/  help/  render/    the windows a menu opens
-  widgets/                   two controls every panel uses
+  widgets/                   the controls the panels share
   viewport/                  the 3D view
       ViewportWidget         the ONE class the rest of the application talks to
       VulkanWindow           Qt's side of the engine: input, gestures, undo, the posing tick
@@ -279,7 +279,9 @@ gesture) — and talk to the engine only through `ViewportWidget`.
 in the executable), `WhatsNewDialog`, `LicenseNotice`, `SupportDialog` (Help → Support: the
 ways to get help). **`src/widgets/`** — the two standard
 controls: `DragNumberBox` (every bounded number: a scrub field) and `MenuPickerButton` (every
-dropdown: a button that opens a real `QMenu`).
+dropdown: a button that opens a real `QMenu`); and three the Environment tab's color backdrop
+brought: `SegmentedButtons` (a row of choices, one checked), `GradientBar` (a two-color gradient
+with a handle for each color) and `AngleDial` (a direction, dragged round a circle).
 
 **`src/render/` — the production render.** `renderengineapi.h` (the plugin contract),
 `RenderEngineLibrary` (finds and loads the plugin), `RenderSession` (one render: starts the

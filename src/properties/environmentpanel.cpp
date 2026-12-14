@@ -8,9 +8,11 @@
 
 #include "environmentpanel.h"
 
+#include "angledial.h"
 #include "builtinlibrary.h"
 #include "constants.h"
 #include "dragnumberbox.h"
+#include "gradientbar.h"
 #include "hdriselector.h"
 #include "importformats.h"
 #include "librarypaths.h"
@@ -18,6 +20,7 @@
 #include "preferencesmanager.h"
 #include "propertyrows.h"
 #include "runmode.h"
+#include "segmentedbuttons.h"
 #include "viewportwidget.h"
 
 #include <QCheckBox>
@@ -46,9 +49,25 @@ using propertyrows::addGroup;
 using propertyrows::makeRestoreButton;
 using propertyrows::rowWithRestore;
 
+namespace {
+
+/// The Color mode's two colors (LINEAR, as LightingSettings keeps them): @p which 0 = color 1.
+glm::vec3 backdropColorOf(const LightingSettings& s, int which) {
+    return which == 0 ? glm::vec3(s.backdropColorR, s.backdropColorG, s.backdropColorB)
+                      : glm::vec3(s.backdropColor2R, s.backdropColor2G, s.backdropColor2B);
+}
+void setBackdropColorOf(LightingSettings& s, int which, const glm::vec3& c) {
+    (which == 0 ? s.backdropColorR : s.backdropColor2R) = c.x;
+    (which == 0 ? s.backdropColorG : s.backdropColor2G) = c.y;
+    (which == 0 ? s.backdropColorB : s.backdropColor2B) = c.z;
+}
+
+} // namespace
+
 EnvironmentPanel::EnvironmentPanel(ViewportWidget* viewport, QWidget* parent)
     : QWidget(parent), m_viewport(viewport) {
     setObjectName(QStringLiteral("EnvironmentPanel"));
+    setProperty("testId", QStringLiteral("environment.panel")); // (the scripted `ui call`: setBackdropColor1Rgb …)
     buildUi();
     if (m_viewport) {
         applyRestoredBackdrop(m_viewport->backdropImage()); // (a picture the window already has)
@@ -190,6 +209,8 @@ void EnvironmentPanel::buildUi() {
     addValueRow(backdrop, tr("Blur (%)"),
                 tr("Puts the picture out of focus behind the figure, as a long lens does; 0 is sharp."), 0.0, 100.0, 1.0,
                 &LightingSettings::backdropImageBlur);
+    // The Color mode's rows (scene/backdropimage.h: ColorFill says what each does).
+    buildBackdropColorRows(backdrop);
 
     // --- Exposure & Tone ---
     QFormLayout* tone = addGroup(col, tr("Exposure && Tone")); // && — a lone & becomes an accelerator underline
@@ -253,6 +274,7 @@ void EnvironmentPanel::buildUi() {
 
     col->addStretch(1);
     tab.finish();
+    syncBackdropColorUi();
     syncRowStates();
 }
 
@@ -290,20 +312,21 @@ void EnvironmentPanel::buildBackdropModeRow(QFormLayout* form) {
     // that object name identically (nothing looks widgets up by it), so the mode picker and the
     // HDRI field above it are one kind of field.
     propertyrows::stylePickerField(m_backdropMode);
-    m_backdropMode->setProperty("testId", QStringLiteral("environment.backdrop")); // (the scripted `ui pick`: 0 Off, 1 Environment, 2 Dome, 3 Image)
+    m_backdropMode->setProperty("testId", QStringLiteral("environment.backdrop")); // (the scripted `ui pick`: 0 Off, 1 Environment, 2 Dome, 3 Image, 4 Color)
     // Entries in LightingSettings::backdropMode order (0 = Off, 1 = Environment, 2 = Dome,
-    // 3 = Image); the items that need a word of their own carry a tooltip.
+    // 3 = Image, 4 = Color); the items that need a word of their own carry a tooltip.
     m_backdropMode->setItems({
         {tr("Off")},
         {tr("Environment")},
         {tr("Dome"), false, tr("Ground-projected dome: the figure stands on the environment's floor")},
         {tr("Image"), false, tr("A picture behind the figure, in every shading mode and in a render")},
+        {tr("Color"), false, tr("One color, or two in a gradient, behind the figure in every shading mode and in a render")},
     });
     const QString modeTip = tr("What is drawn behind the figure; the lighting is unaffected. Off keeps the plain viewport "
                                "grey. Environment shows the panorama all around, as an infinite sphere, and Dome projects its "
                                "ground onto the floor, so the figure stands on the environment's floor (both in the PBR "
-                               "modes). Image puts a picture behind the figure in every shading mode and in a render, with "
-                               "the figure's shadow on it.");
+                               "modes). Image puts a picture behind the figure, and Color one color or a two-color gradient, "
+                               "in every shading mode and in a render, with the figure's shadow on it.");
     m_backdropMode->setToolTip(modeTip);
     connect(m_backdropMode, &MenuPickerButton::currentChanged, this,
             &EnvironmentPanel::setBackdropMode);
@@ -459,6 +482,260 @@ void EnvironmentPanel::setBackdropFit(int fit) {
     commitSettingsEdit();
 }
 
+void EnvironmentPanel::buildBackdropColorRows(QFormLayout* form) {
+    // --- The fill: one color, or two in a linear or a radial gradient — a segmented choice, the
+    // three seen at once (LightingSettings::backdropColorFill's order).
+    m_backdropFill = new SegmentedButtons;
+    m_backdropFill->setItems({tr("Solid"), tr("Linear"), tr("Radial")},
+                             {tr("One color over the whole frame"),
+                              tr("Two colors blended along a line across the frame, at the Angle"),
+                              tr("Two colors blended out from the Center, in a circle")});
+    m_backdropFill->setProperty("testId", QStringLiteral("environment.backdropfill")); // (the scripted `ui call … choose <n>`: 0 Solid, 1 Linear, 2 Radial)
+    const QString fillTip = tr("Solid fills the frame with one color; Linear and Radial blend two colors across it — along "
+                               "a line at the Angle, or out from the Center in a circle.");
+    connect(m_backdropFill, &SegmentedButtons::currentChanged, this, &EnvironmentPanel::setBackdropFill);
+    auto* fillRestore = makeRestoreButton();
+    fillRestore->setProperty("testId", QStringLiteral("environment.fillrestore"));
+    connect(fillRestore, &QToolButton::clicked, this, [this]() { setBackdropFill(LightingSettings().backdropColorFill); });
+    m_fillField = rowWithRestore(m_backdropFill, fillRestore);
+    form->addRow(tr("Fill"), m_fillField);
+    if (auto* label = qobject_cast<QLabel*>(form->labelForField(m_fillField))) {
+        label->setToolTip(fillTip);
+        m_labelColumn.add(label);
+    }
+
+    // --- The two colors: the app's color rows (colorswatch.h), each with its restore. Color 2
+    // is shown for a gradient alone (syncRowStates).
+    const QString colorTip[2] = {
+        tr("The backdrop's color — with a gradient, the color it starts with. Click to choose it."),
+        tr("The color a gradient ends with. Click to choose it."),
+    };
+    for (int which = 0; which < 2; ++which) {
+        m_colorLabel[which] = new QLabel(which == 0 ? tr("Color") : tr("Color 2"));
+        m_colorLabel[which]->setToolTip(colorTip[which]);
+        m_labelColumn.add(m_colorLabel[which]);
+        m_colorSwatch[which] = colorswatch::makeSwatch();
+        m_colorSwatch[which]->setToolTip(colorTip[which]);
+        m_colorSwatch[which]->setProperty("testId", QStringLiteral("environment.backdropcolor")); // (0 color 1, 1 color 2)
+        connect(m_colorSwatch[which], &QPushButton::clicked, this, [this, which]() { pickBackdropColor(which); });
+        auto* restore = makeRestoreButton();
+        restore->setToolTip(tr("Back to the default color"));
+        connect(restore, &QToolButton::clicked, this, [this, which]() {
+            beginSettingsEdit();
+            setBackdropColorOf(m_settings, which, backdropColorOf(LightingSettings(), which));
+            pushSettings();
+            commitSettingsEdit(); // (no entry if it was the default already)
+            syncBackdropColorUi();
+        });
+        m_colorField[which] = rowWithRestore(m_colorSwatch[which], restore);
+        form->addRow(m_colorLabel[which], m_colorField[which]);
+    }
+
+    // --- The gradient: the bar (each color's stop a handle on it) over the two stops' number
+    // boxes, one under each end — the layout of a gradient editor. One restore for both stops.
+    const QString gradientTip = tr("The gradient as it is drawn. Drag a handle to move where its color stands (0 is the "
+                                   "start of the gradient, 100 its end); click a handle to choose its color. With Shift a "
+                                   "drag moves by tenths.");
+    m_gradientBar = new GradientBar;
+    m_gradientBar->setToolTip(gradientTip);
+    m_gradientBar->setProperty("testId", QStringLiteral("environment.gradient")); // (the scripted `ui call … moveStartTo / moveEndTo <percent>`)
+    connect(m_gradientBar, &GradientBar::dragStarted, this, &EnvironmentPanel::beginSettingsEdit);
+    connect(m_gradientBar, &GradientBar::dragFinished, this, &EnvironmentPanel::commitSettingsEdit);
+    connect(m_gradientBar, &GradientBar::stopsChanged, this, &EnvironmentPanel::setGradientStops);
+    connect(m_gradientBar, &GradientBar::stopClicked, this, &EnvironmentPanel::pickBackdropColor);
+    auto* stops = new QHBoxLayout;
+    stops->setContentsMargins(0, 0, 0, 0);
+    stops->setSpacing(4);
+    const QString stopTip[2] = {tr("Where color 1 stands along the gradient, in percent"),
+                                tr("Where color 2 stands along the gradient, in percent")};
+    for (int which = 0; which < 2; ++which) {
+        auto* box = new DragNumberBox;
+        box->setRange(0.0, 100.0);
+        box->setSingleStep(1.0);
+        box->setDecimals(0);
+        box->setFineStep(0.1);
+        box->setFixedWidth(58);
+        box->setToolTip(stopTip[which]);
+        box->setProperty("testId", QStringLiteral("environment.gradientstop")); // (0 color 1's, 1 color 2's)
+        box->setValue(which == 0 ? m_settings.backdropGradientStart : m_settings.backdropGradientEnd);
+        connect(box, &DragNumberBox::editingStarted, this, &EnvironmentPanel::beginSettingsEdit);
+        connect(box, &DragNumberBox::editingFinished, this, &EnvironmentPanel::commitSettingsEdit);
+        connect(box, &DragNumberBox::valueChanged, this, [this, which](double d) {
+            // (A value set outside the box's own bracket — the scripted `ui set` — is a whole
+            // gesture of its own, as addValueRow's rows do.)
+            const bool bracketed = m_edit.open();
+            if (!bracketed) {
+                beginSettingsEdit();
+            }
+            setGradientStops(which == 0 ? d : m_settings.backdropGradientStart, which == 1 ? d : m_settings.backdropGradientEnd);
+            if (!bracketed) {
+                commitSettingsEdit();
+            }
+        });
+        m_stopBox[which] = box;
+    }
+    stops->addWidget(m_stopBox[0], 0);
+    stops->addStretch(1);
+    stops->addWidget(m_stopBox[1], 0);
+    auto* gradient = new QWidget;
+    auto* gradientColumn = new QVBoxLayout(gradient);
+    gradientColumn->setContentsMargins(0, 0, 0, 0);
+    gradientColumn->setSpacing(3);
+    gradientColumn->addWidget(m_gradientBar);
+    gradientColumn->addLayout(stops);
+    auto* stopsRestore = makeRestoreButton();
+    stopsRestore->setToolTip(tr("Both stops back to 0 and 100"));
+    stopsRestore->setProperty("testId", QStringLiteral("environment.gradientrestore"));
+    connect(stopsRestore, &QToolButton::clicked, this, [this]() {
+        beginSettingsEdit();
+        const LightingSettings defaults;
+        setGradientStops(defaults.backdropGradientStart, defaults.backdropGradientEnd);
+        commitSettingsEdit();
+    });
+    m_gradientField = rowWithRestore(gradient, stopsRestore);
+    m_gradientLabel = new QLabel(tr("Gradient"));
+    m_gradientLabel->setToolTip(gradientTip);
+    m_labelColumn.add(m_gradientLabel);
+    form->addRow(m_gradientLabel, m_gradientField);
+
+    // --- The Angle (a linear gradient's direction: its dial beside its box) and the Center (a
+    // linear gradient's middle, a radial one's centre): ordinary dials.
+    DragNumberBox* angle = addValueRow(
+        form, tr("Angle (°)"),
+        tr("The way a linear gradient runs from color 1 to color 2: 0 is upward, 90 to the right, 180 downward. "
+           "Drag round the dial, with Shift in steps of 15."),
+        0.0, 360.0, 1.0, &LightingSettings::backdropGradientAngle);
+    angle->setScrubSpan(180.0);
+    m_angleDial = new AngleDial;
+    m_angleDial->setToolTip(angle->toolTip());
+    m_angleDial->setProperty("testId", QStringLiteral("environment.angledial")); // (the scripted `ui call … turnTo <degrees>`)
+    m_angleDial->setAngle(m_settings.backdropGradientAngle);
+    if (auto* field = qobject_cast<QHBoxLayout*>(m_dials.back().ui.field->layout())) {
+        field->insertWidget(0, m_angleDial, 0);
+    }
+    connect(m_angleDial, &AngleDial::dragStarted, this, &EnvironmentPanel::beginSettingsEdit);
+    connect(m_angleDial, &AngleDial::dragFinished, this, &EnvironmentPanel::commitSettingsEdit);
+    connect(m_angleDial, &AngleDial::angleChanged, angle, [angle](double degrees) { angle->setValue(degrees); });
+    connect(angle, &DragNumberBox::valueChanged, m_angleDial, [this](double degrees) {
+        const QSignalBlocker blocker(m_angleDial);
+        m_angleDial->setAngle(degrees);
+    });
+    addValueRow(form, tr("Center X (%)"),
+                tr("A linear gradient's middle, or a radial gradient's centre: across the frame from its left edge (0) "
+                   "to its right (100)."),
+                0.0, 100.0, 1.0, &LightingSettings::backdropGradientCenterX)
+        ->setOrigin(50.0);
+    addValueRow(form, tr("Center Y (%)"),
+                tr("A linear gradient's middle, or a radial gradient's centre: up the frame from its bottom edge (0) to "
+                   "its top (100)."),
+                0.0, 100.0, 1.0, &LightingSettings::backdropGradientCenterY)
+        ->setOrigin(50.0);
+}
+
+void EnvironmentPanel::setBackdropFill(int fill) {
+    fill = std::clamp(fill, 0, kBackdropFillCount - 1);
+    beginSettingsEdit();
+    m_settings.backdropColorFill = fill;
+    pushSettings();
+    commitSettingsEdit();
+    syncBackdropColorUi();
+    syncRowStates(); // (the gradient's rows show with a gradient)
+}
+
+void EnvironmentPanel::setGradientStops(double start, double end) {
+    m_settings.backdropGradientStart = static_cast<float>(std::clamp(start, 0.0, 100.0));
+    m_settings.backdropGradientEnd = static_cast<float>(std::clamp(end, 0.0, 100.0));
+    pushSettings();
+    syncBackdropColorUi(); // (the bar and the two boxes: whichever moved, the other follows)
+}
+
+void EnvironmentPanel::pickBackdropColor(int which) {
+    if (which < 0 || which > 1) {
+        return;
+    }
+    if (m_colorPick.isOpen()) {
+        m_colorPick.raise();
+        return;
+    }
+    beginSettingsEdit();
+    // Cancel puts back exactly the LINEAR color that was there (the Cartoon tab's rule: linear →
+    // display → the dialog → linear is not the identity, and the settings compare exactly).
+    const glm::vec3 linearAtOpen = backdropColorOf(m_settings, which);
+    const auto      apply = [this, which](const QColor& c) {
+        if (!c.isValid()) {
+            return;
+        }
+        setBackdropColorOf(m_settings, which, colorswatch::linearColor(c));
+        pushSettings();
+        syncBackdropColorUi();
+    };
+    const QString title = which == 0 ? (m_settings.backdropColorFill == kBackdropFillSolid ? tr("Backdrop Color")
+                                                                                            : tr("Backdrop Color 1"))
+                                     : tr("Backdrop Color 2");
+    m_colorPick.open(this, title, colorswatch::displayColor(linearAtOpen), apply,
+                     [this, which, linearAtOpen](colorswatch::ColorPick::Outcome outcome) {
+                         if (outcome == colorswatch::ColorPick::Outcome::Cancelled) {
+                             setBackdropColorOf(m_settings, which, linearAtOpen);
+                             pushSettings();
+                         }
+                         // One undo entry for the whole pick; an abandoned one (an undo or a project
+                         // landed under it) registers nothing: its bracket is dropped.
+                         if (outcome == colorswatch::ColorPick::Outcome::Abandoned) {
+                             m_edit.drop();
+                         } else {
+                             commitSettingsEdit();
+                         }
+                         syncBackdropColorUi();
+                     });
+}
+
+void EnvironmentPanel::setBackdropColor1Rgb(int rgb) {
+    beginSettingsEdit();
+    setBackdropColorOf(m_settings, 0, colorswatch::linearColor(QColor::fromRgb(static_cast<QRgb>(rgb) | 0xff000000u)));
+    pushSettings();
+    commitSettingsEdit();
+    syncBackdropColorUi();
+}
+
+void EnvironmentPanel::setBackdropColor2Rgb(int rgb) {
+    beginSettingsEdit();
+    setBackdropColorOf(m_settings, 1, colorswatch::linearColor(QColor::fromRgb(static_cast<QRgb>(rgb) | 0xff000000u)));
+    pushSettings();
+    commitSettingsEdit();
+    syncBackdropColorUi();
+}
+
+void EnvironmentPanel::syncBackdropColorUi() {
+    const bool solid = m_settings.backdropColorFill == kBackdropFillSolid;
+    if (m_backdropFill != nullptr) {
+        m_backdropFill->setCurrentIndex(std::clamp(m_settings.backdropColorFill, 0, kBackdropFillCount - 1)); // (silent)
+    }
+    QColor display[2];
+    for (int which = 0; which < 2; ++which) {
+        display[which] = colorswatch::displayColor(backdropColorOf(m_settings, which));
+        if (m_colorSwatch[which] != nullptr) {
+            colorswatch::setSwatchColor(m_colorSwatch[which], display[which], m_colorSwatch[which]->isEnabled());
+        }
+    }
+    if (m_colorLabel[0] != nullptr) {
+        m_colorLabel[0]->setText(solid ? tr("Color") : tr("Color 1")); // (one color is just "the color")
+    }
+    if (m_gradientBar != nullptr) {
+        m_gradientBar->setColors(display[0], display[1]);
+        m_gradientBar->setStops(m_settings.backdropGradientStart, m_settings.backdropGradientEnd);
+    }
+    for (int which = 0; which < 2; ++which) {
+        if (m_stopBox[which] != nullptr) {
+            const QSignalBlocker blocker(m_stopBox[which]);
+            m_stopBox[which]->setValue(which == 0 ? m_settings.backdropGradientStart : m_settings.backdropGradientEnd);
+        }
+    }
+    if (m_angleDial != nullptr) {
+        const QSignalBlocker blocker(m_angleDial);
+        m_angleDial->setAngle(m_settings.backdropGradientAngle);
+    }
+}
+
 void EnvironmentPanel::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     // The tab's seven groups are seven forms: one label column for all of them, so the fields
@@ -485,6 +762,9 @@ void EnvironmentPanel::syncRowStates() {
     const bool backdrop = m_settings.backdropMode != kBackdropOff;
     const bool dome = m_settings.backdropMode == kBackdropDome;
     const bool image = m_settings.backdropMode == kBackdropImage;
+    const bool color = m_settings.backdropMode == kBackdropColor;
+    const bool gradient = color && m_settings.backdropColorFill != kBackdropFillSolid;
+    const bool linear = color && m_settings.backdropColorFill == kBackdropFillLinear;
     const auto isImageRow = [](float LightingSettings::*m) {
         return m == &LightingSettings::backdropImageZoom || m == &LightingSettings::backdropImageOffsetX ||
                m == &LightingSettings::backdropImageOffsetY || m == &LightingSettings::backdropImageBrightness ||
@@ -495,15 +775,21 @@ void EnvironmentPanel::syncRowStates() {
         return m == &LightingSettings::backdropBlur || m == &LightingSettings::backdropBrightness ||
                m == &LightingSettings::domeRadius;
     };
-    // The Backdrop group shows ONE kind of rows: the picture's in the Image mode, the
-    // environment's in the others (two Blur rows and two Brightness rows side by side would ask
-    // which is which).
+    // The Backdrop group shows ONE kind of rows: the picture's in the Image mode, the color's in
+    // the Color mode, the environment's in the others (two Blur rows and two Brightness rows side
+    // by side would ask which is which). Of the color's, a Solid fill shows the one color, a
+    // gradient the second color, the gradient's bar and the Center, a linear one the Angle too.
     if (m_backdropForm != nullptr) {
         for (const DialRow& row : m_dials) {
             if (isImageRow(row.member)) {
                 m_backdropForm->setRowVisible(row.ui.field, image);
             } else if (isEnvironmentBackdropRow(row.member)) {
-                m_backdropForm->setRowVisible(row.ui.field, !image);
+                m_backdropForm->setRowVisible(row.ui.field, !image && !color);
+            } else if (row.member == &LightingSettings::backdropGradientAngle) {
+                m_backdropForm->setRowVisible(row.ui.field, linear);
+            } else if (row.member == &LightingSettings::backdropGradientCenterX ||
+                       row.member == &LightingSettings::backdropGradientCenterY) {
+                m_backdropForm->setRowVisible(row.ui.field, gradient);
             }
         }
         if (m_backdropPicture != nullptr) {
@@ -511,6 +797,18 @@ void EnvironmentPanel::syncRowStates() {
         }
         if (m_backdropFit != nullptr) {
             m_backdropForm->setRowVisible(m_backdropFit->parentWidget(), image);
+        }
+        if (m_fillField != nullptr) {
+            m_backdropForm->setRowVisible(m_fillField, color);
+        }
+        if (m_colorField[0] != nullptr) {
+            m_backdropForm->setRowVisible(m_colorField[0], color);
+        }
+        if (m_colorField[1] != nullptr) {
+            m_backdropForm->setRowVisible(m_colorField[1], gradient);
+        }
+        if (m_gradientField != nullptr) {
+            m_backdropForm->setRowVisible(m_gradientField, gradient);
         }
     }
     for (const DialRow& row : m_dials) {
@@ -555,6 +853,9 @@ void EnvironmentPanel::setEnvironmentFile(const QString& path) {
 
 void EnvironmentPanel::resetToDefaults() {
     const LightingSettings defaults;
+    if (m_colorPick.isOpen()) {
+        m_colorPick.abandon(); // (what the dialog was opened on is being put back)
+    }
     // One gesture, one undo entry: the depth counter folds the nested brackets (the checkboxes'
     // toggled handlers and setBackdropMode run their own begin/commit) into this outermost pair.
     beginSettingsEdit();
@@ -568,6 +869,14 @@ void EnvironmentPanel::resetToDefaults() {
     }
     setBackdropMode(defaults.backdropMode); // nested begin/commit — folds into this one gesture
     setBackdropFit(defaults.backdropImageFit); // (the picture itself stays chosen, as the HDRI does)
+    // The Color mode's fill, colors and stops (the Angle and the Center are dials above).
+    setBackdropFill(defaults.backdropColorFill);
+    for (int which = 0; which < 2; ++which) {
+        setBackdropColorOf(m_settings, which, backdropColorOf(defaults, which));
+    }
+    m_settings.backdropGradientStart = defaults.backdropGradientStart;
+    m_settings.backdropGradientEnd = defaults.backdropGradientEnd;
+    syncBackdropColorUi();
     pushSettings(); // covers the case where every widget was already at its default (no signals fired)
     commitSettingsEdit();
     syncRowStates();
@@ -597,22 +906,27 @@ void EnvironmentPanel::applyRestoredSettings(const LightingSettings& settings) {
     // gesture's own change and nothing else.
     if (EnvironmentEdit* open = m_edit.openSnapshot()) {
         LightingSettings* preEdit = &open->lighting;
-        for (const DialRow& row : m_dials) {
-            if (settings.*row.member != m_settings.*row.member) {
-                preEdit->*row.member = settings.*row.member;
+        for (const LightingFloat& dial : kLightingFloats) {
+            if (settings.*dial.member != m_settings.*dial.member) {
+                preEdit->*dial.member = settings.*dial.member;
             }
         }
-        for (const ToggleRow& row : m_toggles) {
-            if (settings.*row.member != m_settings.*row.member) {
-                preEdit->*row.member = settings.*row.member;
+        for (const LightingSwitch& dial : kLightingSwitches) {
+            if (settings.*dial.member != m_settings.*dial.member) {
+                preEdit->*dial.member = settings.*dial.member;
             }
         }
-        if (settings.backdropMode != m_settings.backdropMode) {
-            preEdit->backdropMode = settings.backdropMode;
+        for (const LightingChoice& dial : kLightingChoices) {
+            if (settings.*dial.member != m_settings.*dial.member) {
+                preEdit->*dial.member = settings.*dial.member;
+            }
         }
-        if (settings.backdropImageFit != m_settings.backdropImageFit) {
-            preEdit->backdropImageFit = settings.backdropImageFit;
-        }
+    }
+    // A color dialog open on what is now replaced is closed (colorswatch.h: abandoned), unless
+    // the restore leaves its color as it is (a panorama's auto-aimed key light landing under it).
+    if (m_colorPick.isOpen() && (backdropColorOf(settings, 0) != backdropColorOf(m_settings, 0) ||
+                                 backdropColorOf(settings, 1) != backdropColorOf(m_settings, 1))) {
+        m_colorPick.abandon();
     }
     m_settings = settings;
     // Sync the widgets without firing their handlers: the viewport already applied these values,
@@ -626,6 +940,7 @@ void EnvironmentPanel::applyRestoredSettings(const LightingSettings& settings) {
         row.box->setChecked(settings.*row.member);
     }
     syncBackdropModeUi(); // caption + check mark (never re-fires currentChanged)
+    syncBackdropColorUi();
     syncRowStates();
 }
 

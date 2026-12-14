@@ -28,6 +28,12 @@ BackdropLayer::BackdropLayer(VulkanContext& context, VkRenderPass renderPass, co
     m_set = allocateDescriptorSet(device, m_pool.get(), m_setLayout.get());
     // Trilinear, clamped: a picture larger than the frame is minified through its mips.
     m_sampler = m_context.samplers().get(SamplerDesc::linearClampMipmapped());
+    // The set always holds an image: the COLOR backdrop is drawn with no picture, and a set whose
+    // binding was never written may not be bound.
+    const uint8_t blank[4] = {0, 0, 0, 0};
+    m_blank = std::make_unique<VulkanTexture>(m_context, blank, 1u, 1u, /*srgb=*/true);
+    const VkDescriptorImageInfo blankInfo = sampledImageInfo(m_blank->imageView(), m_sampler);
+    writeCombinedImageSamplers(device, m_set, 0, &blankInfo, 1);
 
     // A fullscreen triangle in the HDR scene pass, as the HDRI backdrop is: no depth, no blend,
     // the specular attachment present but masked off. It WRITES the alpha: a negative one marks
@@ -54,6 +60,9 @@ void BackdropLayer::setImage(const DecodedImagePtr& image) {
     }
     if (!image || image->width == 0 || image->height == 0 ||
         image->pixels.size() < static_cast<std::size_t>(image->width) * image->height * 4u) {
+        // (The blank back in the set before the texture goes: the set never names a freed view.)
+        const VkDescriptorImageInfo blankInfo = sampledImageInfo(m_blank->imageView(), m_sampler);
+        writeCombinedImageSamplers(m_context.device(), m_set, 0, &blankInfo, 1);
         m_texture.reset();
         m_image.reset();
         m_width = m_height = 0;
@@ -71,8 +80,9 @@ void BackdropLayer::setImage(const DecodedImagePtr& image) {
 
 void BackdropLayer::record(VkCommandBuffer cmd, const backdrop::Placement& place, const backdrop::Adjust& adjust,
                            bool acesInverse, const glm::vec3& flatLinear, VkDescriptorSet cameraSet,
-                           VkDescriptorSet iblSet, const glm::vec4& shadow, VkDescriptorSet tracedSet) const {
-    if (!m_texture) {
+                           VkDescriptorSet iblSet, const glm::vec4& shadow, const backdrop::ColorFill* fill,
+                           VkDescriptorSet tracedSet) const {
+    if (!m_texture && fill == nullptr) {
         return;
     }
     BackdropPushConstants push{};
@@ -89,6 +99,19 @@ void BackdropLayer::record(VkCommandBuffer cmd, const backdrop::Placement& place
     push.flat[2] = flatLinear.z;
     for (int i = 0; i < 4; ++i) {
         push.shadow[i] = shadow[i];
+    }
+    if (fill != nullptr) {
+        for (int c = 0; c < 3; ++c) {
+            push.fillA[c] = fill->a[c];
+            push.fillB[c] = fill->b[c];
+        }
+        push.fillA[3] = static_cast<float>(fill->kind + 1); // (0 is the picture)
+        push.fillB[3] = fill->start;
+        push.fillAxis[0] = fill->centre[0];
+        push.fillAxis[1] = fill->centre[1];
+        push.fillAxis[2] = fill->axis[0];
+        push.fillAxis[3] = fill->axis[1];
+        push.fillEnd[0] = fill->end;
     }
     const VulkanPipeline& pipeline = tracedSet != VK_NULL_HANDLE ? *m_overTraced : *m_pipeline;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle());

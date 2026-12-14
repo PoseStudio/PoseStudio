@@ -48,10 +48,14 @@ struct LightingSettings {
                                          ///< instead of a horizon at infinity), 3 = IMAGE: a
                                          ///< picture behind the scene, in EVERY shade mode
                                          ///< (scene/backdropimage.h; the picture itself is the
-                                         ///< window's, not a dial: VulkanWindow::setBackdropImage).
+                                         ///< window's, not a dial: VulkanWindow::setBackdropImage),
+                                         ///< 4 = COLOR: one color, or two in a gradient, behind
+                                         ///< the scene in every shade mode, as a picture is.
     int   backdropImageFit      = 0;     ///< Image mode: 0 = Fill (covers the picture, cropped),
                                          ///< 1 = Fit (all of it, the rest the flat backdrop),
                                          ///< 2 = Stretch (to the picture's shape).
+    int   backdropColorFill     = 0;     ///< Color mode: 0 = Solid (color 1 alone), 1 = a Linear
+                                         ///< gradient, 2 = a Radial one (backdropimage.h: colorFillOf).
     float backdropBlur          = 1.0f;  ///< Defocus in prefiltered-mip steps (0 = sharp).
     float backdropBrightness    = 1.0f;  ///< Backdrop-only exposure multiplier (the photographer's
                                          ///< "background a stop down" — subject lighting unchanged).
@@ -64,6 +68,25 @@ struct LightingSettings {
     float backdropImageContrast   = 100.0f; ///< Percent, about mid grey (display values).
     float backdropImageSaturation = 100.0f; ///< Percent: 0 = grey, 200 = twice the color.
     float backdropImageBlur       = 0.0f;   ///< Percent: 100 = a soft focus (backdropimage.h's kBlurFull).
+    // Color mode (backdropMode 4). The colors are LINEAR, as every color of the application (the
+    // tab shows them through the sRGB curve); the defaults are #A7AAAE and #303236 on screen. A
+    // gradient is blended in DISPLAY values, as an image editor blends one (backdropimage.h).
+    float backdropColorR          = 0.3864f; ///< Color 1: the solid color, and a gradient's start.
+    float backdropColorG          = 0.4020f;
+    float backdropColorB          = 0.4233f;
+    float backdropColor2R         = 0.0296f; ///< Color 2: a gradient's end.
+    float backdropColor2G         = 0.0319f;
+    float backdropColor2B         = 0.0369f;
+    float backdropGradientAngle   = 180.0f; ///< Linear: the way the gradient runs from color 1 to color 2,
+                                            ///< in degrees as CSS gives it — 0 = up, 90 = to the right,
+                                            ///< 180 = down (color 1 at the top: the default).
+    float backdropGradientCenterX = 50.0f;  ///< Percent of the frame's width from the LEFT: a linear
+                                            ///< gradient's middle, a radial one's centre.
+    float backdropGradientCenterY = 50.0f;  ///< Percent of the frame's height from the BOTTOM (+ up).
+    float backdropGradientStart   = 0.0f;   ///< Percent along the gradient where color 1 stands.
+    float backdropGradientEnd     = 100.0f; ///< Percent along the gradient where color 2 stands. (A
+                                            ///< linear gradient runs 0-100 corner to corner through its
+                                            ///< middle; a radial one from its centre to the farthest corner.)
     // Key-light shadows (the figure's self-shadowing + the PCSS ground shadow on the grid).
     bool  shadowsEnabled        = true;  ///< Off skips the shadow pass entirely (figure + ground).
     float shadowIntensity       = 0.75f; ///< 0..1: scales both the ground shadow's opacity and how
@@ -110,6 +133,17 @@ inline constexpr LightingFloat kLightingFloats[] = {
     {"backdropImageContrast", &LightingSettings::backdropImageContrast},
     {"backdropImageSaturation", &LightingSettings::backdropImageSaturation},
     {"backdropImageBlur", &LightingSettings::backdropImageBlur},
+    {"backdropColorR", &LightingSettings::backdropColorR},
+    {"backdropColorG", &LightingSettings::backdropColorG},
+    {"backdropColorB", &LightingSettings::backdropColorB},
+    {"backdropColor2R", &LightingSettings::backdropColor2R},
+    {"backdropColor2G", &LightingSettings::backdropColor2G},
+    {"backdropColor2B", &LightingSettings::backdropColor2B},
+    {"backdropGradientAngle", &LightingSettings::backdropGradientAngle},
+    {"backdropGradientCenterX", &LightingSettings::backdropGradientCenterX},
+    {"backdropGradientCenterY", &LightingSettings::backdropGradientCenterY},
+    {"backdropGradientStart", &LightingSettings::backdropGradientStart},
+    {"backdropGradientEnd", &LightingSettings::backdropGradientEnd},
     {"shadowIntensity", &LightingSettings::shadowIntensity},
     {"shadowSoftness", &LightingSettings::shadowSoftness},
     {"shadowReach", &LightingSettings::shadowReach},
@@ -118,28 +152,45 @@ inline constexpr LightingSwitch kLightingSwitches[] = {
     {"tonemap", &LightingSettings::tonemap},
     {"shadowsEnabled", &LightingSettings::shadowsEnabled},
 };
-/// ... and the two dials that are whole numbers, the backdrop's mode (LightingSettings::backdropMode)
-/// and the image backdrop's fit (LightingSettings::backdropImageFit).
-inline constexpr const char* kLightingBackdropModeKey = "backdropMode";
-inline constexpr const char* kLightingBackdropFitKey = "backdropImageFit";
-/// The backdrop modes (LightingSettings::backdropMode) and the image's fits, by name.
+/// The backdrop modes (LightingSettings::backdropMode), the image's fits and the color's fills, by name.
 inline constexpr int kBackdropOff = 0;
 inline constexpr int kBackdropEnvironment = 1;
 inline constexpr int kBackdropDome = 2;
 inline constexpr int kBackdropImage = 3;
-inline constexpr int kBackdropModeCount = 4;
+inline constexpr int kBackdropColor = 4;
+inline constexpr int kBackdropModeCount = 5;
 inline constexpr int kBackdropFitFill = 0;
 inline constexpr int kBackdropFitFit = 1;
 inline constexpr int kBackdropFitStretch = 2;
 inline constexpr int kBackdropFitCount = 3;
+inline constexpr int kBackdropFillSolid = 0;
+inline constexpr int kBackdropFillLinear = 1;
+inline constexpr int kBackdropFillRadial = 2;
+inline constexpr int kBackdropFillCount = 3;
+/// ... and the dials that are WHOLE NUMBERS, choices of a few (the backdrop's mode, the image's
+/// fit, the color's fill), with how many there are of each.
+struct LightingChoice {
+    const char* key;
+    int LightingSettings::*member;
+    int count; ///< the choices are 0 .. count - 1
+};
+inline constexpr const char* kLightingBackdropModeKey = "backdropMode";
+inline constexpr const char* kLightingBackdropFitKey = "backdropImageFit";
+inline constexpr const char* kLightingBackdropFillKey = "backdropColorFill";
+inline constexpr LightingChoice kLightingChoices[] = {
+    {kLightingBackdropModeKey, &LightingSettings::backdropMode, kBackdropModeCount},
+    {kLightingBackdropFitKey, &LightingSettings::backdropImageFit, kBackdropFitCount},
+    {kLightingBackdropFillKey, &LightingSettings::backdropColorFill, kBackdropFillCount},
+};
 
 // A dial declared in the struct and left out of the tables would be compared by no equality and
-// saved by no project. Every field occupies one four-byte slot (a float, the two ints, or a switch
+// saved by no project. Every field occupies one four-byte slot (a float, a choice, or a switch
 // padded to the next field's alignment), so the struct's size counts them: this fails to compile
 // for a field the tables do not list. (Two switches declared side by side would share a slot and
 // break the count the other way — then say so here, with the arithmetic.)
 static_assert(sizeof(LightingSettings) ==
-                  (sizeof(kLightingFloats) / sizeof(kLightingFloats[0]) + sizeof(kLightingSwitches) / sizeof(kLightingSwitches[0]) + 2) *
+                  (sizeof(kLightingFloats) / sizeof(kLightingFloats[0]) + sizeof(kLightingSwitches) / sizeof(kLightingSwitches[0]) +
+                   sizeof(kLightingChoices) / sizeof(kLightingChoices[0])) *
                       sizeof(float),
               "a LightingSettings field is missing from kLightingFloats / kLightingSwitches (lightingsettings.h)");
 
@@ -157,7 +208,12 @@ inline bool operator==(const LightingSettings& a, const LightingSettings& b) {
             return false;
         }
     }
-    return a.backdropMode == b.backdropMode && a.backdropImageFit == b.backdropImageFit;
+    for (const LightingChoice& dial : kLightingChoices) {
+        if (a.*dial.member != b.*dial.member) {
+            return false;
+        }
+    }
+    return true;
 }
 inline bool operator!=(const LightingSettings& a, const LightingSettings& b) { return !(a == b); }
 

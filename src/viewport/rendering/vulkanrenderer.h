@@ -249,14 +249,16 @@ public:
     /// Forgets the picture (leaving the mode, or a picture of a scene that is gone).
     void clearTracedImage();
 
-    // --- THE IMAGE BACKDROP (scene/backdroplayer.h, scene/backdropimage.h) ----------------------
+    // --- THE IMAGE AND THE COLOR BACKDROP (scene/backdroplayer.h, scene/backdropimage.h) -------
     /// The picture behind the scene from now on — the WORKING image (blurred already: see
     /// backdrop::workingImage); null for none. Drawn while the lighting's backdrop mode is Image
     /// (LightingSettings::backdropMode), first in every scene pass but a headset's and a
     /// transparent render's. Waits for the device (the old texture may still be in use).
     void setBackdropImage(const DecodedImagePtr& image);
-    /// Whether frames show the image backdrop now: the mode is Image and there is a picture.
-    bool imageBackdropShown() const;
+    /// Whether frames show a backdrop OF THE FRAME now — one drawn behind the scene in every shade
+    /// mode and laid under a render (as against the PBR mode's panorama): the mode is Image and
+    /// there is a picture, or the mode is Color.
+    bool frameBackdropShown() const;
 
     // --- VR Mode (the OpenXR session lives in src/viewport/vr/; this core sees only Vulkan) -----
     /// Enters VR: builds a second set of scene targets at the headset's per-eye size (@p eyeExtent)
@@ -321,12 +323,12 @@ private:
                            const SceneTargets& targets, VkExtent2D extent, bool postEffects = true,
                            bool asyncSplatSort = false, bool picture = false,
                            const glm::vec3* clearOverride = nullptr, bool extractBloom = true);
-    /// THE IMAGE BACKDROP into the scene pass just begun (first, before anything else draws):
-    /// placed for @p extent, adjusted, taken back through the frame's display transform; @p flat
-    /// is the frame's clear color, written beside the picture; @p floorShadow lays the floor's
-    /// shadow on it (the grid is then not drawn); @p tracedSet lays the Rendered mode's picture
-    /// over it in the same draw (backdropimage.frag). Returns whether it drew (the mode is Image,
-    /// there is a picture, and nothing holds it back: m_backdropHeld).
+    /// THE IMAGE OR THE COLOR BACKDROP into the scene pass just begun (first, before anything
+    /// else draws): placed for @p extent, adjusted, taken back through the frame's display
+    /// transform; @p flat is the frame's clear color, written beside the picture; @p floorShadow
+    /// lays the floor's shadow on it (the grid is then not drawn); @p tracedSet lays the Rendered
+    /// mode's picture over it in the same draw (backdropimage.frag). Returns whether it drew
+    /// (frameBackdropShown, and nothing holds it back: m_backdropHeld).
     bool recordBackdrop(VkCommandBuffer cmd, VkExtent2D extent, const glm::vec3& flat, uint32_t frameSlot,
                         bool floorShadow, VkDescriptorSet tracedSet = VK_NULL_HANDLE);
     /// renderCartoon at one supersampling factor (throws where the device cannot hold it).
@@ -363,8 +365,8 @@ private:
     std::unique_ptr<Scene>           m_scene; // every scene pass: shadow map, outline mask, the HDR
                                               // scene (backdrop, meshes, overlays) — see scene.h
     std::unique_ptr<Grid>            m_grid;  // floor grid overlay (drawn into the HDR pass after the scene)
-    std::unique_ptr<BackdropLayer>   m_backdrop; // the image backdrop (drawn first in the HDR pass)
-    bool                             m_backdropHeld = false; // a headset's eyes or a transparent render: no image backdrop
+    std::unique_ptr<BackdropLayer>   m_backdrop; // the image and the color backdrop (drawn first in the HDR pass)
+    bool                             m_backdropHeld = false; // a headset's eyes or a transparent render: no image or color backdrop
     std::unique_ptr<TracedView>      m_traced; // the Rendered mode's picture (tracedview.h)
     bool                             m_tracedShown = false; // see setTracedShown
     float                            m_uiScale = 1.0f; // see setUiScale

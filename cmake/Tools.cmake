@@ -372,6 +372,20 @@ posestudio_check_tool(PoseStudioSplatCompositeCheck splat-composite-check
         src/viewport/util
 )
 
+# The backdrop's guard (tools/backdrop): the COLOR backdrop's fill — Solid, a Linear gradient's
+# direction and corner-to-corner length, a Radial one round in pixels to its farthest corner, the
+# stops, the blend in display values, the frame's saturation, the dither, a render's plate — and
+# the image backdrop's placement. scene/backdropimage.cpp alone — no Qt, no device.
+posestudio_check_tool(PoseStudioBackdropCheck backdrop-check
+    SOURCES
+        tools/backdrop/check_backdrop.cpp
+        src/viewport/scene/backdropimage.cpp
+    INCLUDES
+        src/viewport/scene
+        src/viewport/import
+        src/viewport/util
+)
+
 # The script-link reader's guard (tools/scriptlink): writes synthetic content-library scripts —
 # folder links, file loaders, web links, chains, programs, an encrypted one — and checks where
 # AssetScriptLink::follow() leads, and which folders loneFigureIn() opens. Qt6::Core plus the

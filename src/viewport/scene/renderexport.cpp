@@ -228,13 +228,14 @@ LightingSettings renderLightingDials(const LightingSettings& lighting) {
     read.tonemap = defaults.tonemap;
     read.subsurface = defaults.subsurface;
     // The ENVIRONMENT backdrop is on or off to a render (the Dome is drawn as the Environment),
-    // and its Brightness is read only while it is on (renderEnvironment). An IMAGE backdrop is no
-    // engine's: the picture is laid behind the render by the viewport's side (a final render's
-    // composite, the Rendered mode's scene pass) — to the engine it says only that the film is
-    // transparent, so its own dials are nothing here.
+    // and its Brightness is read only while it is on (renderEnvironment). An IMAGE or a COLOR
+    // backdrop is no engine's: it is laid behind the render by the viewport's side (a final
+    // render's composite, the Rendered mode's scene pass) — to the engine it says only that the
+    // film is transparent, so its own dials are nothing here.
     const bool environmentBackdrop =
         lighting.backdropMode == kBackdropEnvironment || lighting.backdropMode == kBackdropDome;
-    read.backdropMode = environmentBackdrop ? kBackdropEnvironment : (lighting.backdropMode == kBackdropImage ? kBackdropImage : kBackdropOff);
+    const bool frameBackdrop = lighting.backdropMode == kBackdropImage || lighting.backdropMode == kBackdropColor;
+    read.backdropMode = environmentBackdrop ? kBackdropEnvironment : (frameBackdrop ? lighting.backdropMode : kBackdropOff);
     if (!environmentBackdrop) {
         read.backdropBrightness = defaults.backdropBrightness;
     }
@@ -246,6 +247,18 @@ LightingSettings renderLightingDials(const LightingSettings& lighting) {
     read.backdropImageContrast = defaults.backdropImageContrast;
     read.backdropImageSaturation = defaults.backdropImageSaturation;
     read.backdropImageBlur = defaults.backdropImageBlur;
+    read.backdropColorFill = defaults.backdropColorFill;
+    read.backdropColorR = defaults.backdropColorR;
+    read.backdropColorG = defaults.backdropColorG;
+    read.backdropColorB = defaults.backdropColorB;
+    read.backdropColor2R = defaults.backdropColor2R;
+    read.backdropColor2G = defaults.backdropColor2G;
+    read.backdropColor2B = defaults.backdropColor2B;
+    read.backdropGradientAngle = defaults.backdropGradientAngle;
+    read.backdropGradientCenterX = defaults.backdropGradientCenterX;
+    read.backdropGradientCenterY = defaults.backdropGradientCenterY;
+    read.backdropGradientStart = defaults.backdropGradientStart;
+    read.backdropGradientEnd = defaults.backdropGradientEnd;
     // No sun is handed over for a key light dialed out (renderKeyLight's strength 0): where it
     // stood and how soft it was say nothing then.
     if (!(lighting.keyIntensity > 0.0f)) {
@@ -275,7 +288,7 @@ void renderEnvironment(const LightingSettings& lighting, float luminanceScale, r
         environment.backdrop = 1;
         environment.backdropStrength = lighting.backdropBrightness / lit;
     } else {
-        // No backdrop (or an IMAGE one, which a render is laid over by the viewport's side: the
+        // No backdrop (or an IMAGE or COLOR one, which a render is laid over by the viewport's side: the
         // grey is what shows beside the picture): the viewport's own grey, which its composite puts through the tonemap
         // like the rest of the frame — so it is given as the radiance that IS that grey under
         // the exposure the image will have, and the picture's display transform does the rest.
