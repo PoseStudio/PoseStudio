@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > public repository; this changelog and `CMakeLists.txt` (whose `project(VERSION)` stamps
 > `Constants::APP_VERSION` at build time) are the authoritative version record, and releases are tagged from 0.3.0 onward.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-15
 
 ### Added
 - **Zoom into a render.** The Render window's picture can be looked at closely: the mouse wheel zooms about the pointer, a drag moves the zoomed picture, a double-click goes between the fitted picture and actual size (one pixel of the picture on one pixel of the screen), `F` or `0` fits it again, `1` is actual size, `+` and `-` zoom in steps. The zoom is kept while the picture is replaced by another of the same size, so **Compare** and an AI Enhance pass are judged on the same spot. The status line names the zoom. See *Looking at the picture* in the manual's Rendering page.
