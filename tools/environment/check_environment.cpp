@@ -19,13 +19,18 @@
  * Seen to fail first: with POSESTUDIO_ENV_PREFILTER_POINT=1 (the old reading) the sun's checks
  * fail. Compiles scene/environment.cpp alone; no Qt, no Vulkan. CTest: environment-check. Exit
  * code = number of failed checks (never 0 when none ran).
+ *
+ * And a Radiance file is read as the render engine reads it (radiancefile.h): an RGBE texel is
+ * m * 2^(e - 136), as OpenImageIO reads it, not stb_image's (m + 0.5) * 2^(e - 136) since its
+ * 2.31 — the half step taken back off exactly, for every mantissa and exponent, and a file
+ * written here read back texel for texel. Seen to fail first with the correction taken out.
  */
 
 #include "environment.h"
 
 #include "checktool.h"
+#include "radiancefile.h"
 
-#include <stb_image.h>
 
 #include <glm/glm.hpp>
 
@@ -34,6 +39,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <vector>
@@ -291,8 +297,7 @@ void checkCleanedPixels() {
 int reportPanorama(const char* path) {
     int    w = 0;
     int    h = 0;
-    int    channels = 0;
-    float* data = stbi_loadf(path, &w, &h, &channels, 3);
+    float* data = pose::loadRadianceRgb(path, &w, &h);
     if (data == nullptr) {
         std::fprintf(stderr, "cannot read %s (a Radiance .hdr is read)\n", path);
         return 2;
@@ -304,7 +309,7 @@ int reportPanorama(const char* path) {
     for (std::size_t i = 0; i < env.pixels.size(); ++i) {
         env.pixels[i] = glm::vec3(data[3 * i], data[3 * i + 1], data[3 * i + 2]);
     }
-    stbi_image_free(data);
+    pose::freeRadiance(data);
     pose::normalizeEnvironmentLuminance(env, pose::kEnvironmentAverageLuminance);
     std::size_t brightestAt = 0;
     int         bright = 0;
@@ -331,6 +336,69 @@ int reportPanorama(const char* path) {
     return checktool::finish();
 }
 
+// A RADIANCE FILE READ AS THE RENDER ENGINE READS IT. The render engine is handed the panorama's
+// FILE and decodes it with OpenImageIO, which reads an RGBE texel as m * 2^(e - 136); stb_image
+// reads it as (m + 0.5) * 2^(e - 136) since its 2.31, and the viewport would then show, and
+// normalize the render by, a panorama half a step brighter than the one rendered.
+void checkRadianceFile() {
+    section("a Radiance file read as the render engine reads it");
+    note("the stb_image compiled in %s the half step", pose::radianceDecoderAddsHalfStep() ? "adds" : "does not add");
+
+    // Every value of every texel, as stb computes it with the half step: back to m * 2^(e-136).
+    int wrong = 0;
+    for (int e = 1; e < 256; ++e) {
+        const float scale = static_cast<float>(std::ldexp(1.0, e - 136));
+        for (int m = 0; m < 256; ++m) {
+            const float withHalf = (static_cast<float>(m) + 0.5f) * scale;
+            if (pose::radianceWithoutHalfStep(withHalf) != static_cast<float>(m) * scale) {
+                ++wrong;
+            }
+        }
+    }
+    check(wrong == 0, "(m + 0.5) * 2^(e - 136) back to m * 2^(e - 136) exactly, for every mantissa and exponent",
+          std::to_string(wrong) + " of 65280 wrong");
+    check(pose::radianceWithoutHalfStep(0.0f) == 0.0f, "zero stays zero");
+
+    // A file of six texels: a scale of one, the largest mantissa, the smallest exponent (values
+    // below a float's normal range), a texel of exponent 0 (black), and two more.
+    const unsigned char texels[6][4] = {{128, 64, 1, 136}, {255, 0, 7, 140}, {1, 2, 3, 1},
+                                        {0, 0, 0, 0},     {200, 100, 50, 129}, {17, 250, 0, 200}};
+    checktool::TempDir folder("radiance");
+    if (!folder.valid()) {
+        return;
+    }
+    const std::filesystem::path file = folder.file("six texels.hdr");
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 3\n";
+        out.write(reinterpret_cast<const char*>(texels), sizeof texels);
+    }
+    int    w = 0;
+    int    h = 0;
+    float* rgb = pose::loadRadianceRgb(file.u8string().c_str(), &w, &h);
+    if (!check(rgb != nullptr && w == 3 && h == 2, "a 3 x 2 Radiance file written here reads back")) {
+        pose::freeRadiance(rgb);
+        return;
+    }
+    int         off = 0;
+    std::string first;
+    for (int t = 0; t < 6; ++t) {
+        const int   e = texels[t][3];
+        const float scale = e == 0 ? 0.0f : static_cast<float>(std::ldexp(1.0, e - 136));
+        for (int c = 0; c < 3; ++c) {
+            const float want = static_cast<float>(texels[t][c]) * scale;
+            if (rgb[3 * t + c] != want) {
+                if (off++ == 0) {
+                    first = "texel " + std::to_string(t) + " channel " + std::to_string(c) + ": " + std::to_string(rgb[3 * t + c]) +
+                            " for " + std::to_string(want);
+                }
+            }
+        }
+    }
+    check(off == 0, "every texel is m * 2^(e - 136), as OpenImageIO reads it (no half step)", first);
+    pose::freeRadiance(rgb);
+}
+
 const char* const kUsage =
     "usage: PoseStudioEnvironmentCheck                     the checks of the environment's reflection map (CTest environment-check)\n"
     "       PoseStudioEnvironmentCheck --report <file.hdr>  a real panorama baked (timed) and held to the exact lobe average\n";
@@ -349,5 +417,6 @@ int main(int argc, char** argv) {
     checkSmoothSky();
     checkMirrorMip();
     checkCleanedPixels();
+    checkRadianceFile();
     return checktool::finish();
 }

@@ -44,18 +44,24 @@ permissions:
   contents: read
 
 env:
-  # 6.10.3, not 6.11.x (the dev machines' version): Qt changed the download-repo
-  # layout in 6.11 (toolchain-split dirs, e.g. qt6_6111_msvc2022_64/) and no
-  # aqtinstall release understands it yet — install-qt-action fails with
-  # "Failed to locate XML data for Qt version". Qt 6 is source-compatible across
-  # minors, so building against 6.10.3 is safe; bump this back to the dev
-  # version once aqtinstall supports the new layout.
-  QT_VERSION: '6.10.3'
+  # The Qt the release is built with and ships: the development machines' version (6.12, a
+  # long-term support release). Bump it together with them.
+  QT_VERSION: '6.12.1'
+  # aqtinstall, which install-qt-action runs to fetch Qt: from a pinned COMMIT of its source.
+  # Qt changed the layout of its download repository in 6.11 (a folder per toolchain, e.g.
+  # qt6_6111/qt6_6111_msvc2022_64/) and 6.12 versions some extensions apart from Qt; the
+  # aqtinstall release install-qt-action takes by default (3.3, June 2025) knows neither and
+  # fails with "Failed to locate XML data for Qt version". The fixes are merged upstream
+  # (pull requests 1000 and 1048) but not yet released. Checked on a development machine: at
+  # this commit it lists 6.12.1, installs it with qtimageformats, and the files are the Qt
+  # Maintenance Tool's own, byte for byte. Once an aqtinstall release has both fixes, drop
+  # this and the step's aqtsource line.
+  AQTINSTALL_SOURCE: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
   # The LunarG Vulkan SDK the release is built with: its glslc compiles the shaders
   # that ship and its VulkanRT is the loader that ships (vulkan-1.dll). Pinned to
   # the version the development machines build and test with, so that neither
   # changes under the project without a commit; bump it together with them.
-  VULKAN_SDK_VERSION: '1.4.350.0'
+  VULKAN_SDK_VERSION: '1.4.363.1'
   # (The stock content — the base figures, the materials and the lighting
   # environments of the built-in library — is committed with the source, in
   # resources/assets: the checkout has it, and the staging step copies it.)
@@ -120,6 +126,7 @@ jobs:
           # qtimageformats adds the webp/tiff image plugins so asset thumbnails
           # and HDRI previews in every common format decode at runtime.
           modules: qtimageformats
+          aqtsource: ${{ env.AQTINSTALL_SOURCE }}
           cache: true
 
       - name: Install Vulkan SDK ${{ env.VULKAN_SDK_VERSION }}
@@ -661,13 +668,13 @@ jobs:
       contents: write
     steps:
       - name: Download the packages
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: PoseStudio-windows-${{ needs.build-windows.outputs.version }}
           path: dist/out
 
       - name: Download the release notes
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: dist/notes

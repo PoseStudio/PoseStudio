@@ -10,8 +10,8 @@
 
 #include "asciilower.h"
 #include "parallelfor.h"
+#include "radiancefile.h"
 
-#include <stb_image.h>
 #include <tinyexr.h> // declarations only; the implementation TU is tinyexr_impl.cpp
 
 #include <cstddef>
@@ -26,15 +26,12 @@ namespace {
 // copies below rely on a vec3 being exactly three contiguous floats.
 static_assert(sizeof(glm::vec3) == 3 * sizeof(float), "glm::vec3 must be three packed floats");
 
-// Radiance .hdr via stb_image (RGBE-decoded to linear float radiance).
+// Radiance .hdr via stb_image, RGBE-decoded to linear float radiance as the render engine decodes
+// the same file (radiancefile.h: without stb's half step).
 std::optional<EnvironmentImage> loadWithStb(const std::string& path) {
-    int width = 0, height = 0, channels = 0;
-    // Force 3 channels (RGB); stbi_loadf returns linear float radiance for .hdr.
-    float* data = stbi_loadf(path.c_str(), &width, &height, &channels, 3);
-    if (data == nullptr || width <= 0 || height <= 0) {
-        if (data != nullptr) {
-            stbi_image_free(data);
-        }
+    int    width = 0, height = 0;
+    float* data = loadRadianceRgb(path.c_str(), &width, &height);
+    if (data == nullptr) {
         return std::nullopt;
     }
 
@@ -44,7 +41,7 @@ std::optional<EnvironmentImage> loadWithStb(const std::string& path) {
     env.pixels.resize(static_cast<std::size_t>(width) * height);
     // Packed RGB floats in, packed vec3s out: one copy.
     std::memcpy(env.pixels.data(), data, env.pixels.size() * sizeof(glm::vec3));
-    stbi_image_free(data);
+    freeRadiance(data);
     return env;
 }
 

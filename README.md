@@ -227,16 +227,16 @@ This project is built using the following core technologies and design resources
 **Prerequisites**
 
 1. **A C++17 compiler** — on Windows, Visual Studio 2022 or later with the *Desktop development with C++* workload.
-2. **Qt 6** (developed against 6.11.1, MSVC 2022 64-bit): the base modules — Core, Gui, Widgets, Sql, Concurrent, Network. The optional *Qt Image Formats* add-on adds WebP, TIFF and TGA textures and thumbnails.
-3. **CMake 3.21+** — 3.22+ with Qt 6.11, whose CMake package stops the configuration under an older one.
+2. **Qt 6** (developed against 6.12.1, MSVC 2022 64-bit): the base modules — Core, Gui, Widgets, Sql, Concurrent, Network. The optional *Qt Image Formats* add-on adds WebP, TIFF and TGA textures and thumbnails.
+3. **CMake 3.21+** — 3.25+ with Qt 6.12 (3.22+ with Qt 6.11), whose CMake package stops the configuration under an older one.
 4. **[LunarG Vulkan SDK](https://vulkan.lunarg.com)** — required for the 3D viewport. It provides the Vulkan headers, the loader, the validation layers, and `glslc` (the GLSL→SPIR-V shader compiler the build invokes). Without it, CMake configuration will stop with a clear message.
 
-GLM, the Vulkan Memory Allocator, tinyobjloader, ufbx, cgltf, LightUSD, the OpenXR SDK, nlohmann/json, miniz, stb_image, and tinyexr are downloaded automatically by CMake (`FetchContent`) at configure time, each at the version `cmake/Dependencies.cmake` pins — no manual setup needed. That takes **Git** on the path and a network connection, and the first configure takes a few minutes. Python 3 is optional: with it, the checks include one of the manual.
+GLM, the Vulkan Memory Allocator, tinyobjloader, ufbx, cgltf, LightUSD, the OpenXR SDK, nlohmann/json, miniz, stb_image (with stb_image_resize2), and tinyexr are downloaded automatically by CMake (`FetchContent`) at configure time, each at the version `cmake/Dependencies.cmake` pins — no manual setup needed. That takes **Git** on the path and a network connection, and the first configure takes a few minutes. Python 3 is optional: with it, the checks include one of the manual.
 
 **Build**
 
 ```bash
-cmake -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.11.1/msvc2022_64"
+cmake -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.12.1/msvc2022_64"
 cmake --build build
 ```
 
@@ -253,7 +253,7 @@ The build also makes the automated tests: after a Release build, `ctest -C Relea
 The Cycles render engine is in every release download, but not part of the default build from source — PoseStudio builds and runs without it: the Render window then opens on its Cartoon tab (Render → Render Image makes a Cartoon render), and asking for the Rendered shading mode says that this copy has no Cycles render engine. To build it too:
 
 ```bash
-cmake -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.11.1/msvc2022_64" -DPOSESTUDIO_WITH_CYCLES=ON
+cmake -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.12.1/msvc2022_64" -DPOSESTUDIO_WITH_CYCLES=ON
 cmake --build build --config Release
 ```
 
@@ -264,7 +264,7 @@ This needs **[git-lfs](https://git-lfs.com)** and fetches Cycles, a sparse check
 AI Enhance is in every release download, but not part of the default build from source either: without it the Render window's AI Enhance tab is greyed, and its tooltips say why. To build it too:
 
 ```bash
-cmake -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.11.1/msvc2022_64" -DPOSESTUDIO_WITH_CYCLES=ON -DPOSESTUDIO_WITH_AI_ENHANCE=ON
+cmake -B build -DCMAKE_PREFIX_PATH="C:/Qt/6.12.1/msvc2022_64" -DPOSESTUDIO_WITH_CYCLES=ON -DPOSESTUDIO_WITH_AI_ENHANCE=ON
 cmake --build build --config Release
 ```
 

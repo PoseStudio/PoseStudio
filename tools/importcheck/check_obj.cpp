@@ -200,14 +200,16 @@ void checkRepairsAndRefusals() {
         }
     }
     {
-        // A normal that is not a number (an exponent past a float's range) is no normal.
-        const std::string path = writeText("obj/badnormal.obj", "v 0 0 0\nv 1 0 0\nv 1 1 0\nvn 1e999 0 0\nvn 0 0 1\nf 1//1 2//2 3//2\n");
+        // A normal that is not a finite number is no normal. (Written as a program prints an
+        // infinite float, `inf`; tinyobjloader 2.0 refuses a literal beyond a double's range —
+        // below.)
+        const std::string path = writeText("obj/badnormal.obj", "v 0 0 0\nv 1 0 0\nv 1 1 0\nvn inf 0 0\nvn 0 0 1\nf 1//1 2//2 3//2\n");
         try {
             const ModelData model = ObjImporter().load(path);
             check(model.meshes.size() == 1 && unitNormals(model.meshes[0]) && !model.meshes[0].normalsGenerated,
-                  "obj: a normal that is not a number is replaced by its face's");
+                  "obj: a normal that is not a finite number is replaced by its face's");
         } catch (const std::exception& e) {
-            fail("obj: a normal that is not a number is replaced by its face's", e.what());
+            fail("obj: a normal that is not a finite number is replaced by its face's", e.what());
         }
     }
     {
@@ -221,8 +223,8 @@ void checkRepairsAndRefusals() {
         }
     }
     {
-        // A coordinate past a float's range reads as an infinity.
-        const std::string path = writeText("obj/infinite.obj", "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 1e999 0 0\nf 1 2 3\nf 1 3 4\nf 1 2 5\n");
+        // A coordinate written as an infinity (`inf`, as a program prints an infinite float).
+        const std::string path = writeText("obj/infinite.obj", "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv inf 0 0\nf 1 2 3\nf 1 3 4\nf 1 2 5\n");
         try {
             const ModelData model = ObjImporter().load(path);
             bool            finite = model.meshes.size() == 1;
@@ -235,6 +237,11 @@ void checkRepairsAndRefusals() {
             fail("obj: a vertex at a position that is not a number goes with its triangle", e.what());
         }
     }
+    // A NUMBER BEYOND EVEN A DOUBLE'S RANGE (1e999) refuses the file, naming its line: since
+    // tinyobjloader 2.0 such a literal is a parse error where 2.0.0rc13 read it as an infinity.
+    // No program writing floats produces one (an infinite float prints as `inf`, read above).
+    checkRefused([] { ObjImporter().load(writeText("obj/beyond.obj", "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 1e999 0 0\nf 1 2 3\n")); },
+                 "beyond.obj:5:", "obj: a number beyond any float's range refuses the file, naming its line");
     checkRefused([] { ObjImporter().load(writeText("obj/points.obj", "v 0 0 0\nv 1 0 0\nv 1 1 0\n")); }, "holds no faces",
                  "obj: a file of vertices alone is refused");
     checkRefused([] { ObjImporter().load(writeBytes("obj/zipped.obj", {0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x01, 0x02})); },

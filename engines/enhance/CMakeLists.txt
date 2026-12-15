@@ -19,14 +19,17 @@
 #                                resources/PoseStudio.manifest)
 #   POSESTUDIO_SDCPP_DIR         stable-diffusion.cpp's source, its ggml submodule checked out
 #   POSESTUDIO_NLOHMANN_INCLUDE  nlohmann/json's single_include folder (the application's copy)
-#   POSESTUDIO_STB_DIR           stb's folder (the application's copy: stb_image_resize2.h)
+#   POSESTUDIO_STB_DIR           stb's folder (the application's copy: stb_image.h, stb_image_write.h)
+#   POSESTUDIO_STB_RESIZE_DIR    stb_image_resize's folder (the application's copy: stb_image_resize2.h,
+#                                which left the stb repository for one of its own)
 #
 # What it makes lands in <build>/out: the helper, and nothing else (ggml is linked in).
 
 cmake_minimum_required(VERSION 3.22)
 project(PoseStudioEnhance LANGUAGES C CXX)
 
-foreach(_input POSESTUDIO_SOURCE_DIR POSESTUDIO_SDCPP_DIR POSESTUDIO_NLOHMANN_INCLUDE POSESTUDIO_STB_DIR)
+foreach(_input POSESTUDIO_SOURCE_DIR POSESTUDIO_SDCPP_DIR POSESTUDIO_NLOHMANN_INCLUDE POSESTUDIO_STB_DIR
+               POSESTUDIO_STB_RESIZE_DIR)
     if(NOT ${_input} OR NOT EXISTS "${${_input}}")
         message(FATAL_ERROR "PoseStudioEnhance: ${_input} names no folder (\"${${_input}}\"). "
                             "This project is configured by PoseStudio's cmake/EnhanceEngine.cmake.")
@@ -72,6 +75,7 @@ target_include_directories(PoseStudioEnhance PRIVATE
 # (BEFORE: stable-diffusion.cpp's target hands on a folder of its own with an older stb in it.)
 target_include_directories(PoseStudioEnhance BEFORE PRIVATE
     "${POSESTUDIO_STB_DIR}"
+    "${POSESTUDIO_STB_RESIZE_DIR}"
     "${POSESTUDIO_NLOHMANN_INCLUDE}"
 )
 target_link_libraries(PoseStudioEnhance PRIVATE stable-diffusion)

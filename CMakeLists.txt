@@ -40,12 +40,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # CONTRIBUTOR NOTICE:
 # Do not hardcode your local Qt path here before submitting a Pull Request!
 # If CMake cannot find Qt, pass your path via the command line when building:
-# e.g., cmake -DCMAKE_PREFIX_PATH="C:/Qt/6.11.1/msvc2022_64" ..
+# e.g., cmake -DCMAKE_PREFIX_PATH="C:/Qt/6.12.1/msvc2022_64" ..
 # (The fallback below is a Windows path and is tried on Windows alone: on Linux and macOS a Qt
 # from the system's packages is found without any hint, and a path that does not exist there
 # has no business in the cache.)
 if(WIN32 AND NOT DEFINED CMAKE_PREFIX_PATH)
-    set(CMAKE_PREFIX_PATH "C:/Qt/6.11.1/msvc2022_64" CACHE PATH "Fallback Qt Path")
+    set(CMAKE_PREFIX_PATH "C:/Qt/6.12.1/msvc2022_64" CACHE PATH "Fallback Qt Path")
 endif()
 
 # Locate required Qt modules. The build will fatally abort if these are missing.

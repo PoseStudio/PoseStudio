@@ -110,6 +110,10 @@ Type: filesandordirs; Name: "{app}\platforms"
 Type: filesandordirs; Name: "{app}\sqldrivers"
 Type: filesandordirs; Name: "{app}\styles"
 Type: filesandordirs; Name: "{app}\tls"
+; Up to 0.6.0 windeployqt put the Direct3D shader compiler beside the exe; Qt 6.12's leaves
+; it to Windows (System32 has it), and a copy left in the application's folder would be the
+; one loaded, beside a Qt that no longer ships it.
+Type: files; Name: "{app}\D3Dcompiler_47.dll"
 
 [Files]
 ; The fully-deployed application: PoseStudio.exe, Qt runtime + plugins, the

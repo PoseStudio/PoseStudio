@@ -31,8 +31,16 @@ if(NOT POSESTUDIO_WITH_AI_ENHANCE)
     return()
 endif()
 
-set(POSESTUDIO_ENHANCE_SDCPP_COMMIT "9e2415c1b05ae79ca0edea86c9c443e50426aaa8"
-    CACHE STRING "The stable-diffusion.cpp commit the AI Enhance helper is built from (2026-12-11; ggml 5db9ef6)")
+# THE PIN FOLLOWS THIS FILE in a build folder configured before it moved: a cached commit that
+# was an earlier pin is dropped, so the new one is used (a commit set by hand stays). Add the
+# pin being replaced to the list when it moves.
+set(_enhance_earlier_pins
+    9e2415c1b05ae79ca0edea86c9c443e50426aaa8)
+if(POSESTUDIO_ENHANCE_SDCPP_COMMIT IN_LIST _enhance_earlier_pins)
+    unset(POSESTUDIO_ENHANCE_SDCPP_COMMIT CACHE)
+endif()
+set(POSESTUDIO_ENHANCE_SDCPP_COMMIT "bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3"
+    CACHE STRING "The stable-diffusion.cpp commit the AI Enhance helper is built from (2026-12-14; ggml 5db9ef6)")
 set(POSESTUDIO_ENHANCE_SDCPP_REPOSITORY "https://github.com/leejet/stable-diffusion.cpp.git"
     CACHE STRING "Where stable-diffusion.cpp is fetched from")
 
@@ -107,6 +115,7 @@ _enhance_option(POSESTUDIO_SOURCE_DIR "${CMAKE_SOURCE_DIR}")
 _enhance_option(POSESTUDIO_SDCPP_DIR "${_enhance_src}")
 _enhance_option(POSESTUDIO_NLOHMANN_INCLUDE "${nlohmann_json_SOURCE_DIR}/single_include")
 _enhance_option(POSESTUDIO_STB_DIR "${stb_SOURCE_DIR}")
+_enhance_option(POSESTUDIO_STB_RESIZE_DIR "${stb_image_resize_SOURCE_DIR}")
 # The Vulkan SDK the application found (ggml's Vulkan backend needs its headers, its loader and
 # glslc for the shaders).
 foreach(_vulkan Vulkan_INCLUDE_DIR Vulkan_LIBRARY Vulkan_GLSLC_EXECUTABLE)
@@ -133,6 +142,11 @@ endif()
 if(NOT _enhance_configured STREQUAL _enhance_cache)
     message(STATUS "AI Enhance engine: configuring the helper ...")
     file(REMOVE "${_enhance_options_file}")
+    # A changed configuration is configured AFRESH: the helper's own cache also keeps what ggml's
+    # own searches found (the Vulkan SDK's SPIRV-Headers and glslangValidator), which the options
+    # above do not force — kept, a Vulkan SDK installed in another folder left them on the old one.
+    # The build's objects stay; only the cache goes.
+    file(REMOVE "${_enhance_build}/CMakeCache.txt")
     file(WRITE "${_enhance_deps}/enhance-options.new.cmake" "${_enhance_cache}")
     execute_process(
         COMMAND ${CMAKE_COMMAND} -S "${CMAKE_SOURCE_DIR}/engines/enhance" -B "${_enhance_build}" ${_enhance_generator}

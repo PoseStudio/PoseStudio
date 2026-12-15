@@ -324,6 +324,7 @@ can run and the LoRAs for the model chosen (`civitailinks`). The first-use downl
 | `modelimportservice`, `figureimportservice`, `riggedimportservice`, `splatimportservice` | The four import routes: reader → progress dialog → upload. `importprogress.{h,cpp}` is their shared dialog and failure box. |
 | `texturedecode.{h,cpp}` | The decode layer: a model's texture sources (files or embedded bytes) decoded with Qt's image codecs, once per unique source, into plain pixel buffers. |
 | `environmentsource.{h,cpp}` | A panorama (`.hdr` / `.exr`) decoded for the lighting bake. |
+| `radiancefile.h` (in `stb_impl.cpp`) | A Radiance `.hdr` read as the render engine (OpenImageIO) reads it: stb_image's half step taken back off, exactly. |
 | `ikscript.h`, `vulkanwindow_script*.cpp`, `viewportwidget_testhooks.cpp` | The scripted in-app test (`POSESTUDIO_IK_SCRIPT`): see `tools/ikscripts/README.md`. |
 | `rendersnapshot.h`, `projectstate.{h,cpp}` | The scene frozen for a render engine; the open document's path and unsaved flag. |
 

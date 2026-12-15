@@ -89,13 +89,23 @@ set(SHADER_SOURCES
     backdropimage.frag
 )
 
+# THE COMPILER IS A DEPENDENCY: a stamp naming glslc — its path and its file's date — is written
+# again only when either changes, and every shader depends on it, so a build folder moved to
+# another Vulkan SDK compiles its shaders again. (A rule's command changing did not make MSBuild
+# run it again, and a freshly installed glslc's file can be older than the shaders it replaces:
+# moved from SDK 1.4.350.0 to 1.4.363.1 on 2026-12-15, a build folder kept the old compiler's
+# SPIR-V.)
+file(TIMESTAMP "${Vulkan_GLSLC_EXECUTABLE}" _glslc_date UTC)
+set(SHADER_COMPILER_STAMP "${CMAKE_BINARY_DIR}/shader-compiler.txt")
+file(CONFIGURE OUTPUT "${SHADER_COMPILER_STAMP}" CONTENT "${Vulkan_GLSLC_EXECUTABLE} ${_glslc_date}\n")
+
 set(COMPILED_SPV_FILES "")
 foreach(shader ${SHADER_SOURCES})
     set(spv "${SHADER_BINARY_DIR}/${shader}.spv")
     add_custom_command(
         OUTPUT "${spv}"
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} -I "${SHADER_INCLUDE_DIR}" "${SHADER_SOURCE_DIR}/${shader}" -o "${spv}"
-        DEPENDS "${SHADER_SOURCE_DIR}/${shader}" ${SHADER_INCLUDES}
+        DEPENDS "${SHADER_SOURCE_DIR}/${shader}" ${SHADER_INCLUDES} "${SHADER_COMPILER_STAMP}"
         COMMENT "Compiling shader ${shader} -> ${shader}.spv"
         VERBATIM
     )
@@ -124,7 +134,7 @@ foreach(variant ${SHADER_VARIANTS})
         OUTPUT "${spv}"
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} -I "${SHADER_INCLUDE_DIR}" "-D${variant_define}=1"
                 "${SHADER_SOURCE_DIR}/${variant_source}" -o "${spv}"
-        DEPENDS "${SHADER_SOURCE_DIR}/${variant_source}" ${SHADER_INCLUDES}
+        DEPENDS "${SHADER_SOURCE_DIR}/${variant_source}" ${SHADER_INCLUDES} "${SHADER_COMPILER_STAMP}"
         COMMENT "Compiling shader ${variant_source} (${variant_define}) -> ${variant_name}.spv"
         VERBATIM
     )

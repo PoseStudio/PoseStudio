@@ -105,7 +105,7 @@ Before creating bug reports, please check the existing issues list to see if the
 ## Local Development Setup
 
 See **[Building from Source](../README.md#building-from-source)** in the README for
-prerequisites (Qt 6, CMake 3.21+ — 3.22+ with Qt 6.11 — the LunarG Vulkan SDK) and build
+prerequisites (Qt 6, CMake 3.21+ — 3.25+ with Qt 6.12 — the LunarG Vulkan SDK) and build
 commands. All other dependencies are fetched automatically by CMake at configure time
 (`cmake/Dependencies.cmake`).
 

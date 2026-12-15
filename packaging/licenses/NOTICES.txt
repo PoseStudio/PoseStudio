@@ -144,9 +144,10 @@ into it:
     license for its Unicode tables: utf8proc-LICENSE.txt
   zip, by Kuba Podgórski and contributors, https://github.com/kuba--/zip - MIT:
     zip-LICENSE.txt
-  nlohmann/json, miniz and stb (stb_image, stb_image_write and
-    stb_image_resize2) - as listed under "Libraries compiled into
-    PoseStudio.exe" above.
+  nlohmann/json, miniz and stb (stb_image and stb_image_write) - as listed
+    under "Libraries compiled into PoseStudio.exe" above.
+  stb_image_resize2 (picture scaling), https://github.com/nothings/stb_image_resize
+    - MIT or public domain: stb_image_resize-LICENSE.txt
 Beside it are the Vulkan loader and the Visual C++ runtime it uses (their
 notices are above) and, in engines\enhance\models, the descriptions of the
 models it can run: text files that say where a model is downloaded from.

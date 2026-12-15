@@ -304,8 +304,9 @@ posestudio_check_tool(PoseStudioEnvironmentCheck environment-check
     SOURCES
         tools/environment/check_environment.cpp
         src/viewport/scene/environment.cpp
-        src/viewport/stb_impl.cpp  # --report reads a real .hdr
+        src/viewport/stb_impl.cpp  # --report reads a real .hdr; a Radiance file as Cycles reads it
     INCLUDES
+        src/viewport               # radiancefile.h
         src/viewport/scene
         src/viewport/rendering     # ibldata.h (environment.h's bake products)
         src/viewport/util
@@ -597,6 +598,7 @@ target_include_directories(PoseStudioEnhanceFake PRIVATE
     src/render/enhance
     ${nlohmann_json_SOURCE_DIR}/single_include
     ${stb_SOURCE_DIR}
+    ${stb_image_resize_SOURCE_DIR}
 )
 if(WIN32)
     # (UTF-8 as the process's code page, as the application and the real helper have it.)
