@@ -59,6 +59,8 @@ public:
     int helperStarts() const { return m_starts; }
 
 signals:
+    /// The helper started listed its devices (at `ready`): the service keeps the newest list.
+    void devicesRead(const QVector<pose::EnhanceDevice>& devices);
     /// What @p file is.
     void probed(const QString& file, const pose::EnhanceProbeResult& result);
     /// The batch is over: every file reported, or — @p problem not empty — the helper could not

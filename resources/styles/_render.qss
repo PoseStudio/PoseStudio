@@ -113,6 +113,29 @@
    [ STATUS LINE ]
    ========================================================================= */
 
+/* THE RESULTS' STRIP under the picture (renderwindow_results.cpp): a button a result of the AI
+   Enhance pass, the one shown framed in the accent. */
+#RenderResultStrip {
+    background-color: #1e1f21;
+    border-top: 1px solid #121212;
+}
+
+#RenderResultButton {
+    background-color: #2a2d30;
+    border: 2px solid #2a2d30;
+    border-radius: 4px;
+    padding: 1px;
+}
+
+#RenderResultButton:hover {
+    border-color: #5b87cc;
+}
+
+#RenderResultButton:checked {
+    border-color: #5b87cc;
+    background-color: #314d7a;
+}
+
 #RenderStatusBar {
     background-color: #191a1b;
     border-top: 1px solid #121212;

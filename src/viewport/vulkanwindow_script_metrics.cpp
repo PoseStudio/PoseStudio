@@ -18,6 +18,7 @@
 #include "colorcurves.h"
 #include "ikscript.h"
 #include "rendering/vulkanrenderer.h"
+#include "enhanceservice.h" // the scripted `enhanceloaded`
 #include "rendersession.h" // the scripted `renderactive`
 #include "scene/armature.h"
 #include "scene/ik/ikrig.h"
@@ -367,6 +368,21 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
         value = RenderSession::activeRenders();
         return true;
     }
+    // enhanceloaded: 1 while the AI Enhance helper holds a model (kept loaded between renders: THE
+    // CARD in enhanceservice.h); enhancedevices: how many devices it has said it can run on;
+    // enhanceonprocessor: 1 when its last model was loaded on the processor (the Device row).
+    if (name.compare(QLatin1String("enhanceloaded"), Qt::CaseInsensitive) == 0) {
+        value = EnhanceService::instance() != nullptr && EnhanceService::instance()->modelLoaded() ? 1.0 : 0.0;
+        return true;
+    }
+    if (name.compare(QLatin1String("enhanceonprocessor"), Qt::CaseInsensitive) == 0) {
+        value = EnhanceService::instance() != nullptr && EnhanceService::instance()->lastFit().device.isProcessor() ? 1.0 : 0.0;
+        return true;
+    }
+    if (name.compare(QLatin1String("enhancedevices"), Qt::CaseInsensitive) == 0) {
+        value = EnhanceService::instance() != nullptr ? EnhanceService::instance()->devices().size() : 0;
+        return true;
+    }
     // THE LAST `render`: render.ok (1 = it finished), render.seconds, render.mean (the picture's
     // mean display value, 0-255), render.covered (percent of pixels that are not the backdrop),
     // render.chroma (the most COLOR any of its pixels has: its largest channel less its smallest,
@@ -403,10 +419,12 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
             value = s.renderPlainMean;
         } else if (what == QLatin1String("enhancediff")) {
             value = s.renderEnhanceDiff;
-        } else if (what == QLatin1String("enhanceparts")) { // the hands and feet the render showed
+        } else if (what == QLatin1String("enhanceparts")) { // the hands, feet and face the render showed
             value = s.renderEnhanceParts;
         } else if (what == QLatin1String("enhancecloseups")) { // the close-ups the pass's result was made with
             value = s.renderEnhanceCloseups;
+        } else if (what == QLatin1String("enhancetiles")) { // the tiles it was made of (0: one whole pass)
+            value = s.renderEnhanceTiles;
         } else if (what == QLatin1String("enhanceloras")) { // the LoRAs the pass's result was made with
             value = s.renderEnhanceLoras;
         } else if (what == QLatin1String("enhanceloraleftout")) { // the LoRAs asked for that it left out

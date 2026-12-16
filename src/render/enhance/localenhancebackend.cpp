@@ -106,6 +106,14 @@ qint64 LocalEnhanceBackend::helperProcessId() const {
     return m_helper.processId();
 }
 
+bool LocalEnhanceBackend::loadedModel(EnhanceModel* model) const {
+    const bool loaded = m_helper.running() && m_modelLoaded && !m_hasJob && m_state == State::Idle;
+    if (loaded && model != nullptr) {
+        *model = m_loaded;
+    }
+    return loaded;
+}
+
 bool LocalEnhanceBackend::busy() const {
     return m_hasJob;
 }
@@ -183,6 +191,22 @@ void LocalEnhanceBackend::sendLoad() {
     request.backend = utf8(m_job.model.backend);
     request.flashAttention = m_job.model.flashAttention;
     request.maxVramGiB = m_job.model.maxVramGiB;
+    // THE CARD: what the helper holds on its device now (a model the load replaces) counts as free.
+    const qint64 held = m_modelLoaded ? enhanceModelBytes(m_loaded) : 0;
+    m_lastFit = planEnhanceMemory(m_job.model, m_job.maxPixels, m_devices,
+                                  m_modelLoaded && m_loaded.backend == m_job.model.backend ? held : 0);
+    if (m_job.model.maxVramGiB <= 0.0 && m_fitToCard
+        && (m_lastFit.fit == EnhanceMemoryPlan::Fit::Fitted || m_lastFit.fit == EnhanceMemoryPlan::Fit::Short)) {
+        request.maxVramGiB = m_lastFit.capGiB;
+        qInfo().noquote() << QStringLiteral("[enhance] the model fitted to %1 GiB of %2 (%3 free, %4 needed uncapped)%5")
+                                 .arg(m_lastFit.capGiB, 0, 'f', 1)
+                                 .arg(m_lastFit.device.description.isEmpty() ? m_lastFit.device.name : m_lastFit.device.description)
+                                 .arg(enhanceMemoryText(m_lastFit.device.freeBytes))
+                                 .arg(enhanceMemoryText(m_lastFit.needBytes))
+                                 .arg(m_lastFit.fit == EnhanceMemoryPlan::Fit::Short ? QStringLiteral(": SHORT, it may not fit") : QString());
+    } else {
+        m_lastFit.capGiB = m_job.model.maxVramGiB;
+    }
     nlohmann::json command = enhance::toJson(request);
     m_waitingId = m_nextId++;
     command["cmd"] = enhance::kCmdLoad;
@@ -252,6 +276,8 @@ void LocalEnhanceBackend::readEvent(const nlohmann::json& event) {
             return;
         }
         qInfo().noquote() << "[enhance] helper ready:" << helper;
+        m_devices = EnhanceHelperProcess::devicesOf(event);
+        emit devicesRead(m_devices);
         m_state = State::Idle;
         proceed();
         return;
@@ -289,11 +315,20 @@ void LocalEnhanceBackend::readEvent(const nlohmann::json& event) {
         m_idleTimer.start();
         emit finished(output, width, height, seconds);
     } else if (name == enhance::kEventError) {
-        const QString message = fromUtf8(event.value("message", std::string()));
+        QString message = fromUtf8(event.value("message", std::string()));
         if (m_state == State::Loading) {
             m_modelLoaded = false;
         }
         m_state = State::Idle;
+        // (The runtime's own words for a card that cannot hold the pass — "device memory precheck",
+        // an allocation that failed — said for a person first.)
+        if (message.contains(QLatin1String("memory"), Qt::CaseInsensitive)
+            || message.contains(QLatin1String("alloc"), Qt::CaseInsensitive)) {
+            message = tr("There is not enough memory on the graphics card for this AI model. Choose another device "
+                         "in the AI Enhance tab's Device list (the processor works, but slowly), or close other "
+                         "programs that use the card. (%1)")
+                          .arg(message);
+        }
         fail(message);
     }
 }

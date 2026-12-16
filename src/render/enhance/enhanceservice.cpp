@@ -11,7 +11,9 @@
 #include "enhanceservice.h"
 
 #include "enhancedownloader.h"
+#include "enhancehelperprocess.h"
 #include "enhanceprober.h"
+#include "enhanceprotocol.h"
 #include "localenhancebackend.h"
 #include "pathrules.h"
 #include "runmode.h"
@@ -123,6 +125,7 @@ void EnhanceService::refresh() {
         m_prober = new EnhanceProber(this);
         connect(m_prober, &EnhanceProber::probed, this,
                 [this](const QString& file, const EnhanceProbeResult& result) { m_store->setProbeResult(file, result); });
+        connect(m_prober, &EnhanceProber::devicesRead, this, &EnhanceService::takeDevices);
         connect(m_prober, &EnhanceProber::finished, this, [this](const QString& problem) {
             if (!problem.isEmpty()) {
                 qInfo().noquote() << "[enhance] reading the model files:" << problem;
@@ -265,6 +268,7 @@ LocalEnhanceBackend* EnhanceService::backend() {
                     }
                     jobEnded();
                 });
+        connect(m_backend, &LocalEnhanceBackend::devicesRead, this, &EnhanceService::takeDevices);
         connect(m_backend, &EnhanceBackend::failed, this, [this](const QString& message) {
             QObject* owner = m_owner.data();
             m_owner = nullptr;
@@ -329,6 +333,87 @@ void EnhanceService::releaseCard(const QString& why) {
         emit interrupted(owner, why);
     }
     jobEnded();
+}
+
+bool EnhanceService::makeRoomForRender(const QString& why) {
+    if (m_backend == nullptr) {
+        return false;
+    }
+    EnhanceModel loaded;
+    if (m_keepLoaded && !m_backend->busy() && m_backend->loadedModel(&loaded)) {
+        // What the helper holds: the model's files, or its cap where the load was capped below them.
+        const EnhanceMemoryPlan fit = m_backend->lastFit();
+        qint64 resident = enhanceModelBytes(loaded);
+        if (fit.capGiB > 0.0) {
+            resident = std::min<qint64>(resident, static_cast<qint64>(fit.capGiB * 1024.0 * 1024.0 * 1024.0));
+        }
+        const EnhanceDevice* device = enhanceDeviceFor(m_backend->devices(), loaded.backend);
+        if (device != nullptr && enhanceKeepsLoaded(resident, *device)) {
+            qInfo().noquote() << QStringLiteral("[enhance] the model stays loaded through the render: %1 of %2's %3")
+                                     .arg(enhanceMemoryText(resident))
+                                     .arg(device->description.isEmpty() ? device->name : device->description)
+                                     .arg(enhanceMemoryText(device->totalBytes));
+            return true;
+        }
+    }
+    releaseCard(why);
+    return false;
+}
+
+bool EnhanceService::modelLoaded(EnhanceModel* model) const {
+    return m_backend != nullptr && m_backend->loadedModel(model);
+}
+
+void EnhanceService::takeDevices(const QVector<EnhanceDevice>& devices) {
+    if (devices.isEmpty() || devices == m_devices) {
+        return;
+    }
+    m_devices = devices;
+    for (const EnhanceDevice& device : m_devices) {
+        qInfo().noquote() << QStringLiteral("[enhance] device %1: %2, %3 of %4 free")
+                                 .arg(device.name, device.description, enhanceMemoryText(device.freeBytes),
+                                      enhanceMemoryText(device.totalBytes));
+    }
+    emit devicesChanged();
+}
+
+void EnhanceService::readDevices() {
+    if (!m_devices.isEmpty() || m_deviceReader || !helperPresent() || (m_backend != nullptr && m_backend->busy())) {
+        return;
+    }
+    // A helper started for its `ready` alone, and asked to quit at once (it loads nothing: a second
+    // or two, and the card's memory back as it goes).
+    m_deviceReader = std::make_unique<EnhanceHelperProcess>(
+        this,
+        [this](const nlohmann::json& event) {
+            if (!event.is_object() || event.value("event", std::string()) != enhance::kEventReady) {
+                return;
+            }
+            QString problem;
+            if (EnhanceHelperProcess::readyIsCompatible(event, LocalEnhanceBackend::helperPath(), &problem)) {
+                takeDevices(EnhanceHelperProcess::devicesOf(event));
+            }
+            m_deviceReader->quitLater();
+            QTimer::singleShot(0, this, [this]() { m_deviceReader.reset(); }); // (not from inside its own call)
+        },
+        [this](const QString& why) {
+            qInfo().noquote() << "[enhance] the devices could not be read:" << why;
+            QTimer::singleShot(0, this, [this]() { m_deviceReader.reset(); });
+        });
+    QString error;
+    if (!m_deviceReader->launch(LocalEnhanceBackend::helperPath(), &error)) {
+        m_deviceReader.reset();
+    }
+}
+
+EnhanceMemoryPlan EnhanceService::memoryPlan(const EnhanceModel& model, qint64 maxPixels) const {
+    EnhanceModel loaded;
+    const bool held = modelLoaded(&loaded) && loaded.backend == model.backend;
+    return planEnhanceMemory(model, maxPixels, m_devices, held ? enhanceModelBytes(loaded) : 0);
+}
+
+EnhanceMemoryPlan EnhanceService::lastFit() const {
+    return m_backend != nullptr ? m_backend->lastFit() : EnhanceMemoryPlan();
 }
 
 EnhanceDownloader* EnhanceService::downloader() {

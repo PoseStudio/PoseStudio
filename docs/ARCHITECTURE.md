@@ -146,14 +146,20 @@ A run is cancelled by killing the helper, which also gives its graphics memory b
 - **The pass is a render's last step**: `EnhanceStage` (`enhancestage`) is owned by the
   `RenderSession`, which hands it every finished Cycles render; it runs the pass through the
   process's `EnhanceService` (`enhanceservice`: one store, one helper, one downloader; a job has an
-  owner, and a render that starts releases the card by ending the job and the helper), brings the
-  result to the render's size and gives it the render's tone back (`exposurekeep`, a guided
-  filter), and says what the window shows — the result, or the render while Compare is held.
-  Nothing runs by itself: a run is asked for by the footer's Render AI. Save writes what is shown.
+  owner, and a render that starts makes room for itself — the helper's model kept where it takes
+  little of the card, `enhancememory`, else the job and the helper ended), brings the result to the
+  render's size and gives it the render's tone back (`exposurekeep`, a guided filter), and says
+  what the window shows — the result, or the render while Compare is held. A large render is
+  enhanced in overlapping tiles of the model's size (`enhancetiles`); the hands, feet and face get
+  close-ups of their own from masks of their flesh (`renderparts`); every result of the render is
+  kept, and Make 4 runs four seeds in a row. Nothing runs by itself: a run is asked for by the
+  footer's Render AI. Save writes what is shown.
   The Render window's AI Enhance tab (the Model list over the models folder and its link; the
-  LoRAs group, two slots with a weight each and the loras folder's link; the options — Strength,
-  the Seed with Random, Enhance backdrop, the close-ups; the prompt and the negative prompt: the model's own until they
-  are changed, saved prompts, Reset) and the footer's Render AI and Compare are its interface;
+  LoRAs group, two slots with a weight each and the loras folder's link; the Device list; the
+  options — Strength, the Seed with Random, Make 4, Enhance backdrop, the close-ups, Full
+  resolution, Keep the model loaded; the prompt and the negative prompt: the model's own until they
+  are changed, saved prompts, Reset), the strip of results under the picture and the footer's
+  Render AI and Compare are its interface;
   `src/render/enhancedownloaddialog` is the first-use download.
 - The protocol is tested in **every** build: `tools/enhance/` has a stand-in helper — the real
   helper's command loop, `engines/enhance/helperloop.cpp`, with a generation that only alters the
@@ -292,14 +298,16 @@ engine on a captured scene, polls it, keeps and saves the picture),
 description a session holds alive for the engine). THE RENDER WINDOW is a shell over its parts:
 `RenderWindow` (`renderwindow.cpp`: the layout, the footer, what a click on Render starts for the
 tab in front, save / copy, the keys; `renderwindow_status.cpp`: the status line, the title, the
-Render button's state, Compare; `renderwindow_detail.h`: small helpers of the two), the picture
+Render button's state, Compare; `renderwindow_results.cpp`: the strip of the AI Enhance pass's
+results under the picture, and Make 4; `renderwindow_detail.h`: small helpers), the picture
 area `RenderImageView` (fit, zoom, pan; how a reduced picture is drawn), and one class a settings
 tab, each a `RenderTabPage` (`rendertabpage.h`: a scroll column with one label column) —
 `CyclesPanel` (samples, device, denoise, size, transparency; it also owns the engine's device
-list) and `EnhancePanel`, which is four files: `enhancepanel.cpp` (construction, the options, the
+list) and `EnhancePanel`, which is five files: `enhancepanel.cpp` (construction, the options, the
 settings it hands the stage), `enhancepanel_models.cpp` (the Model list, the folder links, the
-download), `enhancepanel_loras.cpp` (the two LoRA slots) and `enhancepanel_prompts.cpp` (the
-prompt boxes and the saved prompts), over `enhancepanel_detail.h`; the Cartoon tab is
+download), `enhancepanel_device.cpp` (the Device list and the memory check),
+`enhancepanel_loras.cpp` (the two LoRA slots) and `enhancepanel_prompts.cpp` (the prompt boxes
+and the saved prompts), over `enhancepanel_detail.h`; the Cartoon tab is
 `ToonPanel` in `src/properties/`. `renderprefs.h` is the window's stored settings read and
 written one way. A panel says "my settings changed" with a signal; the window builds a KEY of
 everything a render of each kind would read (`cyclesKey`, `cartoonKey`, `enhanceKey` — the
@@ -309,8 +317,9 @@ application side: the protocol header shared with the helper, the backend interf
 backend that runs the helper, and the models — their descriptions (`enhancemodels`), the store of
 what this machine has (`enhancemodelstore`), the prober that asks a helper what a model file is,
 and the downloader of the standard model — and the pass as a render's last step: the process's
-service (`enhanceservice`), one render's stage (`enhancestage`) and the exposure keep
-(`exposurekeep`) — and the two Civitai pages the AI Enhance tab opens in the browser, the models it
+service (`enhanceservice`), one render's stage (`enhancestage`), the exposure keep
+(`exposurekeep`), the tiles of a large render (`enhancetiles`) and the fit to a device's memory
+(`enhancememory`) — and the two Civitai pages the AI Enhance tab opens in the browser, the models it
 can run and the LoRAs for the model chosen (`civitailinks`). The first-use download's dialog is
 `src/render/enhancedownloaddialog`.
 

@@ -30,6 +30,12 @@
  *   POSESTUDIO_ENHANCE_FAKE_MUTE=1         never says `ready` (reads its input and ignores it)
  *   POSESTUDIO_ENHANCE_FAKE_PROBE_CRASH=<s> aborts while probing a file whose path contains s
  *   POSESTUDIO_ENHANCE_FAKE_PROBE_HANG=<s>  never answers a probe of a file whose path contains s
+ *   POSESTUDIO_ENHANCE_FAKE_DEVICES=<list>  the devices `ready` lists: entries separated by ';',
+ *                                          each "name|description|total MB|free MB" (none: no
+ *                                          devices, as before this lever)
+ *
+ * A `load` logs the device and the memory cap it was given ("fake: load on Vulkan0, capped at
+ * 4.5 GiB"), which the tests read through the backend's own record of it.
  *
  * A `load` needs its diffusion file to exist (any file: the tests write one), so a missing
  * model fails as with the real helper.
@@ -71,6 +77,34 @@ public:
 
     std::string name() const override { return "PoseStudioEnhanceFake 1"; }
 
+    nlohmann::json devices() const override {
+        nlohmann::json list = nlohmann::json::array();
+        const char* lever = std::getenv("POSESTUDIO_ENHANCE_FAKE_DEVICES");
+        std::string text = lever != nullptr ? lever : "";
+        std::size_t start = 0;
+        while (start < text.size()) {
+            const std::size_t end = std::min(text.find(';', start), text.size());
+            const std::string entry = text.substr(start, end - start);
+            start = end + 1;
+            std::string parts[4];
+            std::size_t from = 0;
+            for (int i = 0; i < 4; ++i) {
+                const std::size_t bar = std::min(entry.find('|', from), entry.size());
+                parts[i] = from <= entry.size() ? entry.substr(from, bar - from) : std::string();
+                from = bar + 1;
+            }
+            if (parts[0].empty()) {
+                continue;
+            }
+            const double mb = 1024.0 * 1024.0;
+            list.push_back({{"name", parts[0]},
+                            {"description", parts[1]},
+                            {"totalBytes", static_cast<std::int64_t>(std::atof(parts[2].c_str()) * mb)},
+                            {"freeBytes", static_cast<std::int64_t>(std::atof(parts[3].c_str()) * mb)}});
+        }
+        return list;
+    }
+
     bool probe(const std::string& file, const ModelFileInfo& info, std::string& family, std::string& error) override {
         // (The runtime tells the family by the tensors; the stand-in knows one: a file with a
         // diffusion model in it.)
@@ -104,6 +138,8 @@ public:
             return false;
         }
         family = "fake";
+        logLine("fake: load on " + (request.backend.empty() ? std::string("the best device") : request.backend)
+                + (request.maxVramGiB > 0.0 ? ", capped at " + std::to_string(request.maxVramGiB) + " GiB" : std::string()));
         return true;
     }
 

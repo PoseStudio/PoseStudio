@@ -126,6 +126,7 @@ scene_of() {
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
         render/enhance)              scene="$figure"
                                      extra=("POSESTUDIO_ENHANCE_HELPER=$fake"
+                                            "POSESTUDIO_ENHANCE_FAKE_DEVICES=Vulkan0|Stand-in card|24576|22000;CPU|Stand-in processor|32768|30000"
                                             "POSESTUDIO_ENHANCE_MANIFESTS=$enhance/manifests"
                                             "POSESTUDIO_ENHANCE_MODELS_DIR=$enhance/standard") ;;
         render/backdrop)             scene="$figure"

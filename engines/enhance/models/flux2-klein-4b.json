@@ -52,6 +52,11 @@
     "closeups": {
       "hand": "Make this 3D render look like a real photograph of the same hand. Realistic skin with subtle natural texture, natural knuckles, fine skin creases and natural fingernails. Keep its shape, size and pose, the number of fingers and everything else in the picture exactly the same.",
       "foot": "Make this 3D render look like a real photograph of the same foot. Realistic skin with subtle natural texture, natural toes, fine skin creases and natural toenails. Keep its shape, size and pose, the number of toes and everything else in the picture exactly the same.",
+      "face": "Make this 3D render look like a real photograph of the same face. Natural skin with a soft matte finish, a clear even complexion and subtle fine texture; natural eyes with real catchlights; natural lips. Keep the same person exactly: the same age, identity, expression, face shape, pose, hair, lighting and background.",
+      "faceDenoise": [
+        0.4,
+        0.55
+      ],
       "denoise": [
         0.59375,
         0.65625

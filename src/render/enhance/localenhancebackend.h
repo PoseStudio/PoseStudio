@@ -18,6 +18,12 @@
  * do. A helper that dies on its own — a crash, an abort in the runtime — fails the job in flight
  * with a message that says so and quotes its last log lines; the next job starts a new one.
  *
+ * THE CARD (enhancememory.h): at `ready` the helper lists its devices (devices(), devicesRead());
+ * a `load` of a model whose whole peak does not fit its device's free memory is CAPPED to what
+ * it has (`maxVramGiB`: the same picture, a little slower) unless the job names a cap of its own
+ * or setFitToCard(false); lastFit() says what the last load was given. A runtime that refuses
+ * for want of memory fails the job with a message that says so and what to do.
+ *
  * WHICH HELPER: POSESTUDIO_ENHANCE_HELPER names a program to run instead (the tests' stand-in,
  * tools/enhance/fakehelper.cpp; a developer's own build); else
  * `<application folder>/engines/enhance/PoseStudioEnhance[.exe]`. Absent — a build made without
@@ -31,6 +37,7 @@
 
 #include "enhancebackend.h"
 #include "enhancehelperprocess.h"
+#include "enhancememory.h"
 
 #include <QString>
 #include <QStringList>
@@ -63,6 +70,21 @@ public:
     void setIdleQuitMs(int ms);
     /// How long a starting helper may take to say `ready` before it is given up (default 60 s).
     void setStartTimeoutMs(int ms);
+    /// Whether a load is fitted to its device's free memory (THE CARD; default on).
+    void setFitToCard(bool on) { m_fitToCard = on; }
+
+    /// The devices the running (or last) helper listed at `ready`; empty before any.
+    const QVector<EnhanceDevice>& devices() const { return m_devices; }
+    /// Whether a model is loaded — an idle helper holding it — and which (its job's model, as asked).
+    bool loadedModel(EnhanceModel* model = nullptr) const;
+    /// How the last load was fitted to its device (THE CARD): its plan, cap included.
+    const EnhanceMemoryPlan& lastFit() const { return m_lastFit; }
+
+signals:
+    /// A starting helper listed its devices (at `ready`).
+    void devicesRead(const QVector<EnhanceDevice>& devices);
+
+public:
 
     // What the tests read.
     /// How many helper processes have been started.
@@ -98,6 +120,9 @@ private:
     QTimer m_startTimer;
     int m_starts = 0;
     int m_loads = 0;
+    bool m_fitToCard = true;
+    QVector<EnhanceDevice> m_devices;
+    EnhanceMemoryPlan m_lastFit;
 };
 
 } // namespace pose

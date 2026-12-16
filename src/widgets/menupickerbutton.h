@@ -84,12 +84,26 @@ public:
     /// properties tab is styled by the tab's own sheet instead (propertyrows::stylePickerField).
     static QString fieldStyle(const QString& objectName, int minWidthPx);
 
+    /// A CAPTION THAT DOES NOT FIT IS ELIDED (2026-12-16): the field asks for the whole caption's
+    /// width (sizeHint) and can be given less (minimumSizeHint) — a long entry, a graphics card's
+    /// name or a model file's, then ends in "…" where it widened its column (the Render window's
+    /// tab scrolled sideways). The caption itself is caption().
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+    QString caption() const { return m_caption; }
+
 signals:
     /// The user picked an entry (never emitted by setCurrentIndex).
     void currentChanged(int index);
 
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void changeEvent(QEvent* event) override;
+
 private:
     void updateCaption();
+    void setCaption(const QString& caption); ///< the whole caption, shown elided as the width asks
+    void showCaption();                      ///< … the caption shown, elided to the room there is
 
     void appendTrailingActions();
 
@@ -99,6 +113,7 @@ private:
     QActionGroup* m_group = nullptr;
     QString       m_prefix;
     int           m_currentIndex = -1;
+    QString       m_caption;
 };
 
 } // namespace pose

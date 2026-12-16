@@ -18,9 +18,18 @@
  * render's own picture (the PLAIN one) before that, and while compare is held. A run that is
  * under way, fails or is stopped leaves the picture shown as it was.
  *
- * ONE RESULT IS KEPT: the last one, with the Strength, the model, the PROMPT and the SEED it was
- * made at. Asked again at those settings, the stage shows it without a run; asked at others, it
- * runs (the result shown until the new one arrives); a new render (setPicture, clear()) lets it go.
+ * THE RESULTS (2026-12-16; until then ONE was kept): every result made of this picture — up to
+ * kMostResults, the oldest let go — each with the Strength, the model, the PROMPT, the SEED and
+ * whether it was made in tiles (FULL RESOLUTION, below) it was made at (EnhanceResult). One of
+ * them is SHOWN (currentResult(); showResult() picks another). Asked again at the settings of
+ * any of them, the stage shows it without a run; asked at others, it runs (the result shown until
+ * the new one arrives); a new render (setPicture, clear()) lets them all go.
+ *
+ * VARIATIONS (runVariations, the Render window's Make 4): the pass run at several seeds one after
+ * another with the same settings — the first shown when it is made, the others added to the
+ * results without being shown, so the picture does not change under the user while they come
+ * (variationIndex / variationCount say which is running). A seed already among the results is not
+ * run again. Stopped, failed or interrupted, the sequence ends there, what was made kept.
  *
  * THE SEED (EnhanceSettings::seed, 2026-12-14; it was 42 for every run until then): the number
  * the model's noise is made from. The same render at the same settings and seed gives the same
@@ -53,6 +62,26 @@
  * close-up denoise, brought back, given the render crop's tone by the exposure keep, and laid into
  * the whole pass's picture over the part's mask, feathered — nothing but that part's flesh
  * changes. One result with them; a run stopped or failed among them keeps the whole pass's.
+ * THE FACE (EnhanceSettings::faceCloseup, 2026-12-16; ON by default, and only for a model whose
+ * recipe has a face prompt) is one more such part — the head's skin and the eyes' opaque surfaces
+ * (renderparts.h: never the hair cards) — run with the recipe's face prompt at the face's own
+ * denoise (closeupFaceDenoiseFor: a face changes character, younger or older, at a denoise a hand
+ * takes in its stride). On by default because the whole pass, which sees a figure's face at a
+ * hundred pixels, redraws the PERSON (skin tone, eyes, age: four characters measured), and the
+ * close-up, cropped from the render, draws each one's own face back. POSESTUDIO_ENHANCE_SAVE_
+ * CLOSEUPS=<folder> saves every close-up's input and picture there (how the face's prompt and
+ * strength were chosen).
+ *
+ * FULL RESOLUTION (EnhanceSettings::fullResolution, 2026-12-16; on by default). The model works at
+ * about a megapixel (its recipe's maxPixels), and a larger render was enhanced at that size and
+ * enlarged: soft at 4K. A render of more than one and a half times the model's size is cut into
+ * overlapping TILES of the model's own size instead (enhancetiles.h: the layout, the overlap, the
+ * blend), each cropped from the flattened render, run at its own size with the whole pass's
+ * prompt, denoise and seed, given its own crop's tone by the exposure keep, and laid together;
+ * the close-ups then follow as after a whole pass (a part is closed up on only where the tiles saw
+ * it at less than two thirds of a close-up's size). There is no whole pass: the tiles are the
+ * pass. A run stopped or failed among the tiles has no picture, and the one shown stays. Off, or
+ * for a render of the model's size, the one whole pass as before.
  *
  * THE NEGATIVE PROMPT (EnhanceSettings::negative): the model's own unless the settings say
  * another; a model run at cfg 1 is given its recipe's negativeCfg when there is one
@@ -71,6 +100,7 @@
 
 #include "enhancebackend.h"
 #include "enhancemodels.h"
+#include "enhancetiles.h"
 #include "renderparts.h"
 
 #include <QImage>
@@ -82,6 +112,7 @@
 #include <QVector>
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 class QTemporaryDir;
@@ -112,9 +143,39 @@ struct EnhanceSettings {
     bool keepBackdrop = true;
     /// THE CLOSE-UPS of the hands and feet (the file comment), for a model that makes them.
     bool closeups = true;
+    /// THE FACE'S CLOSE-UP (the file comment), for a model that makes one. On by default.
+    bool faceCloseup = true;
+    /// FULL RESOLUTION (the file comment): a render larger than the model's size run in tiles of
+    /// the model's size; false, enhanced at the model's size and enlarged.
+    bool fullResolution = true;
     /// THE LORAS (the file comment): each a LoRA's key (its file's clean path; "" = an empty slot)
     /// and its weight in percent.
     QVector<QPair<QString, int>> loras;
+    /// THE DEVICE the pass runs on: a device's name as the helper lists it (enhancememory.h;
+    /// "Vulkan0", "CPU"), "" = automatic — the runtime's best. No part of a result: the same
+    /// picture whichever device makes it. A device no longer listed is automatic.
+    QString device;
+};
+
+/// A RESULT of the pass, as kept (THE RESULTS, the file comment): its picture, a small copy of it
+/// for the Render window's strip, and what it was made with.
+struct EnhanceResult {
+    QImage picture;   ///< the enhanced picture, of the render's size, with the render's alpha
+    QImage thumbnail; ///< the picture made small (kResultThumbnailHeight high)
+    int strength = -1;
+    qint64 seed = -1;
+    QString model;    ///< the model's key (EnhanceModelChoice::key)
+    QString prompt;
+    QString negative;
+    QVector<EnhanceJobLora> loras;
+    QString recipe;   ///< the model's recipe as it was (EnhanceStage::recipeMark)
+    int closeups = 0; ///< the close-ups it was made with (every one laid in; 0 for a partial result)
+    bool partial = false; ///< stopped or failed among its close-ups: the result of no setting
+    int closeupCount = 0; ///< how many close-ups were laid in
+    bool tiled = false;   ///< made in tiles (FULL RESOLUTION)
+    int tiles = 0;
+    double seconds = 0.0; ///< the helper's time making it
+    QString tag;      ///< the caller's own word for the settings it was asked at (the Render window's key)
 };
 
 class EnhanceStage final : public QObject {
@@ -156,8 +217,28 @@ public:
     bool hasPicture() const { return !m_plain.isNull(); }
     /// Runs the pass on the picture with the settings (Render AI). A result of these settings
     /// kept is shown with no run, a run of them in flight goes on; a run at other settings in
-    /// flight is ended first. False — nothing asked — when there is no picture.
-    bool run();
+    /// flight is ended first (and a sequence of variations with it). False — nothing asked — when
+    /// there is no picture. @p tag is kept with the result (currentTag()).
+    bool run(const QString& tag = QString());
+    /// VARIATIONS: the pass run at each of @p seeds in turn, with the settings otherwise as they
+    /// are (the file comment). @p tags, one a seed, are kept with the results. False when there is
+    /// no picture or the two lists differ in length.
+    bool runVariations(const QVector<qint64>& seeds, const QStringList& tags);
+    /// The variation running (1-based) and how many were asked for: 0 when no sequence runs.
+    int variationIndex() const { return m_variationCount > 0 ? m_variationIndex : 0; }
+    int variationCount() const { return m_variationCount; }
+
+    /// THE RESULTS kept of this picture, oldest first (THE RESULTS, the file comment).
+    static constexpr int kMostResults = 8;
+    static constexpr int kResultThumbnailHeight = 96;
+    int resultCount() const { return static_cast<int>(m_results.size()); }
+    const EnhanceResult* result(int index) const;
+    /// The result shown (-1: none).
+    int currentResult() const { return m_current; }
+    /// The tag of the result shown ("" without one).
+    QString currentTag() const;
+    /// Shows result @p index (the Render window's strip). False for none such.
+    bool showResult(int index);
     /// A new render begins: the job in flight ended, the picture and the result let go.
     void clear();
     /// Stops a run in flight (the Render window's Esc): the helper's job is ended and the picture
@@ -207,6 +288,18 @@ public:
     /// While a run is making its close-ups: which (1-based) and how many; 0 otherwise.
     int closeupIndex() const { return m_phase == Phase::Closeup ? m_closeupIndex + 1 : 0; }
     int closeupCount() const { return m_phase == Phase::Closeup ? static_cast<int>(m_closeupQueue.size()) : 0; }
+    /// While a run is making its tiles (FULL RESOLUTION): which (1-based) and how many; 0 otherwise.
+    int tileIndex() const { return m_phase == Phase::Tile ? m_tileIndex + 1 : 0; }
+    int tileCount() const { return m_phase == Phase::Tile ? m_tileGrid.count() : 0; }
+    /// How many tiles the last result was made of (0: one whole pass).
+    int tilesMade() const { return m_enhancedTiles; }
+    /// Whether a run of @p settings on a picture of @p width × @p height, with a model run at
+    /// @p maxPixels, is made in tiles (FULL RESOLUTION).
+    static bool runsInTiles(const EnhanceSettings& settings, int width, int height, qint64 maxPixels);
+    /// … and whether a run now — these settings, the picture held, the chosen model — would be. The
+    /// Render window's key for Render AI reads it: "Full resolution" is another setting only for a
+    /// render it would tile.
+    bool runsInTilesNow() const;
 
     State state() const { return m_state; }
     bool running() const { return m_state == State::Running; }
@@ -226,27 +319,65 @@ signals:
     void shownChanged();
     void stateChanged();
     void runningChanged(bool running);
+    /// A result was added, let go or shown (resultCount, currentResult).
+    void resultsChanged();
 
 private:
-    enum class Phase { Whole, Closeup };
+    enum class Phase { Whole, Tile, Closeup };
     /// One close-up to make: the part, and the square it is cropped from (picture pixels).
     struct Closeup {
         int   part = 0;
         QRect crop;
     };
 
-    void start();
-    /// The close-ups the run makes, by the parts and the recipe (nothing for a model without them).
-    std::vector<Closeup> planCloseups(const EnhanceRecipe& recipe) const;
+    /// What a run at @p settings would be made with: what decides whether a result is of them.
+    struct RunIdentity {
+        QString key; ///< the model's ("" without one)
+        int strength = 0;
+        qint64 seed = 0;
+        QString prompt;
+        QString negative;
+        int closeups = 0;
+        bool tiled = false;
+        QString recipe;
+        QVector<EnhanceJobLora> loras;
+        bool matches(const EnhanceResult& result) const;
+    };
+    RunIdentity identityOf(const EnhanceSettings& settings, QStringList* leftOut) const;
+    /// The result kept of @p identity (never a partial one); -1 for none.
+    int findResult(const RunIdentity& identity) const;
+    /// @p made added to the results (or in place of one of the same settings), shown when @p show.
+    void storeResult(EnhanceResult made, bool show);
+    /// Result @p index made the one shown: the enhanced* values are its.
+    void adopt(int index);
+    /// The sequence of variations goes on with its next seed — or ends, Done.
+    void startNextVariation();
+    /// The sequence of variations ends where it is (nothing more is run).
+    void endVariations();
+    bool runWith(const EnhanceSettings& settings, const QString& tag);
+    void start(const EnhanceSettings& settings);
+    /// The close-ups the run makes, by the parts and the recipe (nothing for a model without them),
+    /// for a pass that saw the render at @p passScale of its size (1 for tiles).
+    std::vector<Closeup> planCloseups(const EnhanceRecipe& recipe, double passScale) const;
+    /// Starts the next tile, or — the last laid — goes on to the close-ups (FULL RESOLUTION).
+    void startNextTile();
+    /// A tile's picture, kept to its crop's tone, laid on the canvas.
+    bool layTile(const QString& output);
+    /// The picture the tiles make, once all are laid: on to the close-ups, or the run's end.
+    void tilesDone();
     /// Starts the next close-up of the queue, or finishes the run with the picture made so far.
     void startNextCloseup();
     /// A close-up's picture laid into m_working over its part's mask.
     bool layCloseup(const QString& output);
     /// THE RUN IS OVER: @p result is the result, made with the run's settings — with every
-    /// close-up of the run (@p withCloseups) or with @p closeupsMade of them laid in (a run stopped
+    /// close-up of the run (@p complete) or with @p closeupsMade of them laid in (a run stopped
     /// or failed among them: a result of neither setting, see run()) — and the state becomes
     /// @p end with @p message, said once.
-    void finishRun(QImage result, bool withCloseups, int closeupsMade, State end, const QString& message = QString());
+    void finishRun(QImage result, bool complete, int closeupsMade, State end, const QString& message = QString());
+    /// The close-ups a run at @p settings with @p recipe makes: kCloseupsLimbs | kCloseupsFace.
+    static int closeupsWanted(const EnhanceSettings& settings, const EnhanceRecipe& recipe);
+    static constexpr int kCloseupsLimbs = 1; ///< the hands and feet
+    static constexpr int kCloseupsFace = 2;  ///< the face
     /// The result kept and everything made of the picture are let go (setPicture, clear).
     void forgetResult();
     /// The whole pass's picture brought to the render's size and tone (the keep).
@@ -282,6 +413,7 @@ private:
     int m_step = 0;
     int m_steps = 0;
     double m_seconds = 0.0;
+    double m_runSeconds = 0.0; ///< the helper's time so far of the run in flight (m_seconds is the last result's)
     QString m_wantsDownload;
 
     int m_runStrength = 0;
@@ -289,13 +421,21 @@ private:
     QString m_runModel;
     QString m_runPrompt;
     QString m_runNegative;
-    bool m_runCloseups = false;
+    int m_runCloseups = 0; ///< closeupsWanted() of the run in flight
     QVector<EnhanceJobLora> m_runLoras;
     QVector<EnhanceJobLora> m_enhancedLoras;
     QStringList m_leftOutLoras;
     QString m_enhancedNegative;
-    bool m_enhancedCloseups = false;
+    int m_enhancedCloseups = 0;   ///< … of the result kept, every one of them laid in
+    bool m_enhancedPartial = false; ///< the result kept was stopped or failed among its close-ups
     int m_enhancedCloseupCount = 0;
+    bool m_runTiled = false;   ///< the run in flight, or the last one started, is made in tiles
+    bool m_enhancedTiled = false; ///< … and the result kept was (FULL RESOLUTION)
+    int m_enhancedTiles = 0;   ///< how many tiles the result kept was made of
+    enhance::EnhanceTileGrid m_tileGrid; ///< the run's tiles
+    int m_tileIndex = 0;
+    std::unique_ptr<enhance::EnhanceTileCanvas> m_canvas; ///< the tiles laid so far
+    EnhanceJob m_tileBase;     ///< the job every tile is made from (its input, output and size set a tile)
     std::vector<RenderPart> m_parts;
     /// The render as the pass sees it — flattened onto the grey, RGBX8888 — made and written once a
     /// picture: what the pass is handed, what its picture is kept to, and the close-ups' crops.
@@ -307,9 +447,20 @@ private:
     EnhanceJob m_closeupBase; ///< the whole pass's job, the close-ups' starting point
     QString m_closeupHand;    ///< the run's recipe's close-up prompts and size
     QString m_closeupFoot;
+    QString m_closeupFace;
+    double m_closeupFaceDenoise = 0.0; ///< the face's own denoise at the run's Strength
+    int m_studyNumber = 0;             ///< the close-up in flight's number (POSESTUDIO_ENHANCE_SAVE_CLOSEUPS)
     int m_closeupSize = 512;
     int m_jobNumber = 0;
     bool m_connected = false;
+    std::vector<EnhanceResult> m_results; ///< THE RESULTS (oldest first)
+    int m_current = -1;                   ///< … the one shown
+    QString m_runTag;                     ///< the tag of the run in flight
+    bool m_runBackground = false;         ///< the run in flight is a variation not to be shown when made
+    std::vector<std::pair<qint64, QString>> m_variationQueue; ///< the seeds (and tags) still to run
+    EnhanceSettings m_variationSettings;  ///< the settings the sequence was asked at
+    int m_variationIndex = 0;
+    int m_variationCount = 0;
     std::unique_ptr<QTemporaryDir> m_temp;
 };
 

@@ -29,6 +29,8 @@
 #include "checktool.h"
 #include "checktool_qt.h"
 
+#include "enhancehelperprocess.h"
+#include "enhancememory.h"
 #include "enhanceservice.h"
 #include "enhancestage.h"
 #include "exposurekeep.h"
@@ -79,6 +81,7 @@ const char* const kLevers[] = {
     "POSESTUDIO_ENHANCE_HELPER",          "POSESTUDIO_ENHANCE_MANIFESTS",      "POSESTUDIO_ENHANCE_MODELS_DIR",
     "POSESTUDIO_ENHANCE_USER_DIRS",       "POSESTUDIO_ENHANCE_FAKE_STEP_MS",   "POSESTUDIO_ENHANCE_FAKE_CRASH_AT",
     "POSESTUDIO_ENHANCE_FAKE_PROTOCOL",   "POSESTUDIO_ENHANCE_FAKE_MUTE",      "POSESTUDIO_ENHANCE_NO_KEEP",
+    "POSESTUDIO_ENHANCE_FAKE_DEVICES",
 };
 
 bool waitFor(const std::function<bool()>& done, int ms) {
@@ -359,7 +362,8 @@ void writeModels(const QString& manifests, const QString& standard, bool install
   ],
   "defaults": {"recipe": "edit", "steps": 8, "cfg": 1.0, "sampler": "euler", "prompt": "a test", "negative": "",
                "negativeCfg": 1.5, "denoise": [0.4, 0.8], "strength": 50, "maxPixels": 1048576, "flashAttention": true,
-               "closeups": {"hand": "a test hand", "foot": "a test foot", "denoise": [0.4, 0.6], "size": 512}}
+               "closeups": {"hand": "a test hand", "foot": "a test foot", "face": "a test face", "denoise": [0.4, 0.6],
+                            "faceDenoise": [0.2, 0.3], "size": 512}}
 })";
     manifest.replace("\"bytes\": 64", "\"bytes\": " + QByteArray::number(diffusionBytes));
     checktool::writeFile(QDir(manifests).filePath(QStringLiteral("test-model.json")), manifest);
@@ -1032,6 +1036,532 @@ void checkCloseups() {
     qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");
 }
 
+/// THE FACE'S CLOSE-UP (2026-12-16): asked for apart from the hands and feet (off by default), run
+/// at the face's own denoise, and a result made with it alone is a whole result, not a partial one.
+void checkFaceCloseup() {
+    section("the face's close-up");
+    EnhanceService* service = EnhanceService::existing();
+    if (!check(service != nullptr, "the service is there")) {
+        return;
+    }
+    qputenv("POSESTUDIO_ENHANCE_NO_KEEP", "1");
+    const QImage render = testRender();
+    RenderPart face;
+    face.label = kRenderPartFace;
+    face.x = 30;
+    face.y = 20;
+    face.width = 20;
+    face.height = 20;
+    face.mask.assign(400, 255);
+    face.pixels = 400;
+    RenderPart hand = face;
+    hand.label = kRenderPartLeftHand;
+    hand.x = 64;
+    hand.y = 30;
+    // (The test helper maps v to v (1 - d) + (255 - v) d: the render's blue of 90 to 90 + 75 d —
+    // 135 by the whole pass at 0.6, 127.5 by a hand's close-up at 0.5, 108.75 by the face's at its
+    // own 0.25.)
+    const auto blueAt = [](const QImage& picture, int x, int y) {
+        return static_cast<int>(picture.convertToFormat(QImage::Format_RGBA8888).constScanLine(y)[4 * x + 2]);
+    };
+
+    EnhanceStage stage;
+    EnhanceSettings settings;
+    check(settings.faceCloseup, "on by default");
+    settings.strength = 50;
+    settings.closeups = true;
+    settings.faceCloseup = false;
+    stage.setSettings(settings);
+    stage.setPicture(render, QImage(), {face});
+    check(stage.parts() == 1, "the render's face is handed over");
+    stage.run();
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && stage.closeupsMade() == 0,
+          "the hands' and feet's close-ups on, the face's off: no close-up of the face", stage.message());
+    check(std::abs(blueAt(stage.enhanced(), 40, 30) - 135) <= 2, "the face is the whole pass's",
+          QString::number(blueAt(stage.enhanced(), 40, 30)));
+
+    settings.faceCloseup = true;
+    stage.setSettings(settings);
+    check(!stage.running(), "the face's close-up turned on: nothing runs");
+    stage.run();
+    waitIdle(stage);
+    check(stage.state() == EnhanceStage::State::Done && stage.closeupsMade() == 1,
+          "asked: the result is made with the face's close-up", QString::number(stage.closeupsMade()));
+    check(std::abs(blueAt(stage.enhanced(), 40, 30) - 109) <= 2, "… at the face's own denoise",
+          QString::number(blueAt(stage.enhanced(), 40, 30)));
+    check(stage.run() && !stage.running(), "asked again: the result with the face's close-up is kept");
+
+    // The face's close-up alone, beside a hand: the hand stays the whole pass's.
+    settings.closeups = false;
+    stage.setSettings(settings);
+    stage.setPicture(render, QImage(), {face, hand});
+    stage.run();
+    waitIdle(stage);
+    check(stage.state() == EnhanceStage::State::Done && stage.closeupsMade() == 1,
+          "the face's alone: one close-up", QString::number(stage.closeupsMade()));
+    check(std::abs(blueAt(stage.enhanced(), 40, 30) - 109) <= 2 && std::abs(blueAt(stage.enhanced(), 74, 40) - 135) <= 2,
+          "the face is its close-up's, the hand the whole pass's",
+          QStringLiteral("%1, %2").arg(blueAt(stage.enhanced(), 40, 30)).arg(blueAt(stage.enhanced(), 74, 40)));
+    check(stage.run() && !stage.running(), "… and kept: a result made with the face alone is whole");
+    settings.closeups = true;
+    stage.setSettings(settings);
+    stage.run();
+    waitIdle(stage);
+    check(stage.closeupsMade() == 2, "both asked for: two close-ups", QString::number(stage.closeupsMade()));
+    check(std::abs(blueAt(stage.enhanced(), 74, 40) - 127) <= 2, "the hand's at the hands' denoise",
+          QString::number(blueAt(stage.enhanced(), 74, 40)));
+    qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");
+}
+
+// ---- THE RESULTS and VARIATIONS (2026-12-16) -------------------------------------------------
+
+void checkResults() {
+    section("the results kept, and variations (Make 4)");
+    EnhanceService* service = EnhanceService::existing();
+    if (!check(service != nullptr, "the service is there")) {
+        return;
+    }
+    qputenv("POSESTUDIO_ENHANCE_NO_KEEP", "1");
+    const QImage render = testRender();
+    EnhanceStage stage;
+    int resultsSaid = 0;
+    int shownSaid = 0;
+    QObject::connect(&stage, &EnhanceStage::resultsChanged, &stage, [&] { ++resultsSaid; });
+    QObject::connect(&stage, &EnhanceStage::shownChanged, &stage, [&] { ++shownSaid; });
+    EnhanceSettings settings;
+    settings.strength = 50;
+    settings.closeups = false;
+    settings.seed = 42;
+    stage.setSettings(settings);
+    stage.setPicture(render);
+    check(stage.resultCount() == 0 && stage.currentResult() == -1 && stage.currentTag().isEmpty(), "a render: no result yet");
+    stage.run(QStringLiteral("at 42"));
+    check(waitIdle(stage) && stage.resultCount() == 1 && stage.currentResult() == 0
+              && stage.currentTag() == QStringLiteral("at 42"),
+          "a run: one result, shown, with the tag it was asked with", stage.currentTag());
+    const EnhanceResult* first = stage.result(0);
+    check(first != nullptr && first->seed == 42 && first->strength == 50 && first->thumbnail.height() == EnhanceStage::kResultThumbnailHeight
+              && maxDifference(first->picture, stage.enhanced()) == 0,
+          "… kept with its seed, its Strength, its picture and a small copy of it");
+    const QImage at42 = stage.enhanced();
+    settings.seed = 7;
+    stage.setSettings(settings);
+    stage.run(QStringLiteral("at 7"));
+    check(waitIdle(stage) && stage.resultCount() == 2 && stage.currentResult() == 1 && stage.enhancedSeed() == 7
+              && maxDifference(stage.enhanced(), at42) > 0,
+          "another seed: a second result, shown, the first kept", QString::number(stage.resultCount()));
+    settings.seed = 42;
+    stage.setSettings(settings);
+    check(stage.run(QStringLiteral("42 again")) && !stage.running() && stage.state() == EnhanceStage::State::Done
+              && stage.currentResult() == 0 && maxDifference(stage.enhanced(), at42) == 0,
+          "the first seed asked again: its result, shown with no run (not only the last one is kept)");
+    check(stage.currentTag() == QStringLiteral("42 again"), "… tagged as it was asked this time", stage.currentTag());
+    const int shownBefore = shownSaid;
+    check(stage.showResult(1) && stage.currentResult() == 1 && stage.enhancedSeed() == 7 && shownSaid > shownBefore
+              && stage.state() == EnhanceStage::State::Done,
+          "a result picked (the strip): shown, with its seed");
+    check(!stage.showResult(5) && !stage.showResult(-1) && stage.currentResult() == 1, "a result that is not there: nothing");
+    stage.showResult(0);
+
+    // VARIATIONS: the first shown, the others kept without being shown.
+    qputenv("POSESTUDIO_ENHANCE_FAKE_STEP_MS", "60");
+    service->releaseCard(QStringLiteral("a slower helper")); // (the helper reads its lever when it starts)
+    const int shownAtStart = shownSaid;
+    check(stage.runVariations({42, 100, 200, 300}, {QStringLiteral("v42"), QStringLiteral("v100"), QStringLiteral("v200"), QStringLiteral("v300")}),
+          "Make 4 asked");
+    check(stage.running() && stage.variationCount() == 4 && stage.variationIndex() == 2,
+          "the first seed's result is kept already: the second variation runs at once",
+          QStringLiteral("%1 of %2").arg(stage.variationIndex()).arg(stage.variationCount()));
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && stage.variationCount() == 0,
+          "the variations finish", stage.message());
+    check(stage.resultCount() == 5 && stage.currentResult() == 0 && stage.enhancedSeed() == 42 && shownSaid == shownAtStart,
+          "three results more, the one shown unchanged throughout",
+          QStringLiteral("%1 results, %2 shown, picture said %3 times").arg(stage.resultCount()).arg(stage.currentResult()).arg(shownSaid - shownAtStart));
+    bool seedsKept = true;
+    for (int i = 2; i < 5; ++i) {
+        const EnhanceResult* made = stage.result(i);
+        seedsKept = seedsKept && made != nullptr && made->seed == 100 * (i - 1)
+                    && made->tag == QStringLiteral("v%1").arg(100 * (i - 1));
+    }
+    check(seedsKept, "… each kept with its seed and its tag");
+    check(stage.result(2) != nullptr && stage.result(3) != nullptr && maxDifference(stage.result(2)->picture, stage.result(3)->picture) > 0,
+          "… each another picture");
+    check(stage.currentTag() == QStringLiteral("v42"), "the first, shown, is tagged as Make 4 asked it", stage.currentTag());
+    resultsSaid = 0;
+    check(stage.runVariations({42, 7, 100, 200}, {QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c"), QStringLiteral("d")})
+              && !stage.running() && stage.state() == EnhanceStage::State::Done && stage.resultCount() == 5,
+          "variations every one of which is kept: nothing runs");
+
+    // At most kMostResults: the oldest let go, never the one shown.
+    stage.runVariations({42, 400, 500, 600}, {QStringLiteral("a"), QStringLiteral("e"), QStringLiteral("f"), QStringLiteral("g")});
+    waitIdle(stage);
+    check(stage.resultCount() == 8, "eight results kept", QString::number(stage.resultCount()));
+    stage.runVariations({42, 700, 800, 900}, {QStringLiteral("a"), QStringLiteral("h"), QStringLiteral("i"), QStringLiteral("j")});
+    waitIdle(stage);
+    bool shownStays = stage.resultCount() == EnhanceStage::kMostResults && stage.enhancedSeed() == 42
+                      && stage.result(stage.currentResult()) != nullptr && stage.result(stage.currentResult())->seed == 42;
+    bool oldestGone = true;
+    for (int i = 0; i < stage.resultCount(); ++i) {
+        oldestGone = oldestGone && stage.result(i)->seed != 7 && stage.result(i)->seed != 100 && stage.result(i)->seed != 200;
+    }
+    check(shownStays && oldestGone, "past eight: the oldest let go, the one shown kept",
+          QString::number(stage.resultCount()));
+
+    // Stopped among them: what was made kept, nothing more run.
+    const int before = stage.resultCount();
+    stage.runVariations({42, 1000, 1001, 1002}, {QStringLiteral("a"), QStringLiteral("k"), QStringLiteral("l"), QStringLiteral("m")});
+    waitFor([&] { return stage.variationIndex() >= 3; }, 30000);
+    stage.stop();
+    check(stage.state() == EnhanceStage::State::Stopped && !stage.running() && stage.variationCount() == 0
+              && stage.resultCount() == std::min(before + 1, EnhanceStage::kMostResults) && stage.enhancedSeed() == 42,
+          "stopped among the variations: the one made kept, the rest not run, the one shown as it was",
+          QString::number(stage.resultCount()));
+    // Render AI during variations ends them.
+    stage.runVariations({42, 2000, 2001, 2002}, {QStringLiteral("a"), QStringLiteral("n"), QStringLiteral("o"), QStringLiteral("p")});
+    settings.strength = 65;
+    stage.setSettings(settings);
+    stage.run(QStringLiteral("at 65"));
+    check(stage.variationCount() == 0, "Render AI during variations: they end");
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && stage.enhancedStrength() == 65
+              && stage.currentTag() == QStringLiteral("at 65"),
+          "… and its own run is made and shown", stage.message());
+    qunsetenv("POSESTUDIO_ENHANCE_FAKE_STEP_MS");
+    service->releaseCard(QStringLiteral("the lever let go"));
+
+    // A new render lets every result go.
+    resultsSaid = 0;
+    stage.setPicture(render);
+    check(stage.resultCount() == 0 && stage.currentResult() == -1 && resultsSaid > 0 && !stage.showsEnhanced(),
+          "a new render: the results let go, and said so");
+    check(!stage.runVariations({1, 2}, {QStringLiteral("x")}), "variations with a tag missing: refused");
+    qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");
+}
+
+// ---- FULL RESOLUTION: the tiles ---------------------------------------------------------------
+
+/// The layout's promises for one picture (enhancetiles.h): it covers the picture, no tile has more
+/// than maxPixels pixels, the sides are whole multiples of 16 (but a single tile across a side,
+/// which is the side), neighbours share at least the overlap, and no pixel lies in three tiles
+/// along an axis. "" when all hold, else what does not.
+QString layoutProblem(const enhance::EnhanceTileGrid& g, int width, int height, qint64 maxPixels, int overlap) {
+    const auto axis = [&](const std::vector<int>& at, int n, int side, int total, const char* name) -> QString {
+        if (static_cast<int>(at.size()) != n || n < 1) {
+            return QStringLiteral("%1: %2 origins for %3 tiles").arg(QLatin1String(name)).arg(at.size()).arg(n);
+        }
+        if (at.front() != 0 || at.back() + side != total) {
+            return QStringLiteral("%1: the tiles do not reach both edges").arg(QLatin1String(name));
+        }
+        if (n > 1 && side % 16 != 0) {
+            return QStringLiteral("%1: a side of %2, no multiple of 16").arg(QLatin1String(name)).arg(side);
+        }
+        for (int i = 0; i + 1 < n; ++i) {
+            if (at[static_cast<std::size_t>(i)] + side - at[static_cast<std::size_t>(i + 1)] < overlap) {
+                return QStringLiteral("%1: neighbours %2 and %3 share less than %4").arg(QLatin1String(name)).arg(i).arg(i + 1).arg(overlap);
+            }
+        }
+        for (int i = 0; i + 2 < n; ++i) {
+            if (at[static_cast<std::size_t>(i + 2)] < at[static_cast<std::size_t>(i)] + side) {
+                return QStringLiteral("%1: tiles %2 and %3 overlap").arg(QLatin1String(name)).arg(i).arg(i + 2);
+            }
+        }
+        return QString();
+    };
+    if (static_cast<qint64>(g.tileWidth) * g.tileHeight > maxPixels) {
+        return QStringLiteral("a tile of %1 x %2 has more than %3 pixels").arg(g.tileWidth).arg(g.tileHeight).arg(maxPixels);
+    }
+    QString problem = axis(g.xs, g.columns, g.tileWidth, width, "across");
+    return problem.isEmpty() ? axis(g.ys, g.rows, g.tileHeight, height, "down") : problem;
+}
+
+void checkTileLayout() {
+    section("full resolution: the tiles' layout and blend (enhancetiles.h)");
+    constexpr qint64 kMegapixel = 1048576;
+    const int overlap = enhance::enhanceTileOverlap(kMegapixel);
+    check(overlap == 320, "the overlap at a megapixel is 320 pixels", QString::number(overlap));
+    check(enhance::enhanceTileOverlap(589824) == 240, "… and at an SD 1.x model's 768 x 768, 240");
+    check(!enhance::enhanceWantsTiles(1024, 1024, kMegapixel) && !enhance::enhanceWantsTiles(1458, 1077, kMegapixel)
+              && enhance::enhanceWantsTiles(1920, 1080, kMegapixel) && !enhance::enhanceWantsTiles(3840, 2160, 0),
+          "tiles from one and a half times the model's size: a viewport-sized render is whole, 1080p is not");
+
+    const enhance::EnhanceTileGrid uhd = enhance::planEnhanceTiles(3840, 2160, kMegapixel, overlap);
+    check(uhd.columns == 7 && uhd.rows == 2 && uhd.tileWidth == 832 && uhd.tileHeight == 1248,
+          "4K: 7 x 2 tiles of 832 x 1248 (the layout measured on the real model)",
+          QStringLiteral("%1 x %2 of %3 x %4").arg(uhd.columns).arg(uhd.rows).arg(uhd.tileWidth).arg(uhd.tileHeight));
+    const enhance::EnhanceTileGrid small = enhance::planEnhanceTiles(1000, 1000, kMegapixel, overlap);
+    check(small.count() == 1 && small.tileWidth == 1000 && small.tileHeight == 1000, "a picture of the model's size is one tile");
+
+    // The promises, over pictures of many shapes and two model sizes.
+    struct Size { int w, h; qint64 max; };
+    const Size sizes[] = {{1920, 1080, kMegapixel}, {1080, 1920, kMegapixel}, {2560, 1440, kMegapixel},
+                          {3840, 2160, kMegapixel}, {2160, 3840, kMegapixel}, {4096, 4096, kMegapixel},
+                          {7680, 4320, kMegapixel}, {6000, 800, kMegapixel},  {1601, 1099, kMegapixel},
+                          {3840, 2160, 589824},     {12001, 7003, kMegapixel}};
+    QString problems;
+    bool squareEnough = true;
+    for (const Size& s : sizes) {
+        const int o = enhance::enhanceTileOverlap(s.max);
+        const enhance::EnhanceTileGrid g = enhance::planEnhanceTiles(s.w, s.h, s.max, o);
+        const QString problem = layoutProblem(g, s.w, s.h, s.max, o);
+        if (!problem.isEmpty()) {
+            problems += QStringLiteral("%1 x %2: %3; ").arg(s.w).arg(s.h).arg(problem);
+        }
+        if (s.w <= 2 * s.h && s.h <= 2 * s.w) {
+            const double ratio = static_cast<double>(std::max(g.tileWidth, g.tileHeight)) / std::min(g.tileWidth, g.tileHeight);
+            squareEnough = squareEnough && ratio <= 2.0;
+        }
+    }
+    check(problems.isEmpty(), "every layout covers its picture in tiles of at most the model's size, sides of 16, "
+                              "neighbours overlapping by the overlap and no more than two at a pixel along an axis",
+          problems);
+    check(squareEnough, "a picture no longer than twice its width is cut into tiles no longer than twice theirs");
+
+    // THE BLEND: the weights of every pixel sum to one; a pixel one tile covers is its alone.
+    bool sumsToOne = true;
+    bool aloneIsWhole = true;
+    for (const Size& s : sizes) {
+        const enhance::EnhanceTileGrid g = enhance::planEnhanceTiles(s.w, s.h, s.max, enhance::enhanceTileOverlap(s.max));
+        for (int axisIndex = 0; axisIndex < 2; ++axisIndex) {
+            const std::vector<int>& at = axisIndex == 0 ? g.xs : g.ys;
+            const int side = axisIndex == 0 ? g.tileWidth : g.tileHeight;
+            const int total = axisIndex == 0 ? s.w : s.h;
+            std::vector<double> sum(static_cast<std::size_t>(total), 0.0);
+            std::vector<int> cover(static_cast<std::size_t>(total), 0);
+            std::vector<double> only(static_cast<std::size_t>(total), 0.0);
+            for (int i = 0; i < static_cast<int>(at.size()); ++i) {
+                const std::vector<float> w = enhance::tileAxisWeights(at, side, i);
+                for (int p = 0; p < side; ++p) {
+                    sum[static_cast<std::size_t>(at[static_cast<std::size_t>(i)] + p)] += w[static_cast<std::size_t>(p)];
+                    ++cover[static_cast<std::size_t>(at[static_cast<std::size_t>(i)] + p)];
+                    only[static_cast<std::size_t>(at[static_cast<std::size_t>(i)] + p)] = w[static_cast<std::size_t>(p)];
+                }
+            }
+            for (int p = 0; p < total; ++p) {
+                sumsToOne = sumsToOne && std::fabs(sum[static_cast<std::size_t>(p)] - 1.0) < 1e-5;
+                aloneIsWhole = aloneIsWhole && (cover[static_cast<std::size_t>(p)] != 1 || only[static_cast<std::size_t>(p)] == 1.0);
+            }
+        }
+    }
+    check(sumsToOne, "the blend's weights sum to one at every pixel of every layout");
+    check(aloneIsWhole, "… and a pixel only one tile covers is that tile's alone");
+
+    // The canvas: tiles of one value make a picture of that value, exactly.
+    QString canvasOff;
+    for (const int value : {0, 1, 127, 254, 255}) {
+        const int w = 1700;
+        const int h = 1100;
+        const enhance::EnhanceTileGrid g = enhance::planEnhanceTiles(w, h, kMegapixel, overlap);
+        enhance::EnhanceTileCanvas canvas(w, h);
+        const Picture tile(static_cast<std::size_t>(g.tileWidth) * g.tileHeight * 4, static_cast<std::uint8_t>(value));
+        for (int j = 0; j < g.rows; ++j) {
+            for (int i = 0; i < g.columns; ++i) {
+                canvas.lay(tile.data(), static_cast<std::size_t>(g.tileWidth) * 4, g.xs[static_cast<std::size_t>(i)],
+                           g.ys[static_cast<std::size_t>(j)], enhance::tileAxisWeights(g.xs, g.tileWidth, i),
+                           enhance::tileAxisWeights(g.ys, g.tileHeight, j));
+            }
+        }
+        Picture out(static_cast<std::size_t>(w) * h * 4, 0);
+        canvas.write(out.data(), static_cast<std::size_t>(w) * 4);
+        for (std::size_t p = 0; p < out.size(); ++p) {
+            if (out[p] != ((p % 4) == 3 ? 255 : value)) {
+                canvasOff += QStringLiteral("%1 became %2; ").arg(value).arg(out[p]);
+                break;
+            }
+        }
+    }
+    check(canvasOff.isEmpty(), "tiles of one value laid together give that value at every pixel, opaque", canvasOff);
+}
+
+/// A render large enough to be run in tiles (1600 x 1100: three tiles of the stand-in model's
+/// megapixel), opaque: a soft gradient with a band of single-pixel stripes — detail a pass at the
+/// model's size and enlarged cannot keep.
+QImage largeRender() {
+    QImage image(1600, 1100, QImage::Format_RGBA8888);
+    for (int y = 0; y < image.height(); ++y) {
+        uchar* row = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) {
+            const bool stripes = y >= 500 && y < 600;
+            row[4 * x + 0] = static_cast<uchar>(stripes ? ((x % 2) != 0 ? 220 : 30) : 40 + x / 10);
+            row[4 * x + 1] = static_cast<uchar>(stripes ? ((x % 2) != 0 ? 220 : 30) : 60 + y / 10);
+            row[4 * x + 2] = static_cast<uchar>(90);
+            row[4 * x + 3] = 255;
+        }
+    }
+    return image;
+}
+
+void checkFullResolution() {
+    section("full resolution: a large render run in tiles");
+    EnhanceService* service = EnhanceService::existing();
+    if (!check(service != nullptr, "the service is there")) {
+        return;
+    }
+    qputenv("POSESTUDIO_ENHANCE_NO_KEEP", "1");
+    const QImage render = largeRender();
+    const enhance::EnhanceTileGrid grid = enhance::planEnhanceTiles(render.width(), render.height(), 1048576,
+                                                                     enhance::enhanceTileOverlap(1048576));
+    check(grid.count() == 3, "the render is three tiles of the stand-in model", QString::number(grid.count()));
+
+    EnhanceStage stage;
+    EnhanceSettings settings;
+    settings.strength = 50;
+    settings.closeups = false;
+    stage.setSettings(settings);
+    stage.setPicture(render);
+    stage.run();
+    int mostTileSeen = 0;
+    int tileCountSeen = 0;
+    waitFor([&] {
+        mostTileSeen = std::max(mostTileSeen, stage.tileIndex());
+        tileCountSeen = std::max(tileCountSeen, stage.tileCount());
+        return !stage.running();
+    }, 60000);
+    check(stage.state() == EnhanceStage::State::Done && stage.tilesMade() == 3, "the pass is made of three tiles",
+          QStringLiteral("state %1, %2 tiles %3").arg(static_cast<int>(stage.state())).arg(stage.tilesMade()).arg(stage.message()));
+    check(tileCountSeen == 3 && mostTileSeen == 3, "… and said which tile of how many it was making",
+          QStringLiteral("%1 of %2").arg(mostTileSeen).arg(tileCountSeen));
+    // (The stand-in maps every value v to v (1 - d) + (255 - v) d, pixel by pixel, at d = 0.6: the
+    // tiles laid together must be that picture at the render's own size, the stripes and all.)
+    {
+        const QImage tiled = stage.enhanced().convertToFormat(QImage::Format_RGBA8888);
+        int worst = 0;
+        QString where;
+        for (int y = 0; y < render.height(); ++y) {
+            const uchar* r = render.constScanLine(y);
+            const uchar* t = tiled.constScanLine(y);
+            for (int x = 0; x < render.width(); ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const int expected = static_cast<int>(std::lround(r[4 * x + c] * 0.4 + (255 - r[4 * x + c]) * 0.6));
+                    const int off = std::abs(static_cast<int>(t[4 * x + c]) - expected);
+                    if (off > worst) {
+                        worst = off;
+                        where = QStringLiteral("%1 at (%2, %3) channel %4: %5 for %6").arg(off).arg(x).arg(y).arg(c)
+                                    .arg(t[4 * x + c]).arg(expected);
+                    }
+                }
+            }
+        }
+        check(tiled.size() == render.size() && worst <= 1,
+              "the tiles laid together are the pass's picture at the render's full size: no seam, the stripes kept",
+              where);
+    }
+    // A stripe's contrast in the tiled picture and in a pass at the model's size, enlarged.
+    const auto stripeContrast = [](const QImage& picture) {
+        const QImage p = picture.convertToFormat(QImage::Format_RGBA8888);
+        double sum = 0.0;
+        for (int x = 100; x < 1500; ++x) {
+            sum += std::abs(static_cast<int>(p.constScanLine(550)[4 * x]) - static_cast<int>(p.constScanLine(550)[4 * (x + 1)]));
+        }
+        return sum / 1400.0;
+    };
+    const double tiledContrast = stripeContrast(stage.enhanced());
+    check(stage.run() && !stage.running(), "asked again at the same settings: the tiled result is kept");
+
+    settings.fullResolution = false;
+    stage.setSettings(settings);
+    check(!stage.running() && stage.run() && stage.running(), "full resolution off: the pass runs again, whole");
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && stage.tilesMade() == 0,
+          "… a whole pass, at the model's size", QString::number(stage.tilesMade()));
+    const double wholeContrast = stripeContrast(stage.enhanced());
+    // (The stand-in turns a stripe's 190 levels of contrast into a fifth of them: 38.)
+    check(tiledContrast > 30.0 && wholeContrast < tiledContrast / 3.0,
+          "the whole pass enlarged loses the single-pixel stripes the tiles keep",
+          QStringLiteral("tiles %1, whole %2").arg(tiledContrast, 0, 'f', 1).arg(wholeContrast, 0, 'f', 1));
+    settings.fullResolution = true;
+    stage.setSettings(settings);
+    // (THE RESULTS, 2026-12-16: the tiled result is still kept beside the whole pass's — no run.)
+    check(stage.run() && !stage.running() && stage.state() == EnhanceStage::State::Done && stage.tilesMade() == 3,
+          "full resolution on again: the tiled result, kept beside the whole pass's, shown with no run",
+          QString::number(stage.tilesMade()));
+
+    // A render of the model's size is one whole pass whatever the setting.
+    stage.setPicture(testRender());
+    stage.run();
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && stage.tilesMade() == 0,
+          "a render of the model's size: one whole pass, full resolution on");
+
+    // The close-ups follow the tiles: a hand small in the large render gets one.
+    RenderPart hand;
+    hand.label = kRenderPartLeftHand;
+    hand.x = 300;
+    hand.y = 200;
+    hand.width = 20;
+    hand.height = 20;
+    hand.mask.assign(400, 255);
+    hand.pixels = 400;
+    settings.closeups = true;
+    stage.setSettings(settings);
+    stage.setPicture(render, QImage(), {hand});
+    stage.run();
+    check(waitIdle(stage, 60000) && stage.state() == EnhanceStage::State::Done && stage.tilesMade() == 3
+              && stage.closeupsMade() == 1,
+          "with a hand in view: three tiles, then its close-up",
+          QStringLiteral("%1 tiles, %2 close-ups").arg(stage.tilesMade()).arg(stage.closeupsMade()));
+    {
+        const QImage with = stage.enhanced().convertToFormat(QImage::Format_RGBA8888);
+        int middleOff = 0;
+        for (int c = 0; c < 3; ++c) {
+            middleOff = std::max(middleOff, std::abs(static_cast<int>(with.constScanLine(210)[4 * 310 + c]) - 127));
+        }
+        check(middleOff <= 2, "… whose flesh is the close-up's", QString::number(middleOff));
+    }
+
+    // Stopped among the tiles: no picture is whole, and none is kept.
+    qputenv("POSESTUDIO_ENHANCE_FAKE_STEP_MS", "150");
+    service->releaseCard(QStringLiteral("a slower helper"));
+    settings.closeups = false;
+    stage.setSettings(settings);
+    stage.setPicture(render);
+    stage.run();
+    const bool reached = waitFor([&] { return stage.tileIndex() >= 2 || !stage.running(); }, 60000);
+    check(reached && stage.tileIndex() == 2, "a slow run reaches its second tile");
+    stage.stop();
+    check(stage.state() == EnhanceStage::State::Stopped && !stage.showsEnhanced() && stage.enhanced().isNull()
+              && stage.tileCount() == 0,
+          "stopped there: the render's own picture is shown, and nothing half made is kept");
+    check(stage.run() && stage.running(), "asked again: the tiles are made from the first");
+    stage.stop();
+    qunsetenv("POSESTUDIO_ENHANCE_FAKE_STEP_MS");
+    service->releaseCard(QStringLiteral("back to the quick helper"));
+
+    // With the exposure keep: each tile is given its own crop's tone, and the tiles meet without a
+    // step — the keep of a pass that inverts the tone (the stand-in) brings it back to the render's
+    // everywhere, the tiles' overlaps included.
+    qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");
+    QImage smooth(1600, 1100, QImage::Format_RGBA8888);
+    for (int y = 0; y < smooth.height(); ++y) {
+        uchar* row = smooth.scanLine(y);
+        for (int x = 0; x < smooth.width(); ++x) {
+            row[4 * x + 0] = static_cast<uchar>(60 + x / 12);
+            row[4 * x + 1] = static_cast<uchar>(80 + y / 9);
+            row[4 * x + 2] = static_cast<uchar>(120);
+            row[4 * x + 3] = 255;
+        }
+    }
+    stage.setPicture(smooth);
+    stage.run();
+    check(waitIdle(stage, 60000) && stage.tilesMade() == 3, "a smooth render, kept: three tiles");
+    {
+        const QImage kept = stage.enhanced().convertToFormat(QImage::Format_RGBA8888);
+        int worst = 0;
+        int worstStep = 0;
+        for (int y = 1; y < smooth.height(); ++y) {
+            for (int x = 1; x < smooth.width(); ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const int k = kept.constScanLine(y)[4 * x + c];
+                    worst = std::max(worst, std::abs(k - static_cast<int>(smooth.constScanLine(y)[4 * x + c])));
+                    // (a seam would be a step between neighbouring pixels the render does not have)
+                    const int step = std::abs(k - static_cast<int>(kept.constScanLine(y)[4 * (x - 1) + c]))
+                                     - std::abs(static_cast<int>(smooth.constScanLine(y)[4 * x + c])
+                                                - static_cast<int>(smooth.constScanLine(y)[4 * (x - 1) + c]));
+                    worstStep = std::max(worstStep, step);
+                }
+            }
+        }
+        check(worst <= 3, "the tiles are kept to the render's tone", QString::number(worst));
+        check(worstStep <= 2, "… and meet without a step", QString::number(worstStep));
+    }
+}
+
 /// --keep: the exposure keep on two files, the enhanced one scaled to the render's size.
 int keepFiles(const char* renderPath, const char* enhancedPath, const char* outPath, bool asFirst) {
     QImage render(QString::fromLocal8Bit(renderPath));
@@ -1060,6 +1590,151 @@ int keepFiles(const char* renderPath, const char* enhancedPath, const char* outP
 
 } // namespace
 
+// THE CARD (enhancememory.h): the devices the helper lists, the memory a pass needs and the cap
+// that fits it to a card, which device a job runs on, and whether a model stays loaded through a
+// render (EnhanceService::makeRoomForRender).
+void checkTheCard() {
+    section("the card: devices, the fit, a model kept loaded");
+    // ---- the arithmetic ----
+    const auto device = [](const char* name, double totalGB, double freeGB) {
+        EnhanceDevice d;
+        d.name = QString::fromLatin1(name);
+        d.description = QStringLiteral("Card %1").arg(d.name);
+        d.totalBytes = static_cast<qint64>(totalGB * 1e9);
+        d.freeBytes = static_cast<qint64>(freeGB * 1e9);
+        return d;
+    };
+    const QVector<EnhanceDevice> devices{device("Vulkan0", 24, 20), device("Vulkan1", 8, 6), device("CPU", 64, 50)};
+    const EnhanceDevice* best = enhanceDeviceFor(devices, QString());
+    check(best != nullptr && best->name == QStringLiteral("Vulkan0"), "automatic is the first graphics card");
+    check(enhanceDeviceFor(devices, QStringLiteral("Vulkan1")) != nullptr
+              && enhanceDeviceFor(devices, QStringLiteral("CPU"))->isProcessor(),
+          "a device is found by its name, the processor too");
+    check(enhanceDeviceFor(devices, QStringLiteral("Vulkan7")) == nullptr, "a device not listed is no device");
+    const EnhanceDevice* alone = enhanceDeviceFor({device("CPU", 64, 50)}, QString());
+    check(alone != nullptr && alone->isProcessor(), "with no graphics card, automatic is the processor");
+
+    const qint64 standard = static_cast<qint64>(5.1e9); // (the standard model's files)
+    const EnhanceDevice big = device("Vulkan0", 24, 20);
+    EnhanceMemoryPlan plan = planEnhanceMemory(standard, 1048576, &big);
+    check(plan.fit == EnhanceMemoryPlan::Fit::Fits && plan.capGiB == 0.0 && std::abs(plan.needBytes - 7.6e9) < 1e7,
+          "a card with room: the pass runs as it is (7.6 GB at its peak)",
+          QStringLiteral("fit %1, need %2").arg(static_cast<int>(plan.fit)).arg(plan.needBytes));
+    const EnhanceDevice mid = device("Vulkan1", 8, 6);
+    plan = planEnhanceMemory(standard, 1048576, &mid);
+    const double capBytes = plan.capGiB * 1024.0 * 1024.0 * 1024.0;
+    check(plan.fit == EnhanceMemoryPlan::Fit::Fitted && plan.capGiB >= kLeastVramGiB
+              && capBytes + kCapOverheadBytes <= static_cast<double>(plan.availableBytes)
+              && plan.capGiB == std::floor(plan.capGiB * 2.0) / 2.0,
+          "a card without room for the whole peak: fitted to what it has free, in half gibibytes",
+          QStringLiteral("fit %1, cap %2").arg(static_cast<int>(plan.fit)).arg(plan.capGiB));
+    const EnhanceDevice small = device("Vulkan1", 4, 3);
+    plan = planEnhanceMemory(standard, 1048576, &small);
+    check(plan.fit == EnhanceMemoryPlan::Fit::Short && plan.capGiB == kLeastVramGiB,
+          "a card without room even for the least cap: short, run at the least cap",
+          QStringLiteral("fit %1, cap %2").arg(static_cast<int>(plan.fit)).arg(plan.capGiB));
+    plan = planEnhanceMemory(standard, 1048576, &small, static_cast<qint64>(2e9));
+    check(plan.fit == EnhanceMemoryPlan::Fit::Fitted, "… with a model the helper holds there counted as free: fitted");
+    const EnhanceDevice cpu = device("CPU", 64, 1);
+    check(planEnhanceMemory(standard, 1048576, &cpu).fit == EnhanceMemoryPlan::Fit::Processor,
+          "the processor: no cap, no card");
+    check(planEnhanceMemory(standard, 1048576, nullptr).fit == EnhanceMemoryPlan::Fit::Unknown
+              && planEnhanceMemory(standard, 1048576, &devices[0]).needBytes
+                     < planEnhanceMemory(standard, 4 * 1048576, &devices[0]).needBytes,
+          "no device: unknown; a larger picture needs more");
+    check(enhanceKeepsLoaded(standard, device("Vulkan0", 24, 20)) && !enhanceKeepsLoaded(standard, device("Vulkan0", 12, 10))
+              && enhanceKeepsLoaded(standard, device("CPU", 16, 2)) && !enhanceKeepsLoaded(1, device("Vulkan0", 0, 0)),
+          "kept loaded where it takes a third of its card or less, always on the processor, never on a card of unknown size");
+
+    // ---- the helper's list ----
+    {
+        const nlohmann::json ready = nlohmann::json::parse(
+            R"({"event":"ready","devices":[{"name":"Vulkan0","description":"A","totalBytes":8000,"freeBytes":6000},)"
+            R"(3,{"description":"no name"},{"name":"CPU","totalBytes":"many"}]})");
+        const QVector<EnhanceDevice> read = EnhanceHelperProcess::devicesOf(ready);
+        check(read.size() == 2 && read[0].name == QStringLiteral("Vulkan0") && read[0].freeBytes == 6000
+                  && read[1].isProcessor() && read[1].totalBytes == 0,
+              "the ready event's devices read: an entry with no name passed over, a field of another kind read as 0");
+        check(EnhanceHelperProcess::devicesOf(nlohmann::json::parse(R"({"event":"ready"})")).isEmpty(),
+              "a ready event with no devices: none");
+    }
+
+    // ---- through the service, with the test helper listing devices ----
+    EnhanceService* service = EnhanceService::existing();
+    if (!check(service != nullptr, "the service is there")) {
+        return;
+    }
+    service->releaseCard(QStringLiteral("a helper with devices"));
+    check(service->devices().isEmpty(), "no devices listed yet (the test helper listed none so far)");
+    qputenv("POSESTUDIO_ENHANCE_FAKE_DEVICES", "Vulkan0|Stand-in Card|24000|20000;CPU|Stand-in Processor|65536|60000");
+    int changes = 0;
+    const QMetaObject::Connection counted =
+        QObject::connect(service, &EnhanceService::devicesChanged, service, [&changes] { ++changes; });
+    service->readDevices();
+    check(waitFor([&] { return !service->devices().isEmpty(); }, 30000) && changes == 1
+              && service->devices().size() == 2 && service->devices()[0].description == QStringLiteral("Stand-in Card"),
+          "readDevices: a helper started to list them, read, and said once",
+          QString::number(service->devices().size()));
+    service->readDevices();
+    check(changes == 1, "… and not again while the list is known");
+
+    qputenv("POSESTUDIO_ENHANCE_NO_KEEP", "1");
+    const QImage render = testRender();
+    EnhanceStage stage;
+    EnhanceSettings settings;
+    settings.strength = 50;
+    settings.closeups = false;
+    stage.setSettings(settings);
+    stage.setPicture(render);
+    stage.run();
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && service->lastFit().fit == EnhanceMemoryPlan::Fit::Fits
+              && service->lastFit().device.name == QStringLiteral("Vulkan0") && service->lastFit().capGiB == 0.0,
+          "a pass on the roomy card: on the first graphics card, uncapped",
+          QStringLiteral("fit %1 on %2").arg(static_cast<int>(service->lastFit().fit)).arg(service->lastFit().device.name));
+
+    // KEPT LOADED through a render where it fits; freed where it is not wanted.
+    service->setKeepLoaded(true);
+    check(service->makeRoomForRender(QStringLiteral("A render started.")) && service->modelLoaded(),
+          "a render starting: the model, a sliver of its card, stays loaded");
+    service->setKeepLoaded(false);
+    check(!service->makeRoomForRender(QStringLiteral("A render started.")) && !service->modelLoaded(),
+          "not wanted kept: a render starting frees the card");
+    service->setKeepLoaded(true);
+
+    // THE DEVICE CHOSEN reaches the job; one not listed is the best one.
+    settings.device = QStringLiteral("CPU");
+    settings.seed = 9; // (another result: the pass runs again)
+    stage.setSettings(settings);
+    stage.run();
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && service->lastFit().device.isProcessor()
+              && service->lastFit().fit == EnhanceMemoryPlan::Fit::Processor,
+          "the processor chosen: the pass runs there", service->lastFit().device.name);
+    settings.device = QStringLiteral("Vulkan9");
+    settings.seed = 10;
+    stage.setSettings(settings);
+    stage.run();
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && service->lastFit().device.name == QStringLiteral("Vulkan0"),
+          "a device not listed: the pass runs on the best one", service->lastFit().device.name);
+
+    // A CARD TOO SMALL: the load capped at the least, and the model not kept through a render.
+    service->releaseCard(QStringLiteral("a helper with a small card"));
+    QObject::disconnect(counted);
+    qputenv("POSESTUDIO_ENHANCE_FAKE_DEVICES", "Vulkan0|Small Card|0.001|0.001");
+    settings.device.clear();
+    settings.seed = 11;
+    stage.setSettings(settings);
+    stage.run();
+    check(waitIdle(stage) && stage.state() == EnhanceStage::State::Done && service->lastFit().fit == EnhanceMemoryPlan::Fit::Short
+              && service->lastFit().capGiB == kLeastVramGiB,
+          "a card without room: the load given the least cap (the test helper runs anyway)",
+          QStringLiteral("fit %1, cap %2").arg(static_cast<int>(service->lastFit().fit)).arg(service->lastFit().capGiB));
+    check(!service->makeRoomForRender(QStringLiteral("A render started.")) && !service->modelLoaded(),
+          "… and a render starting frees it: it takes most of that card");
+    service->releaseCard(QStringLiteral("back to no devices"));
+    qunsetenv("POSESTUDIO_ENHANCE_FAKE_DEVICES");
+    qunsetenv("POSESTUDIO_ENHANCE_NO_KEEP");
+}
+
 int main(int argc, char** argv) {
     if (const int code = checktool::argumentsExit(argc, argv, {{"--keep", 3}}, kUsage); code >= 0) {
         return code;
@@ -1073,10 +1748,15 @@ int main(int argc, char** argv) {
     }
     checkExposureKeep();
     checkRenderParts();
+    checkTileLayout();
     QTemporaryDir temp;
     if (check(temp.isValid(), "a folder of the run's own")) {
         checkStage(QDir(temp.path()).filePath(QStringLiteral("Stage Ünïcode")));
         checkCloseups();
+        checkFaceCloseup();
+        checkResults();
+        checkFullResolution();
+        checkTheCard();
     }
     // (The service and its helper go at aboutToQuit, as in the application.)
     QTimer::singleShot(0, &app, &QCoreApplication::quit);

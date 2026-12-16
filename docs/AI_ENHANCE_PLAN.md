@@ -1052,8 +1052,9 @@ runtime's own cut, as before.
 ### Left
 
 - The enhanced picture of a render over a megapixel is a megapixel picture enlarged (a tiled
-  or two-pass run is the way; not built).
-- The helper is ended at every Cycles render (above).
+  or two-pass run is the way; not built). BUILT 2026-12-16: "Full resolution", below.
+- The helper is ended at every Cycles render (above). BUILT 2026-12-16: "Keep the model loaded",
+  in "The card" below.
 - A 206 from a byte other than the one asked for still reads its whole body before starting
   over.
 
@@ -1196,3 +1197,328 @@ Built so:
   glossiest, 7 a few more freckles and small marks, 123456789 matte and smooth; a mean of 1.0-1.3
   levels apart and up to 80 in places. 42 again is the first picture but for the Cycles render's
   own noise (0.3 levels on average). About 5.4 s a pass, the same at every seed.
+
+## Full resolution: a large render enhanced at its own size, in tiles (2026-12-16)
+
+The first item of the hand-off "AI Enhance: what to add next" (the user chose it). Until now a
+render over the model's size was enhanced as one picture of about a megapixel (`generationSize`)
+and the result enlarged to the render's size: the keep gave back the render's tone, never its
+fine detail.
+
+### What was measured first (the real model, the RTX 4090, four 4K renders of one character)
+
+Scratch tools outside the repository (`D:/PoseStudio/enhance-tiles`: a helper driver, a numpy port
+of the keep verified against the application's to one level, crop sheets). Detail is the mean
+absolute Laplacian of the luminance:
+
+- **The whole pass enlarged** reads 0.9-1.2 against the render's own 3.9-4.9: a quarter.
+- **One pass at a larger size** is no answer: at 2 MP still soft (7.2 s), at 4 MP wet white smears
+  on the chin and the neck (14.1 s), at 8.3 MP the picture is lost (37.5 s). The model works at
+  its own size.
+- **Tiles at the model's size** keep 3.5-4.9, about 4.2 s a tile.
+- **The overlap decides the tone.** At 128 pixels (10 tiles at 4K) a tile edge cutting through an
+  ear repainted a strip of shadowed neck about 20 levels too light, and 615-3462 pixels a render
+  stood more than 12 levels off the render's tone at a blur of 12; at 320 (14 tiles) 0-1390, and
+  the neck strip came right (157 against the render's 156.6).
+- **Keeping each tile to the WHOLE pass** (enlarged) instead of to the render did not mend the
+  strip (175-178 against 156.6) — a crop sheet had seemed to say it did; the numbers said no. The
+  design keeps each tile to its own crop of the render and needs no whole pass at all.
+
+### What was built
+
+- `src/render/enhance/enhancetiles.{h,cpp}` (Qt-free): `planEnhanceTiles` — the fewest tiles of at
+  most the model's pixels, sides multiples of 16, neighbours sharing at least the overlap, no
+  pixel in three tiles along an axis, tiles no longer than twice their width where any layout
+  allows, the squarest among equal counts; `enhanceTileOverlap` — 0.3125 of the model's native
+  side (320 at a megapixel, 240 for SD 1.x); `enhanceWantsTiles` — a render over 1.5 times the
+  model's pixels (1920 × 1080 is tiled, a viewport-sized 1458 × 1077 is not); `tileAxisWeights`
+  — complementary raised-cosine ramps over each overlap, a partition of unity; and
+  `EnhanceTileCanvas`, 16-bit fixed point, rounded once. 1920 × 1080 makes 3 tiles of 864 × 1080,
+  2560 × 1440 6 of 1072 × 880, 4K 14 of 832 × 1248.
+- `EnhanceStage`: `Phase::Tile` before the close-ups; each tile cropped from the flattened render,
+  a side that one tile spans whole padded to a multiple of 16 by repeating its last row or column
+  (the helper floors sides to 16: run as it was, a 1100-pixel side was scaled to 1088 and back and
+  its fine lines blurred — the stage check caught it), run at its own size, the padding cropped
+  off, kept to its crop at the default keep radius, laid on the canvas; the close-ups then run at
+  a pass scale of 1. A result is kept with whether it was tiled.
+- `EnhanceSettings::fullResolution` (default on): the AI Enhance tab's **Full resolution**
+  checkbox, `PREF_RENDER_ENHANCE_FULL_RESOLUTION`; the window's Render AI key adds whether the
+  render shown WOULD be tiled (`EnhanceStage::runsInTilesNow`), so the box changes nothing on a
+  render too small to tile. The status line counts the tiles and says a result was made at full
+  resolution; the progress bar spans every tile's steps.
+- The scripts: `render … enhance … wholepass`, the metric `render.enhancetiles`.
+
+### Run for real, in the application
+
+A scripted run on the real helper and the standard model (FLUX.2 klein 4B Q4, the RTX 4090), one
+character of the test library, 3840 × 2160 renders at 128 samples, Strength 50, each made twice —
+tiled, and with `wholepass` (scratch `D:/PoseStudio/enhance-tiles/real`, local only):
+
+- **The whole figure from the Home view**: 7 × 2 tiles of 832 × 1248 and then the four hand and
+  foot close-ups, 63.7 s with the model's first load (the whole pass with its close-ups: 11.1 s).
+  The mean Laplacian of the picture 0.74 tiled, 0.26 whole, the render's own 0.44 (the pass adds
+  skin texture to a smooth render; the whole pass enlarged loses even the render's); the mean
+  level 0.02 from the render's tiled, 0.08 whole.
+- **A head-and-shoulders close-up**: 14 tiles in 57.1 s with the model loaded, about 4 s a tile
+  (the whole pass 7.0 s); detail 1.13 tiled, 0.32 whole, the render's 1.02.
+- **Looked at** at actual size, render | whole | tiled: the whole pass is visibly soft at 4K —
+  eyelashes, iris fibres, lip creases and the ear's folds smeared — and the tiled pass keeps
+  them, sharper than the render's own skin where the model adds texture; no seam anywhere, the
+  tone the render's. The model's own habits are the same either way (at Strength 50 it smooths
+  some of the render's freckles and adds a mark or two).
+
+### Tested
+
+`enhance-stage-check` 157 checks (the layout over eleven sizes up to 12001 × 7003, the weights
+summing to one, a canvas of one value exact; the stand-in pass at 1600 × 1100 in three tiles equal
+to the stand-in's own mapping at every pixel, single-pixel stripes the whole pass loses kept, the
+switch off and on, a small render whole, a hand's close-up after the tiles, a stop between tiles
+keeping nothing, the tiles kept to a smooth render's tone with no step). Seen to fail: with tiling
+switched off 13 of them fail, with the blend's weights all one 5. `render/enhance.txt` 235
+expectations (a 1920 × 1080 scripted render in tiles and whole; the window's checkbox on a Custom
+1920 × 1080 render and on a 640 × 480 one).
+
+## The card: where the pass runs, how it fits, and a model kept loaded (2026-12-16)
+
+The hand-off of 2026-12-16 ("AI Enhance: what to add next") listed these as two items, three
+and four: keep the model loaded between renders where it fits, and a Device choice with a
+memory check. They are one piece of work (the same numbers decide both).
+
+### What was measured first (the real helper, the RTX 4090, a megapixel input, the standard model)
+
+The helper's `ready` line lists its devices with their memory: here `Vulkan0` (the card, about
+24.7 GB free) and `CPU` (the processor); with every Vulkan driver disabled, `CPU` alone. A
+`load`'s `backend` picks one by name, and `maxVramGiB` caps what the runtime keeps on the card
+(it then moves weights in and out as it works). Measured with `nvidia-smi` polled through the
+load and two runs (scratch `D:/PoseStudio/enhance-device/device_exp.py`):
+
+| Cap | Peak over idle | Held after | A run | The picture |
+| --- | --- | --- | --- | --- |
+| none | 7.3 GB | 4.7 GB | 4.5 s | — |
+| 5 GiB | 5.6 GB | 3.0 GB | 4.7 s | identical |
+| 4 GiB | 4.5 GB | 1.9 GB | 5.0 s | identical |
+| 3 GiB | 3.5 GB | 0.9 GB | 5.9 s | identical |
+| 2 GiB | 2.6 GB | — | 7.5 s | different (4.4 levels on average) |
+| 1 GiB | — | — | — | refused: "device memory precheck … need … budget" |
+
+So a cap down to 3 GiB costs time and nothing of the picture; below it the picture changes and
+then the runtime refuses. On the processor a 512 × 288 picture took 272.7 s — about thirty times
+the card's time — and its picture is a valid one.
+
+### What was built
+
+- **The devices** (`EnhanceDevice`, enhancebackend.h; `EnhanceHelperProcess::devicesOf`): read
+  from every `ready` line — the pass's helper, the prober's, and `EnhanceService::readDevices`,
+  a helper started only to list them when the AI Enhance tab is first shown and nothing has run
+  yet (it quits once it has said `ready`). `EnhanceService::devicesChanged` when the list is
+  new.
+- **The fit** (`enhancememory.{h,cpp}`, `planEnhanceMemory`): what a pass needs is the model's
+  files plus 2.5 GB a megapixel of the picture (the measured peak); what it needs at least is a
+  3 GiB cap plus 0.6 GB; what a device has is its free memory plus what the helper holds on it
+  already, less a 0.5 GB margin. Fits; Fitted (the cap is what there is, in half-GiB steps,
+  never under 3); Short (under the least: capped at 3, and the user asked first); Processor.
+  `LocalEnhanceBackend` (`setFitToCard`, on in the application) caps a `load` by the plan and
+  logs it; a run that dies of memory is said in plain words.
+- **The Device row** (`enhancepanel_device.cpp`): Automatic (the best: the first card), each
+  device, "Processor (very slow)", "(low memory)" on one the chosen model will not fit, the
+  plan in the tooltip, and before Render AI on a Short device a question — Use the Processor,
+  Render AI Anyway, Cancel (an isolated run logs it and goes on). Stored by the device's name
+  (`PREF_RENDER_ENHANCE_DEVICE`); a stored device that is not listed is "(not found)" and the
+  pass runs on the best. No part of a result: the same picture on any device.
+- **Keep the model loaded** (`EnhanceService::makeRoomForRender`, called where `releaseCard` was
+  — a Cycles render's start and a Cartoon render's): with the checkbox on
+  (`PREF_RENDER_ENHANCE_KEEP_LOADED`, default on) and the helper idle with a model loaded, the
+  model stays when what it holds (its files, or its cap) is no more than 0.35 of the card's
+  memory — a card of 16 GB or more for the standard model — and always on the processor.
+  Otherwise the card is freed as before. The idle helper's five-minute quit still lets it go.
+
+### Run for real
+
+In the application with the real helper on the development machine (an RTX 4090): the Device
+row reads "Automatic (NVIDIA GeForce RTX 4090)", and that caption WIDENED THE AI ENHANCE TAB past
+its column, which then scrolled sideways (the stand-in's "Stand-in card" had hidden it). Fixed in
+the shared picker (`MenuPickerButton`: a caption that does not fit ends in "…", and the field's
+size policy lets a layout give it less than its caption — a button's own policy made its size hint
+its minimum), looked at again: the column no longer scrolls and the name fits. Make 4 ran there
+on the card (below). NOT RUN with the real helper: the model kept through a Cycles render and a
+load capped to the free memory (this card fits the standard model with room to spare), and the
+processor (measured by the helper alone, above).
+
+### Tested
+
+`enhance-stage-check` 181 checks (24 new: the plan's arithmetic — fits, fitted to a cap, short,
+the processor, what is held counted back —, the `ready` line read field by field, the devices
+read through the service with no pass, a pass Fits on the card, a render keeping a model that
+takes a sliver of a big card and freeing one that takes most of a small one, the device chosen
+reaching the helper, a device not listed falling back to the best). Seen to fail: with the keep
+taken out of `makeRoomForRender` and the device not handed to the job, 2 of them fail.
+
+## The face: a close-up of its own (2026-12-16)
+
+The hand-off's second item: a close-up of the face, with a checkbox of its own, off by default —
+and the prompt and the strength tried on several characters first, because a face is where the
+pass aged every figure in Milestone 3 ("The age, the same evening").
+
+### What was built
+
+- **The face is a part** (`renderparts.h`: `kRenderPartFace`): a render vertex whose heaviest
+  bone has the rig role Head, Jaw, Eye or Face. Its mask comes, like a hand's, from the meshes
+  that hide what is behind them, so hair cards and an eye's clear shells are no part of it and
+  the skin under the hair is.
+- **The recipe** (`enhancemodels.{h,cpp}`): `closeups.face`, the face's instruction, and
+  `closeups.faceDenoise`, its own [low, high] range (the hands' `denoise` where it is not
+  given). A recipe with no `face` makes no close-up of the face. The standard model's
+  instruction is its whole-picture one with "the same face" and "the same age, identity,
+  expression, face shape" in it, at denoise 0.40 to 0.55 by Strength (below).
+- **The stage** (`enhancestage.{h,cpp}`): which close-ups run is a mask now
+  (`closeupsWanted`: `kCloseupsLimbs`, `kCloseupsFace`), and a result is kept with the mask it
+  was made with; a result cut short among its close-ups is the result of no setting
+  (`m_enhancedPartial`), as before. The face's close-up runs at its own denoise.
+  `POSESTUDIO_ENHANCE_SAVE_CLOSEUPS=<folder>` saves every close-up's input and picture
+  (`<n>-<part>-in.png`, `-out.png`): how the study below was made.
+- **The Render window**: **Close-up of the face** (`render.enhance.facecloseup`,
+  `PREF_RENDER_ENHANCE_FACE_CLOSEUP`, off by default) under the hands' and feet's, greyed for a
+  model that makes none, and part of what Render AI compares; the scripts' `render … enhance …
+  face`.
+
+### The prompt and the strength, tried first
+
+Eight characters of two generations (a teen, women of three builds, an older woman, men of
+three builds; renders 1280 × 960, the whole figure from the front and a three-quarter view),
+each face cropped and enlarged as the stage does it (512²), run by the real helper with four
+instructions — the standard one adapted to a face, the same with the age said twice, a minimal
+one, and one asking for skin detail — at denoise 0.35, 0.45, 0.55 and 0.65, seed 42, and given
+the exposure keep as the application gives it: 256 passes in 284 s (scratch
+`D:/PoseStudio/enhance-face`, local only). Looked at on sheets, per character:
+
+- **No aging** at any of these settings: the close-up starts from the render's own face and the
+  instruction says to keep it.
+- At **0.45** the eyes, the lips and the brows sharpen, and nobody's character changes.
+- At **0.55** a gloss and an oily cheek begin on three of them, stubble grows on one man, and
+  the "detail" instruction adds freckles.
+- At **0.65** the skin goes wet and scaly, and two of the instructions make the oldest man
+  younger (the minimal one keeps him).
+
+Chosen: the first instruction at 0.40 to 0.55.
+
+### Run for real: what the face's close-up is for
+
+Four characters rendered whole at 1280 × 960 in the application, the whole pass beside the
+whole pass with the face's close-up (Strength 50): with the face small in the picture, **the
+whole pass changes the person** — it gave a dark-skinned man light skin, blue eyes and a beard,
+took an older woman's wrinkles away, gave a third character blue eyes — and the face's close-up,
+cropped from the render, draws each one's own face back, sharp and of a piece with the body.
+The exposure keep cannot do this: it is weighted to pass over large local differences (the
+ghost fix, "The keep's ghost"). This is the case for ticking the box whenever a figure is
+rendered whole; it stays off by default, as the hand-off asked, and the manual says when to
+tick it. (On by default since the same day: "The face's close-up on by default", below.)
+
+### Tested
+
+`enhance-stage-check` 195 checks (14 new, `checkFaceCloseup`: off by default; the face handed
+over with the render; the hands' close-ups alone leave the face to the whole pass; ticked, the
+result is made with it and at the face's own denoise, and kept; the face alone; both; a result
+made with the face alone kept whole). Seen to fail: with the face's denoise taken out, the
+older "partial" rule put back and the face filter off, 5 fail; with the older partial rule
+alone, 1. `enhance-model-check` 226 (3 new: a face and its range read, a range turned round
+refused, the standard model's face close-up — all three fail on the reader and the manifest as
+they were). `render/enhance.txt` 271 expectations (the scripted face close-up, the checkbox off
+by default and greyed for the stand-in user's model, ticking it makes Render AI live).
+
+### Not run
+
+A figure with hair over the face: the face's mask is its skin under the hair, so where hair
+cards cross the face the close-up's redrawn hair is laid over the render's hair, and a seam at
+the mask's edge is possible. No figure here brings hair.
+
+## The face's close-up on by default (2026-12-16)
+
+The user, of the finding above ("the whole pass changes the person"): "lets fix the face issue".
+The close-up is ON BY DEFAULT: `EnhanceSettings::faceCloseup` is true, the Render window reads
+the preference with `true`, and the preference has a NEW KEY (`RenderEnhanceFaceCloseupOn`) —
+the build that had it off had stored its default, "0", on the development machine, and the
+database is not edited by hand. The tooltip and the manual say why it is on. The scripts follow
+the tab: `nocloseups` turns off every close-up, `face` / `noface` turn the face's on or off
+whatever `nocloseups` says.
+
+### Hair across the face, run for real first
+
+The one case the face round had not run, and with the close-up on by default the common one: hair
+falling across the face, where the close-up's hair (laid in over the skin under it) meets the
+whole pass's. Four glTF characters with card hair — a straight fringe with hair along both cheeks,
+loose strands over both cheeks under a headband, curls over the forehead, and an untextured
+mannequin — rendered whole and from the chest up at 1280 × 960, Strength 50, the real model, the
+whole pass beside the whole pass with the face's close-up, each close-up's input and picture saved
+(`POSESTUDIO_ENHANCE_SAVE_CLOSEUPS`; scratch `D:/PoseStudio/enhance-face/hair`, local only).
+Looked at enlarged three to five times: no seam where strands cross the edge of the laid-in face,
+no doubled strands, no step of tone at the jaw. The close-up kept each render's own face where the
+whole pass did not: the loose-stranded character's dark brows and eye shape (the whole pass
+lightened the brows and changed the eyes), and the mannequin's grey (the whole pass gave her pink
+lips, brows and glowing blue eyes). Soft spots: inside the face the close-up draws a fringe's
+strands finer than the whole pass beside it (a gradual change, not an edge), and on one man it put
+a little oily shine on a cheek the whole pass left matte.
+
+### Tested
+
+`enhance-stage-check` 218 checks ("on by default" seen to fail on the old default, the face's own
+checks unchanged), `render/enhance.txt` 300 expectations (the default scripted render's five
+close-ups, the face's among them; `noface` leaving it out; the checkbox on by default; unticked,
+Render AI live; ticked again, greyed); the `render` group 9 scripts, none failed.
+
+## Results and variations: Make 4 (2026-12-16)
+
+The hand-off's fifth item: "Make 4" runs four seeds in a row and shows a strip to pick from —
+only one result was kept until then.
+
+### What was built
+
+- **The results** (`EnhanceStage`, `EnhanceResult`): every result of the picture shown is kept,
+  up to `kMostResults` 8 (the oldest let go, never the one shown), each with what it was made
+  with, a thumbnail and a TAG — the caller's word for the settings it was asked at. A run whose
+  settings match ANY kept result shows it with no run (the one-result rule matched the last one
+  alone: a Strength changed and changed back ran again). `showResult` picks one; a new render
+  lets them all go.
+- **Variations** (`runVariations(seeds, tags)`): the pass at each seed in turn with the settings
+  as they were when asked; the first shown when it is made, the others stored WITHOUT being shown
+  (the picture does not change under the user while they come); a seed already kept is not run
+  again; `Esc`, a failure or an interruption ends the sequence, what was made kept; Render AI
+  during it ends it.
+- **The Render window**: the AI tab's **Variations** row with **Make 4**
+  (`render.enhance.variations`) — the Seed box's seed and three picked at random; the strip
+  under the picture (`renderwindow_results.cpp`, `render.enhance.result` 0-7, shown with two
+  results or more): a click shows the result and puts its Strength and seed in the tab
+  (`EnhancePanel::showResultSettings`). THE RENDER BUTTON READS THE SHOWN RESULT'S TAG
+  (`EnhanceStage::currentTag`, the window's key at the seed it was asked at:
+  `enhanceKeyFor`), where it read the key of the last run asked for — so a picked result greys
+  Render AI exactly when the tab would make it. The status line says *variation 2 of 4* while
+  they run and *result 2 of 4* after.
+
+### Run for real
+
+Make 4 from the window on a character at 1458 × 1076 with the real model, close-ups of the
+hands, feet and face on: four results, the first at seed 42 shown after 12.7 s (the model's load
+and five close-ups), the strip filled as the others came. Looked at side by side, each is another take on the same
+character and pose: the skin's tone (one warmer, a little pink), its gloss, how much the
+abdomen is defined (1.2-1.3 levels apart on average, up to 78 in places).
+
+### Tested
+
+`enhance-stage-check` 218 checks (23 new, `checkResults`: a result kept with its seed, Strength,
+picture, thumbnail and tag; a second seed a second result; the first asked again shown with no
+run and re-tagged; a result picked; Make 4 with the first already kept running the second at
+once, the shown picture unchanged throughout, each kept with its seed and tag; variations all
+kept running nothing; past eight the oldest let go and the shown kept; stopped among them; Render
+AI ending them; a new render letting them go). Seen to fail: with the one-result rule put back
+and every variation shown as it comes, 9 fail. `render/enhance.txt` 297 expectations (Make 4 in
+the window, the strip, a pick and the tab following, Render AI finding a kept result, a new
+render letting the strip go).
+
+### The final build (items 1-5 together)
+
+0 warnings; CTest 27 of 27 (`ik-harness` Skipped without a dump, as ever); the whole root suite of
+in-app scripts on the base figure, run alone, 32 scripts and 1,550 expectations, none failed and no
+shot changed against the Vulkan SDK round's run. Its widget grabs are pixel-identical but for the AI
+Enhance tab's menus, which are filled from the user's own models folder: the probe cache there was
+stamped by a 0.6.0 build, so this one reads every file again and the menus caught it reading. The new
+Device menu was looked at. The `render` group: 9 scripts, 541 expectations, none failed.
+

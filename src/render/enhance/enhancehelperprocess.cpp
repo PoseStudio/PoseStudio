@@ -173,6 +173,39 @@ bool EnhanceHelperProcess::readyIsCompatible(const nlohmann::json& ready, const 
     return false;
 }
 
+QVector<EnhanceDevice> EnhanceHelperProcess::devicesOf(const nlohmann::json& ready) {
+    QVector<EnhanceDevice> devices;
+    const auto list = ready.is_object() ? ready.find("devices") : ready.end();
+    if (!ready.is_object() || list == ready.end() || !list->is_array()) {
+        return devices;
+    }
+    // (Each field read by its kind: a helper of this protocol writes them so, and a field of
+    // another kind must not throw out of the caller's slot.)
+    const auto text = [](const nlohmann::json& entry, const char* key) {
+        const auto field = entry.find(key);
+        return field != entry.end() && field->is_string() ? QString::fromStdString(field->get<std::string>()) : QString();
+    };
+    const auto bytes = [](const nlohmann::json& entry, const char* key) {
+        const auto field = entry.find(key);
+        return field != entry.end() && field->is_number() ? static_cast<qint64>(field->get<double>()) : qint64(0);
+    };
+    for (const nlohmann::json& entry : *list) {
+        if (!entry.is_object()) {
+            continue;
+        }
+        EnhanceDevice device;
+        device.name = text(entry, "name");
+        if (device.name.isEmpty()) {
+            continue;
+        }
+        device.description = text(entry, "description");
+        device.totalBytes = bytes(entry, "totalBytes");
+        device.freeBytes = bytes(entry, "freeBytes");
+        devices.push_back(device);
+    }
+    return devices;
+}
+
 void EnhanceHelperProcess::readEvents() {
     if (m_process == nullptr) {
         return;

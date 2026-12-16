@@ -63,8 +63,9 @@
  * snapshot). The window knows nothing of the viewport: it is given functions (Sources) by the
  * shell, MenuManager::openRenderWindow.
  *
- * TWO TRANSLATION UNITS: renderwindow.cpp (construction, the three renders, Save, the keys) and
- * renderwindow_status.cpp (what the window SAYS: the status line, the Render button, Compare).
+ * THREE TRANSLATION UNITS: renderwindow.cpp (construction, the three renders, Save, the keys),
+ * renderwindow_status.cpp (what the window SAYS: the status line, the Render button, Compare) and
+ * renderwindow_results.cpp (the AI Enhance pass's results: the strip under the picture, Make 4).
  */
 
 #ifndef RENDERWINDOW_H
@@ -76,6 +77,7 @@
 #include <QPointer>
 #include <QSize>
 #include <QString>
+#include <QVector>
 #include <QWidget>
 
 #include <cstdint>
@@ -88,6 +90,7 @@ class QPushButton;
 class QSplitter;
 class QTabWidget;
 class QTimer;
+class QToolButton;
 
 namespace pose {
 
@@ -171,6 +174,13 @@ public slots:
     /// C key; the scripts' `ui call render.window 0 holdCompare <0|1>`. Nothing when the picture
     /// shown has nothing to compare with (the button is greyed).
     void holdCompare(int held);
+    /// MAKE 4 (the AI Enhance tab's Variations): Render AI at four seeds in a row — the Seed box's
+    /// and three picked at random (EnhanceStage::runVariations). Nothing while busy().
+    void startVariations();
+    /// THE RESULTS' STRIP under the picture: result @p index of the AI Enhance pass shown, and the
+    /// tab's Strength and seed put to what it was made at (the scripts' `ui call render.window 0
+    /// pickResult <n>`). Nothing for none such.
+    void pickResult(int index);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -200,10 +210,12 @@ private:
     /// is not here, then the pass run on the Cycles render shown — or, when the picture shown is
     /// none (nothing yet, a Cartoon picture, a stopped render, a render of the scene as it was),
     /// a Cycles render made first and the pass run once it has finished (m_aiPending).
-    void startAiRender();
-    /// The AI Enhance pass run on the Cycles render shown, with the tab as it stands (recorded:
-    /// m_enhanceKeyOfRun).
-    void runEnhancePass();
+    /// @p variations above 1: Make 4's (startVariations).
+    void startAiRender(int variations = 1);
+    /// The AI Enhance pass run on the Cycles render shown, with the tab as it stands — at
+    /// @p variations seeds when more than one. Each result is tagged with the key (enhanceKeyFor)
+    /// it was asked at: the Render button reads the shown result's (renderShown).
+    void runEnhancePass(int variations = 1);
     /// RENDER CARTOON: the maps a Cartoon render lacks put in the making and waited for
     /// (m_cartoonPending, cartoonMapsTick), then the picture drawn.
     void startCartoonRender();
@@ -223,6 +235,11 @@ private:
     QString cyclesKey() const;  ///< the scene and the Cycles tab's settings
     QString cartoonKey() const; ///< the scene with the cartoon settings, and the Size and transparency
     QString enhanceKey() const; ///< the AI Enhance tab's settings, the boxes as they stand
+    QString enhanceKeyFor(qint64 seed) const; ///< … with @p seed in place of the Seed box's
+
+    // ---- renderwindow_results.cpp: THE RESULTS' STRIP ----
+    QWidget* buildResultStrip(); ///< under the picture: a button a result kept (hidden with fewer than two)
+    void     refreshStrip();     ///< the strip follows the stage's results
 
     // ---- renderwindow_status.cpp: what the window says ----
     /// Whether what the Render button would make now is what is shown: the render finished, at
@@ -250,12 +267,13 @@ private:
 
     QString m_cyclesKeyOfRender;   // the Cycles render shown (or running) was made at this key ("": none)
     QString m_cartoonKeyOfPicture; // the Cartoon picture shown was made at this key
-    QString m_enhanceKeyOfRun;     // the AI Enhance pass last asked for was run at this key
     QTimer* m_stampPoll = nullptr; // reads the scene's stamp while the window is shown
 
     // The parts.
     QSplitter*       m_split = nullptr;        // the picture | the tab column
     RenderImageView* m_view = nullptr;
+    QWidget*         m_strip = nullptr;        // the results' strip under the picture
+    QVector<QToolButton*> m_stripButtons;      // … a button a result (EnhanceStage::kMostResults)
     QTabWidget*      m_tabs = nullptr;
     CyclesPanel*     m_cycles = nullptr;
     EnhancePanel*    m_enhance = nullptr;
@@ -270,6 +288,7 @@ private:
 
     // What is under way beside the session's own render.
     bool    m_aiPending = false;        // a Render AI waits for its Cycles render to finish
+    int     m_aiVariations = 1;         // … at this many seeds (Make 4)
     bool    m_cartoonPending = false;   // a Render Cartoon waits for its maps
     int     m_cartoonMapsTotal = 0;     // … of which there were this many when it began to wait
     QTimer* m_cartoonMapsPoll = nullptr;

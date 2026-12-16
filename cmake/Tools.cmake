@@ -620,6 +620,8 @@ posestudio_check_tool(PoseStudioEnhanceCheck enhance-protocol-check
         src/render/enhance/enhancehelperprocess.h
         src/render/enhance/localenhancebackend.cpp
         src/render/enhance/localenhancebackend.h
+        src/render/enhance/enhancememory.cpp
+        src/render/enhance/enhancememory.h
         src/render/enhance/enhanceprotocol.h
     INCLUDES
         engines/enhance
@@ -659,6 +661,8 @@ posestudio_check_tool(PoseStudioEnhanceModelCheck enhance-model-check
         src/render/enhance/enhanceprotocol.h
         src/render/enhance/localenhancebackend.cpp
         src/render/enhance/localenhancebackend.h
+        src/render/enhance/enhancememory.cpp
+        src/render/enhance/enhancememory.h
     INCLUDES
         src/render/enhance
         src/core
@@ -697,10 +701,14 @@ posestudio_check_tool(PoseStudioEnhanceStageCheck enhance-stage-check
         src/render/enhance/enhanceservice.h
         src/render/enhance/enhancestage.cpp
         src/render/enhance/enhancestage.h
+        src/render/enhance/enhancetiles.cpp
+        src/render/enhance/enhancetiles.h
         src/render/enhance/exposurekeep.cpp
         src/render/enhance/exposurekeep.h
         src/render/enhance/localenhancebackend.cpp
         src/render/enhance/localenhancebackend.h
+        src/render/enhance/enhancememory.cpp
+        src/render/enhance/enhancememory.h
         src/render/renderparts.cpp
         src/render/renderparts.h
     INCLUDES

@@ -55,8 +55,10 @@ bool RenderWindow::renderShown() const {
     if (currentTab() == Tab::Enhance) {
         // Render AI: the Cycles render shown is of the scene and settings as they are, and the
         // pass's picture shown was made with the AI Enhance tab's settings as they are.
+        // (The result shown is any of THE RESULTS kept — the strip's pick — tagged with the key it
+        // was asked at: EnhanceStage::currentTag.)
         return !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey() && m_stage->state() == EnhanceStage::State::Done &&
-               m_stage->showsEnhanced() && m_enhanceKeyOfRun == enhanceKey();
+               m_stage->showsEnhanced() && m_stage->currentTag() == enhanceKey();
     }
     if (renderEngine() == Engine::Cartoon) {
         return m_session.cartoon() && m_cartoonKeyOfPicture == cartoonKey();
@@ -287,21 +289,33 @@ QString RenderWindow::enhanceStatus() const {
     case EnhanceStage::State::Idle:
         return QString();
     case EnhanceStage::State::Running: {
-        QString text;
+        QString what;
         if (m_stage->stage() == QLatin1String("loading")) {
-            text = tr("AI Enhance: loading the model…");
+            what = tr("loading the model…");
+        } else if (m_stage->tileCount() > 0) {
+            // (FULL RESOLUTION: a pass a tile.)
+            what = m_stage->steps() > 0 ? tr("tile %1 of %2, step %3 of %4")
+                                              .arg(m_stage->tileIndex())
+                                              .arg(m_stage->tileCount())
+                                              .arg(m_stage->step())
+                                              .arg(m_stage->steps())
+                                        : tr("tile %1 of %2").arg(m_stage->tileIndex()).arg(m_stage->tileCount());
         } else if (m_stage->closeupCount() > 0) {
-            text = m_stage->steps() > 0 ? tr("AI Enhance: close-up %1 of %2, step %3 of %4")
+            what = m_stage->steps() > 0 ? tr("close-up %1 of %2, step %3 of %4")
                                               .arg(m_stage->closeupIndex())
                                               .arg(m_stage->closeupCount())
                                               .arg(m_stage->step())
                                               .arg(m_stage->steps())
-                                        : tr("AI Enhance: close-up %1 of %2").arg(m_stage->closeupIndex()).arg(m_stage->closeupCount());
+                                        : tr("close-up %1 of %2").arg(m_stage->closeupIndex()).arg(m_stage->closeupCount());
         } else if (m_stage->steps() > 0) {
-            text = tr("AI Enhance: step %1 of %2").arg(m_stage->step()).arg(m_stage->steps());
+            what = tr("step %1 of %2").arg(m_stage->step()).arg(m_stage->steps());
         } else {
-            text = tr("AI Enhance: starting…");
+            what = tr("starting…");
         }
+        // (MAKE 4: which variation it is.)
+        const QString text = m_stage->variationCount() > 1
+                                 ? tr("AI Enhance, variation %1 of %2: %3").arg(m_stage->variationIndex()).arg(m_stage->variationCount()).arg(what)
+                                 : tr("AI Enhance: %1").arg(what);
         return text + dot() + tr("Esc stops");
     }
     case EnhanceStage::State::Done: {
@@ -316,6 +330,9 @@ QString RenderWindow::enhanceStatus() const {
                            .arg(m_stage->seconds(), 0, 'f', 1)
                            .arg(m_stage->enhancedStrength())
                            .arg(m_stage->enhancedSeed());
+        if (m_stage->tilesMade() > 1) {
+            text += tr(", at full resolution (%1 tiles)").arg(m_stage->tilesMade());
+        }
         if (m_stage->closeupsMade() == 1) {
             text += tr(", with a close-up");
         } else if (m_stage->closeupsMade() > 1) {
@@ -325,6 +342,10 @@ QString RenderWindow::enhanceStatus() const {
             text += tr(", with a LoRA");
         } else if (m_stage->enhancedLoras().size() > 1) {
             text += tr(", with %1 LoRAs").arg(m_stage->enhancedLoras().size());
+        }
+        if (m_stage->resultCount() > 1) {
+            // (THE RESULTS: which of the strip's pictures this is.)
+            text += tr(" (result %1 of %2)").arg(m_stage->currentResult() + 1).arg(m_stage->resultCount());
         }
         if (!m_stage->leftOutLoras().isEmpty()) {
             // (Its first line in the status bar; every one in its tooltip: showStatus.)
@@ -370,8 +391,14 @@ void RenderWindow::showStatus() {
         }
         if (m_stage->running()) {
             const int steps = m_stage->steps();
-            m_progress->setRange(0, steps > 0 ? steps : 0); // (0, 0: busy, steps unknown)
-            m_progress->setValue(steps > 0 ? m_stage->step() : 0);
+            if (m_stage->tileCount() > 1 && steps > 0) {
+                // (Across every tile of a full-resolution pass, each its own steps.)
+                m_progress->setRange(0, m_stage->tileCount() * steps);
+                m_progress->setValue((m_stage->tileIndex() - 1) * steps + m_stage->step());
+            } else {
+                m_progress->setRange(0, steps > 0 ? steps : 0); // (0, 0: busy, steps unknown)
+                m_progress->setValue(steps > 0 ? m_stage->step() : 0);
+            }
             m_progress->setVisible(true);
             title = tr("Render — AI Enhance");
         } else {

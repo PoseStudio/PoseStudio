@@ -39,6 +39,23 @@ struct EnhanceModel {
     bool operator!=(const EnhanceModel& other) const { return !(*this == other); }
 };
 
+/// A device the helper can run a pass on, as its `ready` event lists it (enhanceprotocol.h):
+/// a graphics card ("Vulkan0", …) or the processor ("CPU"), with its memory as the runtime read
+/// it when the helper started. `name` is what a job's EnhanceModel::backend names.
+struct EnhanceDevice {
+    QString name;
+    QString description;     ///< for people: the card's or the processor's own name
+    qint64  totalBytes = 0;
+    qint64  freeBytes = 0;
+
+    bool isProcessor() const { return name.compare(QLatin1String("CPU"), Qt::CaseInsensitive) == 0; }
+    bool operator==(const EnhanceDevice& other) const {
+        return name == other.name && description == other.description && totalBytes == other.totalBytes
+            && freeBytes == other.freeBytes;
+    }
+    bool operator!=(const EnhanceDevice& other) const { return !(*this == other); }
+};
+
 /// A LoRA a job applies: its file and its weight (the runtime's multiplier: 1 = as trained).
 struct EnhanceJobLora {
     QString path;

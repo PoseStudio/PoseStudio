@@ -19,6 +19,8 @@
 #ifndef POSESTUDIO_ENHANCEHELPERPROCESS_H
 #define POSESTUDIO_ENHANCEHELPERPROCESS_H
 
+#include "enhancebackend.h"
+
 #include <nlohmann/json.hpp>
 
 #include <QByteArray>
@@ -67,6 +69,9 @@ public:
     /// Whether a `ready` event is from a helper that speaks this application's protocol. When
     /// not, @p problem says so for a person (the helper's folder and both versions).
     static bool readyIsCompatible(const nlohmann::json& ready, const QString& program, QString* problem);
+    /// The devices a `ready` event lists (enhanceprotocol.h); an entry that is not an object with
+    /// a name is passed over, a missing memory reads 0.
+    static QVector<EnhanceDevice> devicesOf(const nlohmann::json& ready);
 
 private:
     void readEvents();

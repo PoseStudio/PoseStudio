@@ -3,12 +3,13 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file renderparts.h
- * @brief Where a render shows each HAND and FOOT, as masks of their own visible flesh — what the
- *        AI Enhance pass's close-ups are laid in by (enhancestage.h).
+ * @brief Where a render shows each HAND and FOOT and the FACE, as masks of their own visible flesh —
+ *        what the AI Enhance pass's close-ups are laid in by (enhancestage.h).
  *
  * The render's scene is the one frozen for it (renderscene.h): its meshes as posed, in world
  * space, and its camera. The viewport labels each vertex of a figure by the part its skin weights
- * say it is (a hand with its carpals and fingers, a foot with its toes: vulkanwindow_render.cpp);
+ * say it is (a hand with its carpals and fingers, a foot with its toes, the head with its face rig:
+ * vulkanwindow_render.cpp);
  * here every mesh that hides what is behind it is rasterized through the render's camera with a
  * depth test, so a part's mask is the pixels where that part is the NEAREST surface — a hand
  * behind the hip, or a mug held in front of the palm, is no hand there. Two by two samples a
@@ -38,11 +39,16 @@ enum RenderPartLabel : std::uint8_t {
     kRenderPartRightHand,
     kRenderPartLeftFoot,
     kRenderPartRightFoot,
+    kRenderPartFace,   ///< the head with its face rig (its skin; the eyes' opaque surfaces; never the hair cards)
     kRenderPartLabels, ///< (how many labels there are)
 };
 
-/// Whether @p label is a hand's (else a foot's).
+/// Whether @p label is a hand's.
 inline bool renderPartIsHand(int label) { return label == kRenderPartLeftHand || label == kRenderPartRightHand; }
+/// Whether @p label is a foot's.
+inline bool renderPartIsFoot(int label) { return label == kRenderPartLeftFoot || label == kRenderPartRightFoot; }
+/// Whether @p label is the face's.
+inline bool renderPartIsFace(int label) { return label == kRenderPartFace; }
 
 /// One mesh of the render's scene as the masks read it. Pointers borrowed for the call.
 struct RenderPartMesh {
@@ -54,7 +60,7 @@ struct RenderPartMesh {
     bool                 hides = true;        ///< it hides what is behind it (opaque); a clear or cut-out mesh does not
 };
 
-/// A hand or a foot as the render shows it.
+/// A hand, a foot or the face as the render shows it.
 struct RenderPart {
     int label = kRenderPartNone; ///< a RenderPartLabel
     int x = 0;                   ///< its box in the picture, pixels (row 0 the top)

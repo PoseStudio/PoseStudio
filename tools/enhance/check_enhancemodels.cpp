@@ -264,6 +264,22 @@ void checkDescriptions()
         check(b.negativeTakesEffect() && b.cfgFor(QString()) == 1.0 && b.cfgFor(QStringLiteral("  ")) == 1.0
                   && b.cfgFor(QStringLiteral("spots")) == 1.5,
               "a model at cfg 1 with a negativeCfg: the negative counts, and a run with one is given 1.5");
+        check(!b.hasFaceCloseup() && b.closeupFaceDenoiseFor(50) == b.closeupDenoiseFor(50),
+              "close-ups with no face: no face close-up, and a face would take the close-ups' range");
+        // THE FACE'S CLOSE-UP (2026-12-16): a prompt of its own and, optionally, a range of its own.
+        EnhanceManifest withFace;
+        QString faceError;
+        const bool faceRead = pose::readEnhanceManifest(
+            damaged("\"strength\": 25,", "\"strength\": 25, \"closeups\": {\"hand\": \"a hand\", \"face\": \"a face\", "
+                                         "\"denoise\": [0.3, 0.5], \"faceDenoise\": [0.2, 0.4]},"),
+            withFace, &faceError);
+        const EnhanceRecipe& f = withFace.defaults;
+        check(faceRead && f.hasFaceCloseup() && f.closeupFace == QLatin1String("a face")
+                  && qAbs(f.closeupFaceDenoiseFor(50) - 0.3) < 1e-12 && qAbs(f.closeupFaceDenoiseFor(100) - 0.4) < 1e-12
+                  && qAbs(f.closeupDenoiseFor(50) - 0.4) < 1e-12,
+              "a face close-up read: its prompt and its own denoise range, the hands' range untouched", faceError);
+        checkRefused(damaged("\"strength\": 25,", "\"strength\": 25, \"closeups\": {\"face\": \"f\", \"faceDenoise\": [0.5, 0.2]},"),
+                     "a face close-up's denoise range turned round", "faceDenoise");
         EnhanceRecipe plain;
         check(!plain.hasCloseups() && !plain.negativeTakesEffect() && plain.cfgFor(QStringLiteral("spots")) == 1.0,
               "a recipe with neither: no close-ups, and a negative prompt has no effect");
@@ -396,6 +412,13 @@ void checkDescriptions()
               && klein.defaults.cfgFor(QStringLiteral("spots")) == 1.5,
           "the standard model makes close-ups (512, denoise 0.625 at Strength 50) and takes a negative prompt at cfg 1.5, "
           "with none of its own");
+    check(kleinRead && klein.defaults.hasFaceCloseup()
+              && qAbs(klein.defaults.closeupFaceDenoiseFor(0) - 0.4) < 1e-12
+              && qAbs(klein.defaults.closeupFaceDenoiseFor(100) - 0.55) < 1e-12,
+          // (Chosen on eight characters, 2026-12-16: at 0.55 the skin begins to gloss and a beard to
+          // grow; under 0.4 a small face stays blurred. docs/AI_ENHANCE_PLAN.md, "The face".)
+          "the standard model makes a face close-up, at denoise 0.40 to 0.55 by Strength",
+          QStringLiteral("%1 to %2").arg(klein.defaults.closeupFaceDenoiseFor(0)).arg(klein.defaults.closeupFaceDenoiseFor(100)));
     bool apache = kleinRead;
     for (const EnhanceModelFile& f : klein.files)
         apache = apache && f.license == QLatin1String("Apache-2.0");

@@ -42,6 +42,7 @@
 #ifndef ENHANCEPANEL_H
 #define ENHANCEPANEL_H
 
+#include "enhancememory.h"
 #include "rendertabpage.h"
 
 #include <QPair>
@@ -89,6 +90,11 @@ public:
     /// Everything the tab holds that a run is made with — the boxes AS THEY STAND, typed or not —
     /// as one piece of text: two runs at the same key make the same picture.
     QString settingsKey() const;
+    /// … the same with the seed @p seed in place of the box's (a variation's: VARIATIONS).
+    QString settingsKeyWithSeed(qint64 seed) const;
+    /// THE RESULTS (enhancestage.h): the Strength and the seed a result shown was made at, put in
+    /// the tab — what picking a result of the Render window's strip does. Runs nothing.
+    void showResultSettings(int strength, qint64 seed);
     /// What is still being typed is taken as the setting the pass runs with, and stored: the seed
     /// box (rewritten as the number it holds) and the prompt boxes (a prompt equal to the model's
     /// own is stored as none; an emptied box gets the model's own back). Runs nothing. Before a
@@ -101,6 +107,14 @@ public:
     /// THE FIRST-USE DOWNLOAD: offers wantedDownload()'s model (a dialog: what, how big, the
     /// licenses, from where). True when the model is here now.
     bool offerDownload();
+
+    /// THE CARD (enhancememory.h): how a pass of the chosen model fits the chosen device, by the
+    /// devices the helper listed last (Unknown before any).
+    EnhanceMemoryPlan memoryPlan() const;
+    /// Before Render AI: where the chosen model does not fit the chosen device even fitted to it,
+    /// asks — the processor (very slow), Render AI anyway, or nothing. True to go on. A scripted
+    /// run only says so in its log, and goes on.
+    bool confirmMemory();
 
     /// The own prompt of the model @p modelKey names ("" without a helper or a model) — a result's
     /// prompt other than its model's own is "your prompt" in the status line.
@@ -132,6 +146,11 @@ public slots:
     /// (civitai::modelsPage).
     void findModelsOnline();
 
+    // ---- the device (enhancepanel_device.cpp) ----
+    /// The pass runs on the device @p name ("" = automatic; a name the helper lists: "Vulkan0",
+    /// "CPU") — what a pick in the Device list does.
+    void setDevice(const QString& name);
+
     // ---- the LoRAs (enhancepanel_loras.cpp) ----
     /// The LoRA @p key (its file's path; "" = none) into slot @p slot at its own weight — what a
     /// pick in the slot's list does.
@@ -148,9 +167,12 @@ signals:
     void settingsChanged();
     /// Ctrl+Enter in a prompt box: Render AI.
     void renderRequested();
+    /// Make 4 (VARIATIONS): Render AI at four seeds — the seed's and three picked at random.
+    void variationsRequested();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private:
     /// The LoRAs of a slot or of a saved prompt: each a key ("" = none) and a weight in percent.
@@ -188,10 +210,21 @@ private:
     const EnhanceModelChoice* chosenModel() const { return modelChoice(m_modelKey); }
     /// The Model list filled from the service's models, with its greyed lines.
     void fillModels();
+
+    // ---- enhancepanel_device.cpp: the Device row ----
+    /// The Device list from the devices the helper listed: Automatic, each graphics card, the
+    /// processor — each with its memory, and the chosen model's fit said where it is short.
+    void fillDevices();
+    /// The Device row's tooltip: where the pass runs, and how the chosen model fits there.
+    void syncDeviceTip();
+    /// Connected to the service's devices (once), and a helper started to list them if none has.
+    void listenToDevices();
     /// Whether a negative prompt has an effect on the chosen model (a run with guidance).
     bool negativeTakesEffect() const;
     /// Whether the chosen model makes close-ups of hands and feet.
     bool modelMakesCloseups() const;
+    /// Whether the chosen model makes a close-up of the face.
+    bool modelMakesFaceCloseup() const;
 
     // ---- enhancepanel_prompts.cpp: the prompt ----
     QString defaultPrompt() const;   ///< the chosen model's own prompt ("" while no model is known)
@@ -269,6 +302,13 @@ private:
     bool              m_offeringDownload = false; // the first-use dialog is up
     bool              m_listening = false;      // connected to the service's model list
 
+    // The Device row (enhancepanel_device.cpp).
+    MenuPickerButton* m_device = nullptr;
+    QLabel*           m_deviceCaption = nullptr;
+    QStringList       m_deviceNames;            // the list's items' device names ("" = automatic)
+    QString           m_deviceSetting;          // the device chosen ("" = automatic)
+    bool              m_listeningDevices = false; // connected to the service's devices
+
     // The LoRAs group.
     std::array<LoraSlot, kLoraSlots> m_loraSlots;
     QPushButton*      m_openLoras = nullptr;    // "Open LoRAs Folder"
@@ -283,9 +323,14 @@ private:
     QLineEdit*        m_seed = nullptr;         // the seed, as typed
     QPushButton*      m_seedRandom = nullptr;
     QToolButton*      m_seedRestore = nullptr;
+    QLabel*           m_variationsCaption = nullptr;
+    QPushButton*      m_variations = nullptr;   // Make 4
     qint64            m_seedSetting = 42;       // the seed last taken (the pass runs with it)
     QCheckBox*        m_enhanceBackdrop = nullptr; // over a backdrop picture: ticked, enhanced too
     QCheckBox*        m_closeups = nullptr;
+    QCheckBox*        m_faceCloseup = nullptr;    ///< THE FACE'S CLOSE-UP (enhancestage.h; on by default)
+    QCheckBox*        m_fullResolution = nullptr; ///< FULL RESOLUTION (enhancestage.h)
+    QCheckBox*        m_keepLoaded = nullptr;   ///< the model kept on the card through a render
 
     // The Prompt group.
     QLabel*           m_promptCaption = nullptr;

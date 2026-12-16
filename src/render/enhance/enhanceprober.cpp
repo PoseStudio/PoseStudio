@@ -188,6 +188,7 @@ void EnhanceProber::readEvent(const nlohmann::json& event)
             return;
         }
         m_ready = true;
+        emit devicesRead(EnhanceHelperProcess::devicesOf(event));
         next();
         return;
     }

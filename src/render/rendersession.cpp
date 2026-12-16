@@ -316,14 +316,15 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
         return failStart(tr("There is not enough memory for a picture of %1 × %2 pixels.").arg(m_options.width).arg(m_options.height));
     }
 
-    // THE CARD: the AI Enhance pass's helper holds gigabytes of it, and is told to quit
-    // (enhanceservice.h) whichever session's render this is. This session's own pass lets its
-    // result go.
+    // THE CARD: the AI Enhance pass's helper holds gigabytes of it. A pass in flight is ended and
+    // the helper told to quit — unless its idle model may stay, where it takes little of the card
+    // (enhanceservice.h's makeRoomForRender) — whichever session's render this is. This session's
+    // own pass lets its result go.
     if (m_stage) {
         m_stage->clear();
     }
     if (EnhanceService* service = EnhanceService::existing()) {
-        service->releaseCard(tr("A render started."));
+        service->makeRoomForRender(tr("A render started."));
     }
     m_image = QImage();
     m_comparison = QImage();

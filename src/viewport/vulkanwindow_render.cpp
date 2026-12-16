@@ -87,8 +87,8 @@ namespace pose {
 namespace {
 
 /// What each bone of @p model is to AI Enhance's close-ups (a RenderPartLabel a bone): the hand
-/// with its carpals and fingers, the foot with its heel, mid-foot, ball and toes, by side — read
-/// off the rig's roles (rigroles.h). A bone with no such role takes its parent's (a helper or a
+/// with its carpals and fingers, the foot with its heel, mid-foot, ball and toes, by side, and the
+/// head with its face rig (jaw, eyes and the rest) — read off the rig's roles (rigroles.h). A bone with no such role takes its parent's (a helper or a
 /// prop anchor under a hand); every other bone is none. Empty for a model with no rig.
 std::vector<std::uint8_t> renderPartOfBones(const Model& model) {
     const Armature& armature = model.armature();
@@ -117,6 +117,12 @@ std::vector<std::uint8_t> renderPartOfBones(const Model& model) {
         case RigRole::Toe:
             part[b] = left ? kRenderPartLeftFoot : right ? kRenderPartRightFoot : kRenderPartNone;
             break;
+        case RigRole::Head:
+        case RigRole::Jaw:
+        case RigRole::Eye:
+        case RigRole::Face:
+            part[b] = kRenderPartFace;
+            break;
         case RigRole::Helper:
         case RigRole::Other: {
             const int parent = armature.boneParent(b);
@@ -132,7 +138,7 @@ std::vector<std::uint8_t> renderPartOfBones(const Model& model) {
 }
 
 /// A mesh's vertices labelled by the bone that weighs most on each (@p boneParts:
-/// renderPartOfBones). Empty when none of them is a hand's or a foot's.
+/// renderPartOfBones). Empty when none of them is a hand's, a foot's or the face's.
 std::vector<std::uint8_t> renderPartLabels(const Mesh& mesh, const std::vector<std::uint8_t>& boneParts) {
     if (boneParts.empty()) {
         return {};
@@ -784,6 +790,7 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     s.renderEnhanceSeconds = 0.0;
     s.renderEnhanceParts = 0.0;
     s.renderEnhanceCloseups = 0.0;
+    s.renderEnhanceTiles = 0.0;
     s.renderEnhanceLoras = 0.0;
     s.renderEnhanceLorasLeftOut = 0.0;
     s.renderEnhanceSeed = -1.0;
@@ -820,14 +827,18 @@ void VulkanWindow::scriptRender(const QStringList& words) {
     // <name> [<width> <height>] [<samples>] [<device text>|cpu] [nodenoise] [transparent]
     //        [enhance <strength>] [model=<part of its name or path>] [keepbackdrop|enhancebackdrop]
     //        [lora=<part of its name or path>[@<weight %>]] (twice at most: the two LoRA slots)
-    //        [seed=<n>]
+    //        [seed=<n>] [wholepass] [aidevice=<the helper's device: Vulkan0, CPU …>] [face|noface]
+    //        (nocloseups: no close-up at all; the face's follows unless face / noface says)
     RenderOptions options;
     int enhanceStrength = -1; // (the AI Enhance pass: -1 = none)
     QString enhanceModel;     // (model=: the model the pass runs with; "" = the service's pick)
     QVector<QPair<QString, int>> enhanceLoras; // (lora=: each the words to find it by and its weight)
     bool keepBackdrop = true; // (over an image backdrop: EnhanceSettings::keepBackdrop)
-    bool closeups = true;     // (nocloseups: EnhanceSettings::closeups off)
+    bool closeups = true;     // (nocloseups: EnhanceSettings::closeups off, and the face's too)
+    int  faceWord = -1;       // (face / noface: EnhanceSettings::faceCloseup; -1 = as closeups)
+    bool fullResolution = true; // (wholepass: EnhanceSettings::fullResolution off)
     qint64 seed = kDefaultEnhanceSeed; // (seed=: EnhanceSettings::seed)
+    QString aiDevice;         // (aidevice=: EnhanceSettings::device; "" = the best there is)
     QString negative;         // (negative=: the negative prompt; underscores read as spaces)
     bool negativeGiven = false;
     options.width = captured->view().width & ~1;
@@ -864,8 +875,16 @@ void VulkanWindow::scriptRender(const QStringList& words) {
                 }
             }
             enhanceLoras.push_back({which.replace(QLatin1Char('_'), QLatin1Char(' ')), weight});
+        } else if (words[i].startsWith(QLatin1String("aidevice="), Qt::CaseInsensitive)) {
+            aiDevice = words[i].mid(9);
         } else if (words[i].compare(QLatin1String("nocloseups"), Qt::CaseInsensitive) == 0) {
             closeups = false;
+        } else if (words[i].compare(QLatin1String("face"), Qt::CaseInsensitive) == 0) {
+            faceWord = 1;
+        } else if (words[i].compare(QLatin1String("noface"), Qt::CaseInsensitive) == 0) {
+            faceWord = 0;
+        } else if (words[i].compare(QLatin1String("wholepass"), Qt::CaseInsensitive) == 0) {
+            fullResolution = false;
         } else if (words[i].startsWith(QLatin1String("seed="), Qt::CaseInsensitive)) {
             bool seedOk = false;
             const qint64 said = words[i].mid(5).toLongLong(&seedOk);
@@ -915,7 +934,10 @@ void VulkanWindow::scriptRender(const QStringList& words) {
         settings.strength = enhanceStrength;
         settings.keepBackdrop = keepBackdrop;
         settings.closeups = closeups;
+        settings.faceCloseup = faceWord < 0 ? closeups : faceWord == 1;
+        settings.fullResolution = fullResolution;
         settings.seed = seed;
+        settings.device = aiDevice;
         if (negativeGiven) {
             settings.negativeIsOwn = false;
             settings.negative = negative;
@@ -1027,13 +1049,23 @@ void VulkanWindow::scriptRender(const QStringList& words) {
         s.renderEnhanceSeconds = stage->seconds();
         s.renderEnhanceParts = stage->parts();
         s.renderEnhanceCloseups = stage->closeupsMade();
+        s.renderEnhanceTiles = stage->tilesMade();
         s.renderEnhanceLoras = stage->enhancedLoras().size();
         s.renderEnhanceLorasLeftOut = stage->leftOutLoras().size();
         s.renderEnhanceSeed = stage->enhancedSeed();
+        const EnhanceMemoryPlan fit = EnhanceService::instance() != nullptr ? EnhanceService::instance()->lastFit() : EnhanceMemoryPlan();
+        if (!fit.device.name.isEmpty()) {
+            note(QStringLiteral("AI Enhance ran on %1 (%2)%3")
+                     .arg(fit.device.name, fit.device.description,
+                          fit.capGiB > 0.0 ? QStringLiteral(", capped at %1 GiB").arg(fit.capGiB) : QString()));
+        }
         for (const QString& gone : stage->leftOutLoras()) {
             note(QStringLiteral("AI Enhance left a LoRA out: %1").arg(gone));
         }
-        note(QStringLiteral("AI Enhance: %1 hands and feet in view, %2 close-ups").arg(stage->parts()).arg(stage->closeupsMade()));
+        note(QStringLiteral("AI Enhance: %1 hands, feet and faces in view, %2 close-ups, %3 tiles")
+                 .arg(stage->parts())
+                 .arg(stage->closeupsMade())
+                 .arg(stage->tilesMade()));
         note(QStringLiteral("AI Enhance at %1: state %2, %3 s%4")
                  .arg(stage->settings().strength)
                  .arg(static_cast<int>(stage->state()))

@@ -85,8 +85,9 @@ struct IkScript {
     double      renderEnhanceSeconds = 0.0;
     double      renderPlainMean = 0.0;
     double      renderEnhanceDiff = 0.0;
-    double      renderEnhanceParts = 0.0;    ///< the hands and feet the last render showed (AI Enhance's close-ups)
+    double      renderEnhanceParts = 0.0;    ///< the hands, feet and face the last render showed (AI Enhance's close-ups)
     double      renderEnhanceCloseups = 0.0; ///< … and how many close-ups the pass's result was made with
+    double      renderEnhanceTiles = 0.0;    ///< … and how many tiles (FULL RESOLUTION; 0: one whole pass)
     double      renderEnhanceLoras = 0.0;    ///< … the LoRAs it was made with (`lora=`)
     double      renderEnhanceLorasLeftOut = 0.0; ///< … and the LoRAs asked for that the pass left out
     double      renderEnhanceSeed = -1.0;    ///< … the seed its result was made at (`seed=`; -1: no result)

@@ -36,7 +36,10 @@
  * "size": <pixels>} — after the whole picture, each hand and foot in view is cropped from the
  * render, enlarged to size × size, run with its own prompt at a denoise mapped from the
  * Strength, and laid into the result over that part's own flesh (enhancestage.h). A recipe
- * without them makes no close-ups.
+ * without them makes no close-ups. And THE FACE (2026-12-16): "face": <prompt>, "faceDenoise":
+ * [low, high] (the face's own range: a face changes character at a denoise a hand takes in its
+ * stride; without one, the hands' and feet's) — run only where the user asks for it (the AI
+ * Enhance tab's own checkbox, off by default).
  *
  * A LORA'S SETTINGS (2026-12-13), beside a LoRA in the models folder (`<lora>.json` next to
  * `<lora>.safetensors`), all optional: {"name": <the LoRA pickers' name for it>, "triggerWords":
@@ -78,16 +81,23 @@ struct EnhanceRecipe {
     // The close-ups (the file comment). No prompts: no close-ups.
     QString closeupHand;
     QString closeupFoot;
+    QString closeupFace;              ///< (no prompt: no face close-up)
     double  closeupDenoiseLow = 0.4;
     double  closeupDenoiseHigh = 0.6;
+    double  closeupFaceDenoiseLow = -1.0;  ///< the face's own range (negative: the close-ups')
+    double  closeupFaceDenoiseHigh = -1.0;
     int     closeupSize = 512;
 
     /// The denoise a Strength of @p strength (0-100, clamped) runs at: low to high, in proportion.
     double denoiseFor(int strength) const;
     /// A close-up's denoise at @p strength, likewise.
     double closeupDenoiseFor(int strength) const;
+    /// The face close-up's denoise at @p strength: its own range, else the close-ups'.
+    double closeupFaceDenoiseFor(int strength) const;
     /// Whether this model makes close-ups of hands and feet.
     bool hasCloseups() const { return !closeupHand.isEmpty() || !closeupFoot.isEmpty(); }
+    /// Whether this model makes a close-up of the face.
+    bool hasFaceCloseup() const { return !closeupFace.isEmpty(); }
     /// Whether a negative prompt has an effect on this model (a run with guidance).
     bool negativeTakesEffect() const { return cfg > 1.0 || negativeCfg > 1.0; }
     /// The guidance a run is given: cfg, or negativeCfg for a run with @p negativePrompt on a model run

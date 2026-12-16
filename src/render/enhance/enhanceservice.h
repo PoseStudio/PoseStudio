@@ -21,12 +21,19 @@
  *  - the DOWNLOADER (enhancedownloader.h) of a standard model's files, started only when the user
  *    asks (the Render window's first-use dialog) and never in an isolated run.
  *
- * THE CARD. A Cycles render and the pass share the graphics card, and each wants most of it
- * (the standard model holds 5 GB over its idle helper). releaseCard() — called whenever a final
- * render starts (RenderSession::start) — ends the job in flight (its owner told) and asks the
- * helper to quit, which frees everything the helper held; the next job starts a helper again
- * and loads the model again (7-8 s on the development machine). Only on a call: an application
- * that never enhances never starts a helper.
+ * THE CARD. A Cycles render and the pass share the graphics card (the standard model holds 5 GB
+ * over its idle helper, and a pass 2.5 GB more at its peak: enhancememory.h). makeRoomForRender()
+ * — called whenever a final render starts (RenderSession::start, a Cartoon render) — ends the job
+ * in flight (its owner told) and, unless the idle helper's model may stay (setKeepLoaded, and it
+ * takes no more than kKeepShare of its card), asks the helper to quit, which frees everything it
+ * held; the next job then starts a helper and loads the model again (3-8 s). releaseCard() always
+ * frees it (the tests' way to start a fresh helper). Only on a call: an application that never
+ * enhances never starts a helper.
+ *
+ * THE DEVICES (enhancememory.h): every helper lists them when it starts — the pass's, the
+ * prober's, or one readDevices() starts for no other reason (the Render window's Device list,
+ * before any pass) — and the newest list is kept (devices(), devicesChanged()). memoryPlan()
+ * says how a model fits its device; the pass's backend fits a load to the card by itself.
  *
  * WHERE THE FOLDERS COME FROM. The application's provider (setFoldersProvider, main.cpp: the
  * models folder Preferences > Assets names, or the default) or, unset — the check tools — the
@@ -41,6 +48,7 @@
 #define POSESTUDIO_ENHANCESERVICE_H
 
 #include "enhancebackend.h"
+#include "enhancememory.h"
 #include "enhancemodelstore.h"
 
 #include <QObject>
@@ -56,6 +64,7 @@
 namespace pose {
 
 class EnhanceDownloader;
+class EnhanceHelperProcess;
 class EnhanceProber;
 class LocalEnhanceBackend;
 
@@ -133,6 +142,29 @@ public:
     /// See THE CARD in the file comment: the job in flight ended (its owner told) and the
     /// helper asked to quit.
     void releaseCard(const QString& why);
+    /// See THE CARD: a final render is starting. The job in flight is ended (its owner told); an
+    /// idle helper keeps its model where setKeepLoaded allows and it takes no more than kKeepShare
+    /// of its device, else it is asked to quit. Returns whether a model was kept loaded.
+    bool makeRoomForRender(const QString& why);
+    /// Whether an idle helper's model stays loaded through a render where it fits (default on).
+    void setKeepLoaded(bool keep) { m_keepLoaded = keep; }
+    bool keepsLoaded() const { return m_keepLoaded; }
+    /// Whether the pass's helper holds a model now (idle), and which.
+    bool modelLoaded(EnhanceModel* model = nullptr) const;
+
+    // ---- the devices (enhancememory.h) --------------------------------------------------------
+
+    /// The newest list of devices a helper gave (see THE DEVICES); empty until one has.
+    const QVector<EnhanceDevice>& devices() const { return m_devices; }
+    /// Starts a helper only to read the devices, when no helper has listed them yet: it says
+    /// `ready` and is asked to quit. Nothing when the list is known, one is being read, a pass
+    /// runs, or there is no helper.
+    void readDevices();
+    /// How a pass of @p model at @p maxPixels fits its device among devices() — the model the
+    /// pass's helper holds there counted as free (a load replaces it).
+    EnhanceMemoryPlan memoryPlan(const EnhanceModel& model, qint64 maxPixels) const;
+    /// How the pass's last load was fitted to its device (Unknown before any).
+    EnhanceMemoryPlan lastFit() const;
 
     // ---- the standard models' files ------------------------------------------------------
 
@@ -153,6 +185,8 @@ signals:
     void failed(QObject* owner, const QString& message);
     /// @p owner's job was ended by something else: another owner's job, a final render.
     void interrupted(QObject* owner, const QString& why);
+    /// devices() changed (a helper listed them).
+    void devicesChanged();
 
 private:
     EnhanceService();
@@ -162,6 +196,8 @@ private:
     void readStore();
     /// A job has ended: a probe batch stopped for it goes on (refresh()).
     void jobEnded();
+    /// A helper listed its devices: kept, and said when they differ.
+    void takeDevices(const QVector<EnhanceDevice>& devices);
 
     std::unique_ptr<EnhanceModelStore> m_store;
     QVector<EnhanceModelChoice> m_choices;
@@ -172,6 +208,9 @@ private:
     EnhanceDownloader* m_downloader = nullptr;
     QPointer<QObject> m_owner; // whose job is in flight (null: none)
     bool m_probeHeld = false;  // a probe batch was stopped for a job: it goes on when the job ends
+    QVector<EnhanceDevice> m_devices;
+    std::unique_ptr<EnhanceHelperProcess> m_deviceReader; // (readDevices: a helper only to list them)
+    bool m_keepLoaded = true;
 };
 
 } // namespace pose

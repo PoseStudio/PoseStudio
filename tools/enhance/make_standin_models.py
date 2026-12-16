@@ -177,7 +177,8 @@ def main():
             "strength": 50,
             "maxPixels": 1048576,
             "flashAttention": True,
-            "closeups": {"hand": "a stand-in hand", "foot": "a stand-in foot", "denoise": [0.4, 0.6], "size": 512},
+            "closeups": {"hand": "a stand-in hand", "foot": "a stand-in foot", "face": "a stand-in face",
+                         "denoise": [0.4, 0.6], "faceDenoise": [0.3, 0.4], "size": 512},
         },
     }
     with open(os.path.join(manifests, "standin.json"), "w", encoding="utf-8") as f:

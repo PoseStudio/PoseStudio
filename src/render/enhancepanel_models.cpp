@@ -57,6 +57,11 @@ bool EnhancePanel::modelMakesCloseups() const {
     return choice != nullptr && choice->recipe.hasCloseups();
 }
 
+bool EnhancePanel::modelMakesFaceCloseup() const {
+    const EnhanceModelChoice* choice = chosenModel();
+    return choice != nullptr && choice->recipe.hasFaceCloseup();
+}
+
 void EnhancePanel::fillModels() {
     EnhanceService* models = existingEnhanceService();
     if (models == nullptr) {

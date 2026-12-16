@@ -10,7 +10,13 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QEvent>
+#include <QFontMetrics>
 #include <QMenu>
+#include <QStyle>
+#include <QStyleOptionButton>
+
+#include <algorithm>
 
 namespace pose {
 
@@ -19,6 +25,9 @@ MenuPickerButton::MenuPickerButton(QWidget* parent) : QPushButton(parent) {
     m_group = new QActionGroup(m_menu);
     m_group->setExclusive(true);
     setMenu(m_menu); // QPushButton drops the menu straight down from the button
+    // (A button's own policy makes its size hint its minimum: a field that may be given less —
+    // and elide its caption, showCaption — needs a policy that lets a layout shrink it.)
+    setSizePolicy(QSizePolicy::Preferred, sizePolicy().verticalPolicy());
 }
 
 QString MenuPickerButton::fieldStyle(const QString& objectName, int minWidthPx) {
@@ -117,12 +126,67 @@ void MenuPickerButton::setDetachedCaption(const QString& caption) {
     m_currentIndex = -1;
     const QList<QAction*> actions = m_group->actions();
     for (QAction* action : actions) action->setChecked(false);
-    setText(m_prefix + caption);
+    setCaption(m_prefix + caption);
 }
 
 void MenuPickerButton::updateCaption() {
     if (m_currentIndex >= 0 && m_currentIndex < m_items.size()) {
-        setText(m_prefix + m_items.at(m_currentIndex).label);
+        setCaption(m_prefix + m_items.at(m_currentIndex).label);
+    }
+}
+
+namespace {
+
+/// The room the drop arrow takes beside the caption (both field styles draw it in the padding's
+/// right part, about this wide), and the least of a caption shown however narrow the field.
+constexpr int kIndicatorRoom = 14;
+const QString kLeastCaption = QStringLiteral("Mm\u2026");
+
+} // namespace
+
+void MenuPickerButton::setCaption(const QString& caption) {
+    m_caption = caption;
+    showCaption();
+    updateGeometry(); // (the width the whole caption asks for: sizeHint)
+}
+
+void MenuPickerButton::showCaption() {
+    QStyleOptionButton option;
+    initStyleOption(&option);
+    int room = style()->subElementRect(QStyle::SE_PushButtonContents, &option, this).width() - kIndicatorRoom;
+    if (!icon().isNull()) {
+        room -= iconSize().width() + 4;
+    }
+    const QString shown = room > 0 ? fontMetrics().elidedText(m_caption, Qt::ElideRight, room) : m_caption;
+    if (text() != shown) {
+        QPushButton::setText(shown);
+    }
+}
+
+QSize MenuPickerButton::sizeHint() const {
+    // (QPushButton's own hint is of the text shown: the whole caption's width in its place.)
+    QSize hint = QPushButton::sizeHint();
+    const QFontMetrics metrics = fontMetrics();
+    hint.rwidth() += std::max(0, metrics.horizontalAdvance(m_caption) - metrics.horizontalAdvance(text()));
+    return hint;
+}
+
+QSize MenuPickerButton::minimumSizeHint() const {
+    const QSize whole = sizeHint();
+    const QFontMetrics metrics = fontMetrics();
+    const int least = whole.width() - metrics.horizontalAdvance(m_caption) + metrics.horizontalAdvance(kLeastCaption);
+    return {std::min(whole.width(), least), whole.height()};
+}
+
+void MenuPickerButton::resizeEvent(QResizeEvent* event) {
+    QPushButton::resizeEvent(event);
+    showCaption();
+}
+
+void MenuPickerButton::changeEvent(QEvent* event) {
+    QPushButton::changeEvent(event);
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+        showCaption();
     }
 }
 

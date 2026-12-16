@@ -159,6 +159,19 @@ namespace Constants {
     inline constexpr const char* PREF_RENDER_ENHANCE_NEGATIVE = "RenderEnhanceNegative";
     /// The pass's CLOSE-UPS of the hands and feet (2026-12-13): "1" (absent) on, "0" off.
     inline constexpr const char* PREF_RENDER_ENHANCE_CLOSEUPS = "RenderEnhanceCloseups";
+    /// The pass's CLOSE-UP OF THE FACE (2026-12-16): "1" (absent) on, "0" off. On by default
+    /// since the day it was built: a face small in the picture is the one the whole pass changes
+    /// most. (A new key: the build that had it off by default stored that default.)
+    inline constexpr const char* PREF_RENDER_ENHANCE_FACE_CLOSEUP = "RenderEnhanceFaceCloseupOn";
+    /// The pass's FULL RESOLUTION (2026-12-16): "1" (absent) a render larger than the model's size
+    /// is enhanced in tiles of the model's size; "0" at the model's size and enlarged.
+    inline constexpr const char* PREF_RENDER_ENHANCE_FULL_RESOLUTION = "RenderEnhanceFullResolution";
+    /// The device the pass runs on (2026-12-16): a device's name as the helper lists it ("Vulkan0",
+    /// "CPU"); absent or "" = automatic, the runtime's best.
+    inline constexpr const char* PREF_RENDER_ENHANCE_DEVICE = "RenderEnhanceDevice";
+    /// "1" (absent) the AI model stays loaded through a render where it takes little of its card
+    /// (enhanceservice.h's makeRoomForRender); "0" every render frees the card.
+    inline constexpr const char* PREF_RENDER_ENHANCE_KEEP_LOADED = "RenderEnhanceKeepLoaded";
     /// The pass's SEED (2026-12-14): a whole number, 0-4294967295 (absent = 42, the seed every pass
     /// ran at before it was a setting).
     inline constexpr const char* PREF_RENDER_ENHANCE_SEED = "RenderEnhanceSeed";

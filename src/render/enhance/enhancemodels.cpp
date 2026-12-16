@@ -211,23 +211,32 @@ bool readRecipe(const QJsonObject& object, EnhanceRecipe& recipe, QString* error
             return setError(error, QStringLiteral("\"closeups\" is not an object"));
         const QJsonObject c = closeups.toObject();
         if (!readString(c, QStringLiteral("hand"), out.closeupHand, false, error)
-            || !readString(c, QStringLiteral("foot"), out.closeupFoot, false, error))
+            || !readString(c, QStringLiteral("foot"), out.closeupFoot, false, error)
+            || !readString(c, QStringLiteral("face"), out.closeupFace, false, error))
             return prefixed(error, QStringLiteral("\"closeups\""));
-        const QJsonValue range = c.value(QStringLiteral("denoise"));
-        if (!range.isUndefined()) {
+        // A [low, high] denoise pair of the close-ups' (key "denoise" or "faceDenoise").
+        const auto readRange = [&](const QString& key, double& lowOut, double& highOut) {
+            const QJsonValue range = c.value(key);
+            if (range.isUndefined())
+                return true;
             const QJsonArray pair = range.toArray();
             if (!range.isArray() || pair.size() != 2 || !pair.at(0).isDouble() || !pair.at(1).isDouble())
-                return setError(error, QStringLiteral("\"closeups\": \"denoise\" is not a pair of numbers"));
+                return setError(error, QStringLiteral("\"closeups\": \"%1\" is not a pair of numbers").arg(key));
             const double low = pair.at(0).toDouble();
             const double high = pair.at(1).toDouble();
             if (!(low > 0.0) || !(high <= 1.0) || !(low <= high))
-                return setError(error, QStringLiteral("\"closeups\": \"denoise\" is [%1, %2]: both are over 0 "
+                return setError(error, QStringLiteral("\"closeups\": \"%1\" is [%2, %3]: both are over 0 "
                                                       "and at most 1, the first no larger")
+                                           .arg(key)
                                            .arg(low)
                                            .arg(high));
-            out.closeupDenoiseLow = low;
-            out.closeupDenoiseHigh = high;
-        }
+            lowOut = low;
+            highOut = high;
+            return true;
+        };
+        if (!readRange(QStringLiteral("denoise"), out.closeupDenoiseLow, out.closeupDenoiseHigh)
+            || !readRange(QStringLiteral("faceDenoise"), out.closeupFaceDenoiseLow, out.closeupFaceDenoiseHigh))
+            return false;
         qint64 size = out.closeupSize;
         if (!readWhole(c, QStringLiteral("size"), 256, 1536, size, error))
             return prefixed(error, QStringLiteral("\"closeups\""));
@@ -295,6 +304,14 @@ double EnhanceRecipe::closeupDenoiseFor(int strengthValue) const
 {
     const double share = std::clamp(strengthValue, 0, 100) / 100.0;
     return closeupDenoiseLow + (closeupDenoiseHigh - closeupDenoiseLow) * share;
+}
+
+double EnhanceRecipe::closeupFaceDenoiseFor(int strengthValue) const
+{
+    if (closeupFaceDenoiseLow <= 0.0)
+        return closeupDenoiseFor(strengthValue);
+    const double share = std::clamp(strengthValue, 0, 100) / 100.0;
+    return closeupFaceDenoiseLow + (closeupFaceDenoiseHigh - closeupFaceDenoiseLow) * share;
 }
 
 const EnhanceModelFile* EnhanceManifest::file(const QString& role) const

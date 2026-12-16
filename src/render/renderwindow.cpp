@@ -30,6 +30,7 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QRandomGenerator>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
@@ -114,8 +115,16 @@ RenderWindow::RenderWindow(QWidget* owner)
     m_split = new QSplitter(Qt::Horizontal, this);
     m_split->setObjectName(QStringLiteral("RenderSplitter"));
     m_split->setChildrenCollapsible(false);
-    m_view = new RenderImageView(m_split);
+    // The picture over the strip of the AI Enhance pass's results (shown once it has two).
+    auto* pictureColumn = new QWidget(m_split);
+    pictureColumn->setObjectName(QStringLiteral("RenderPictureColumn"));
+    auto* pictureLayout = new QVBoxLayout(pictureColumn);
+    pictureLayout->setContentsMargins(0, 0, 0, 0);
+    pictureLayout->setSpacing(0);
+    m_view = new RenderImageView(pictureColumn);
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+    pictureLayout->addWidget(m_view, 1);
+    pictureLayout->addWidget(buildResultStrip());
     auto* side = new QWidget(m_split); // the tab column and its footer
     side->setObjectName(QStringLiteral("RenderSide"));
     auto* sideColumn = new QVBoxLayout(side);
@@ -131,7 +140,7 @@ RenderWindow::RenderWindow(QWidget* owner)
     m_tabs->addTab(m_enhance, tr("AI Enhance"));
     sideColumn->addWidget(m_tabs, 1);
     sideColumn->addWidget(buildFooter());
-    m_split->addWidget(m_view);
+    m_split->addWidget(pictureColumn);
     m_split->addWidget(side);
     m_split->setStretchFactor(0, 1);
     m_split->setStretchFactor(1, 0);
@@ -251,6 +260,8 @@ void RenderWindow::connectParts() {
     connect(m_cycles, &CyclesPanel::settingsChanged, this, &RenderWindow::syncRenderButton);
     connect(m_enhance, &EnhancePanel::settingsChanged, this, &RenderWindow::showStatus);
     connect(m_enhance, &EnhancePanel::renderRequested, this, &RenderWindow::startRender);
+    connect(m_enhance, &EnhancePanel::variationsRequested, this, &RenderWindow::startVariations);
+    connect(m_stage, &EnhanceStage::resultsChanged, this, &RenderWindow::refreshStrip);
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
         renderprefs::put(Constants::PREF_RENDER_TAB, index); // (the tab the window opens on next time)
         if (index == static_cast<int>(Tab::Cycles)) {
@@ -426,7 +437,7 @@ bool RenderWindow::startCyclesRender() {
     return started;
 }
 
-void RenderWindow::startAiRender() {
+void RenderWindow::startAiRender(int variations) {
     if (!EnhancePanel::helperPresent()) {
         return;
     }
@@ -437,10 +448,16 @@ void RenderWindow::startAiRender() {
         showStatus();
         return;
     }
+    // THE CARD (enhancememory.h): a model that will not fit the chosen device even fitted to it is
+    // asked about before anything is rendered or loaded — the processor, Render AI anyway, or not.
+    if (!m_enhance->confirmMemory()) {
+        showStatus();
+        return;
+    }
     // A finished Cycles render shown (the pass holds it) of the scene as it is, with the Cycles
     // tab's settings as they are: the pass runs on it.
     if (m_stage->hasPicture() && !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey()) {
-        runEnhancePass();
+        runEnhancePass(variations);
         showStatus();
         return;
     }
@@ -448,16 +465,30 @@ void RenderWindow::startAiRender() {
     // scene as it was before a change: one is made first, with the Cycles tab's settings, and the
     // pass runs once it has finished (renderEnded).
     m_aiPending = true;
+    m_aiVariations = variations;
     if (!startCyclesRender()) {
         m_aiPending = false;
     }
     showStatus();
 }
 
-void RenderWindow::runEnhancePass() {
+void RenderWindow::runEnhancePass(int variations) {
     m_enhance->takeBoxes(); // (what the boxes hold now: they may have been typed in while the render ran)
-    m_enhanceKeyOfRun = enhanceKey();
-    m_stage->run();
+    if (variations <= 1) {
+        m_stage->run(enhanceKey());
+        return;
+    }
+    // MAKE 4: the seed taken from the box, then seeds picked at random (none twice).
+    QVector<qint64> seeds{m_stage->settings().seed};
+    QStringList     tags{enhanceKeyFor(seeds.front())};
+    while (seeds.size() < variations) {
+        const qint64 seed = static_cast<qint64>(QRandomGenerator::global()->generate()); // (32 bits: the seeds' range)
+        if (!seeds.contains(seed)) {
+            seeds.push_back(seed);
+            tags.push_back(enhanceKeyFor(seed));
+        }
+    }
+    m_stage->runVariations(seeds, tags);
 }
 
 void RenderWindow::startCartoonRender() {
@@ -507,10 +538,10 @@ void RenderWindow::cartoonMapsTick() {
 
 void RenderWindow::drawCartoonRender() {
     // THE CARD: the AI Enhance pass's helper may hold gigabytes of it, and a large Cartoon render
-    // is drawn at several times its size — the helper is told to quit, as a Cycles render tells
-    // it (a Render AI after this renders with Cycles first anyway, so it costs that pass nothing).
+    // is drawn at several times its size — room is made as for a Cycles render (the helper told to
+    // quit unless its model takes little of the card: makeRoomForRender).
     if (EnhanceService* service = EnhanceService::existing()) {
-        service->releaseCard(tr("A render started."));
+        service->makeRoomForRender(tr("A render started."));
     }
     const QSize asked = m_cycles->renderSize(viewportSize());
     int         width = asked.width();
@@ -604,7 +635,8 @@ void RenderWindow::renderEnded() {
                     return; // (Esc in the moment between: nothing runs)
                 }
                 m_aiPending = false;
-                runEnhancePass();
+                runEnhancePass(m_aiVariations);
+                m_aiVariations = 1;
                 showStatus();
             });
         } else {
@@ -736,8 +768,15 @@ QString RenderWindow::cartoonKey() const {
     return QStringLiteral("cartoon|%1|%2").arg(m_sources.renderStamp ? m_sources.renderStamp(true) : 0).arg(m_cycles->imageKey());
 }
 
+QString RenderWindow::enhanceKeyFor(qint64 seed) const {
+    return m_enhance->settingsKeyWithSeed(seed) +
+           (m_stage != nullptr && m_stage->runsInTilesNow() ? QStringLiteral("|tiles") : QStringLiteral("|whole"));
+}
+
 QString RenderWindow::enhanceKey() const {
-    return m_enhance->settingsKey();
+    // (… and whether the pass would be made in tiles: "Full resolution" switched on a render too
+    // small to tile is no other picture.)
+    return m_enhance->settingsKey() + (m_stage != nullptr && m_stage->runsInTilesNow() ? QStringLiteral("|tiles") : QStringLiteral("|whole"));
 }
 
 void RenderWindow::showEvent(QShowEvent* event) {

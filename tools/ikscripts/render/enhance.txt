@@ -7,6 +7,7 @@
 #   POSESTUDIO_ENHANCE_HELPER=<build>/PoseStudioEnhanceFake.exe
 #   POSESTUDIO_ENHANCE_MANIFESTS=<out>/assets_enhance/manifests
 #   POSESTUDIO_ENHANCE_MODELS_DIR=<out>/assets_enhance/standard
+#   POSESTUDIO_ENHANCE_FAKE_DEVICES=Vulkan0|Stand-in card|24576|22000;CPU|Stand-in processor|...
 wait 20
 
 # A render with the pass off, then one with it on: the second is saved as the pass's picture
@@ -20,6 +21,8 @@ expect render.enhanced == 1
 expect render.enhanceseconds > 0
 expect render.enhancediff > 0.2
 expect render.enhanceseed == 42
+# (A render under one and a half times the model's size is enhanced whole: FULL RESOLUTION below.)
+expect render.enhancetiles == 0
 # (The exposure keep gives the render's tone back: the stand-in's change is all tone.)
 expect render.mean > 20
 expect render.plainmean > 20
@@ -27,10 +30,23 @@ expect render.plainmean > 20
 # from the scene as captured) each get a pass of their own after the whole picture's.
 expect render.enhanceparts >= 2
 expect render.enhancecloseups >= 2
+# (The face's among them: on by default — two hands, two feet and the face.)
+expect render.enhancecloseups == 5
 render nocloseups 320 240 16 enhance 50 nocloseups
 expect render.enhanced == 1
 expect render.enhanceparts >= 2
 expect render.enhancecloseups == 0
+# THE FACE'S CLOSE-UP (2026-12-16): the face is found in the render like the hands (its mask the
+# head's and the face rig's flesh) and gets a pass of its own — here the only one, the hands' and
+# feet's being off. It is ON BY DEFAULT, as on the tab: the first render above made it with the
+# two hands and two feet, and `noface` leaves it out.
+render face 320 240 16 enhance 50 nocloseups face
+expect render.enhanced == 1
+expect render.enhanceparts >= 3
+expect render.enhancecloseups == 1
+render noface 320 240 16 enhance 50 noface
+expect render.enhanceparts == 5
+expect render.enhancecloseups == 4
 # THE SEED (2026-12-14): the pass runs at the seed asked for (the stand-in speckles a picture made
 # at any seed but 42; the stage check reads the pictures, which a GPU render's noise blurs here).
 render seeded 320 240 16 enhance 50 nocloseups seed=7
@@ -65,6 +81,39 @@ render loraother 320 240 16 enhance 50 lora=another
 expect render.enhanced == 1
 expect render.enhanceloras == 0
 expect render.enhanceloraleftout == 1
+
+# FULL RESOLUTION (2026-12-16): a render well over the model's size (the stand-in's megapixel) is
+# enhanced at its own size, in overlapping tiles of the model's size, each kept to its own crop of
+# the render and blended; "wholepass" (the tab's Full resolution unticked) makes the one pass at a
+# megapixel, enlarged, as before. The stage check reads the pictures; this reads the plumbing.
+render tiled 1920 1080 16 enhance 50 nocloseups
+expect render.ok == 1
+expect render.enhanced == 1
+expect render.enhancetiles >= 2
+expect render.enhancediff > 0.2
+render whole 1920 1080 16 enhance 50 nocloseups wholepass
+expect render.enhanced == 1
+expect render.enhancetiles == 0
+
+# THE CARD (2026-12-16): the helper says which devices it can run on (run_extra.sh gives the
+# stand-in a 24 GB card, Vulkan0, and the processor, CPU). The model stays loaded through a
+# Cycles render where it takes a sliver of the card ("Keep the model loaded", on by default: the
+# next pass skips its load), and a pass asked for on the processor is loaded there.
+expect enhancedevices == 2
+expect enhanceloaded == 1
+render kept 320 240 16
+expect render.ok == 1
+expect enhanceloaded == 1
+render oncpu 320 240 16 enhance 50 nocloseups aidevice=CPU
+expect render.enhanced == 1
+expect enhanceonprocessor == 1
+render oncard 320 240 16 enhance 50 nocloseups
+expect render.enhanced == 1
+expect enhanceonprocessor == 0
+# A device the helper does not list: the pass runs on the best there is.
+render nosuch 320 240 16 enhance 50 nocloseups aidevice=Vulkan9
+expect render.enhanced == 1
+expect enhanceonprocessor == 0
 
 # THE RENDER WINDOW (2026-12-12): no AI switch — the AI Enhance tab is always live, and the pass
 # runs only when Render AI, the Render button with that tab in front, is pressed. The button is
@@ -101,6 +150,14 @@ expect uivalue.render.enhance.strength.0 == 50
 expect uivisible.render.enhance.model.0 == 1
 expect uicount.render.enhance.prompt.apply == 0
 expect uienabled.render.enhance.closeups.0 == 1
+expect uienabled.render.enhance.facecloseup.0 == 1
+expect uivalue.render.enhance.facecloseup.0 == 1
+expect uienabled.render.enhance.fullresolution.0 == 1
+expect uivalue.render.enhance.fullresolution.0 == 1
+expect uivisible.render.enhance.device.0 == 1
+expect uienabled.render.enhance.device.0 == 1
+expect uivalue.render.enhance.device.0 == 0
+expect uivalue.render.enhance.keeploaded.0 == 1
 ui set render.enhance.strength 0 60
 expect renderactive == 0
 # Render AI with the Cycles render shown: the pass alone, on it (its picture is kept: no new render).
@@ -251,6 +308,7 @@ expect uivalue.render.enhance.prompt.0 == 21
 expect uivalue.render.enhance.negative.0 == 23
 expect uienabled.render.enhance.negative.0 == 1
 expect uienabled.render.enhance.closeups.0 == 0
+expect uienabled.render.enhance.facecloseup.0 == 0
 # (The stand-in helper calls the user's model's family "fake": Civitai has no LoRAs of such a
 # model, and FIND LORAS ON CIVITAI is greyed; the standard model's is klein's, and it is live.)
 expect uienabled.render.enhance.findloras.0 == 0
@@ -261,6 +319,7 @@ expect uienabled.render.enhance.findloras.0 == 1
 expect uivalue.render.enhance.prompt.0 == 10
 expect uivalue.render.enhance.negative.0 == 0
 expect uienabled.render.enhance.closeups.0 == 1
+expect uienabled.render.enhance.facecloseup.0 == 1
 uishot 05_models
 
 # THE LORAS: two slots, None to begin with, and the loras folder's own link (THE LORAS FOLDER,
@@ -409,6 +468,144 @@ wait 5
 expect renderactive == 0
 expect uienabled.render.start.0 == 1
 expect uicount.render.start == 1
+
+# FULL RESOLUTION IN THE WINDOW (2026-12-16): a render well over the model's size — Custom,
+# 1920 x 1080 — is enhanced in tiles. "Full resolution" switched off is another picture (Render AI
+# live again), back on it is the one shown; on a render too small to tile it changes nothing.
+ui pick render.tabs 0 0
+ui pick render.size 0 10
+ui set render.width 0 1920
+ui set render.height 0 1080
+ui click render.start 0
+wait 400
+expect renderactive == 0
+ui pick render.tabs 0 1
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+expect renderactive == 1
+wait 600
+expect renderactive == 0
+expect uienabled.render.enhance.compare.0 == 1
+expect uienabled.render.start.0 == 0
+uishot 11_full_resolution
+ui check render.enhance.fullresolution 0 0
+expect renderactive == 0
+expect uienabled.render.start.0 == 1
+ui check render.enhance.fullresolution 0 1
+expect uienabled.render.start.0 == 0
+# (The face's close-up is part of a result too: unticked, Render AI asks for the pass again.)
+ui check render.enhance.facecloseup 0 0
+expect renderactive == 0
+expect uienabled.render.start.0 == 1
+ui check render.enhance.facecloseup 0 1
+expect uienabled.render.start.0 == 0
+ui pick render.tabs 0 0
+ui set render.width 0 640
+ui set render.height 0 480
+ui click render.start 0
+wait 300
+expect renderactive == 0
+ui pick render.tabs 0 1
+ui click render.start 0
+wait 300
+expect renderactive == 0
+expect uienabled.render.start.0 == 0
+ui check render.enhance.fullresolution 0 0
+expect uienabled.render.start.0 == 0
+ui check render.enhance.fullresolution 0 1
+ui pick render.tabs 0 0
+ui pick render.size 0 0
+
+# THE DEVICE AND THE CARD IN THE WINDOW (2026-12-16): the Device list — Automatic (the card),
+# the card by name, the processor — and "Keep the model loaded". The processor picked, the next
+# pass loads there; a device is no part of the result kept, so another Strength asks for the pass.
+# A model on the processor is never let go for a render; with "Keep the model loaded" off, a
+# model on the card is.
+ui pick render.tabs 0 1
+uishot 12_device_row
+ui pick render.enhance.device 0 2
+expect uivalue.render.enhance.device.0 == 2
+ui set render.enhance.strength 0 45
+ui click render.start 0
+wait 400
+expect renderactive == 0
+expect enhanceonprocessor == 1
+ui pick render.tabs 0 0
+ui set render.samples 0 18
+ui click render.start 0
+wait 300
+expect renderactive == 0
+expect enhanceloaded == 1
+ui pick render.tabs 0 1
+ui pick render.enhance.device 0 0
+expect uivalue.render.enhance.device.0 == 0
+ui set render.enhance.strength 0 50
+ui click render.start 0
+wait 400
+expect renderactive == 0
+expect enhanceonprocessor == 0
+expect enhanceloaded == 1
+ui check render.enhance.keeploaded 0 0
+ui pick render.tabs 0 0
+ui set render.samples 0 16
+ui click render.start 0
+wait 300
+expect renderactive == 0
+expect enhanceloaded == 0
+ui pick render.tabs 0 1
+ui check render.enhance.keeploaded 0 1
+expect uivalue.render.enhance.keeploaded.0 == 1
+ui pick render.tabs 0 0
+
+# THE RESULTS AND MAKE 4 (2026-12-16): every AI Enhance result of the render shown is kept, and a
+# strip under the picture shows them once there are two. Make 4 runs the pass at the Seed box's
+# seed and three at random: the first is shown, the others fill the strip; a click on one shows it
+# and puts its seed and Strength in the tab (Render AI then greyed: the tab would make it). A new
+# render lets them all go.
+ui pick render.tabs 0 1
+expect uienabled.render.enhance.variations.0 == 1
+expect uivisible.render.enhance.result.0 == 0
+ui click render.enhance.variations 0
+expect renderactive == 1
+wait 900
+expect renderactive == 0
+expect uivisible.render.enhance.result.0 == 1
+expect uivisible.render.enhance.result.3 == 1
+expect uivisible.render.enhance.result.4 == 0
+expect uivalue.render.enhance.result.0 == 1
+expect uivalue.render.enhance.result.2 == 0
+expect uienabled.render.start.0 == 0
+uishot 13_results
+ui click render.enhance.result 2
+expect uivalue.render.enhance.result.2 == 1
+expect uivalue.render.enhance.result.0 == 0
+expect uivalue.render.enhance.seed.0 >= 3
+expect uienabled.render.start.0 == 0
+ui click render.enhance.result 0
+expect uivalue.render.enhance.seed.0 == 2
+expect uienabled.render.start.0 == 0
+ui set render.enhance.strength 0 55
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+wait 300
+expect renderactive == 0
+expect uivisible.render.enhance.result.4 == 1
+expect uivalue.render.enhance.result.4 == 1
+# (Strength 50 again: the result shown is still the one at 55, so Render AI is live — and finds
+# the result at 50 among those kept, and shows it with no run.)
+ui set render.enhance.strength 0 50
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+expect renderactive == 0
+expect uivalue.render.enhance.result.0 == 1
+expect uienabled.render.start.0 == 0
+ui pick render.tabs 0 0
+ui set render.samples 0 17
+ui click render.start 0
+wait 300
+expect renderactive == 0
+expect uivisible.render.enhance.result.0 == 0
+ui set render.samples 0 16
 
 # THE MAIN WINDOW'S RENDER (2026-12-13): Render → Render Image, F12 there and the strip's Render
 # button open the window on its Cycles tab and render the scene as it is now, whatever tab the

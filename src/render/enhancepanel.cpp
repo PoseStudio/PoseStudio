@@ -77,6 +77,7 @@ void EnhancePanel::listenToService() {
     if (models == nullptr) {
         return;
     }
+    models->setKeepLoaded(m_keepLoaded->isChecked());
     if (!m_listening) {
         m_listening = true;
         connect(models, &EnhanceService::choicesChanged, this, [this] {
@@ -132,6 +133,26 @@ void EnhancePanel::buildOptionsGroup(QFormLayout* passGroup) {
         m_seedCaption = row(passGroup, tr("Seed"), propertyrows::rowWithRestore(seedField, m_seedRestore));
         m_seedCaption->setToolTip(tip);
     }
+    // VARIATIONS (2026-12-16): the pass at four seeds in a row — the seed's and three at random —
+    // each kept, and shown under the picture to pick from (enhancestage.h: THE RESULTS).
+    {
+        const QString tip = tr("Runs the AI Enhance pass four times, at the seed above and at three seeds picked at "
+                               "random, one after another. The first is shown when it is made; all four are kept in a "
+                               "row under the picture, and clicking one shows it (and puts its seed in the Seed box). "
+                               "Takes four passes' time.");
+        auto* field = new QWidget(this);
+        auto* layout = new QHBoxLayout(field);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(6);
+        m_variations = new QPushButton(tr("Make 4"), field);
+        m_variations->setObjectName(QStringLiteral("PropertyResetButton"));
+        m_variations->setToolTip(tip);
+        m_variations->setProperty("testId", QStringLiteral("render.enhance.variations"));
+        layout->addWidget(m_variations);
+        layout->addStretch(1);
+        m_variationsCaption = row(passGroup, tr("Variations"), field);
+        m_variationsCaption->setToolTip(tip);
+    }
     // Over an IMAGE BACKDROP: ticked, the backdrop is enhanced with the scene; unticked (the
     // default), it is kept as it was rendered (the pass's picture laid back over it by the
     // render's coverage: enhancestage.h).
@@ -150,6 +171,30 @@ void EnhancePanel::buildOptionsGroup(QFormLayout* passGroup) {
                               "own skin. About a second a part. A hand or foot that fills much of the picture needs none."));
     m_closeups->setProperty("testId", QStringLiteral("render.enhance.closeups"));
     passGroup->addRow(m_closeups);
+    // THE FACE'S CLOSE-UP (enhancestage.h): off by default — a face is where an AI model changes
+    // a character most (younger, older, another person), so it is asked for, not given.
+    m_faceCloseup = new QCheckBox(tr("Close-up of the face"), this);
+    m_faceCloseup->setProperty("testId", QStringLiteral("render.enhance.facecloseup"));
+    passGroup->addRow(m_faceCloseup);
+    // FULL RESOLUTION: a render larger than the model's own size enhanced in tiles of that size
+    // (enhancestage.h, enhancetiles.h) — sharp at 4K, and longer: about a tile a model pass.
+    m_fullResolution = new QCheckBox(tr("Full resolution"), this);
+    m_fullResolution->setToolTip(tr("For a render larger than the model's own size (about a megapixel): ticked, the "
+                                    "render is enhanced in overlapping tiles of that size and stays as sharp as it was "
+                                    "rendered; each tile takes as long as a pass, so a 4K render takes 14 passes. "
+                                    "Unticked, it is enhanced at the model's size and enlarged, which is quicker and "
+                                    "softer. A render of the model's size is enhanced whole either way."));
+    m_fullResolution->setProperty("testId", QStringLiteral("render.enhance.fullresolution"));
+    passGroup->addRow(m_fullResolution);
+    // KEEP THE MODEL LOADED: a Cycles render leaves the AI model on the graphics card where it
+    // takes little of it (enhanceservice.h's makeRoomForRender), so the next Render AI starts at once.
+    m_keepLoaded = new QCheckBox(tr("Keep the model loaded"), this);
+    m_keepLoaded->setToolTip(tr("Ticked, the AI model stays on the graphics card between renders where it takes no more "
+                                "than about a third of the card's memory, so the next Render AI starts at once instead "
+                                "of loading the model again (a few seconds). Unticked, every render frees the card for "
+                                "itself. The model is let go anyway after five minutes with nothing to do."));
+    m_keepLoaded->setProperty("testId", QStringLiteral("render.enhance.keeploaded"));
+    passGroup->addRow(m_keepLoaded);
 }
 
 // MODEL: which model the pass runs, and where models come from.
@@ -161,6 +206,13 @@ void EnhancePanel::buildModelGroup(QFormLayout* modelGroup) {
     m_model->setProperty("testId", QStringLiteral("render.enhance.model"));
     m_model->pickerMenu()->setProperty("uishot", QStringLiteral("modelmenu")); // (a script's uishot draws it)
     m_modelCaption = pickerRow(modelGroup, tr("Model"), m_model);
+    // THE DEVICE (enhancepanel_device.cpp): where the pass runs — Automatic, each graphics card,
+    // the processor — filled in once the helper has listed them.
+    m_device = new MenuPickerButton(this);
+    m_device->setProperty("testId", QStringLiteral("render.enhance.device"));
+    m_device->pickerMenu()->setProperty("uishot", QStringLiteral("devicemenu"));
+    m_device->pickerMenu()->setToolTipsVisible(true);
+    m_deviceCaption = pickerRow(modelGroup, tr("Device"), m_device);
     // THE MODELS FOLDER: every model is in it, laid out as a ComfyUI models folder is — the
     // standard one downloaded into the folders of its parts, the user's own files put in its
     // checkpoints and diffusion_models folders (enhancemodelstore.h). A link opens it.
@@ -284,6 +336,7 @@ void EnhancePanel::connectControls() {
         setSeed(static_cast<qint64>(QRandomGenerator::global()->generate())); // (32 bits: the seeds' range)
     });
     connect(m_seedRestore, &QToolButton::clicked, this, [this] { setSeed(kDefaultEnhanceSeed); });
+    connect(m_variations, &QPushButton::clicked, this, &EnhancePanel::variationsRequested);
     connect(m_model, &MenuPickerButton::currentChanged, this, [this](int index) {
         if (index >= 0 && index < m_modelKeys.size() && !m_modelKeys[index].isEmpty()) {
             m_modelKey = m_modelKeys[index];
@@ -323,6 +376,27 @@ void EnhancePanel::connectControls() {
     connect(m_closeups, &QCheckBox::toggled, this, [this](bool) {
         store();
         applySettings();
+    });
+    connect(m_faceCloseup, &QCheckBox::toggled, this, [this](bool) {
+        store();
+        applySettings();
+    });
+    connect(m_fullResolution, &QCheckBox::toggled, this, [this](bool) {
+        store();
+        applySettings();
+    });
+    connect(m_keepLoaded, &QCheckBox::toggled, this, [this](bool) {
+        store();
+        applySettings(); // (the service is told: no run, no picture changes)
+    });
+    connect(m_device, &MenuPickerButton::currentChanged, this, [this](int index) {
+        if (index >= 0 && index < m_deviceNames.size()) {
+            setDevice(m_deviceNames[index]);
+        }
+    });
+    connect(m_device->pickerMenu(), &QMenu::aboutToShow, this, [this] {
+        listenToDevices(); // (a helper started to list them, if none has)
+        fillDevices();
     });
     connect(m_resetPrompt, &QPushButton::clicked, this, &EnhancePanel::resetPrompt);
     connect(m_promptPicker, &MenuPickerButton::currentChanged, this, [this](int index) {
@@ -378,6 +452,10 @@ void EnhancePanel::load() {
     m_negativeOwn = renderprefs::flag(Constants::PREF_RENDER_ENHANCE_NEGATIVE_OWN, true);
     m_negativeSetting = m_negativeOwn ? QString() : renderprefs::text(Constants::PREF_RENDER_ENHANCE_NEGATIVE).trimmed();
     m_closeups->setChecked(renderprefs::flag(Constants::PREF_RENDER_ENHANCE_CLOSEUPS, true));
+    m_faceCloseup->setChecked(renderprefs::flag(Constants::PREF_RENDER_ENHANCE_FACE_CLOSEUP, true));
+    m_fullResolution->setChecked(renderprefs::flag(Constants::PREF_RENDER_ENHANCE_FULL_RESOLUTION, true));
+    m_keepLoaded->setChecked(renderprefs::flag(Constants::PREF_RENDER_ENHANCE_KEEP_LOADED, true));
+    m_deviceSetting = renderprefs::text(Constants::PREF_RENDER_ENHANCE_DEVICE).trimmed();
     // (Absent: the backdrop kept — the default, chosen on test renders: docs/manual/rendering.md.)
     m_enhanceBackdrop->setChecked(renderprefs::text(Constants::PREF_RENDER_ENHANCE_BACKDROP) == QLatin1String("enhance"));
     applyLoraSettings(
@@ -396,13 +474,23 @@ void EnhancePanel::store() {
     renderprefs::put(Constants::PREF_RENDER_ENHANCE_NEGATIVE_OWN, m_negativeOwn);
     renderprefs::put(Constants::PREF_RENDER_ENHANCE_NEGATIVE, m_negativeSetting);
     renderprefs::put(Constants::PREF_RENDER_ENHANCE_CLOSEUPS, m_closeups->isChecked());
+    renderprefs::put(Constants::PREF_RENDER_ENHANCE_FACE_CLOSEUP, m_faceCloseup->isChecked());
+    renderprefs::put(Constants::PREF_RENDER_ENHANCE_FULL_RESOLUTION, m_fullResolution->isChecked());
+    renderprefs::put(Constants::PREF_RENDER_ENHANCE_KEEP_LOADED, m_keepLoaded->isChecked());
     renderprefs::put(Constants::PREF_RENDER_ENHANCE_LORAS,
                      QString::fromUtf8(QJsonDocument(lorasToJson(loraSettings())).toJson(QJsonDocument::Compact)));
 }
 
 QString EnhancePanel::settingsKey() const {
-    return QStringList{QString::number(static_cast<int>(m_strength->value())), QString::number(seedInBox()), m_modelKey,
+    return settingsKeyWithSeed(seedInBox());
+}
+
+QString EnhancePanel::settingsKeyWithSeed(qint64 seed) const {
+    return QStringList{QString::number(static_cast<int>(m_strength->value())), QString::number(seed), m_modelKey,
                        QString::number(m_closeups->isChecked() ? 1 : 0),
+                       QString::number(m_faceCloseup->isChecked() ? 1 : 0),
+                       // (Full resolution is not here: it changes the picture only of a render it
+                       // tiles, which the window's key adds — RenderWindow::enhanceKey.)
                        QString::number(m_enhanceBackdrop->isChecked() ? 1 : 0), m_prompt->toPlainText().trimmed(),
                        m_negative->toPlainText().trimmed(), loraKeyText(),
                        // (… and the chosen model's own settings: its .json edited is another picture.)
@@ -425,7 +513,13 @@ void EnhancePanel::applySettings() {
     settings.negative = m_negativeSetting;
     settings.keepBackdrop = !m_enhanceBackdrop->isChecked();
     settings.closeups = m_closeups->isChecked();
+    settings.faceCloseup = m_faceCloseup->isChecked();
+    settings.fullResolution = m_fullResolution->isChecked();
+    settings.device = m_deviceSetting;
     settings.loras = loraSettings();
+    if (EnhanceService* service = existingEnhanceService()) {
+        service->setKeepLoaded(m_keepLoaded->isChecked());
+    }
     m_stage->setSettings(settings);
     emit settingsChanged();
 }
@@ -438,6 +532,15 @@ qint64 EnhancePanel::seedInBox() const {
 
 void EnhancePanel::takeSeedText() {
     setSeed(seedInBox());
+}
+
+void EnhancePanel::showResultSettings(int strength, qint64 seed) {
+    if (strength >= 0 && static_cast<int>(m_strength->value()) != strength) {
+        m_strength->setValue(strength); // (stored and handed to the pass by its own valueChanged)
+    }
+    if (seed >= 0) {
+        setSeed(seed);
+    }
 }
 
 void EnhancePanel::setSeed(qint64 seed) {
@@ -461,9 +564,16 @@ void EnhancePanel::syncControls() {
     m_seed->setEnabled(helper);
     m_seedRandom->setEnabled(helper);
     m_seedRestore->setEnabled(helper);
+    m_variationsCaption->setEnabled(helper);
+    m_variations->setEnabled(helper);
     m_modelCaption->setEnabled(helper);
     m_model->setEnabled(helper);
     m_enhanceBackdrop->setEnabled(helper);
+    m_fullResolution->setEnabled(helper);
+    m_keepLoaded->setEnabled(helper);
+    m_deviceCaption->setEnabled(helper);
+    m_device->setEnabled(helper);
+    fillDevices(); // (the chosen model's fit on each device: "(low memory)", the row's tooltip)
     m_openModels->setEnabled(helper);
     m_findModels->setEnabled(helper);
     m_openLoras->setEnabled(helper);
@@ -495,6 +605,17 @@ void EnhancePanel::syncControls() {
                                     "needs none.")
                                : tr("The chosen model makes no close-ups (a model of your own can be given them in the .json "
                                     "file beside it: see the manual)."));
+    const bool face = helper && modelMakesFaceCloseup();
+    m_faceCloseup->setEnabled(face);
+    m_faceCloseup->setToolTip(face || !helper
+                                  ? tr("After the whole picture, the face is enlarged from the render and given a pass of "
+                                       "its own, gentler than the whole picture's, and laid back in over the face's own "
+                                       "skin. A face small in the picture is the one the whole pass changes most (its eyes, "
+                                       "its skin tone, its age); its close-up draws the same face sharply and keeps the "
+                                       "character's own. About a second. A face that fills much of the picture gets none "
+                                       "(the whole pass already sees it at its size).")
+                                  : tr("The chosen model makes no close-up of the face (a model of your own can be given one in "
+                                       "the .json file beside it: see the manual)."));
     const bool negative = helper && negativeTakesEffect();
     m_negativeCaption->setEnabled(negative);
     m_negative->setEnabled(negative);

@@ -462,6 +462,7 @@ add_executable(
     src/render/renderwindow.cpp           # Render -> Render Image (F12): the window — its parts, the three renders, Save, the keys
     src/render/renderwindow.h
     src/render/renderwindow_status.cpp    # ... and what it says: the status line, the Render button, Compare
+    src/render/renderwindow_results.cpp   # ... and the AI Enhance pass's results: the strip, Make 4
     src/render/renderwindow_detail.h      # (private to the window's two files)
     src/render/renderimageview.cpp        # the window's picture area: fitted, or zoomed and panned
     src/render/renderimageview.h
@@ -473,6 +474,7 @@ add_executable(
     src/render/enhancepanel.h
     src/render/enhancepanel_models.cpp    # ... the Model list, the download, the models folder and page
     src/render/enhancepanel_prompts.cpp   # ... the prompt boxes and the saved prompts
+    src/render/enhancepanel_device.cpp    # ... the Device row: where the pass runs, and whether the model fits there
     src/render/enhancepanel_loras.cpp     # ... the LoRA slots
     src/render/enhancepanel_detail.h      # (private to the tab's four files)
     src/render/enhancedownloaddialog.cpp  # an AI Enhance model's first-use download (what, how big, licenses, from where)
@@ -483,6 +485,8 @@ add_executable(
     src/render/enhance/enhancehelperprocess.h
     src/render/enhance/localenhancebackend.cpp # ... made by the helper process engines/enhance (started, kept, killed)
     src/render/enhance/localenhancebackend.h
+    src/render/enhance/enhancememory.cpp  # the devices, the memory a pass needs, the cap that fits it to a card
+    src/render/enhance/enhancememory.h
     src/render/enhance/civitailinks.cpp   # the AI Enhance tab's Civitai pages: models it can run, LoRAs for the model chosen
     src/render/enhance/civitailinks.h
     src/render/enhance/enhancemodels.cpp  # the models as data: a manifest, the families' settings, a model's override
@@ -500,6 +504,8 @@ add_executable(
     src/render/enhance/enhanceservice_app.cpp # ... and the application's model folders (library, Preferences)
     src/render/enhance/enhancestage.cpp   # one render's pass: the run, its close-ups, compare, what is shown
     src/render/enhance/enhancestage.h
+    src/render/enhance/enhancetiles.cpp   # ... a large render in tiles of the model's size: the layout, the blend
+    src/render/enhance/enhancetiles.h
 
     # --- 3D Viewport (Vulkan) ---
     # Qt-facing layer (the only viewport files that touch Qt):
