@@ -39,7 +39,7 @@ read its output while working on it. Every tool:
   removes it when it ends; none touches your settings database, your library or your Documents.
 
 The tools that link Qt (`asset-db-check`, `asset-store-check`, `script-link-check`,
-`render-engine-check`, `enhance-protocol-check`, `enhance-model-check`, `enhance-stage-check`) need Qt's `bin` folder on `PATH` when started
+`render-engine-check`, `enhance-protocol-check`, `enhance-model-check`, `enhance-stage-check`, `monitor-check`) need Qt's `bin` folder on `PATH` when started
 by hand on Windows; under `ctest` that is arranged for them.
 
 ### Two tests may read "Skipped"
@@ -81,6 +81,7 @@ folder — and never reads content from your disk unless you start it in one of 
 | `import-check` | `ImportCheck` | `importcheck/` | the model readers — OBJ, glTF / GLB / VRM, FBX, USD, Gaussian splats — and what they share, on files the tool writes, sound and damaged | `--digest <file>…` |
 | `material-file-check` | `MaterialFileCheck` | `materialfile/` | the saved material (`.psm`), the material's JSON codec value by value, and the ball a material's icon is drawn on | |
 | `materialx-check` | `MaterialXCheck` | `materialx/` | the MaterialX reader | `--report`, `--report-all <file>…` |
+| `monitor-check` | `MonitorCheck` | `monitor/` | the Render window's Performance tab below its widgets (`src/render/monitor`): Windows' graphics counter names read and put together per card and per process (a card as busy as its busiest engine, never the engines summed; a card's memory its own instance's, a process's that process's), Windows' power and disk counters (the processor's power its package's meter alone; the disks as busy as the busiest, not their mean), Linux's `/proc` files, the readings kept (the newest N in order, the marks), THE TIME THE GRAPHS SHOW (`resourceSpanShown`: from a little before the last run began until now, a render and the AI pass right after it one run, the last minute with no run, never a sliver, no further back than the readings kept), THE SAMPLER'S THREAD over the stand-in computer (`POSESTUDIO_MONITOR_FAKE`: readings in order, the cards told once, stopped and started again), and THIS COMPUTER READ FOR REAL (every number in its range, this process found, a reading cheap — which numbers a machine gives is its own: a build server has no graphics card) | `--watch [seconds]` prints this computer's readings as they come, with what each cost |
 | `overlay-check` | `OverlayCheck` | `overlay/` | the overlay compositor: blends, adjustments, placement, relief, masks, metal | |
 | `project-file-check` | `ProjectFileCheck` | `projectfile/` | the `.pss` project and the `.pose` file: round trips, refusals, how both are saved | `--keep <folder>` |
 | `render-engine-check` | `RenderCheck` | `rendercheck/` | the render engine through its plugin interface, on the processor | `--list`, `--device <text>`, `--out <png>`, `--engine <folder>` |

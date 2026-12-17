@@ -1,0 +1,103 @@
+# THE RENDER WINDOW'S PERFORMANCE TAB (2026-12-16; "monitor" in code and in the test ids): the
+# computer while it renders, as graphs.
+# Needs a build with the Cycles render engine (section 3 renders).
+#   POSESTUDIO_MONITOR_FAKE=1 POSESTUDIO_MONITOR_INTERVAL_MS=50 POSESTUDIO_TEST_FIGURE=<figure> \
+#       tools/ikscripts/run.sh tools/ikscripts/render/monitor.txt <out>
+#
+# THE COMPUTER IS A STAND-IN (POSESTUDIO_MONITOR_FAKE: two cards, a story told by the reading's
+# number — a render begins at the 6th reading, the AI helper comes at the 12th, its work spills
+# into shared memory from the 18th), read twenty times a second, so that the pictures and the
+# numbers are the same on every machine. The real readers are the check tool's
+# (PoseStudioMonitorCheck, CTest `monitor-check`).
+#
+# What is read: `uivalue.render.monitor.panel.0` is how many readings are kept (whichever tab is
+# in front), `uivalue.render.monitor.graph.<n>` how many points graph n draws (the card's
+# first: 0 Load, 1 Video Memory, 2 Shared Memory, 3 GPU Temperature, 4 GPU Power; then 5 Processor,
+# 6 CPU Power, 7 Memory, 8 Disk), `uivalue.render.monitor.note.0`
+# 1 while the shared-memory warning is shown.
+wait 20
+renderwindow
+wait 40
+
+# ---- 1. IT READS FROM THE MOMENT THE WINDOW OPENS, WHICHEVER TAB IS IN FRONT ----------------
+expect uicount.render.monitor.panel == 1
+expect uivalue.render.tabs.0 == 0
+expect uivalue.render.monitor.panel.0 > 5
+expect uivisible.render.start.0 == 1
+# (Not in front: nothing is drawn.)
+expect uivalue.render.monitor.graph.0 == 0
+
+# ---- 2. THE TAB: GRAPHS, AND NO ROW OF BUTTONS ----------------------------------------------
+ui pick render.tabs 0 3
+wait 30
+expect uivalue.render.tabs.0 == 3
+expect uicount.render.monitor.graph == 9
+expect uivisible.render.start.0 == 0
+expect uivisible.render.save.0 == 0
+expect uivisible.render.enhance.compare.0 == 0
+expect uivalue.render.monitor.graph.0 > 5
+expect uivalue.render.monitor.graph.1 > 5
+expect uivalue.render.monitor.graph.2 > 5
+expect uivalue.render.monitor.graph.3 > 5
+expect uivalue.render.monitor.graph.4 > 5
+expect uivalue.render.monitor.graph.5 > 5
+expect uivalue.render.monitor.graph.6 > 5
+expect uivalue.render.monitor.graph.7 > 5
+expect uivalue.render.monitor.graph.8 > 5
+# THE MESSAGES AREA, pinned under the graphs (it grows upward: a warning there moves no graph).
+expect uicount.render.monitor.messages == 1
+expect uivisible.render.monitor.messages.0 == 1
+# The stand-in's story has reached its spill: the warning is shown.
+expect uivisible.render.monitor.note.0 == 1
+expect uivalue.render.monitor.note.0 == 1
+uishot 01_monitor
+# The second card (the stand-in's integrated one): nothing of its own is full, no warning.
+expect uienabled.render.monitor.card.0 == 1
+ui pick render.monitor.card 0 1
+wait 6
+expect uivalue.render.monitor.note.0 == 0
+expect uivalue.render.monitor.graph.0 > 5
+uishot 02_second_card
+ui pick render.monitor.card 0 0
+wait 6
+expect uivalue.render.monitor.note.0 == 1
+# F12 and Ctrl+Enter start nothing from this tab.
+ui key render.window 0 F12
+wait 6
+expect renderactive == 0
+expect uivalue.render.window.0 == 0
+
+# ---- 3. A RENDER, WATCHED --------------------------------------------------------------------
+# Started from the Cycles tab; the Performance tab brought forward while it runs: the row of buttons
+# goes, the render goes on, and Esc still stops it.
+ui pick render.tabs 0 0
+wait 6
+expect uivisible.render.start.0 == 1
+ui pick render.size 0 4
+ui set render.samples 0 512
+ui click render.start 0
+wait 6
+expect renderactive == 1
+ui pick render.tabs 0 3
+wait 30
+expect uivisible.render.start.0 == 0
+expect renderactive == 1
+uishot 04_while_rendering
+ui key render.window 0 esc
+wait 30
+expect renderactive == 0
+# (Esc stopped the render; the window is still there, on the Performance tab.)
+expect uicount.render.monitor.panel == 1
+expect uivalue.render.tabs.0 == 3
+# (What the graphs show now begins a little before that render did.)
+uishot 05_stopped
+
+# ---- 4. THE MAIN WINDOW'S RENDER BRINGS THE CYCLES TAB FORWARD --------------------------------
+renderwindow start
+wait 10
+expect uivalue.render.tabs.0 == 0
+expect uivisible.render.start.0 == 1
+expect renderactive == 1
+ui key render.window 0 esc
+wait 30
+expect renderactive == 0

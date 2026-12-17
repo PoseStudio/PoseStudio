@@ -179,7 +179,7 @@ namespace Constants {
     /// path, "" = none; the weight in percent). Absent = every slot empty. A saved prompt carries
     /// its LoRAs as "loras" beside "prompt".
     inline constexpr const char* PREF_RENDER_ENHANCE_LORAS = "RenderEnhanceLoras";
-    /// The Render window's settings tab shown last (0 Cycles, 1 AI Enhance, 2 Cartoon).
+    /// The Render window's tab shown last (0 Cycles, 1 AI Enhance, 2 Cartoon, 3 Performance).
     inline constexpr const char* PREF_RENDER_TAB = "RenderWindowTab";
     /// Where a backdrop picture was last chosen (the Environment tab's Picture row, Browse…).
     inline constexpr const char* PREF_LAST_BACKDROP_DIR = "LastBackdropDir";

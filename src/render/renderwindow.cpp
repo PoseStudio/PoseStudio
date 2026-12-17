@@ -15,10 +15,12 @@
 #include "enhancepanel.h"
 #include "enhanceservice.h"
 #include "enhancestage.h"
+#include "monitorpanel.h"
 #include "preferencesmanager.h"
 #include "renderimageview.h"
 #include "renderprefs.h"
 #include "renderwindow_detail.h"
+#include "resourcesampler.h"
 #include "runmode.h"
 
 #include <QApplication>
@@ -37,6 +39,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -136,10 +139,17 @@ RenderWindow::RenderWindow(QWidget* owner)
     m_tabs->setProperty("testId", QStringLiteral("render.tabs"));
     m_cycles = new CyclesPanel(this);
     m_enhance = new EnhancePanel(m_stage, this);
+    // THE MONITOR (monitorpanel.h): the sampler is the window's — it reads whatever tab is in
+    // front — and the tab draws what it has read. (The Cartoon tab is handed over later and goes
+    // in before it: setCartoonPanel.)
+    m_sampler = new ResourceSampler(this);
+    m_monitor = new MonitorPanel(m_sampler, this);
     m_tabs->addTab(m_cycles, tr("Cycles"));
     m_tabs->addTab(m_enhance, tr("AI Enhance"));
+    m_tabs->addTab(m_monitor, tr("Performance")); // ("Monitor" in code, Performance in what the user reads)
     sideColumn->addWidget(m_tabs, 1);
-    sideColumn->addWidget(buildFooter());
+    m_footer = buildFooter();
+    sideColumn->addWidget(m_footer);
     m_split->addWidget(pictureColumn);
     m_split->addWidget(side);
     m_split->setStretchFactor(0, 1);
@@ -149,10 +159,11 @@ RenderWindow::RenderWindow(QWidget* owner)
     outer->addWidget(buildStatusBar());
 
     // The tab shown last (the Cartoon tab once it is handed over: setCartoonPanel).
-    const int tab = renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Cartoon));
-    if (tab < m_tabs->count()) {
-        m_tabs->setCurrentIndex(tab);
+    const Tab tab = static_cast<Tab>(renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Monitor)));
+    if (tab != Tab::Cartoon) {
+        showTab(tab);
     }
+    m_footer->setVisible(currentTab() != Tab::Monitor);
     connectParts();
 
     // THE STAMP'S POLL: the scene changes in the main window, which tells this one nothing — four
@@ -262,12 +273,21 @@ void RenderWindow::connectParts() {
     connect(m_enhance, &EnhancePanel::renderRequested, this, &RenderWindow::startRender);
     connect(m_enhance, &EnhancePanel::variationsRequested, this, &RenderWindow::startVariations);
     connect(m_stage, &EnhanceStage::resultsChanged, this, &RenderWindow::refreshStrip);
-    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int index) {
-        renderprefs::put(Constants::PREF_RENDER_TAB, index); // (the tab the window opens on next time)
-        if (index == static_cast<int>(Tab::Cycles)) {
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
+        const Tab tab = currentTab();
+        renderprefs::put(Constants::PREF_RENDER_TAB, static_cast<int>(tab)); // (the tab the window opens on next time)
+        if (tab == Tab::Cycles) {
             m_cycles->ensureDevices(); // (its Device list is the engine's: asked for now, once)
         }
+        // (The Monitor renders nothing: the buttons that act on a render are put away there.)
+        m_footer->setVisible(tab != Tab::Monitor);
         showStatus(); // (the Render button's caption and the engine named follow the tab)
+    });
+    // THE AI HELPER is a process of its own that comes and goes: the sampler is told which, at
+    // each reading (a process id read off the service — nothing is started for it).
+    connect(m_sampler, &ResourceSampler::sampled, this, [this] {
+        const EnhanceService* service = EnhanceService::existing();
+        m_sampler->setHelperProcess(service != nullptr ? service->helperProcessId() : 0);
     });
 
     // The picture.
@@ -290,23 +310,45 @@ void RenderWindow::setCartoonPanel(QWidget* panel) {
         return;
     }
     m_cartoonPanel = panel;
-    m_tabs->addTab(panel, tr("Cartoon")); // (reparented: the window owns it)
+    {
+        // In its place among the tabs — before the Monitor (reparented: the window owns it). The
+        // tab in front stays in front: nothing is said of the tabs' numbers moving.
+        const QSignalBlocker quiet(m_tabs);
+        m_tabs->insertTab(static_cast<int>(Tab::Cartoon), panel, tr("Cartoon"));
+    }
     // The tab shown last, now that every tab is there (the constructor could not show the Cartoon
     // tab before it existed).
-    if (renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Cartoon)) == static_cast<int>(Tab::Cartoon)) {
-        m_tabs->setCurrentIndex(static_cast<int>(Tab::Cartoon));
+    if (renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Monitor)) == static_cast<int>(Tab::Cartoon)) {
+        showTab(Tab::Cartoon);
     }
 }
 
+QWidget* RenderWindow::pageOf(Tab tab) const {
+    switch (tab) {
+    case Tab::Cycles: return m_cycles;
+    case Tab::Enhance: return m_enhance;
+    case Tab::Cartoon: return m_cartoonPanel;
+    case Tab::Monitor: return m_monitor;
+    }
+    return nullptr;
+}
+
 void RenderWindow::showTab(Tab tab) {
-    const int index = static_cast<int>(tab);
-    if (index < m_tabs->count()) {
-        m_tabs->setCurrentIndex(index);
+    // (By the page, not the number: the Cartoon tab is handed over after the others are made.)
+    QWidget* const page = pageOf(tab);
+    if (page != nullptr && m_tabs->indexOf(page) >= 0) {
+        m_tabs->setCurrentWidget(page);
     }
 }
 
 RenderWindow::Tab RenderWindow::currentTab() const {
-    return m_tabs != nullptr ? static_cast<Tab>(m_tabs->currentIndex()) : Tab::Cycles;
+    const QWidget* const page = m_tabs != nullptr ? m_tabs->currentWidget() : nullptr;
+    for (const Tab tab : {Tab::Enhance, Tab::Cartoon, Tab::Monitor}) {
+        if (page != nullptr && page == pageOf(tab)) {
+            return tab;
+        }
+    }
+    return Tab::Cycles;
 }
 
 RenderWindow::Engine RenderWindow::renderEngine() const {
@@ -365,6 +407,7 @@ void RenderWindow::startRender() {
     case Tab::Enhance: startAiRender(); break;
     case Tab::Cartoon: startCartoonRender(); break;
     case Tab::Cycles: startCyclesRender(); break;
+    case Tab::Monitor: break; // (it renders nothing: its tab has no Render button either)
     }
 }
 
@@ -787,11 +830,42 @@ void RenderWindow::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     m_stampPoll->start();
     syncRenderButton();
+    syncMonitor();
+}
+
+// THE MONITOR'S SAMPLER reads while there is something to watch: the window shown, or a render
+// going on with it closed (closing the window does not stop a render). Otherwise it is stopped —
+// no thread, nothing read. And what the window starts and ends is marked on the graphs.
+void RenderWindow::syncMonitor() {
+    if (m_sampler == nullptr) {
+        return;
+    }
+    const bool wanted = isVisible() || busy();
+    if (wanted && !m_sampler->running()) {
+        m_sampler->start();
+    } else if (!wanted && m_sampler->running()) {
+        m_sampler->stop();
+    }
+    const bool cycles = m_session.running();
+    if (cycles != m_markedCycles) {
+        m_markedCycles = cycles;
+        m_sampler->mark(cycles ? tr("Cycles") : tr("done"), cycles);
+        if (!cycles) {
+            // (For the log: what a render took, to compare two runs by.)
+            qInfo().noquote() << "[render] the Cycles render ended after" << QString::number(m_session.status().seconds, 'f', 2) << "s";
+        }
+    }
+    const bool enhance = m_stage->running();
+    if (enhance != m_markedEnhance) {
+        m_markedEnhance = enhance;
+        m_sampler->mark(enhance ? tr("AI") : tr("done"), enhance);
+    }
 }
 
 void RenderWindow::hideEvent(QHideEvent* event) {
     QWidget::hideEvent(event);
     m_stampPoll->stop();
+    syncMonitor();
     storeGeometryAndSplit();
     if (m_compareKeyHeld) {
         m_compareKeyHeld = false; // (the key's release goes to another window)

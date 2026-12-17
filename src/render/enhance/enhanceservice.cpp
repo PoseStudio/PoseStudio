@@ -364,6 +364,10 @@ bool EnhanceService::modelLoaded(EnhanceModel* model) const {
     return m_backend != nullptr && m_backend->loadedModel(model);
 }
 
+qint64 EnhanceService::helperProcessId() const {
+    return m_backend != nullptr ? m_backend->helperProcessId() : 0;
+}
+
 void EnhanceService::takeDevices(const QVector<EnhanceDevice>& devices) {
     if (devices.isEmpty() || devices == m_devices) {
         return;

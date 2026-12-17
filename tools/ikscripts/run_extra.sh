@@ -118,6 +118,8 @@ scene_of() {
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
         render/button|render/figure|render/rendered_mode|render/window)
                                      scene="$figure" ;;
+        render/monitor)              scene="$figure"
+                                     extra=("POSESTUDIO_MONITOR_FAKE=1" "POSESTUDIO_MONITOR_INTERVAL_MS=50") ;;
         render/splats)               scene="$figure"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
         render/displacement)         scene="$assets/showcase.gltf"

@@ -151,6 +151,8 @@ public:
     bool keepsLoaded() const { return m_keepLoaded; }
     /// Whether the pass's helper holds a model now (idle), and which.
     bool modelLoaded(EnhanceModel* model = nullptr) const;
+    /// The pass's helper's process id, 0 while none runs (the Performance tab reads the process by it).
+    qint64 helperProcessId() const;
 
     // ---- the devices (enhancememory.h) --------------------------------------------------------
 

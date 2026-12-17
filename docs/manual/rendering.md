@@ -20,13 +20,15 @@ The render is of the scene *as it was when you pressed Render*. The window is se
 
 ## The Render window
 
-The picture fills the left of the window. On the right, a column of tabs holds the settings, laid out as the main window's tabs are: **Cycles**, **AI Enhance** and **Cartoon**. The window opens on the tab you had in front last time, at the place and size you left it, with the divider between the picture and the tabs where you dragged it. Under the tabs, a footer holds the buttons that act on the picture itself, whichever tab is in front:
+The picture fills the left of the window. On the right, a column of tabs holds the settings, laid out as the main window's tabs are: **Cycles**, **AI Enhance**, **Cartoon** and **Performance**. The window opens on the tab you had in front last time, at the place and size you left it, with the divider between the picture and the tabs where you dragged it. Under the tabs, a footer holds the buttons that act on the picture itself, whichever tab is in front:
 
 | Button | What it does |
 | --- | --- |
 | **Render** | What it does follows the tab in front (`F12` in this window does the same): on the **Cycles** tab it makes a Cycles render of the scene as the viewport shows it now, with that tab's settings; on the **AI Enhance** tab it reads **Render AI** and runs [AI Enhance](#ai-enhance); on the **Cartoon** tab it reads **Render Cartoon** and makes a Cartoon render. It is greyed while anything renders — and once the picture it would make is the one shown: after a render has finished it stays greyed until you change the scene (a pose, a material, the lighting, the camera, the size of the viewport), change one of the tab's settings, or bring another tab to the front. Pointing at it says so. |
 | **Compare** | Hold to see what the picture is compared with: after AI Enhance, the render as it was before it; over a [Cartoon render](cartoon.md#making-a-cartoon-render), the same view as the viewport's PBR Shaded mode draws it. Holding the `C` key does the same. Greyed when there is nothing to compare with. |
 | **Save Image…** | Saves the picture (`Ctrl+S`). |
+
+The footer belongs to the three tabs that make a picture. With the **Performance** tab in front it is hidden — that tab only watches — and comes back with any other tab.
 
 `Esc` stops a render that is running and keeps the picture so far. While AI Enhance is working, `Esc` stops it, and the window shows what it showed before. With nothing running, `Esc` closes the window.
 
@@ -91,6 +93,40 @@ Nothing on this tab runs anything: **Render AI**, the footer's Render button whi
 The [cartoon renderer](cartoon.md)'s settings: its style, shading, lines, eyes and paper. **Render → Cartoon Settings…** opens the Render window on this tab. The viewport's **Cartoon Shaded** mode shows the settings live while you change them. With this tab in front, the footer's **Render** button reads **Render Cartoon** and makes a Cartoon render, at the Cycles tab's **Size**; its light is the Environment tab's key light and the Lights tab's lights.
 
 A Cartoon render needs the scene's textures redrawn as cartoon maps. Where the viewport has not made them yet — the scene was never shown in the Cartoon Shaded mode, or a setting that redraws them has changed — the render makes them first, in the background: the status line counts them (*Making the cartoon maps: 3 of 12*), the window stays usable, and `Esc` stops the wait. Then the picture is drawn, in well under a second.
+
+### The Performance tab
+
+What the computer is doing while it renders, as graphs that run from right (*now*) to left. It is where to look when a render or AI Enhance is slower than it should be, or fails: nearly always the computer has run out of something, and this tab says of what.
+
+The graphics card's graphs come first, in the **Graphics Card** group, since the card is what renders; the **Computer** group below them holds the processor, the memory and the disks.
+
+| Graph | What it shows |
+| --- | --- |
+| **Load** | How busy the graphics card chosen in the list at the top of the **Graphics Card** group is. |
+| **Video Memory** | How much of the card's own memory is in use, of how much it has. |
+| **Shared Memory** | How much of the *computer's* memory the card is borrowing. A little is normal. A lot of it, with the card's own memory full, means the work no longer fits on the card. |
+| **GPU Temperature** | The temperature of the card's graphics processor, where the card says (NVIDIA cards). |
+| **GPU Power** | The power the card draws, in watts, where the card says (NVIDIA cards). |
+| **Processor** | How busy the processor is, all its cores together. |
+| **CPU Power** | The power the processor draws, in watts, on computers that keep a meter of it (most with an Intel processor). A processor held well under its usual power while it renders is being slowed down: by heat, a power plan, or a laptop on battery. |
+| **Memory** | How much of the computer's memory is in use, of how much there is. |
+| **Disk** | How busy the busiest disk is — the share of the time it is at work — with what all the disks read and write under it. A model being loaded reads a great deal for a few seconds. A disk that stays busy while a render crawls and the memory is full means the computer has run out of memory and is using the disk in its place. |
+
+Each graph draws up to three lines: the whole computer or card in blue, **PoseStudio**'s own share in amber, and the **AI helper**'s — the separate program AI Enhance runs in — in green. The figure at a graph's top right is the whole; the figures under it are the two shares. The power, disk and temperature graphs have one line: the computer's or the card's. A number the computer does not give is left out, never guessed: there is no graph of the *processor's* temperature because Windows gives programs none (the monitoring tools that show one install a driver to read it); on some cards Windows cannot say whose work the load is (a Cycles render on an NVIDIA card is one such case), and the Load graph then shows the card's line alone.
+
+A dashed line marks the moment a Cycles render or an AI Enhance pass began or ended.
+
+**How much time the graphs show** is chosen for you: from a few seconds before the last render or AI Enhance pass began until now, so the whole of it is in view whether it took twenty seconds or twenty minutes (Render AI's Cycles render and the pass that follows it count as one). Before anything has rendered the graphs show the last minute. The word at the left of each graph says how long that is; readings are kept for half an hour.
+
+The **Messages** area at the bottom of the tab holds whatever the tab has to say in words. It stays in view while the graphs scroll, and a longer message makes it taller from its top edge up, so a warning that appears or goes moves no graph. With nothing to report it says so, and how long the last reading took.
+
+The list at the top of the **Graphics Card** group chooses the card, on a computer with more than one (a laptop with a built-in chip and a separate card lists both; the one with the most memory of its own comes first).
+
+**When the card's memory is full.** A graphics card that runs out of its own memory does not stop: Windows lets it go on in the computer's memory, at a fraction of the speed. When the tab sees that — a gigabyte or more of PoseStudio's or the AI helper's work in shared memory, on a card with memory of its own that is at least half in use — it says so in words in the **Messages** area at the bottom of the tab. (The card need not look full: a program that is refused the card's own memory takes shared memory instead.) That is the usual reason an AI Enhance pass takes minutes for each piece instead of seconds. Close other programs that use the card, render at a smaller size, or untick **Full resolution** on the AI Enhance tab.
+
+The readings are taken once a second in the background from the moment the Render window opens, whichever tab is in front, so the graphs have no gap when you come to look. They go on while a render runs with the window closed, and stop when the window is closed and nothing renders. Taking them costs next to nothing (a few thousandths of a second each; the Messages area says how long the last one took), and a render takes the same time with them as without. A laptop's separate graphics card is left asleep while nothing uses it: its temperature and power are read only while it is at work.
+
+This tab has no render of its own: `F12` and `Ctrl+Enter` do nothing while it is in front, and `Esc` still stops whatever is running. The main window's **Render → Render Image** renders as always and brings the Cycles tab forward.
 
 ### The status line
 

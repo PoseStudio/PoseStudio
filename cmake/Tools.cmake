@@ -727,3 +727,30 @@ posestudio_check_tool(PoseStudioEnhanceStageCheck enhance-stage-check
 )
 set_target_properties(PoseStudioEnhanceStageCheck PROPERTIES AUTOMOC ON)
 add_dependencies(PoseStudioEnhanceStageCheck PoseStudioEnhanceFake)
+
+# The Monitor (the Render window's Performance tab, src/render/monitor): the rules its readers apply to
+# what a system hands them — Windows' graphics counter names put together per card and per
+# process, Linux's /proc files — the readings kept (the ring, the marks), and THIS computer read
+# for real through the platform's reader and the sampler's thread: the numbers in their ranges,
+# the thread started, stopped and started again. `--watch [seconds]` prints the readings as they
+# come, with what each cost: the tool's way to look at a machine. The sampler has signals, so moc
+# runs over this tool.
+posestudio_check_tool(PoseStudioMonitorCheck monitor-check
+    SOURCES
+        tools/monitor/check_monitor.cpp
+        src/render/monitor/resourcesample.h
+        src/render/monitor/resourcecounters.cpp
+        src/render/monitor/resourcecounters.h
+        src/render/monitor/resourcereader.h
+        src/render/monitor/nvmlreader.cpp
+        src/render/monitor/nvmlreader.h
+        src/render/monitor/resourcesampler.cpp
+        src/render/monitor/resourcesampler.h
+        ${POSESTUDIO_MONITOR_READER}
+    INCLUDES
+        src/render/monitor
+    LIBRARIES
+        Qt6::Core
+        ${POSESTUDIO_MONITOR_LIBRARIES}
+)
+set_target_properties(PoseStudioMonitorCheck PROPERTIES AUTOMOC ON)

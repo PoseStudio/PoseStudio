@@ -16,9 +16,18 @@
  *   - AI ENHANCE  enhancepanel.h — the model, the LoRAs, Strength, seed, the prompt: what the
  *                 AI Enhance pass is run with;
  *   - CARTOON     properties/toonpanel.h — the cartoon renderer's settings. The shell hands it
- *                 over (setCartoonPanel), since it needs the viewport this window does not know.
+ *                 over (setCartoonPanel), since it needs the viewport this window does not know;
+ *   - MONITOR     monitorpanel.h — what the computer is doing meanwhile, as graphs: the
+ *                 processor, the memory, a graphics card's load and memory. It has no render of
+ *                 its own.
  * A FOOTER under the tab column holds what acts on the picture — Render, Compare, Save Image —
- * and the status line runs under the picture and the column both.
+ * hidden while the Performance tab is in front; the status line runs under the picture and the
+ * column both.
+ *
+ * THE MONITOR'S READINGS ARE TAKEN WHATEVER TAB IS IN FRONT (monitor/resourcesampler.h, on a
+ * thread of its own): while this window is shown, and while anything renders with it closed —
+ * so the graphs have no gap for the time another tab was looked at. Closed with nothing
+ * rendering, nothing is read (syncMonitor).
  *
  * THIS CLASS IS THE SHELL: it owns the session (rendersession.h) and decides what a press of
  * Render does. The tabs hold the settings and say when they change; the window asks them for a
@@ -51,7 +60,8 @@
  * Cycles tab and renders. A copy without the Cycles engine opens on the Cartoon tab and makes a
  * Cartoon render.
  *
- * THE KEYS, with this window active: F12 Render; Esc stops what runs, and closes the window
+ * THE KEYS, with this window active: F12 Render (nothing on the Performance tab, which has no
+ * Render button either); Esc stops what runs, and closes the window
  * when nothing does; Ctrl+S Save Image; Ctrl+C copies the picture; C held compares; F fits the
  * picture, 1 shows it at actual size, + and − zoom; Ctrl+Z / Ctrl+Y undo and redo in the SCENE
  * (the Cartoon tab's edits are the scene's: the main window's shortcuts do not reach this
@@ -97,7 +107,9 @@ namespace pose {
 class CyclesPanel;
 class EnhancePanel;
 class EnhanceStage;
+class MonitorPanel;
 class RenderImageView;
+class ResourceSampler;
 
 class RenderWindow : public QWidget {
     Q_OBJECT
@@ -126,8 +138,9 @@ public:
     /// WHAT RENDERS: Cycles — the path tracer, a plugin a copy may be without — or Cartoon — the
     /// viewport's own cartoon renderer, always there (the Cartoon tab's).
     enum class Engine { Cycles = 0, Cartoon = 1 };
-    /// The settings tabs, in their order on the window's tab column.
-    enum class Tab { Cycles = 0, Enhance = 1, Cartoon = 2 };
+    /// The tabs, in their order on the window's tab column: the three kinds of render, then the
+    /// Monitor (which renders nothing).
+    enum class Tab { Cycles = 0, Enhance = 1, Cartoon = 2, Monitor = 3 };
 
     /// The process's Render window, created on first call (owned by @p owner), shown and raised.
     static RenderWindow* open(QWidget* owner);
@@ -137,7 +150,7 @@ public:
     void setSources(Sources sources);
     /// THE CARTOON TAB'S CONTENT: the cartoon renderer's settings panel (properties/toonpanel.h),
     /// made by the shell with the viewport it controls and handed over once — the window takes it
-    /// as its third tab (owned from then on). A second call changes nothing.
+    /// as its third tab, before the Monitor (owned from then on). A second call changes nothing.
     void setCartoonPanel(QWidget* panel);
     /// Brings @p tab to the front of the tab column (Render → Cartoon Settings…; the scripts' `ui
     /// pick render.tabs 0 <n>` does the same through the tab widget itself).
@@ -155,7 +168,8 @@ public:
 public slots:
     /// The Render button, and F12 in this window (Ctrl+Enter in a prompt box): what the tab in
     /// front makes, with the window's settings. Nothing while busy() or while what it would make
-    /// is shown (the button is greyed); tells the user why when it cannot.
+    /// is shown (the button is greyed), and nothing on the Performance tab; tells the user why when
+    /// it cannot.
     void startRender();
     /// THE MAIN WINDOW'S RENDER: the Cycles tab brought to the front (the Cartoon tab in a copy
     /// without Cycles) and a render of the scene as it is now — whatever is shown. Nothing while
@@ -199,6 +213,10 @@ private:
     void     restoreGeometryAndSplit(); ///< the window's place and the column's width, as last left
     void     storeGeometryAndSplit();
     void     showPictureMenu(const QPoint& at); ///< the picture's right-click menu
+    /// THE MONITOR'S SAMPLER started or stopped by what the window is doing — reading while the
+    /// window is shown or anything renders — and a render's beginning and end marked on its graphs.
+    void     syncMonitor();
+    QWidget* pageOf(Tab tab) const; ///< the tab's page (null for the Cartoon tab before it is handed over)
 
     // ---- renderwindow.cpp: the renders ----
     Tab   currentTab() const;
@@ -278,6 +296,9 @@ private:
     CyclesPanel*     m_cycles = nullptr;
     EnhancePanel*    m_enhance = nullptr;
     QWidget*         m_cartoonPanel = nullptr; // (setCartoonPanel)
+    MonitorPanel*    m_monitor = nullptr;
+    ResourceSampler* m_sampler = nullptr;      // the Monitor's readings (a thread of its own while it runs)
+    QWidget*         m_footer = nullptr;       // Render, Compare, Save Image (hidden on the Performance tab)
     QPushButton*     m_render = nullptr;
     QPushButton*     m_compare = nullptr;
     QPushButton*     m_save = nullptr;
@@ -293,6 +314,8 @@ private:
     int     m_cartoonMapsTotal = 0;     // … of which there were this many when it began to wait
     QTimer* m_cartoonMapsPoll = nullptr;
     QElapsedTimer m_cartoonClock;       // … since Render Cartoon was pressed (the time the status line says)
+    bool    m_markedCycles = false;     // the Monitor's graphs have a Cycles render's start marked (its end is owed)
+    bool    m_markedEnhance = false;    // … and the AI Enhance pass's
     bool    m_comparingCartoon = false; // Compare is held over a Cartoon render: its comparison is shown
     bool    m_compareKeyHeld = false;   // … by the C key
 

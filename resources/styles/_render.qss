@@ -173,3 +173,29 @@
     color: #e8e8ea;
     font-size: 15px;
 }
+
+/* =========================================================================
+   [ MONITOR TAB ]
+   ========================================================================= */
+
+/* The messages area, pinned under the Performance tab's graphs: the footer's look. */
+#RenderMonitorMessages {
+    background-color: #1e1f21;
+    border-top: 1px solid #121212;
+}
+
+#RenderMonitorMessagesTitle {
+    color: #8b9096;
+    font-size: 12px;
+}
+
+/* A warning (work that has spilled into shared memory), and with none the tab's own line. */
+#RenderMonitorNote {
+    color: #e0a84a;
+    font-size: 12px;
+}
+
+#RenderMonitorStatus {
+    color: #8b9096;
+    font-size: 12px;
+}

@@ -308,7 +308,18 @@ settings it hands the stage), `enhancepanel_models.cpp` (the Model list, the fol
 download), `enhancepanel_device.cpp` (the Device list and the memory check),
 `enhancepanel_loras.cpp` (the two LoRA slots) and `enhancepanel_prompts.cpp` (the prompt boxes
 and the saved prompts), over `enhancepanel_detail.h`; the Cartoon tab is
-`ToonPanel` in `src/properties/`. `renderprefs.h` is the window's stored settings read and
+`ToonPanel` in `src/properties/`; and the PERFORMANCE tab ("monitor" in the code) is
+`MonitorPanel` (`monitorpanel.{h,cpp}`: it draws, and reads nothing itself) over
+`src/render/monitor/` — `ResourceSampler` (a reading a second on a thread of its own, the last
+half hour kept, with a mark where each render or AI pass began and ended — the graphs show
+the time since the last one began, `resourceSpanShown` in `resourcesample.h`; the window starts it when it is shown or anything renders and stops it
+otherwise), the platform's `ResourceReader` (`resourcereader_win.cpp`: the system's counters —
+the cards', the processor's power meter, the disks' — and the cards' list, or `resourcereader_proc.cpp`: `/proc` — the BUILD lists one of them, no
+`#if`), `NvmlReader` (an NVIDIA card's temperature and power, by its driver's library loaded
+at run time and asked only while the card is in use: asking wakes a laptop's sleeping card),
+`resourcecounters` (the rules the readers apply, std only, what `monitor-check` holds) and
+`ResourceGraph` (one painted graph: no chart library). The footer is hidden while that tab is
+in front. `renderprefs.h` is the window's stored settings read and
 written one way. A panel says "my settings changed" with a signal; the window builds a KEY of
 everything a render of each kind would read (`cyclesKey`, `cartoonKey`, `enhanceKey` — the
 scene's render stamp and the panels' settings) and compares it with the key the picture shown was

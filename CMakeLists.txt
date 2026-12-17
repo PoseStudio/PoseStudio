@@ -331,6 +331,20 @@ posestudio_own_code(posestudio_figureimport)
 # [ TARGET DEFINITION & SOURCE FILES ]
 # ==============================================================================
 
+# THE MONITOR'S READER (the Render window's Performance tab, src/render/monitor): what reads the
+# computer — its processor, memory and graphics cards — is the one part of the Monitor that is a
+# platform's own, and the BUILD picks its file, so neither file carries a platform `#if`:
+# Windows' reads the system's performance counters (pdh) and its list of cards (dxgi); the other
+# reads Linux's /proc files, and says "not available" where there are none. The application and
+# the monitor check (cmake/Tools.cmake) compile the same one.
+if(WIN32)
+    set(POSESTUDIO_MONITOR_READER    ${CMAKE_SOURCE_DIR}/src/render/monitor/resourcereader_win.cpp)
+    set(POSESTUDIO_MONITOR_LIBRARIES pdh dxgi)
+else()
+    set(POSESTUDIO_MONITOR_READER    ${CMAKE_SOURCE_DIR}/src/render/monitor/resourcereader_proc.cpp)
+    set(POSESTUDIO_MONITOR_LIBRARIES "")
+endif()
+
 # Define the final executable output and map all required files.
 # Grouped logically to make finding files easier for contributors.
 add_executable(
@@ -506,6 +520,19 @@ add_executable(
     src/render/enhance/enhancestage.h
     src/render/enhance/enhancetiles.cpp   # ... a large render in tiles of the model's size: the layout, the blend
     src/render/enhance/enhancetiles.h
+    src/render/monitorpanel.cpp           # the Performance tab: the computer while it renders, as graphs
+    src/render/monitorpanel.h
+    src/render/monitor/resourcesample.h   # THE MONITOR'S DATA: one reading, the cards, the readings kept
+    src/render/monitor/resourcecounters.cpp # what the readers do with the system's text (counter names, /proc)
+    src/render/monitor/resourcecounters.h
+    src/render/monitor/resourcereader.h   # who reads the computer: the interface (the platform's reader: below)
+    src/render/monitor/nvmlreader.cpp     # an NVIDIA card's own numbers, by its driver's library if it is there
+    src/render/monitor/nvmlreader.h
+    src/render/monitor/resourcesampler.cpp # a reading a second on a thread of its own, the last half hour kept
+    src/render/monitor/resourcesampler.h
+    src/render/monitor/resourcegraph.cpp  # one graph, painted (no chart library)
+    src/render/monitor/resourcegraph.h
+    ${POSESTUDIO_MONITOR_READER}          # the platform's reader (chosen above the source list)
 
     # --- 3D Viewport (Vulkan) ---
     # Qt-facing layer (the only viewport files that touch Qt):
@@ -920,6 +947,7 @@ target_include_directories(PoseStudio PRIVATE
     src/properties
     src/render
     src/render/enhance
+    src/render/monitor
     src/preferences
     src/viewport
     src/viewport/util
@@ -1008,6 +1036,7 @@ target_link_libraries(PoseStudio PRIVATE
     Vulkan::Vulkan
     ${POSESTUDIO_OPENXR_TARGET} # the static OpenXR loader (VR Mode, src/viewport/vr/)
     lightusd_static             # the static USD reader (the USD character importer, src/viewport/import/usd/)
+    ${POSESTUDIO_MONITOR_LIBRARIES} # what the Monitor's reader asks the system through (Windows: counters, the cards' list)
 )
 
 # ==============================================================================

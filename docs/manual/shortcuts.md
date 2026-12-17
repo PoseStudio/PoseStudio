@@ -70,7 +70,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | `Ctrl+S` | File → Save — save the scene to its `.pss` file (asks for a place first if it has none) |
 | `Ctrl+Shift+S` | File → Save As… — save the scene under a new `.pss` name |
 | `Ctrl+Q` | Quit |
-| `F12` | Render → Render Image — a Cycles render of the scene as it is now, in the Render window on its Cycles tab; in the Render window itself, what its Render button does |
+| `F12` | Render → Render Image — a Cycles render of the scene as it is now, in the Render window on its Cycles tab; in the Render window itself, what its Render button does (nothing while the Performance tab is in front) |
 
 ## Asset Manager
 

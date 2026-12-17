@@ -70,6 +70,10 @@ protected:
         form->addRow(scrub.label, scrub.field);
     }
 
+    /// The page's scroll area (a tab's developer lever scrolls it for a picture:
+    /// propertyrows::scrollToFraction).
+    QScrollArea* scrollArea() const { return m_scroll.scroll; }
+
     /// The page's last step: the groups pushed up, the content handed to the scroll area.
     void finish() {
         m_scroll.column->addStretch(1);

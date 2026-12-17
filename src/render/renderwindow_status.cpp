@@ -104,6 +104,11 @@ void RenderWindow::syncRenderButton() {
                                 : tr("This copy of PoseStudio has no Cycles render engine. The Cartoon tab renders without "
                                      "one.");
         break;
+    case Tab::Monitor:
+        // (The Monitor renders nothing: the footer is hidden while it is in front.)
+        caption = tr("Render");
+        available = false;
+        break;
     }
     const bool shown = idle && available && renderShown();
     if (!idle) {
@@ -428,6 +433,7 @@ void RenderWindow::showStatus() {
         setProperty("testValue", busy() ? 1 : 0);
     }
     syncControls(); // (Save, Compare and the Render button follow the session too)
+    syncMonitor();  // (… and the Monitor's sampler: reading while anything renders, a render's ends marked)
 }
 
 } // namespace pose
