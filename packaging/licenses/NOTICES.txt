@@ -188,5 +188,18 @@ source's folder holds its license as license.txt:
     domain under CC0 1.0 Universal,
     https://creativecommons.org/publicdomain/zero/1.0/. Each was cropped
     and scaled for PoseStudio, landscape (01) and portrait (02).
-The .psm material files themselves, and the Poly Haven materials' icons,
-were made with PoseStudio for PoseStudio.
+The .psm material files themselves, and the icons of the Poly Haven
+materials and of Base Material, were made with PoseStudio for PoseStudio,
+and are dedicated to the public domain under CC0 1.0 Universal,
+https://creativecommons.org/publicdomain/zero/1.0/ - the Materials folder's
+license.txt says which files those are.
+
+The base figures (Reflex)
+-------------------------
+PoseStudio's own base figures, in the Built-In folder's Reflex folder, are
+licensed under the PoseStudio Content License, version 1.0
+(CONTENT-LICENSE.md, next to PoseStudio.exe), and NOT under the GNU Affero
+General Public License. You may use them to make renders and other works,
+and use those works for any purpose. You may not redistribute the figures
+themselves except as part of PoseStudio. The folder's license.txt says the
+same.

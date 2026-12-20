@@ -25,8 +25,8 @@ A. Additional permission (section 7, first paragraph)
     Program grant you additional permission to convey the resulting work.
 
 
-B. Additional terms (section 7, paragraphs b, c and e)
-------------------------------------------------------
+B. Additional terms (section 7, paragraphs b, c, d, e and f)
+------------------------------------------------------------
 
 1.  Attribution (section 7, paragraph b). PoseStudio displays Appropriate Legal Notices, as the
     license defines them, under Help > License. Every copy of PoseStudio and every work based on
@@ -45,6 +45,19 @@ B. Additional terms (section 7, paragraphs b, c and e)
     name "PoseStudio", its logo, or any other trade name, trademark or service mark of the
     project. Their use is governed by the trademark policy in TRADEMARKS.md.
 
+4.  Names of the licensors and authors (section 7, paragraph d). You may not use the names
+    of PoseStudio's licensors and authors - Ion Hatzithomas and the PoseStudio contributors -
+    for publicity, or to promote a product or service, including a modified version of
+    PoseStudio, without their prior written permission. The attribution that term 1 requires,
+    and a truthful statement that a modified version is based on PoseStudio, are not publicity
+    in this sense.
+
+5.  Indemnification (section 7, paragraph f). If you convey PoseStudio, or a modified version
+    of it, with contractual assumptions of liability to the recipient - for example a
+    warranty, a support agreement or an indemnity that you give your customers - you must
+    indemnify PoseStudio's licensors and authors for any liability that those contractual
+    assumptions directly impose on them.
+
 These terms apply to every source file that refers to this file, and to PoseStudio as a whole.
 
 
@@ -55,6 +68,12 @@ The copyright holders also license PoseStudio under separate commercial terms, f
 Affero General Public License does not allow, such as building it into a product whose source is
 not published. See LICENSING.md. A commercial license changes nothing for anyone using PoseStudio
 under the open-source license.
+
+PoseStudio's base figures, and any other file whose notice says so, are separate works licensed
+under the PoseStudio Content License (CONTENT-LICENSE.md). They are not licensed under the GNU
+Affero General Public License, and this license grants no rights to them. PoseStudio works
+without them. The stock materials, lighting environments and backdrop pictures are under the
+licenses named in licenses/NOTICES.txt.
 
 
 What the additional permission is for

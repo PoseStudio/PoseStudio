@@ -1,0 +1,20 @@
+PoseStudio base figures - license
+=================================
+
+The files in this folder are PoseStudio's base figures. They are licensed under the
+PoseStudio Content License, version 1.0. They are NOT licensed under the GNU Affero General
+Public License, which covers PoseStudio's software.
+
+The license text is CONTENT-LICENSE.md. In a PoseStudio package it is next to PoseStudio.exe.
+It is also at the top of PoseStudio's source repository:
+https://github.com/PoseStudio/PoseStudio/blob/main/CONTENT-LICENSE.md
+
+In short:
+- You may use these figures to make renders, animations and other pictures, and use what you
+  make for any purpose.
+- You may make your own poses, morphs, clothing and textures for them, and share or sell those.
+- You may not redistribute, sell or bundle the figures themselves, whether changed or not,
+  except as part of PoseStudio.
+
+Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+SPDX-License-Identifier: LicenseRef-PoseStudio-Content-1.0

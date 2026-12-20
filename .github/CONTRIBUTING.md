@@ -17,7 +17,7 @@ First off, thank you for considering contributing to PoseStudio! It's people lik
 
 ## Contributor License Agreement (CLA)
 
-Before we can merge your contribution, you need to sign the [PoseStudio Individual CLA](https://cla-assistant.io/PoseStudio/PoseStudio). You only sign once, and it takes about a minute with your GitHub account.
+Before we can merge your contribution, you need to sign the [PoseStudio Individual CLA](https://cla-assistant.io/PoseStudio/PoseStudio). You only sign once, and it takes about a minute with your GitHub account. You can read its text first in [CLA.md](CLA.md).
 
 **Why we ask:** PoseStudio is and will remain free and open-source software. Since the release after 0.4.4 its license is the GNU AGPL v3, the GPL v3's network-aware sibling; earlier versions remain under the GPL v3. We also offer commercial licenses, for example to companies that want to build PoseStudio into closed products (see [LICENSING.md](../LICENSING.md)). That income helps fund development. The CLA lets the project offer both.
 
@@ -25,11 +25,14 @@ Before we can merge your contribution, you need to sign the [PoseStudio Individu
 
 - You keep the copyright to your work.
 - You give the project a permanent right to use and relicense your contributions, including under commercial terms.
+- You let the project change and publish your work without naming you each time: contributors are credited together, as "the PoseStudio contributors".
 - The CLA also covers contributions you made before signing.
 
 **How it works:** When you open a pull request, a bot checks whether you've signed. If you haven't, it posts a link. A pull request can't be merged until the check passes.
 
-**Contributing on behalf of your employer?** Your employer may own the code you write. If so, ask us about the Corporate CLA before you submit.
+**Contributing on behalf of your employer?** Your employer may own the code you write. If so, your employer signs the [Corporate CLA](CORPORATE-CLA.md) and lists you in it, and you sign the Individual CLA as well. Email the signed Corporate CLA to community@posestudio.org before you submit.
+
+**Contributing artwork?** The CLA covers artwork and other assets too. PoseStudio's base figures are licensed under the [PoseStudio Content License](../CONTENT-LICENSE.md), not the AGPL. A contribution to them is licensed the same way.
 
 **Code shared outside pull requests:** We can only use code from patches, issues, Discord or the forum if the author has signed the CLA.
 

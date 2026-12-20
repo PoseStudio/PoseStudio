@@ -327,8 +327,11 @@ jobs:
           if ($materials -lt 100 -or $panoramas -lt 20 -or $backdrops -lt 20) {
             throw "The stock content is incomplete: $materials materials (.psm), $panoramas panoramas (.hdr / .exr) and $backdrops backdrop pictures."
           }
-          # Each source's folder carries its license (licenses\NOTICES.txt names them).
-          foreach ($source in 'HDRIs\Poly Haven', 'Materials\Poly Haven', 'Materials\Physically Based', 'Backdrops\Wikimedia Commons') {
+          # Each source's folder carries its license (licenses\NOTICES.txt names them), and so
+          # do the base figures' folder (the PoseStudio Content License, CONTENT-LICENSE.md,
+          # staged next to the exe below - not the AGPL) and the Materials folder (PoseStudio's
+          # own material files and icons, under CC0).
+          foreach ($source in 'Reflex', 'Materials', 'HDRIs\Poly Haven', 'Materials\Poly Haven', 'Materials\Physically Based', 'Backdrops\Wikimedia Commons') {
             if (-not (Test-Path "dist\app\$builtIn\$source\license.txt")) { throw "The stock content's $source folder has no license.txt." }
           }
           Write-Host "Stock content: $materials materials, $panoramas panoramas, $backdrops backdrop pictures."
@@ -503,12 +506,15 @@ jobs:
           # was shipped and where its source lives.
           Copy-Item LICENSE dist\app\LICENSE.txt
           # The section 7 additional permission (the render engine's NVIDIA devices) and the
-          # additional terms (attribution, origin, trademarks) are part of PoseStudio's license,
+          # additional terms (attribution, origin, names, trademarks, indemnity) are part of PoseStudio's license,
           # so they travel with the AGPL text; the trademark policy and the licensing summary
           # they refer to go with them.
           Copy-Item LICENSE-ADDITIONAL-TERMS.txt dist\app\LICENSE-ADDITIONAL-TERMS.txt
           Copy-Item TRADEMARKS.md dist\app\TRADEMARKS.md
           Copy-Item LICENSING.md dist\app\LICENSING.md
+          # The base figures in Built-In\Reflex are not under the AGPL: their license travels
+          # with them (the folder's license.txt points here).
+          Copy-Item CONTENT-LICENSE.md dist\app\CONTENT-LICENSE.md
           New-Item -ItemType Directory -Force dist\app\licenses | Out-Null
           Copy-Item packaging\licenses\*.txt dist\app\licenses\
           $qtMajorMinor = $env:QT_VERSION -replace '\.\d+$', ''

@@ -1,0 +1,26 @@
+PoseStudio stock materials - license
+====================================
+
+The material files in this folder and its subfolders (the .psm files) were made by
+PoseStudio, for PoseStudio. So were the icons of "Base Material" and of the materials in the
+"Poly Haven" folder. To the extent possible under law, Ion Hatzithomas and the PoseStudio
+contributors have waived all copyright and related or neighboring rights to those files,
+under CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+You may copy, change, share and sell them, and the materials you make from them, without
+asking and without giving credit.
+
+Everything else in this folder comes from other sources, under their own licenses. Each
+source's folder holds its license as license.txt:
+- "Poly Haven": the texture maps (CC0), from https://polyhaven.com
+- "Physically Based": the material values (CC0), and the icons of those materials, which are
+  the database's renders of a shader ball licensed under CC BY 4.0, from
+  https://physicallybased.info
+The link pictures "Poly Haven.png" and "Physically Based.png" belong to those sources and are
+not covered by this notice.
+
+The names "PoseStudio" and "Poly Haven" and "Physically Based" are their owners' names. CC0
+gives no rights to them.
+
+SPDX-License-Identifier: CC0-1.0

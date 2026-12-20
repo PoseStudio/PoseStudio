@@ -65,7 +65,9 @@ Full installation guide and troubleshooting:
 PoseStudio is free, open-source software under the GNU AGPL v3 with
 the additional permission and terms in LICENSE-ADDITIONAL-TERMS.txt -
 the license is LICENSE.txt next to this file. "PoseStudio" and its
-logo are trademarks of Ion Hatzithomas. It is built on the Qt framework
+logo are trademarks of Ion Hatzithomas. The base figures in the
+Built-In\Reflex folder are under the PoseStudio Content License
+(CONTENT-LICENSE.md), not the AGPL. It is built on the Qt framework
 (LGPL v3) and a few other open-source components; their licenses and
 notices are in the licenses\ folder (start with licenses\NOTICES.txt).
   https://github.com/PoseStudio/PoseStudio

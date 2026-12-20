@@ -184,7 +184,7 @@ Building a powerful tool requires a powerful community.
 
 ## <img src="/docs/assets/icons/license.png" width="28" alt="License"> License
 
-PoseStudio is free and open-source software under the **[GNU Affero General Public License v3.0](https://github.com/PoseStudio/PoseStudio/blob/main/LICENSE)** (AGPL v3). It comes with additional terms under section 7 of that license, which keep the project's attribution and name with every copy, and a permission to build and distribute it with NVIDIA's OptiX and CUDA software, which the render engine uses on NVIDIA graphics cards. Both are in **[LICENSE-ADDITIONAL-TERMS.txt](LICENSE-ADDITIONAL-TERMS.txt)**. Versions up to and including 0.4.4 were released under the GNU GPL v3 and remain available under it.
+PoseStudio is free and open-source software under the **[GNU Affero General Public License v3.0](https://github.com/PoseStudio/PoseStudio/blob/main/LICENSE)** (AGPL v3). It comes with additional terms under section 7 of that license, which keep the project's attribution and name with every copy, keep its authors' names out of other people's advertising, and ask whoever gives customers a warranty for PoseStudio to cover its authors for it, and a permission to build and distribute it with NVIDIA's OptiX and CUDA software, which the render engine uses on NVIDIA graphics cards. Both are in **[LICENSE-ADDITIONAL-TERMS.txt](LICENSE-ADDITIONAL-TERMS.txt)**. Versions up to and including 0.4.4 were released under the GNU GPL v3 and remain available under it.
 
 In short, you can use PoseStudio for anything, including commercial work, and sell what you make with it. If you distribute PoseStudio or a program built from any part of it, or let people use a modified version over a network, you must:
 
@@ -196,6 +196,7 @@ In short, you can use PoseStudio for anything, including commercial work, and se
 
 * **Commercial licenses:** to build PoseStudio, or part of it, into a closed-source product or service, ask for a commercial license. See **[LICENSING.md](LICENSING.md#commercial-licenses)**.
 * **Trademarks:** "PoseStudio" and its logo are trademarks of Ion Hatzithomas, and the open-source license doesn't cover them. See the **[trademark policy](TRADEMARKS.md)**.
+* **Base figures:** PoseStudio's own base figures are under the **[PoseStudio Content License](CONTENT-LICENSE.md)**, not the AGPL. You can use them in your renders and sell what you make, and you can make and sell your own content for them. You can't redistribute the figures themselves, except as part of PoseStudio.
 
 Copyright © 2026 Ion Hatzithomas and the PoseStudio contributors.
 

@@ -1,6 +1,7 @@
 # PoseStudio trademark policy
 
-"PoseStudio" and the PoseStudio logo are trademarks of Ion Hatzithomas, PoseStudio's maintainer.
+"PoseStudio", the PoseStudio logo, and the names and logos of PoseStudio's base figures are
+trademarks of Ion Hatzithomas, PoseStudio's maintainer.
 
 PoseStudio's source code is free and open source under the GNU Affero General Public License
 version 3. That license covers copyright only: it grants no rights to the PoseStudio name or
@@ -17,6 +18,10 @@ it is the real PoseStudio. Anyone may build on the code; only the original may u
 - **Describing compatibility.** You may say your content, plugin or service "works with
   PoseStudio" or is "for PoseStudio", as long as your own name is the more prominent one and
   nothing suggests PoseStudio made or endorses it.
+- **Naming the base figure your content is made for.** You may say your poses, morphs,
+  clothing or textures are made for one of PoseStudio's base figures, by its name, on the same
+  conditions. The base figures themselves are licensed under the
+  [PoseStudio Content License](CONTENT-LICENSE.md).
 - **Passing on official releases unchanged**, under the PoseStudio name. This includes download
   mirrors, and operating system packages built from unmodified source with only the changes
   packaging requires.
