@@ -37,8 +37,9 @@ PipelineConfig ScenePipelines::meshConfig() const {
     config.depthWriteEnable = true;
     config.blendEnable = false;
     // The HDR pass has a second color attachment: the SPECULAR target the SSS blur must not
-    // smear. Only the opaque pipeline writes it (mesh.frag routes the PBR specular there); every
-    // other variant masks it off.
+    // smear. The opaque pipeline writes it (mesh.frag routes the PBR specular there), the
+    // variants that lay a layer over the frame BLEND over it (blendColorAttachment1), every other
+    // variant masks it off.
     config.colorAttachmentCount = 2;
     config.writeColorAttachment1 = false;
     // No back-face culling (PipelineConfig's default): imported OBJ winding is inconsistent in
@@ -114,7 +115,7 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
     // --- The mesh pipelines: one shader pair, one layout set, several fixed-function variants,
     // each a fresh meshConfig() with only its own deltas set ---
 
-    // Opaque: the only variant that writes the specular attachment (see meshConfig).
+    // Opaque: writes the specular attachment plainly (see meshConfig).
     {
         PipelineConfig config = meshConfig();
         config.writeColorAttachment1 = true;
@@ -131,7 +132,12 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
         config.blendEnable = true;
         config.depthWriteEnable = false;
         config.colorWriteAlpha = false; // don't clobber the SSS mask under blended shells/cards
-        // The specular attachment stays masked: blended shells keep their specular in-line (mask ≈ 0).
+        // ... and laid over the SPECULAR target as over the color (2026-12-18): mesh.frag routes the
+        // layer's own specular there with its alpha, so the specular of what lies beneath is covered
+        // by the share the layer covers. (Masked, as it was, that specular came back at full
+        // strength over the layer, and the layer's own glints were blurred by the SSS of the skin
+        // beneath.)
+        config.blendColorAttachment1 = true;
         m_transparent =
             std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
     }
@@ -141,9 +147,10 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
     // the surface lets through (ZERO / SRC_COLOR: out = dst × src, a per-channel tint), the
     // second ADDS its own reflection and what is left of its diffuse (ONE / ONE). Two draws make
     // a per-channel transmittance without dual-source blending, which not every device has.
-    // Depth test on, write off, alpha and the specular attachment masked, as the transparent
-    // variant. The shader tells the draws apart by their kinds (MeshDrawKind::TransmitMultiply /
-    // TransmitAdd); Scene::record binds each in turn.
+    // Depth test on, write off, alpha masked, and the specular target blended by the same factors,
+    // as the transparent variant's: the first draw multiplies the specular behind the surface by
+    // what it lets through, the second adds its own. The shader tells the draws apart by their
+    // kinds (MeshDrawKind::TransmitMultiply / TransmitAdd); Scene::record binds each in turn.
     for (int pass = 0; pass < 2; ++pass) {
         PipelineConfig config = meshConfig();
         config.blendEnable = true;
@@ -151,6 +158,7 @@ ScenePipelines::ScenePipelines(VulkanContext& context, VkRenderPass renderPass, 
         config.colorWriteAlpha = false;
         config.srcColorBlendFactor = pass == 0 ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE;
         config.dstColorBlendFactor = pass == 0 ? VK_BLEND_FACTOR_SRC_COLOR : VK_BLEND_FACTOR_ONE;
+        config.blendColorAttachment1 = true;
         (pass == 0 ? m_transmitMultiply : m_transmitAdd) =
             std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
     }
@@ -234,13 +242,48 @@ void ScenePipelines::buildDepthCutout(VulkanContext& context, VkRenderPass rende
     m_depthCutout = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
 }
 
-void ScenePipelines::buildToonCutout(VulkanContext& context, VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+void ScenePipelines::buildOutlineCutout(VulkanContext& context, VkRenderPass maskPass, const std::vector<char>& vertSpirv,
+                                        const std::vector<char>& fragSpirv) {
+    // The mask pass's state — one coverage attachment written outright, no depth (the mask is the
+    // object's whole silhouette, occluded or not) — over the mesh pipelines' layout, so a card is
+    // drawn by Mesh::record with its own map and material entry bound.
+    PipelineConfig config = meshConfig();
+    config.colorAttachmentCount = 1;
+    config.depthTestEnable = false;
+    config.depthWriteEnable = false;
+    config.blendEnable = false;
+    m_outlineCutout = std::make_unique<VulkanPipeline>(context, maskPass, vertSpirv, fragSpirv, config);
+}
+
+void ScenePipelines::buildShadowCutout(VulkanContext& context, VkRenderPass shadowPass, const std::vector<char>& vertSpirv,
+                                       const std::vector<char>& fragSpirv, float depthBiasConstant,
+                                       float depthBiasSlope) {
+    // The shadow pass's state — its single-sample depth-only pass, depth test and write, the
+    // static bias against acne — over the mesh pipelines' layout, so a card is drawn by
+    // Mesh::record with its own map (set 1) and its pose and material entry (set 2) bound.
+    PipelineConfig config = meshConfig();
+    config.singleSample = true;
+    config.hasColorAttachment = false;
+    config.depthBiasConstant = depthBiasConstant;
+    config.depthBiasSlope = depthBiasSlope;
+    m_shadowCutout = std::make_unique<VulkanPipeline>(context, shadowPass, vertSpirv, fragSpirv, config);
+}
+
+void ScenePipelines::buildCardCutout(VulkanContext& context, VkRenderPass renderPass, const std::vector<char>& vertSpirv,
                                      const std::vector<char>& fragSpirv) {
     // The opaque variant's state — depth test and write, no blending, the second attachment
-    // written (the cartoon mode's record: a cut card takes lines like any surface).
+    // written (the PBR mode's specular, kept out of the SSS blur; the cartoon mode's record: a
+    // cut card takes lines like any surface).
     PipelineConfig config = meshConfig();
     config.writeColorAttachment1 = true;
-    m_toonCutout = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
+    m_cardCutout = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, config);
+    // ... and the FRINGE: the transparent variant's state over the same shaders.
+    PipelineConfig fringe = meshConfig();
+    fringe.blendEnable = true;
+    fringe.depthWriteEnable = false;
+    fringe.colorWriteAlpha = false; // (the SSS mask: the cut wrote 0 there)
+    fringe.blendColorAttachment1 = true; // (over the specular beneath too: the transparent variant's rule)
+    m_cardFringe = std::make_unique<VulkanPipeline>(context, renderPass, vertSpirv, fragSpirv, fringe);
 }
 
 ScenePipelines::~ScenePipelines() = default;

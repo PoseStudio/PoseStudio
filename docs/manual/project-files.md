@@ -20,10 +20,10 @@ The skeleton overlay and the view picker's choice are not saved: a project opens
 
 ## If a figure file has moved
 
-A project names every file it was built from — each figure, model and Gaussian splat scene — by its path. If one of those files is missing when you open the project — moved, renamed, on another machine — PoseStudio asks for each missing file:
+A project names every file it was built from — each figure, model and Gaussian splat scene, and each hair fitted onto a figure — by its path. If one of those files is missing when you open the project — moved, renamed, on another machine — PoseStudio asks for each missing file:
 
 - **Choose File…** re-points the entry at the file you pick. The file dialog opens where the last replacement was found (or where the missing file used to be), and lists files of the missing one's own kind first — `.fbx` files for a missing `.fbx` — with every figure, model and capture format PoseStudio imports as its second filter. Backing out of the file dialog brings the question back; nothing is skipped by mistake;
-- **Skip** leaves that object out and opens the rest of the project (a message afterwards names what was skipped);
+- **Skip** leaves that object out and opens the rest of the project (a message afterwards names what was skipped); a skipped figure's hair is not asked for, and a skipped hair leaves her without it;
 - **Cancel** aborts the open entirely.
 
 The scene you had stays untouched until every referenced file is found or explicitly skipped, so a cancelled open never costs you anything.

@@ -66,6 +66,8 @@ set(SHADER_SOURCES
     skeleton.frag
     shadow.vert
     shadow.frag
+    shadowcutout.vert
+    shadowcutout.frag
     background.vert
     background.frag
     fullscreen.vert
@@ -74,6 +76,7 @@ set(SHADER_SOURCES
     composite.frag
     sssblur.frag
     outlinemask.frag
+    outlinecutout.frag
     depthresolve.frag
     photoresolve.frag
     splat.vert

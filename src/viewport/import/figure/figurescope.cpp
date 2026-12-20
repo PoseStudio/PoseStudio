@@ -59,6 +59,69 @@ std::string findGeometryUri(const nlohmann::json& root) {
     return node ? stringOf((*node)["geometries"][0], "url") : std::string();
 }
 
+const nlohmann::json* findFigureNode(const nlohmann::json& root, const std::string& nodeId) {
+    if (nodeId.empty()) {
+        return findFigureNode(root);
+    }
+    const auto scene = root.find("scene");
+    if (scene == root.end() || !scene->contains("nodes")) {
+        return nullptr;
+    }
+    for (const auto& node : (*scene)["nodes"]) {
+        if (isFigureInstance(node) && stringOf(node, "id") == nodeId) {
+            return &node;
+        }
+    }
+    return nullptr;
+}
+
+std::string findGeometryUri(const nlohmann::json& root, const std::string& nodeId) {
+    const nlohmann::json* node = findFigureNode(root, nodeId);
+    return node ? stringOf((*node)["geometries"][0], "url") : std::string();
+}
+
+std::vector<std::string> fittedFigureNodes(const nlohmann::json& root) {
+    std::vector<std::string> ids;
+    const auto scene = root.find("scene");
+    if (scene == root.end() || !scene->contains("nodes")) {
+        return ids;
+    }
+    for (const auto& node : (*scene)["nodes"]) {
+        if (isFigureInstance(node) && node.contains("conform_target")) {
+            ids.push_back(stringOf(node, "id"));
+        }
+    }
+    if (ids.empty()) {
+        if (const nlohmann::json* first = findFigureNode(root)) {
+            ids.push_back(stringOf(*first, "id"));
+        }
+    }
+    return ids;
+}
+
+bool hasGeneratedStrands(const nlohmann::json& root) {
+    const auto scene = root.find("scene");
+    if (scene == root.end() || !scene->is_object()) {
+        return false;
+    }
+    const auto modifiers = scene->find("modifiers");
+    if (modifiers == scene->end() || !modifiers->is_array()) {
+        return false;
+    }
+    for (const auto& modifier : *modifiers) {
+        const auto extra = modifier.is_object() ? modifier.find("extra") : modifier.end();
+        if (extra == modifier.end() || !extra->is_array()) {
+            continue;
+        }
+        for (const auto& entry : *extra) {
+            if (entry.is_object() && stringOf(entry, "type") == "studio/modifier/dynamic_generate_hair") {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool FigureScope::owns(const std::string& reference) const {
     if (!scoped || reference.empty()) {
         return true;
@@ -129,7 +192,7 @@ bool isFigureRoot(const nlohmann::json& root) {
     return findFigureNode(root) != nullptr;
 }
 
-FigureFileKind figureFileKind(std::vector<std::uint8_t> bytes) {
+FigureFileKind figureFileKind(std::vector<std::uint8_t> bytes, std::string* figureName, bool* generatedStrands) {
     try {
         if (isGzip(bytes)) {
             bytes = gunzip(bytes.data(), bytes.size());
@@ -158,6 +221,16 @@ FigureFileKind figureFileKind(std::vector<std::uint8_t> bytes) {
         const nlohmann::json* node = findFigureNode(root);
         if (!node) {
             return FigureFileKind::Character; // a base figure file (its geometry_library)
+        }
+        if (figureName != nullptr) {
+            const auto label = node->find("label");
+            const auto name = node->find("name");
+            *figureName = label != node->end() && label->is_string() && !label->get_ref<const std::string&>().empty()
+                              ? label->get<std::string>()
+                              : (name != node->end() && name->is_string() ? name->get<std::string>() : std::string());
+        }
+        if (generatedStrands != nullptr) {
+            *generatedStrands = hasGeneratedStrands(root);
         }
         if (node->contains("conform_target") || node->contains("parent")) {
             return FigureFileKind::Wearable;

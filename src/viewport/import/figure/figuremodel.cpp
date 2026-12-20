@@ -125,10 +125,11 @@ void copyZoneMaterial(const FigureMaterial& material, MeshData& mesh) {
 } // namespace
 
 // (The contract is in figuremodel.h; the floor rule's reasons are at the end of the function.)
-ModelData toModelData(FigureData&& fig, FigureModelReport* report) {
+ModelData toModelData(FigureData&& fig, FigureModelReport* report, const FigureFitBasis* fitTo) {
     // cm -> world, times the character's overall scale (height). Applied to vertices AND bone
-    // origins so the skeleton stays consistent with the mesh.
-    const float kCmToWorld = 0.01f * fig.figureScale;
+    // origins so the skeleton stays consistent with the mesh. (A wearable fitted onto a figure: in
+    // HER units.)
+    const float kCmToWorld = 0.01f * (fitTo != nullptr ? fitTo->figureScale : fig.figureScale);
     ModelData model;
     model.meshes.reserve(fig.meshes.size());
     for (FigureMesh& zone : fig.meshes) {
@@ -137,6 +138,7 @@ ModelData toModelData(FigureData&& fig, FigureModelReport* report) {
         }
         MeshData mesh;
         mesh.name = zone.materialZone; // the Materials tab's zone name
+        mesh.wearable = std::move(zone.wearable); // (a fitted wearable's zone: its file)
         mesh.vertices = std::move(zone.vertices);
         mesh.indices = std::move(zone.indices);
         mesh.baseVertex = std::move(zone.baseVertex); // source base index per vertex (for correctives)
@@ -193,6 +195,25 @@ ModelData toModelData(FigureData&& fig, FigureModelReport* report) {
     // put on the floor here, mesh and skeleton together: the lowest point of its skin at y = 0.
     // (Only when it is more than a millimetre off: a figure that already stands there is left
     // bit for bit as it was.)
+    // A WEARABLE fitted onto a figure is moved by HER floor shift, never by its own lowest point:
+    // her hair must not move where she stands, and the bones it shares with her come out as hers.
+    if (fitTo != nullptr) {
+        if (fitTo->floorShift != 0.0f) {
+            for (MeshData& mesh : model.meshes) {
+                for (Vertex& v : mesh.vertices) {
+                    v.pos.y -= fitTo->floorShift;
+                }
+            }
+            for (ModelBone& bone : model.bones) {
+                bone.bindGlobal[3][1] -= fitTo->floorShift;
+            }
+        }
+        if (report != nullptr) {
+            report->grounded = false;
+            report->restedAboveFloor = 0.0f;
+        }
+        return model;
+    }
     float lowest = std::numeric_limits<float>::max();
     for (const MeshData& mesh : model.meshes) {
         for (const Vertex& v : mesh.vertices) {
@@ -214,6 +235,12 @@ ModelData toModelData(FigureData&& fig, FigureModelReport* report) {
     if (report != nullptr) {
         report->grounded = grounded;
         report->restedAboveFloor = hasSkin ? lowest : 0.0f;
+    }
+    // What a wearable fitted onto her later needs of her: her floor shift with the rest
+    // (FigureFitBasis), carried on to the model.
+    if (fig.fitBasis) {
+        fig.fitBasis->floorShift = grounded ? lowest : 0.0f;
+        model.fitBasis = std::move(fig.fitBasis);
     }
     return model;
 }

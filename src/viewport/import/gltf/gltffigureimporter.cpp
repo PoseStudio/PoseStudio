@@ -75,6 +75,7 @@ struct GltfReader {
     void      open();
     void      sceneTops();
     void      buildSkeleton();
+    void      readSpringChains(const cgltf_node* headNode);
     void      readMeshes();
     void      readPrimitive(const MeshNode& at, const cgltf_primitive& prim);
     ModelData finish();
@@ -307,6 +308,7 @@ void GltfReader::buildSkeleton() {
     // A VRM avatar's humanoid map names the bones outright: each mapped bone takes the rig
     // standard's name for its role here, ahead of the conformer (whose own, structural reading the
     // service then checks against the file's — a disagreement is logged, never silently taken).
+    const cgltf_node* headNode = nullptr; // (the humanoid map's head: what the spring chains below hang from)
     {
         std::string avatar;
         const auto  humanoid = vrmHumanoidMap(data, avatar);
@@ -315,6 +317,9 @@ void GltfReader::buildSkeleton() {
         }
         int mapped = 0;
         for (const auto& [nodeIdx, standard] : humanoid) {
+            if (standard == "head") {
+                headNode = &data->nodes[nodeIdx];
+            }
             const auto it = boneIndexOf.find(&data->nodes[nodeIdx]);
             if (it == boneIndexOf.end()) {
                 continue; // (a mapped node no skin reaches and nothing hangs from: pruned, a tip)
@@ -329,6 +334,55 @@ void GltfReader::buildSkeleton() {
         if (!avatar.empty() && info != nullptr) {
             info->notes.push_back("the avatar's humanoid map names " + std::to_string(mapped) + " bones");
         }
+    }
+    readSpringChains(headNode);
+}
+
+/// A VRM avatar's SPRING BONES (vrmSpringChains) as the model's chains: each chain's nodes as bone
+/// indices, root first, for as long as each is a bone and the child of the one before — a node no
+/// skin reaches and nothing hangs from (an end marker) is no bone, and the bone before it carries it
+/// as its tip. A chain whose root has @p headNode above it hangs from the head (the hair reads those).
+void GltfReader::readSpringChains(const cgltf_node* headNode) {
+    int fromHead = 0;
+    int others = 0;
+    for (const VrmSpringChain& found : vrmSpringChains(data)) {
+        ModelSpringChain chain;
+        chain.name = found.name;
+        chain.stiffness = found.stiffness;
+        chain.gravity = found.gravity;
+        chain.drag = found.drag;
+        for (const cgltf_size n : found.nodes) {
+            const cgltf_node* node = &data->nodes[n];
+            const auto        it = boneIndexOf.find(node);
+            if (it == boneIndexOf.end() || (!chain.bones.empty() && bones[static_cast<std::size_t>(it->second)].parent != chain.bones.back())) {
+                // A node that is no bone, the child of the last bone: the end the file marked for the
+                // strand (VRM 1.0 lists it as the chain's last joint) — that bone's tip, where it has
+                // none (an end no skin reaches was never a candidate for the skeleton, so the pruning
+                // above did not make it one).
+                RawSkeletonBone* last = chain.bones.empty() ? nullptr : &bones[static_cast<std::size_t>(chain.bones.back())];
+                if (it == boneIndexOf.end() && last != nullptr && !last->hasTip && node->parent == boneNodes[static_cast<std::size_t>(chain.bones.back())]) {
+                    last->tip = glm::vec3(worldOf(node)[3]);
+                    last->hasTip = true;
+                }
+                break;
+            }
+            chain.bones.push_back(it->second);
+        }
+        if (chain.bones.empty()) {
+            continue;
+        }
+        for (const cgltf_node* up = data->nodes[found.nodes.front()].parent; up != nullptr && headNode != nullptr; up = up->parent) {
+            if (up == headNode) {
+                chain.fromHead = true;
+                break;
+            }
+        }
+        (chain.fromHead ? fromHead : others) += 1;
+        model.springChains.push_back(std::move(chain));
+    }
+    if ((fromHead > 0 || others > 0) && info != nullptr) {
+        info->notes.push_back("the avatar's spring bones: " + std::to_string(fromHead) + " chain(s) hang from the head, " +
+                              std::to_string(others) + " from elsewhere");
     }
 }
 

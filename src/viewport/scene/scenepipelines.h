@@ -102,12 +102,33 @@ public:
     /// Builds it against the scene pass (the mesh pipelines' layout, every color write masked).
     void buildDepthCutout(VulkanContext& context, VkRenderPass renderPass, const std::vector<char>& vertSpirv,
                           const std::vector<char>& fragSpirv);
-    /// THE CARTOON RENDERER's masked cards (meshcutout.frag — mesh.frag compiled with
-    /// MESH_CUTOUT): the opaque pipeline's state, both attachments written, over a fragment
-    /// stage that cuts the card along its mask. Null until buildToonCutout.
-    const VulkanPipeline* toonCutout() const { return m_toonCutout.get(); }
-    void buildToonCutout(VulkanContext& context, VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+    /// THE MASKED CARDS of every lit mode (meshcutout.frag — mesh.frag compiled with
+    /// MESH_CUTOUT): the opaque pipeline's state, both attachments written, over a fragment stage
+    /// that cuts the card along its mask (the cartoon renderer's rule, or the photoreal modes'
+    /// per-sample test: Mesh::isCutCard). It was the cartoon renderer's alone until 2026-12-18
+    /// (`toonCutout`). Null until buildCardCutout.
+    const VulkanPipeline* cardCutout() const { return m_cardCutout.get(); }
+    /// The FRINGE of a photoreal cut card (its second draw, in the transparent pass): the same
+    /// shaders over the transparent variant's state — blended over the color and the specular
+    /// target, depth tested, no depth write, the SSS mask masked — where meshcutout.frag blends
+    /// what the cut left of the pixel's coverage into the samples the cut left open. Built with
+    /// cardCutout.
+    const VulkanPipeline* cardFringe() const { return m_cardFringe.get(); }
+    void buildCardCutout(VulkanContext& context, VkRenderPass renderPass, const std::vector<char>& vertSpirv,
                          const std::vector<char>& fragSpirv);
+    /// The masked cards' half of the key light's SHADOW MAP (shadowcutout.vert/.frag): the mesh
+    /// pipelines' layout against the shadow map's depth-only pass — single sample, no color, the
+    /// shadow pass's own depth bias — so a card casts the shape the photoreal modes cut it to.
+    /// Null until buildShadowCutout.
+    const VulkanPipeline* shadowCutout() const { return m_shadowCutout.get(); }
+    void buildShadowCutout(VulkanContext& context, VkRenderPass shadowPass, const std::vector<char>& vertSpirv,
+                           const std::vector<char>& fragSpirv, float depthBiasConstant, float depthBiasSlope);
+    /// A selected ATTACHED model's masked cards in the selection-outline mask, by their own shape
+    /// (outlinecutout.frag over mesh.vert): the mesh pipelines' layout against the OutlineMask's
+    /// pass — one coverage attachment, no depth, no blending. Null until buildOutlineCutout.
+    const VulkanPipeline* outlineCutout() const { return m_outlineCutout.get(); }
+    void buildOutlineCutout(VulkanContext& context, VkRenderPass maskPass, const std::vector<char>& vertSpirv,
+                            const std::vector<char>& fragSpirv);
     const VulkanPipeline& background() const { return *m_background; }   // HDRI backdrop (PBR mode)
     const VulkanPipeline& splat() const { return *m_splat; }             // Gaussian splats, far-first alpha-blended (splatcloud.h)
 
@@ -168,7 +189,10 @@ private:
     std::unique_ptr<VulkanPipeline> m_wire;
     std::unique_ptr<VulkanPipeline> m_hiddenLine;
     std::unique_ptr<VulkanPipeline> m_depthCutout;
-    std::unique_ptr<VulkanPipeline> m_toonCutout;
+    std::unique_ptr<VulkanPipeline> m_cardCutout;
+    std::unique_ptr<VulkanPipeline> m_cardFringe;
+    std::unique_ptr<VulkanPipeline> m_shadowCutout;
+    std::unique_ptr<VulkanPipeline> m_outlineCutout;
     std::unique_ptr<VulkanPipeline> m_splat;
     std::unique_ptr<VulkanPipeline> m_background;
 };

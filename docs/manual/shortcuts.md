@@ -25,7 +25,7 @@ Every control in one place. "Viewport focus" means you have clicked in the 3D vi
 | Middle-drag | anywhere | Pan. |
 | Wheel | normally | Zoom. |
 | Wheel | during a left-drag of a joint | Move the grabbed point toward (scroll down) or away from (scroll up) the camera. |
-| Right-click | on a model or joint | The context menu: pin / unpin, reset joint or limb, mirror limb, delete. |
+| Right-click | on a model or joint | The context menu: pin / unpin, reset joint or limb, mirror limb, delete — and Remove Hair on a figure wearing fitted hair, or on the hair. |
 
 ## Camera
 
@@ -53,7 +53,8 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | `Esc`, right click, or the same key again | while `B` / `S` / `T` is on | Put the joint back as it was |
 | `Esc` | in VR Mode (anywhere in the window) | Leave VR Mode — see [VR Mode](vr.md) |
 | `Esc` | otherwise, anywhere in the window | Deselect whatever is selected — the model and its joint, or the light |
-| `Delete` or `Backspace` | viewport focus, a model selected | Delete the selected model (not undoable; its own steps leave the undo history, the rest stay) |
+| `Delete` or `Backspace` | viewport focus, a model selected | Delete the selected model (not undoable; its own steps leave the undo history, the rest stay; a figure goes with the hair fitted onto her) |
+| `Delete` or `Backspace` | viewport focus, a fitted hair selected | Take that hair off the figure (an undo step) |
 | `Delete` or `Backspace` | viewport focus, a light selected | Delete the selected light (an undo step) |
 | `Ctrl+Z` | | Undo |
 | `Ctrl+Y` or `Ctrl+Shift+Z` | | Redo |
@@ -148,7 +149,7 @@ The [Asset Manager](#asset-manager)'s keys and gestures all work here. In additi
 | Gesture | Action |
 | --- | --- |
 | **Enable soft body physics** | The master switch for everything on the tab |
-| A group's checkbox | Switch that part on or off: the breasts, the buttocks, the thighs, the contact at folded knees and elbows |
+| A group's checkbox | Switch that part on or off: the breasts, the buttocks, the thighs, the contact at folded knees and elbows, the hair |
 | Drag across a dial | Change it in steps of 5; `Shift` + drag in single steps; click to type |
 | The small button beside a dial | Return it to 100, the calibrated amount |
 | **Restore Defaults** | Everything on, every dial at 100 |

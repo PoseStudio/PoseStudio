@@ -69,6 +69,10 @@ void SoftBodyPanel::applyStoredSettings() {
                              static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_THIGH_STRENGTH)) / 100.0f);
     softbody::setFoldContact(storedOn(Constants::PREF_SOFTBODY_FOLDS),
                              static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_FOLD_STRENGTH)) / 100.0f);
+    softbody::setHairMotion(storedOn(Constants::PREF_SOFTBODY_HAIR),
+                            static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_HAIR_HOLD)) / 100.0f,
+                            static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_HAIR_WEIGHT)) / 100.0f,
+                            static_cast<float>(storedPercent(Constants::PREF_SOFTBODY_HAIR_SWAY)) / 100.0f);
 }
 
 SoftBodyPanel::Row SoftBodyPanel::addPercentRow(QFormLayout* form, const char* key, const QString& label, const QString& tip,
@@ -119,13 +123,14 @@ SoftBodyPanel::SoftBodyPanel(ViewportWidget* viewport, QWidget* parent)
 void SoftBodyPanel::buildUi() {
     const propertyrows::ScrollColumn tab = propertyrows::makeScrollColumn(this, QStringLiteral("SoftBodyContent"), 12);
     QVBoxLayout*                     col = tab.column;
+    m_scroll = tab.scroll;
 
     // --- The master switch ---
     QFormLayout* master = propertyrows::addGroup(col, tr("Soft Body Physics"));
     m_enabled = new QCheckBox(tr("Enable soft body physics"));
     m_enabled->setToolTip(tr("Turns the soft body on or off for every figure in the scene. Off, the breasts, the "
-                             "buttocks and the thighs stay as the figure was sculpted, and a folded knee or elbow "
-                             "passes through itself."));
+                             "buttocks and the thighs stay as the figure was sculpted, a folded knee or elbow "
+                             "passes through itself, and the hair keeps the shape it was modelled in, rigid with the head."));
     m_enabled->setProperty("testId", QStringLiteral("softbody.enabled")); // (the scripts' `ui check`)
     master->addRow(m_enabled);
     connect(m_enabled, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_ENABLED, onOff(on)); });
@@ -216,6 +221,36 @@ void SoftBodyPanel::buildUi() {
                                         "one less."),
                                      "softbody.foldamount");
 
+    // --- Hair ---
+    QFormLayout* hair = propertyrows::addGroup(col, tr("Hair"));
+    m_hair = new QCheckBox(tr("Hair hangs and swings"));
+    m_hair->setProperty("testId", QStringLiteral("softbody.hair")); // (the scripts' `ui check`)
+    m_hair->setToolTip(tr("Long hair hangs from the head and falls the way gravity pulls it, swings when the head moves "
+                          "quickly, and rests on the shoulders, the back and the floor instead of passing through "
+                          "them. What lies on the skull, and short hair, rides the head. Off, the hair keeps the shape "
+                          "it was modelled in, rigid with the head. For hair made of cards (strips of hair texture), "
+                          "as most characters' is."));
+    hair->addRow(m_hair);
+    connect(m_hair, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_HAIR, onOff(on)); });
+
+    m_hairHold = addPercentRow(hair, Constants::PREF_SOFTBODY_HAIR_HOLD, tr("Style Hold (%)"),
+                                     tr("How firmly the hair keeps the shape it was styled in. At 100 it stands as modelled "
+                                        "when she stands as imported and gives way to gravity when she bows, lies down or "
+                                        "hangs upside down; at 0 it hangs limp from the head; 200 holds the style almost "
+                                        "rigid."),
+                                     "softbody.hairhold");
+    m_hairWeight = addPercentRow(hair, Constants::PREF_SOFTBODY_HAIR_WEIGHT, tr("Weight (%)"),
+                                 tr("How heavy the hair is. At 100 it stands as styled when she stands as imported; heavier, up "
+                                    "to 200, it droops below its style even standing and hangs lower in every pose; lighter, it "
+                                    "keeps more of its style when she bows or lies down, and at 0 it keeps the shape it was "
+                                    "styled in whatever the pose."),
+                                 "softbody.hairweight");
+    m_hairSway = addPercentRow(hair, Constants::PREF_SOFTBODY_HAIR_SWAY, tr("Sway (%)"),
+                               tr("How freely the hair swings when she moves. At 100 the calibrated swing; less, it follows the "
+                                  "head more closely, and at 0 it moves with the head and falls into its new hang without "
+                                  "swinging past it; more, up to 200, it swings further and for longer."),
+                               "softbody.hairsway");
+
     auto* hint = new QLabel(tr("Every change applies to the figures in the scene at once and is remembered between "
                                "sessions. Nothing here is written into the pose or a pose file."));
     propertyrows::styleHint(hint);
@@ -238,11 +273,20 @@ void SoftBodyPanel::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
     // (One label column over the groups' forms: propertyrows::alignLabelColumn says why at the first show.)
     m_labelColumn.alignOnce();
+    // (A developer lever for the UI shot — the tab is taller than a window:
+    // POSESTUDIO_SOFTBODY_SCROLL=<0..1> scrolls it that fraction of the way down at its show. The
+    // Cartoon tab's POSESTUDIO_CARTOON_SCROLL is its twin.)
+    static const float fraction =
+        qEnvironmentVariableIsSet("POSESTUDIO_SOFTBODY_SCROLL") ? qEnvironmentVariable("POSESTUDIO_SOFTBODY_SCROLL").toFloat() : -1.0f;
+    if (fraction >= 0.0f) {
+        propertyrows::scrollToFraction(m_scroll, fraction);
+    }
 }
 
 void SoftBodyPanel::refresh() {
     const QSignalBlocker b1(m_enabled), b2(m_breasts), b3(m_breastSoftness.box), b4(m_breastBounce.box), b5(m_buttocks),
-        b6(m_buttockSoftness.box), b7(m_folds), b8(m_thighs), b9(m_thighSoftness.box), b10(m_foldAmount.box), b11(m_breastSquish.box), b12(m_breastWeight.box);
+        b6(m_buttockSoftness.box), b7(m_folds), b8(m_thighs), b9(m_thighSoftness.box), b10(m_foldAmount.box), b11(m_breastSquish.box), b12(m_breastWeight.box),
+        b13(m_hair), b14(m_hairHold.box), b15(m_hairWeight.box), b16(m_hairSway.box);
     m_enabled->setChecked(storedOn(Constants::PREF_SOFTBODY_ENABLED));
     m_breasts->setChecked(storedOn(Constants::PREF_SOFTBODY_BREASTS));
     m_breastSoftness.box->setValue(storedPercent(Constants::PREF_SOFTBODY_BREAST_STRENGTH));
@@ -255,6 +299,10 @@ void SoftBodyPanel::refresh() {
     m_thighSoftness.box->setValue(storedPercent(Constants::PREF_SOFTBODY_THIGH_STRENGTH));
     m_folds->setChecked(storedOn(Constants::PREF_SOFTBODY_FOLDS));
     m_foldAmount.box->setValue(storedPercent(Constants::PREF_SOFTBODY_FOLD_STRENGTH));
+    m_hair->setChecked(storedOn(Constants::PREF_SOFTBODY_HAIR));
+    m_hairHold.box->setValue(storedPercent(Constants::PREF_SOFTBODY_HAIR_HOLD));
+    m_hairWeight.box->setValue(storedPercent(Constants::PREF_SOFTBODY_HAIR_WEIGHT));
+    m_hairSway.box->setValue(storedPercent(Constants::PREF_SOFTBODY_HAIR_SWAY));
     // The parts' rows read as off while the master is: what the figure does is the master's say.
     // A dial greys WHOLE — its label and its restore arrow with the box: the arrow of a greyed
     // dial used to stay live, and wrote the preference of a part that was switched off.
@@ -270,6 +318,10 @@ void SoftBodyPanel::refresh() {
     propertyrows::setRowEnabled(m_thighSoftness, on && m_thighs->isChecked());
     m_folds->setEnabled(on);
     propertyrows::setRowEnabled(m_foldAmount, on && m_folds->isChecked());
+    m_hair->setEnabled(on);
+    propertyrows::setRowEnabled(m_hairHold, on && m_hair->isChecked());
+    propertyrows::setRowEnabled(m_hairWeight, on && m_hair->isChecked());
+    propertyrows::setRowEnabled(m_hairSway, on && m_hair->isChecked());
 }
 
 void SoftBodyPanel::applyFromWidgets() {
@@ -283,6 +335,7 @@ void SoftBodyPanel::applyFromWidgets() {
     softbody::setButtockMotion(m_buttocks->isChecked(), share(m_buttockSoftness));
     softbody::setThighMotion(m_thighs->isChecked(), share(m_thighSoftness));
     softbody::setFoldContact(m_folds->isChecked(), share(m_foldAmount));
+    softbody::setHairMotion(m_hair->isChecked(), share(m_hairHold), share(m_hairWeight), share(m_hairSway));
     if (m_viewport) {
         m_viewport->applySoftBodySettings();
     }
@@ -300,12 +353,13 @@ void SoftBodyPanel::store(const char* key, const QString& value) {
 void SoftBodyPanel::storeDefaults() {
     PreferencesManager& prefs = PreferencesManager::instance();
     for (const char* key : {Constants::PREF_SOFTBODY_ENABLED, Constants::PREF_SOFTBODY_BREASTS, Constants::PREF_SOFTBODY_BUTTOCKS,
-                            Constants::PREF_SOFTBODY_THIGHS, Constants::PREF_SOFTBODY_FOLDS}) {
+                            Constants::PREF_SOFTBODY_THIGHS, Constants::PREF_SOFTBODY_FOLDS, Constants::PREF_SOFTBODY_HAIR}) {
         prefs.setValue(key, QStringLiteral("1"));
     }
     for (const char* key : {Constants::PREF_SOFTBODY_BREAST_STRENGTH, Constants::PREF_SOFTBODY_BREAST_BOUNCE,
                             Constants::PREF_SOFTBODY_BREAST_SQUISH, Constants::PREF_SOFTBODY_BREAST_WEIGHT, Constants::PREF_SOFTBODY_BUTTOCK_STRENGTH, Constants::PREF_SOFTBODY_THIGH_STRENGTH,
-                            Constants::PREF_SOFTBODY_FOLD_STRENGTH}) {
+                            Constants::PREF_SOFTBODY_FOLD_STRENGTH, Constants::PREF_SOFTBODY_HAIR_HOLD,
+                            Constants::PREF_SOFTBODY_HAIR_WEIGHT, Constants::PREF_SOFTBODY_HAIR_SWAY}) {
         prefs.setValue(key, QStringLiteral("100"));
     }
 }

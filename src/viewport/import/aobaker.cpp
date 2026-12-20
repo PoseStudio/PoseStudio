@@ -8,7 +8,10 @@
 
 #include "aobaker.h"
 
+#include "decodedimage.h"
+#include "envlever.h" // envSet: POSESTUDIO_AO_TRACE
 #include "modeldata.h"
+#include "opacitymask.h" // maskIsGradient: which masked zones are cards (a shape) and block light
 #include "parallelfor.h"
 
 #include <glm/glm.hpp>
@@ -17,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 namespace pose {
@@ -26,12 +30,45 @@ namespace {
 constexpr int   kSamples = 32;          // hemisphere rays per vertex (cosine-weighted Fibonacci set)
 constexpr float kMaxDistance = 0.6f;    // occlusion range (world units ≈ m): local cavity AO only
 constexpr float kRayEpsilon = 0.003f;   // origin offset along the normal (self-intersection guard)
+// A CARD's rays start half a millimetre off it (2026-12-18): a hair's innermost strands lie within
+// a millimetre or two of its scalp cap and of each other, and started 3 mm off, the cap's rays
+// began above them — the top of a cap under a head of hair read open, and showed through the
+// strands as the cap's own light brown where a render has it in their shade. A card is a sheet:
+// its own triangle is behind its rays, and what a curled card's neighbours block is real.
+// (POSESTUDIO_AO_CARD_OFFSET_AS_SKIN=1: 3 mm, as before — the A/B.)
+constexpr float kCardRayEpsilon = 0.0005f;
+// THE SHADE ON HER (aoOpenness) is read against what is fitted onto her alone, never her own
+// skin: no self-intersection to guard against, and a strand lying a millimetre off her scalp
+// blocks its light.
+constexpr float kShadeRayEpsilon = 0.0002f;
 constexpr std::size_t kMaxOccluderTriangles = 600000; // beyond this, skip the bake (import time)
 constexpr int   kBvhLeafSize = 4;
 
 struct Triangle {
     glm::vec3 a, b, c;
+    /// A CARD's triangle: its mask (the decoded base color, the mask in its alpha) and its corners'
+    /// UVs as the shader reads them; null for an opaque triangle, which blocks every ray it meets.
+    const DecodedImage* mask = nullptr;
+    glm::vec2           ta{0.0f}, tb{0.0f}, tc{0.0f};
+    /// Which way is OUT of the body this triangle is skin of (zero: it does not say — a model's
+    /// own triangles, whose winding is not to be trusted). A ray that leaves it from inside
+    /// started in that body (the file comment of aobaker.h).
+    glm::vec3 outward{0.0f};
 };
+
+/// POSESTUDIO_AO_INSIDE_OPEN=1: a ray that leaves a body from inside is read by its distance, as
+/// every hit was before 2026-12-18 (the A/B of the rule).
+const bool kInsideReadByDistance = envSet("POSESTUDIO_AO_INSIDE_OPEN");
+
+/// Whether a card's mask is solid (half or more) at @p uv — the texel under it, the image tiled
+/// as the sampler tiles it (REPEAT).
+bool solidAt(const DecodedImage& mask, glm::vec2 uv) {
+    const float u = uv.x - std::floor(uv.x);
+    const float v = uv.y - std::floor(uv.y);
+    const uint32_t x = std::min(static_cast<uint32_t>(u * static_cast<float>(mask.width)), mask.width - 1u);
+    const uint32_t y = std::min(static_cast<uint32_t>(v * static_cast<float>(mask.height)), mask.height - 1u);
+    return mask.pixels[(static_cast<std::size_t>(y) * mask.width + x) * 4u + 3u] >= 128u;
+}
 
 // Flat median-split BVH over triangle centroids; stack traversal, closest-hit within tMax.
 struct BvhNode {
@@ -55,14 +92,22 @@ public:
 
     bool empty() const { return m_tris.empty(); }
 
-    /// Closest hit distance in (0, tMax) along the ray, or -1 if none.
-    float raycast(const glm::vec3& origin, const glm::vec3& dir, float tMax) const {
+    /// The closest hit along a ray: its distance in (0, tMax) (-1: none), and whether the ray
+    /// LEAVES that triangle's body there from inside (Triangle::outward).
+    struct Hit {
+        float t = -1.0f;
+        bool  inside = false;
+    };
+
+    Hit raycast(const glm::vec3& origin, const glm::vec3& dir, float tMax) const {
+        Hit out;
         if (m_nodes.empty()) {
-            return -1.0f;
+            return out;
         }
         const glm::vec3 invDir = 1.0f / dir; // IEEE inf on zero components is fine for slab tests
         float best = tMax;
         bool hit = false;
+        bool inside = false;
         int stack[64];
         int top = 0;
         stack[top++] = 0;
@@ -73,10 +118,16 @@ public:
             }
             if (node.left < 0) { // leaf
                 for (uint32_t i = 0; i < node.triCount; ++i) {
-                    const float t = intersect(m_tris[node.firstTri + i], origin, dir, best);
-                    if (t > 0.0f) {
+                    const Triangle& tri = m_tris[node.firstTri + i];
+                    float           u = 0.0f;
+                    float           v = 0.0f;
+                    const float     t = intersect(tri, origin, dir, best, u, v);
+                    // (A card stops the ray only where its mask is solid at the point met.)
+                    if (t > 0.0f &&
+                        (tri.mask == nullptr || solidAt(*tri.mask, tri.ta * (1.0f - u - v) + tri.tb * u + tri.tc * v))) {
                         best = t;
                         hit = true;
+                        inside = glm::dot(tri.outward, dir) > 0.0f;
                     }
                 }
             } else if (top + 2 <= static_cast<int>(sizeof(stack) / sizeof(stack[0]))) {
@@ -88,7 +139,11 @@ public:
                 stack[top++] = node.right;
             }
         }
-        return hit ? best : -1.0f;
+        if (hit) {
+            out.t = best;
+            out.inside = inside;
+        }
+        return out;
     }
 
 private:
@@ -139,9 +194,10 @@ private:
         return tEnter <= tExit && tExit > 0.0f;
     }
 
-    // Möller–Trumbore, two-sided (imported winding is inconsistent). Returns t in (0, tMax) or -1.
+    // Möller–Trumbore, two-sided (imported winding is inconsistent). Returns t in (0, tMax) or -1,
+    // with the hit's barycentric coordinates (of corners b and c) in @p u and @p v.
     static float intersect(const Triangle& tri, const glm::vec3& origin, const glm::vec3& dir,
-                           float tMax) {
+                           float tMax, float& u, float& v) {
         const glm::vec3 e1 = tri.b - tri.a;
         const glm::vec3 e2 = tri.c - tri.a;
         const glm::vec3 p = glm::cross(dir, e2);
@@ -151,12 +207,12 @@ private:
         }
         const float invDet = 1.0f / det;
         const glm::vec3 s = origin - tri.a;
-        const float u = glm::dot(s, p) * invDet;
+        u = glm::dot(s, p) * invDet;
         if (u < 0.0f || u > 1.0f) {
             return -1.0f;
         }
         const glm::vec3 q = glm::cross(s, e1);
-        const float v = glm::dot(dir, q) * invDet;
+        v = glm::dot(dir, q) * invDet;
         if (v < 0.0f || u + v > 1.0f) {
             return -1.0f;
         }
@@ -194,27 +250,71 @@ bool castsOcclusion(const MeshData& mesh) {
     return mesh.opacity >= 0.999f && !mesh.hasOpacityMask && !(mesh.transmission > 0.5f);
 }
 
-} // namespace
+/// The MASK a CUTOUT CARD blocks light through, or null for a zone that is no card: a masked zone
+/// whose mask is a SHAPE (opacitymask.h — hair, its cap, lashes, brows), at half its opacity or
+/// more and transmitting no more than half. Its mask is the decoded base color's alpha (the decode
+/// layer bakes it there, onto a white canvas for a zone with no base color map of its own). A
+/// gradient — an eye's occlusion shadow, a tear line — casts nothing, as before.
+const DecodedImage* cardMask(const MeshData& mesh) {
+    const DecodedImage* image = mesh.diffuseImage.get();
+    if (!mesh.hasOpacityMask || mesh.opacity < 0.5f || mesh.transmission > 0.5f || image == nullptr ||
+        image->width == 0 || image->height == 0 ||
+        image->pixels.size() < static_cast<std::size_t>(image->width) * image->height * 4u || maskIsGradient(image)) {
+        return nullptr;
+    }
+    return image;
+}
 
-void bakeVertexAO(ModelData& data) {
-    // Occluders: every triangle of the meshes that block light (castsOcclusion) across the model.
-    //
-    // Check the cap BEFORE materializing anything: a 50M-triangle OBJ would otherwise push
-    // ~1.8 GB into `tris` only to throw it away at the cap check.
-    std::size_t opaqueTriangles = 0;
-    for (const MeshData& mesh : data.meshes) {
-        if (!castsOcclusion(mesh)) {
-            continue;
+/// A vertex's UV as the shader reads it (mesh.vert): the zone's tiling, then its rotation about
+/// the UV origin, then its offset.
+glm::vec2 shaderUv(const MeshData& mesh, glm::vec2 uv) {
+    glm::vec2 scaled = uv * mesh.uvTiling;
+    if (mesh.uvRotation != 0.0f) {
+        const float c = std::cos(mesh.uvRotation);
+        const float s = std::sin(mesh.uvRotation);
+        scaled = glm::vec2(c * scaled.x + s * scaled.y, -s * scaled.x + c * scaled.y);
+    }
+    return scaled + mesh.uvOffset;
+}
+
+bool finitePoint(const glm::vec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
+
+/// How many of @p mesh's vertices are baked ray by ray: all of them, less the ones ADDED between two
+/// of the file's (MeshData::between — the last of the list, each blended from two baked ones). All
+/// of them where that list does not stand for the vertices as they are (the geometry replaced since,
+/// or a source out of the baked range), and with POSESTUDIO_AO_BAKE_ADDED set (the A/B).
+std::size_t bakedVertexCount(const MeshData& mesh) {
+    static const bool bakeAdded = envSet("POSESTUDIO_AO_BAKE_ADDED");
+    const std::size_t all = mesh.vertices.size();
+    if (bakeAdded || mesh.between.empty() || mesh.between.size() >= all || !mesh.fileVertices.empty()) {
+        return all;
+    }
+    const std::size_t baked = all - mesh.between.size();
+    for (const MeshData::Between& from : mesh.between) {
+        if (from.a >= baked || from.b >= baked) {
+            return all;
         }
-        opaqueTriangles += mesh.indices.size() / 3;
     }
-    if (opaqueTriangles == 0 || opaqueTriangles > kMaxOccluderTriangles) {
-        return; // nothing to occlude, or huge model: leave every vertex fully lit vs stalling
-    }
-    std::vector<Triangle> tris;
-    tris.reserve(opaqueTriangles);
+    return baked;
+}
+
+/// How many triangles of @p data block light: its opaque meshes' and its cards'.
+std::size_t castingTriangleCount(const ModelData& data) {
+    std::size_t count = 0;
     for (const MeshData& mesh : data.meshes) {
-        if (!castsOcclusion(mesh)) {
+        if (castsOcclusion(mesh) || cardMask(mesh) != nullptr) {
+            count += mesh.indices.size() / 3;
+        }
+    }
+    return count;
+}
+
+/// Appends every triangle of @p data that blocks light — its opaque meshes', its cards' with their
+/// masks — to @p tris.
+void collectCasting(const ModelData& data, std::vector<Triangle>& tris) {
+    for (const MeshData& mesh : data.meshes) {
+        const DecodedImage* mask = cardMask(mesh);
+        if (!castsOcclusion(mesh) && mask == nullptr) {
             continue;
         }
         // (A triangle that names a vertex the mesh has not got, or has a corner at a position
@@ -222,7 +322,6 @@ void bakeVertexAO(ModelData& data) {
         // meshrepair.h — but the bake is also run on models that came another way, and one NaN
         // among the centroids makes the tree's median split compare by an order that is none.)
         const std::size_t vertexCount = mesh.vertices.size();
-        const auto        finite = [](const glm::vec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); };
         for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
             const uint32_t i0 = mesh.indices[i], i1 = mesh.indices[i + 1], i2 = mesh.indices[i + 2];
             if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) {
@@ -231,34 +330,150 @@ void bakeVertexAO(ModelData& data) {
             const glm::vec3& a = mesh.vertices[i0].pos;
             const glm::vec3& b = mesh.vertices[i1].pos;
             const glm::vec3& c = mesh.vertices[i2].pos;
-            if (!finite(a) || !finite(b) || !finite(c)) {
+            if (!finitePoint(a) || !finitePoint(b) || !finitePoint(c)) {
                 continue;
             }
-            tris.push_back({a, b, c});
+            Triangle tri{a, b, c};
+            if (mask != nullptr) {
+                tri.mask = mask;
+                tri.ta = shaderUv(mesh, mesh.vertices[i0].uv);
+                tri.tb = shaderUv(mesh, mesh.vertices[i1].uv);
+                tri.tc = shaderUv(mesh, mesh.vertices[i2].uv);
+            }
+            tris.push_back(tri);
         }
     }
+}
+
+/// One hemisphere's openness about @p n from @p pos against @p bvh: 1 open … 0 occluded at the
+/// point itself. Each ray is blocked by the nearest thing it meets, the harder the nearer — and
+/// in full where it leaves a body from inside (Triangle::outward).
+float opennessAbout(const Bvh& bvh, const std::vector<glm::vec3>& hemisphere, const glm::vec3& pos, const glm::vec3& n,
+                    float epsilon = kRayEpsilon, float spin = 0.0f) {
+    // Tangent frame about the normal for the hemisphere directions — turned by @p spin about it,
+    // where neighbours are to sample different directions (aoOpenness).
+    const glm::vec3 helper = (std::abs(n.y) < 0.99f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+    glm::vec3       tangent = glm::normalize(glm::cross(helper, n));
+    glm::vec3       bitangent = glm::cross(n, tangent);
+    if (spin != 0.0f) {
+        const glm::vec3 turned = std::cos(spin) * tangent + std::sin(spin) * bitangent;
+        tangent = turned;
+        bitangent = glm::cross(n, turned);
+    }
+    const glm::vec3 origin = pos + n * epsilon;
+
+    float occlusion = 0.0f;
+    for (const glm::vec3& h : hemisphere) {
+        const glm::vec3 dir = tangent * h.x + bitangent * h.y + n * h.z;
+        const Bvh::Hit  hit = bvh.raycast(origin, dir, kMaxDistance);
+        if (hit.t > 0.0f) {
+            occlusion += (hit.inside && !kInsideReadByDistance) ? 1.0f : 1.0f - hit.t / kMaxDistance; // nearer blockers occlude harder
+        }
+    }
+    return glm::clamp(1.0f - occlusion / static_cast<float>(hemisphere.size()), 0.0f, 1.0f);
+}
+
+} // namespace
+
+/// See aobaker.h. (Its tree is the bake's own; the images its masks point into are held here.)
+class AoCaster {
+public:
+    AoCaster(std::vector<Triangle> tris, std::vector<DecodedImagePtr> images)
+        : bvh(std::move(tris)), images(std::move(images)) {}
+
+    Bvh                         bvh;
+    std::vector<DecodedImagePtr> images;
+};
+
+std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data) {
+    const std::size_t count = castingTriangleCount(data);
+    if (count == 0 || count > kMaxOccluderTriangles) {
+        return nullptr;
+    }
+    std::vector<Triangle> tris;
+    tris.reserve(count);
+    collectCasting(data, tris);
+    if (tris.empty()) {
+        return nullptr;
+    }
+    std::vector<DecodedImagePtr> images;
+    for (const MeshData& mesh : data.meshes) {
+        if (cardMask(mesh) != nullptr && std::find(images.begin(), images.end(), mesh.diffuseImage) == images.end()) {
+            images.push_back(mesh.diffuseImage);
+        }
+    }
+    std::shared_ptr<const AoCaster> caster = std::make_shared<AoCaster>(std::move(tris), std::move(images));
+    return caster;
+}
+
+std::vector<float> aoOpenness(const AoCaster& caster, const std::vector<glm::vec3>& positions,
+                              const std::vector<glm::vec3>& normals) {
+    std::vector<float> open(positions.size(), 1.0f);
+    if (positions.empty() || normals.size() != positions.size() || caster.bvh.empty()) {
+        return open;
+    }
+    const std::vector<glm::vec3> hemisphere = cosineHemisphere(kSamples);
+    constexpr std::size_t        kBlock = 512;
+    const std::size_t            blocks = (positions.size() + kBlock - 1) / kBlock;
+    parallelFor(static_cast<int>(blocks), [&](int b) {
+        const std::size_t first = static_cast<std::size_t>(b) * kBlock;
+        const std::size_t last = std::min(first + kBlock, positions.size());
+        for (std::size_t i = first; i < last; ++i) {
+            const float length = glm::length(normals[i]);
+            if (!(length > 1e-6f) || !finitePoint(positions[i])) {
+                continue; // (no direction to open toward: left open)
+            }
+            // Each point's rays turned by its own share of a turn (the golden-ratio sequence): the
+            // same 32 directions at every point make whole patches of skin meet the same strands
+            // and miss the same gaps — blotches; turned apart, the error is each point's own,
+            // which the caller's smoothing takes out.
+            const float spin = 6.2831853f * std::fmod(static_cast<float>(i) * 0.6180339887f, 1.0f);
+            open[i] = opennessAbout(caster.bvh, hemisphere, positions[i], normals[i] / length, kShadeRayEpsilon, spin);
+        }
+    });
+    return open;
+}
+
+void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders, const std::vector<glm::vec3>& extraOutward) {
+    // Occluders: every triangle of the meshes that block light — opaque ones (castsOcclusion) and
+    // cards through their masks (cardMask) — across the model, and the extra ones handed over.
+    //
+    // Check the cap BEFORE materializing anything: a 50M-triangle OBJ would otherwise push
+    // ~1.8 GB into `tris` only to throw it away at the cap check.
+    std::size_t occluderTriangles = extraOccluders.size() / 3 + castingTriangleCount(data);
+    if (occluderTriangles == 0 || occluderTriangles > kMaxOccluderTriangles) {
+        return; // nothing to occlude, or huge model: leave every vertex fully lit vs stalling
+    }
+    std::vector<Triangle> tris;
+    tris.reserve(occluderTriangles);
+    const bool outwardGiven = extraOutward.size() * 3 == extraOccluders.size() - extraOccluders.size() % 3;
+    for (std::size_t i = 0; i + 2 < extraOccluders.size(); i += 3) {
+        const glm::vec3& a = extraOccluders[i];
+        const glm::vec3& b = extraOccluders[i + 1];
+        const glm::vec3& c = extraOccluders[i + 2];
+        if (finitePoint(a) && finitePoint(b) && finitePoint(c)) {
+            Triangle tri{a, b, c};
+            if (outwardGiven && finitePoint(extraOutward[i / 3])) {
+                tri.outward = extraOutward[i / 3];
+            }
+            tris.push_back(tri);
+        }
+    }
+    collectCasting(data, tris);
     const Bvh bvh(std::move(tris));
     const std::vector<glm::vec3> hemisphere = cosineHemisphere(kSamples);
 
-    // One vertex's bake: it reads the tree and writes its own `ao`, nothing else.
-    const auto bakeVertex = [&](Vertex& v) {
+    // One vertex's bake: it reads the tree and writes its own `ao`, nothing else. A CARD's vertex
+    // takes the more open of its two sides (see the header).
+    const auto bakeVertex = [&](Vertex& v, bool card) {
         const glm::vec3 n = glm::normalize(v.normal);
-        // Tangent frame about the vertex normal for the hemisphere directions.
-        const glm::vec3 helper =
-            (std::abs(n.y) < 0.99f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
-        const glm::vec3 tangent = glm::normalize(glm::cross(helper, n));
-        const glm::vec3 bitangent = glm::cross(n, tangent);
-        const glm::vec3 origin = v.pos + n * kRayEpsilon;
-
-        float occlusion = 0.0f;
-        for (const glm::vec3& h : hemisphere) {
-            const glm::vec3 dir = tangent * h.x + bitangent * h.y + n * h.z;
-            const float t = bvh.raycast(origin, dir, kMaxDistance);
-            if (t > 0.0f) {
-                occlusion += 1.0f - t / kMaxDistance; // nearer blockers occlude harder
-            }
+        static const bool  cardsAsSkin = envSet("POSESTUDIO_AO_CARD_OFFSET_AS_SKIN");
+        const float        epsilon = (card && !cardsAsSkin) ? kCardRayEpsilon : kRayEpsilon;
+        float              ao = opennessAbout(bvh, hemisphere, v.pos, n, epsilon);
+        if (card && ao < 1.0f) {
+            ao = std::max(ao, opennessAbout(bvh, hemisphere, v.pos, -n, epsilon));
         }
-        v.ao = glm::clamp(1.0f - occlusion / static_cast<float>(kSamples), 0.0f, 1.0f);
+        v.ao = ao;
     };
 
     // ONE parallel loop over fixed blocks of vertices across ALL the meshes. parallelFor started
@@ -271,20 +486,55 @@ void bakeVertexAO(ModelData& data) {
         MeshData*   mesh;
         std::size_t first;
         std::size_t count;
+        bool        card;
     };
     constexpr std::size_t kBlockVertices = 512;
     std::vector<Block>    blocks;
     for (MeshData& mesh : data.meshes) {
-        for (std::size_t first = 0; first < mesh.vertices.size(); first += kBlockVertices) {
-            blocks.push_back({&mesh, first, std::min(kBlockVertices, mesh.vertices.size() - first)});
+        const bool        card = cardMask(mesh) != nullptr;
+        const std::size_t baked = bakedVertexCount(mesh);
+        for (std::size_t first = 0; first < baked; first += kBlockVertices) {
+            blocks.push_back({&mesh, first, std::min(kBlockVertices, baked - first), card});
         }
     }
     parallelFor(static_cast<int>(blocks.size()), [&](int b) {
         const Block& block = blocks[static_cast<std::size_t>(b)];
         for (std::size_t i = 0; i < block.count; ++i) {
-            bakeVertex(block.mesh->vertices[block.first + i]);
+            bakeVertex(block.mesh->vertices[block.first + i], block.card);
         }
     });
+    // The vertices added between two of the file's (MeshData::between): the two's, blended.
+    for (MeshData& mesh : data.meshes) {
+        const std::size_t baked = bakedVertexCount(mesh);
+        for (std::size_t v = baked; v < mesh.vertices.size(); ++v) {
+            const MeshData::Between& from = mesh.between[v - baked];
+            mesh.vertices[v].ao = glm::mix(mesh.vertices[from.a].ao, mesh.vertices[from.b].ao, from.t);
+        }
+    }
+
+    // POSESTUDIO_AO_TRACE=1: what each zone came out at — whether it casts (opaque), casts
+    // through its mask (a card) or only receives, and its occlusion's mean, tenth and middle.
+    static const bool trace = envSet("POSESTUDIO_AO_TRACE");
+    if (trace) {
+        std::fprintf(stderr, "[ao] %zu occluder triangles (%zu extra)\n", occluderTriangles, extraOccluders.size() / 3);
+        for (const MeshData& mesh : data.meshes) {
+            std::vector<float> values;
+            values.reserve(mesh.vertices.size());
+            double sum = 0.0;
+            for (const Vertex& v : mesh.vertices) {
+                values.push_back(v.ao);
+                sum += v.ao;
+            }
+            if (values.empty()) {
+                continue;
+            }
+            std::sort(values.begin(), values.end());
+            const char* kind = castsOcclusion(mesh) ? "casts" : (cardMask(mesh) != nullptr ? "card" : "receives");
+            std::fprintf(stderr, "[ao]   %-24s %7zu vertices  %-8s  mean %.3f  p10 %.3f  p50 %.3f\n", mesh.name.c_str(),
+                         values.size(), kind, sum / static_cast<double>(values.size()), values[values.size() / 10],
+                         values[values.size() / 2]);
+        }
+    }
 }
 
 } // namespace pose

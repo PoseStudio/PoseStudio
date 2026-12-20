@@ -545,6 +545,15 @@ public:
     bool fleshBorrowed(int node) const {
         return node >= 0 && static_cast<std::size_t>(node) < m_fleshBorrowed.size() && m_fleshBorrowed[static_cast<std::size_t>(node)];
     }
+    /// More of @p node's flesh for the FLOOR alone (bind space): its extreme points are found again
+    /// over what it had and @p points. THE HAIR that rides the head (armaturehair.cpp) is no skin
+    /// the body's collisions read, but the head lying on the floor rests on it. @p owner names
+    /// whose points they are — null: the figure's own, for good; else an object attached to her (a
+    /// hair fitted onto her: Armature::follow), whose points removeFloorFlesh takes away again.
+    void addFloorFlesh(int node, const std::vector<glm::vec3>& points, const void* owner = nullptr);
+    /// Takes away the floor flesh @p owner added (addFloorFlesh): each node it reached has its
+    /// extreme points found again over the flesh it was fitted with and every other owner's.
+    void removeFloorFlesh(const void* owner);
 
     // =============================================================================================
     // 6. THE BODY VOLUMES: self-collision capsules (bodyvolume.h; ikrigvolumes.cpp).
@@ -1164,6 +1173,22 @@ private:
     /// the support of its flesh; empty for a bone without a fit (foot-class, token, too little skin).
     std::vector<std::vector<glm::vec3>> m_fleshPoints;
     std::vector<char>                   m_fleshBorrowed; ///< Per bone: its flesh points are a neighbour's (see fleshPoints()).
+    /// Per bone: the flesh points it was FITTED with, kept the first time floor flesh is added to it
+    /// (addFloorFlesh) — what its extremes are found again over (with what is added) — and whether
+    /// they are kept.
+    std::vector<std::vector<glm::vec3>> m_fleshFitted;
+    std::vector<char>                   m_fleshFittedKept;
+    /// The floor flesh added to the joints (addFloorFlesh), in the order it came: whose, which joint,
+    /// and the points (about the joint, bind frame).
+    struct FloorFlesh {
+        const void*            owner = nullptr;
+        int                    node = -1;
+        std::vector<glm::vec3> points;
+    };
+    std::vector<FloorFlesh>             m_floorFlesh;
+    /// @p node's extremes found again over its fitted flesh and every addition to it, in order; the
+    /// clearances read off the rotations as they stand (addFloorFlesh, removeFloorFlesh).
+    void refitFloorFlesh(std::size_t node);
     std::vector<char>                   m_incidentalContact; ///< Per bone: see setIncidentalContacts().
     std::vector<char>                   m_hangingFoot;       ///< Per bone: see setHangingFeet().
     std::vector<int>                    m_joinedNodes;       ///< See setJoinedNodes().

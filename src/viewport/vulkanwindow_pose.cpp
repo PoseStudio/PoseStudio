@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <utility>
 
 namespace pose {
@@ -559,7 +560,7 @@ void VulkanWindow::deleteSelectedObject() {
 }
 
 void VulkanWindow::deleteModel(int index) {
-    if (!m_renderer || index < 0) {
+    if (!m_renderer || scene().modelOrNull(index) == nullptr) {
         return;
     }
     // Deleting the dragged figure mid-gesture (left button still held while the context menu
@@ -567,6 +568,27 @@ void VulkanWindow::deleteModel(int index) {
     // first — a settle or fall would otherwise keep ticking past the delete and retarget to
     // whatever figure remains.
     closeOpenPoseEdits();
+    // A piece ATTACHED to a figure — her hair — is taken off her: one undo entry, as the context
+    // menu's Remove Hair is (vulkanwindow_hair.cpp). She stays.
+    if (scene().attachedToIndex(index) >= 0) {
+        removeAttachment(index);
+        return;
+    }
+    // A FIGURE goes with every piece attached to her — the highest index first, so each removal
+    // leaves the ones still to go where they are (a piece is added after its figure, so hers come
+    // after her and she goes last).
+    std::vector<int> doomed = scene().attachmentsOf(index);
+    doomed.push_back(index);
+    std::sort(doomed.begin(), doomed.end(), std::greater<int>());
+    for (const int i : doomed) {
+        eraseModel(i);
+    }
+}
+
+void VulkanWindow::eraseModel(int index) {
+    if (!m_renderer || scene().modelOrNull(index) == nullptr) {
+        return;
+    }
     softTailModelRemoved(index); // (the soft tail's indices follow the models')
     m_renderer->deleteModel(static_cast<std::size_t>(index));
     // THE HISTORY KEEPS WHAT IS NOT THE DELETED MODEL'S. Its own entries — its poses, its
@@ -579,7 +601,8 @@ void VulkanWindow::deleteModel(int index) {
     // undoable.
     const auto prune = [index](std::vector<UndoEntry>& stack) {
         const auto ofAModel = [](const UndoEntry& e) {
-            return e.kind == UndoEntry::Kind::Pose || e.kind == UndoEntry::Kind::Material;
+            return e.kind == UndoEntry::Kind::Pose || e.kind == UndoEntry::Kind::Material ||
+                   e.kind == UndoEntry::Kind::Attachments;
         };
         stack.erase(std::remove_if(stack.begin(), stack.end(),
                                    [&](const UndoEntry& e) { return ofAModel(e) && e.figure == index; }),

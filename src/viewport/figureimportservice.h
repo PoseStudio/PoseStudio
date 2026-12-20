@@ -37,6 +37,16 @@ public:
     /// lets a failure be answered — "Locate Content Folder…" where the figure's data was not
     /// found, a message otherwise; false for the startup / command-line drain, which shows nothing.
     static bool importInto(VulkanRenderer& renderer, const QString& path, bool showProgress);
+
+    /// Fits the WEARABLE @p path (a hair preset) onto the figure at @p figureIndex of @p renderer's
+    /// scene and adds it as a model of its own ATTACHED to her (Scene::addModel's attachTo): loaded
+    /// against what her import kept of her (Model::fitBasis, FigureImporter::loadWearable) — her
+    /// library, the configured content folders and the wearable's own library as the roots — and
+    /// uploaded through the pipeline every import shares. She is not touched. @p showProgress drives
+    /// a modal staged dialog; nothing else is shown — a failure is logged, false is returned and
+    /// @p failure (optional) says why, for the caller's message.
+    static bool attachInto(VulkanRenderer& renderer, const QString& path, int figureIndex, bool showProgress,
+                           QString* failure = nullptr);
 };
 
 } // namespace pose

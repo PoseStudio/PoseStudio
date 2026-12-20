@@ -36,7 +36,9 @@
  */
 
 #include "figureimporter.h"
+#include "followeraddons.h" // the wearable's smooth follow, asked directly
 #include "figuremodel.h" // the model step: the unit scale, the floor
+#include "figurescope.h" // what kind of figure file a file is (a wearable, strand-based hair)
 #include "figureutils.h" // … and the reference parser
 #include "uriresolver.h" // the reference checks ask the resolver itself
 
@@ -56,6 +58,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <initializer_list>
 #include <string>
 #include <system_error>
@@ -1206,6 +1209,262 @@ void checkModelStep(const fs::path& library, const fs::path& presets) {
           "and she is put on the floor too");
 }
 
+// --- 39. A wearable's shape follows hers smoothly ---
+/// THE SMOOTH FOLLOW (followWearableShape): a wearable standing off a shaped figure's skin — hair —
+/// follows her shape by a smooth field, so that a strand's points move alike. On a flat patch of
+/// cage, a vertex every 2 cm, whose morph moves it out by half of how far along x it lies (a shape
+/// that grows steadily across it): a strand 5 cm over the patch, a point every 2 mm.
+void checkWearableFollow() {
+    checktool::section("a wearable follows a shaped figure smoothly (the strands of hair standing off her skin)");
+    std::vector<glm::vec3> cage, deltas;
+    for (int ix = -10; ix <= 10; ++ix) {
+        for (int iz = -10; iz <= 10; ++iz) {
+            cage.push_back(glm::vec3(2.0f * static_cast<float>(ix), 0.0f, 2.0f * static_cast<float>(iz)));
+            deltas.push_back(glm::vec3(0.0f, 0.5f * cage.back().x, 0.0f));
+        }
+    }
+    const std::vector<uint8_t> eligible(cage.size(), 1);
+    pose::FigureData           hair;
+    hair.meshes.resize(2);
+    std::vector<pose::Vertex>& strand = hair.meshes[0].vertices;
+    for (int i = 0; i <= 50; ++i) {
+        pose::Vertex v{};
+        v.pos = glm::vec3(-5.0f + 0.2f * static_cast<float>(i), 5.0f, 0.3f);
+        strand.push_back(v);
+    }
+    pose::Vertex onSkin{}, farOff{};
+    onSkin.pos = glm::vec3(4.0f, 0.0f, 2.0f); // (on a cage vertex)
+    farOff.pos = glm::vec3(4.0f, 30.0f, 2.0f); // (30 cm from her)
+    strand.push_back(onSkin);
+    strand.push_back(farOff);
+    // ... and a strand that stands straight up from her, from 10 cm off to 22.
+    std::vector<pose::Vertex>& rising = hair.meshes[1].vertices;
+    for (int i = 0; i <= 60; ++i) {
+        pose::Vertex v{};
+        v.pos = glm::vec3(4.0f, 10.0f + 0.2f * static_cast<float>(i), 0.3f);
+        rising.push_back(v);
+    }
+    pose::followWearableShape(hair, cage, deltas, eligible);
+    float risingStep = 0.0f;
+    for (int i = 0; i < 60; ++i) {
+        const float a = rising[static_cast<std::size_t>(i)].pos.y - (10.0f + 0.2f * static_cast<float>(i));
+        const float b = rising[static_cast<std::size_t>(i) + 1].pos.y - (10.0f + 0.2f * static_cast<float>(i + 1));
+        risingStep = std::max(risingStep, std::abs(b - a));
+    }
+    // A strand's points move alike: no step between two neighbours (the nearest cage vertex alone
+    // gives every 2 cm of strand one shift and steps a centimetre between them), and the strand
+    // keeps the shape's own slope.
+    float step = 0.0f, offSlope = 0.0f;
+    for (int i = 0; i < 50; ++i) {
+        const float a = strand[static_cast<std::size_t>(i)].pos.y, b = strand[static_cast<std::size_t>(i) + 1].pos.y;
+        step = std::max(step, std::abs(b - a));
+    }
+    for (int i = 0; i <= 50; ++i) {
+        const pose::Vertex& v = strand[static_cast<std::size_t>(i)];
+        offSlope = std::max(offSlope, std::abs((v.pos.y - 5.0f) - 0.5f * v.pos.x));
+    }
+    char detail[280];
+    std::snprintf(detail, sizeof detail, "the largest step between two points 2 mm apart %.2f mm; the furthest from the shape's own slope %.2f mm; "
+                  "on the skin moved %.2f mm of 20; 30 cm off moved %.2f mm of 20; standing up from her, the largest step %.2f mm",
+                  static_cast<double>(step * 10.0f), static_cast<double>(offSlope * 10.0f),
+                  static_cast<double>((strand[51].pos.y - 0.0f) * 10.0f), static_cast<double>((strand[52].pos.y - 30.0f) * 10.0f),
+                  static_cast<double>(risingStep * 10.0f));
+    check(step <= 0.15f, "a strand 5 cm off the skin: no two neighbouring points are moved more than 1.5 mm apart", detail);
+    check(offSlope <= 0.1f, "... and the strand takes the shape's own slope, within a millimetre", detail);
+    check(std::abs(strand[51].pos.y - 2.0f) <= 0.01f, "a point on the skin goes with the skin under it", detail);
+    check(std::abs(strand[52].pos.y - 32.0f) <= 0.5f, "a point 30 cm from her still goes with her", detail);
+    check(risingStep <= 0.15f, "... and there is no distance from her at which a strand stops following (a strand from 10 to 22 cm off, no step)",
+          detail);
+}
+
+// --- 38. Wearables: loaded against the figure they are fitted onto, subdivided as their files say ---
+void checkWearables(const fs::path& library, const fs::path& presets) {
+    // The library's follower — the Lashes, one quad — fitted onto the figure as a WEARABLE: a scene
+    // node fitted to her (conform_target), its geometry instance saying what kind of surface it is.
+    const auto piece = [](const std::string& id, const json& instanceKeys, bool fitted = true) {
+        json instance = {{"id", id + " Shape"}, {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Shape"}};
+        for (const auto& [key, value] : instanceKeys.items()) {
+            instance[key] = value;
+        }
+        json node = {{"id", id},
+                     {"url", "/data/Maker/Lashes/Lashes.dsf#Lashes%20Figure"},
+                     {"geometries", json::array({instance})}};
+        if (fitted) {
+            node["conform_target"] = "#Figure";
+        } else {
+            node["parent"] = "#Figure"; // (a prop on a bone: attached, not fitted)
+        }
+        return node;
+    };
+    const auto writeWearable = [&](const std::string& name, json nodes, json modifiers = json::array()) {
+        const fs::path file = presets / (name + ".duf");
+        writeJson(file, {{"file_version", "0.6.0.0"},
+                         {"asset_info", {{"type", "wearable"}}},
+                         {"scene", {{"nodes", std::move(nodes)}, {"modifiers", std::move(modifiers)}}}});
+        return file.string();
+    };
+    const auto boneY = [](const pose::ModelData& model, const std::string& name) {
+        for (const pose::ModelBone& b : model.bones) {
+            if (b.name == name) {
+                return static_cast<double>(b.bindGlobal[3].y);
+            }
+        }
+        return -1e9;
+    };
+
+    // THE FIGURE SHE IS: imported once, with what a wearable needs of her (FigureData::fitBasis) —
+    // and authored 7 cm off the floor, so that putting her on it moves her (toModelData).
+    json raised = baseFigure();
+    for (auto& vertex : raised["geometry_library"][0]["vertices"]["values"]) {
+        vertex[1] = vertex[1].get<double>() + 7.0;
+    }
+    writeJson(library / "data/Maker/Wearer/Wearer.dsf", raised);
+    pose::FigureData wearer = load(library, library / "data/Maker/Wearer/Wearer.dsf");
+    const std::shared_ptr<pose::FigureFitBasis> basis = wearer.fitBasis;
+    const std::vector<pose::FigureBone> herBones = wearer.bones;
+    check(basis != nullptr && !herBones.empty() && basis->bones.size() == herBones.size(),
+          "a figure comes with what a wearable fitted onto her later needs of her: her skeleton, in her order "
+          "(fitBasis)");
+    if (basis == nullptr) {
+        return;
+    }
+    const pose::ModelData her = pose::toModelData(std::move(wearer));
+    check(std::abs(basis->floorShift - 0.07f) < 1e-4f,
+          "… and putting her on the floor records how far she was moved down (" + std::to_string(basis->floorShift) +
+              "), for a wearable to be moved alike");
+
+    // A wearable LOADED AGAINST HER (FigureImporter::loadWearable): she is not imported again.
+    const auto fit = [&](const std::string& file) {
+        try {
+            return pose::FigureImporter().loadWearable(file, {library.string()}, *basis);
+        } catch (const std::exception& e) {
+            check(false, std::string("a wearable loads against the figure (") + e.what() + ")");
+            return pose::FigureData();
+        }
+    };
+    // How many render vertices the wearable @p file brought.
+    const auto verticesOf = [](const pose::FigureData& fig, const std::string& file) {
+        std::size_t n = 0;
+        for (const pose::FigureMesh& m : fig.meshes) {
+            if (m.wearable == file) {
+                n += m.vertices.size();
+            }
+        }
+        return n;
+    };
+    const auto lowestOf = [](const pose::FigureData& fig) {
+        float lowest = 1e9f;
+        for (const pose::FigureMesh& m : fig.meshes) {
+            for (const pose::Vertex& v : m.vertices) {
+                lowest = std::min(lowest, v.pos.y);
+            }
+        }
+        return lowest;
+    };
+
+    // Subdivided AS ITS FILE SAYS: the quad has 4 corners, once subdivided 9 points.
+    const std::string polygon = writeWearable("Polygon Lashes", json::array({piece("Lashes Figure", {{"type", "polygon_mesh"}})}));
+    const std::string surface = writeWearable(
+        "Surface Lashes", json::array({piece("Lashes Figure", {{"type", "subdivision_surface"}, {"current_subdivision_level", 1}})}));
+    const std::string baseLevel = writeWearable(
+        "Base Level Lashes", json::array({piece("Lashes Figure", {{"type", "subdivision_surface"}, {"current_subdivision_level", 0}})}));
+    const std::string silent = writeWearable("Silent Lashes", json::array({piece("Lashes Figure", json::object())}));
+    pose::FigureData asPolygon = fit(polygon);
+    const pose::FigureData asSurface = fit(surface);
+    const pose::FigureData asBaseLevel = fit(baseLevel);
+    const pose::FigureData asSilent = fit(silent);
+    std::size_t total = 0;
+    for (const pose::FigureMesh& m : asPolygon.meshes) {
+        total += m.vertices.size();
+    }
+    check(verticesOf(asPolygon, polygon) == 4 && total == 4,
+          "a wearable whose geometry is a POLYGON MESH is fitted as it was modelled: not subdivided (" +
+              std::to_string(verticesOf(asPolygon, polygon)) + " vertices) — hair cards, mostly; and it is the "
+              "wearable alone, none of her own zones (" + std::to_string(total) + ")");
+    check(verticesOf(asSurface, surface) == 9, "… one declared a subdivision surface at level 1 is subdivided once (" +
+                                                   std::to_string(verticesOf(asSurface, surface)) + ")");
+    check(verticesOf(asBaseLevel, baseLevel) == 4, "… one at level 0 is not (" + std::to_string(verticesOf(asBaseLevel, baseLevel)) + ")");
+    check(verticesOf(asSilent, silent) == 9, "… and one whose file says nothing is subdivided once, as every figure file was (" +
+                                                 std::to_string(verticesOf(asSilent, silent)) + ")");
+
+    // ITS SKELETON IS HERS, in her order, its own bones (if any) after hers: the joint indices its
+    // skin weights name are her joints, so her pose drives it.
+    bool hersFirst = asPolygon.bones.size() >= herBones.size();
+    for (std::size_t i = 0; hersFirst && i < herBones.size(); ++i) {
+        hersFirst = asPolygon.bones[i].name == herBones[i].name;
+    }
+    check(hersFirst, "a wearable's skeleton is the figure's, in her order (" + std::to_string(asPolygon.bones.size()) + " bones, " +
+                         std::to_string(herBones.size()) + " hers): her pose drives it");
+
+    // … AND IT COMES INTO THE SCENE AS SHE IS: in her units, moved down onto the floor by as much as
+    // she was (toModelData's `fitTo`), so its bones stand where hers do.
+    const float lashesCm = lowestOf(asPolygon);
+    const pose::ModelData hair = pose::toModelData(std::move(asPolygon), nullptr, basis.get());
+    float hairLowest = 1e9f;
+    for (const pose::MeshData& m : hair.meshes) {
+        for (const pose::Vertex& v : m.vertices) {
+            hairLowest = std::min(hairLowest, v.pos.y);
+        }
+    }
+    check(about(hairLowest, lashesCm * 0.01 - 0.07) && about(boneY(hair, "hip"), boneY(her, "hip")) &&
+              about(boneY(hair, "chest"), boneY(her, "chest")),
+          "a wearable's model is put where she is: moved down onto the floor with her (" + std::to_string(hairLowest) +
+              " m), its bones where hers are");
+
+    // A preset of SEVERAL fitted figures (a hairstyle made of parts) brings every one; a prop on a
+    // bone beside them (attached, not fitted) is no part of it.
+    const std::string parts = writeWearable("Two Parts", json::array({piece("Lashes Figure", {{"type", "polygon_mesh"}}),
+                                                                      piece("Lashes Two", {{"type", "polygon_mesh"}}),
+                                                                      piece("Shield", {{"type", "polygon_mesh"}}, false)}));
+    const pose::FigureData withParts = fit(parts);
+    check(verticesOf(withParts, parts) == 8,
+          "a wearable preset of two fitted figures brings both (" + std::to_string(verticesOf(withParts, parts)) +
+              " vertices), and a prop on a bone beside them is left out");
+
+    // A file that is not there, and one that names no figure at all (a pose preset), are refused.
+    bool refusedNowhere = false;
+    try {
+        pose::FigureImporter().loadWearable((presets / "Nowhere.duf").string(), {library.string()}, *basis);
+    } catch (const std::exception&) {
+        refusedNowhere = true;
+    }
+    check(refusedNowhere, "a wearable that is not there is refused");
+    writeJson(presets / "No Figure.duf", preset(json::array(), json::array()));
+    bool refusedFigure = false;
+    try {
+        pose::FigureImporter().loadWearable((presets / "No Figure.duf").string(), {library.string()}, *basis);
+    } catch (const pose::FigureImportError& e) {
+        refusedFigure = e.kind() == pose::FigureImportError::Kind::NotAFigure;
+    } catch (const std::exception&) {
+    }
+    check(refusedFigure, "… and a file that names no figure at all is no wearable (NotAFigure)");
+
+    // STRAND-BASED hair (its strands made from guide curves when the scene is rendered) is told
+    // from cards by its scene's modifier; hair made ready for a simulation is not strand-based.
+    const json strandsModifier = {{"id", "Strands"},
+                                  {"extra", json::array({{{"type", "studio/modifier/dynamic_generate_hair"}}})}};
+    const json simulationModifier = {{"id", "Simulation"},
+                                     {"extra", json::array({{{"type", "studio/modifier/dynamic_simulation"}}})}};
+    const std::string strands =
+        writeWearable("Strand Hair", json::array({piece("Lashes Figure", {{"type", "polygon_mesh"}})}), json::array({strandsModifier}));
+    const std::string simulated = writeWearable(
+        "Simulated Hair", json::array({piece("Lashes Figure", {{"type", "polygon_mesh"}})}), json::array({simulationModifier}));
+    const auto kindOf = [](const std::string& file, bool& generated, std::string& name) {
+        std::ifstream in(file, std::ios::binary);
+        std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        generated = false;
+        return pose::figureFileKind(std::move(bytes), &name, &generated);
+    };
+    bool generated = false, simulatedGenerated = true;
+    std::string name, simulatedName;
+    const pose::FigureFileKind strandKind = kindOf(strands, generated, name);
+    const pose::FigureFileKind simulatedKind = kindOf(simulated, simulatedGenerated, simulatedName);
+    check(strandKind == pose::FigureFileKind::Wearable && generated,
+          "hair whose strands are generated from guide curves is a wearable that says so (generatedStrands)");
+    check(simulatedKind == pose::FigureFileKind::Wearable && !simulatedGenerated,
+          "… and hair made ready for a simulation is not strand-based");
+}
+
 int runChecks() {
     // The synthetic library's folder: one of THIS process's own under the OS temp folder, removed
     // when the run ends — however it ends. (It was one fixed folder: two runs at once — two build
@@ -1257,6 +1516,8 @@ int runChecks() {
     checkSkinForms(library, presets);
     checkSkinLobes(library, presets);
     checkModelStep(library, presets);
+    checkWearables(library, presets);
+    checkWearableFollow();
 
     return checktool::finish();
 }

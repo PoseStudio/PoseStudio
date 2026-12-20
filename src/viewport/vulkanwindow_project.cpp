@@ -41,6 +41,7 @@
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/matrix_decompose.hpp>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <utility>
@@ -142,20 +143,30 @@ void VulkanWindow::resetScene(const QString& environment) {
     requestUpdate();
 }
 
-bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
-    if (!m_renderer) {
-        return false;
-    }
-    out = ProjectDocument{};
-
-    Scene& scn = scene();
-    for (std::size_t i = 0; i < scn.modelCount(); ++i) {
-        const Model* model = scn.modelAt(i);
-        if (!model) {
-            continue;
+std::vector<ProjectMaterial> VulkanWindow::captureMaterialEdits(const Model& model) {
+    // The zones whose material differs from the imported one — the values and the texture slots
+    // that were replaced or cleared.
+    std::vector<ProjectMaterial> out;
+    for (const Model::MaterialOverride& o : model.materialOverrides()) {
+        ProjectMaterial pm;
+        pm.zone = o.zone;
+        pm.params = o.params;
+        pm.whole = true;                // (every value is the zone's as it stands: ProjectMaterial::whole)
+        pm.occurrence = o.occurrence;   // (… and which of the zones with its name it is)
+        for (const auto& [slot, source] : o.textures) {
+            pm.textures.push_back({slot, source});
         }
-        ProjectFigure fig;
-        fig.source = model->sourcePath();
+        out.push_back(std::move(pm));
+    }
+    return out;
+}
+
+ProjectFigure VulkanWindow::captureProjectFigure(const Model& figure) const {
+    const Model* model = &figure;
+    ProjectFigure fig;
+    fig.source = model->sourcePath();
+    fig.attachments = captureAttachments(*model); // (the hair fitted onto her: fitted onto her again)
+    {
 
         // Split the snapshot rows: rotations -> pose, @trans: -> root translation, @pin: -> pins.
         // (The joined pins are read off the armature, pair by pair: a snapshot row holds both
@@ -202,17 +213,8 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
             fig.rootBone = std::move(rootBone);
             fig.rootTranslation = rootTranslation;
         }
-        // The Materials tab's edits: the zones whose material differs from the imported one — the
-        // values and the texture slots that were replaced or cleared.
-        for (const Model::MaterialOverride& o : model->materialOverrides()) {
-            ProjectMaterial pm;
-            pm.zone = o.zone;
-            pm.params = o.params;
-            for (const auto& [slot, source] : o.textures) {
-                pm.textures.push_back({slot, source});
-            }
-            fig.materials.push_back(std::move(pm));
-        }
+        // The Materials tab's edits.
+        fig.materials = captureMaterialEdits(*model);
 
         // Decompose the model matrix into TRS (the document stores it channel-wise).
         glm::quat rotation;
@@ -221,7 +223,24 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
         if (glm::decompose(model->transform(), fig.scale, rotation, fig.translation, skew, perspective)) {
             fig.rotation = glm::vec4(rotation.x, rotation.y, rotation.z, rotation.w);
         }
-        out.figures.push_back(std::move(fig));
+    }
+    return fig;
+}
+
+bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
+    if (!m_renderer) {
+        return false;
+    }
+    out = ProjectDocument{};
+
+    Scene& scn = scene();
+    for (std::size_t i = 0; i < scn.modelCount(); ++i) {
+        const Model* model = scn.modelAt(i);
+        // (A piece ATTACHED to a figure is written with her: captureProjectFigure's attachments.)
+        if (!model || model->isAttached()) {
+            continue;
+        }
+        out.figures.push_back(captureProjectFigure(*model));
     }
 
     out.environment.hdri = m_deferred.environmentPath.toStdString();
@@ -260,6 +279,99 @@ bool VulkanWindow::saveProjectFile(const QString& path, QString* reason) {
     return written;
 }
 
+bool VulkanWindow::restoreProjectFigure(int modelIndex, const ProjectFigure& fig, const char* what) {
+    Model* model = (modelIndex >= 0 ? scene().modelAt(static_cast<std::size_t>(modelIndex)) : nullptr);
+    if (model == nullptr) {
+        return true; // (nothing to restore onto)
+    }
+    // Rebuild the saved TRS (translation · quaternion rotation · scale) and restore the pose
+    // (rotations + root translation + pins).
+    const glm::mat4 transform = glm::translate(glm::mat4(1.0f), fig.translation)
+                            * glm::mat4_cast(glm::quat(fig.rotation.w, fig.rotation.x, fig.rotation.y,
+                                              fig.rotation.z))
+                            * glm::scale(glm::mat4(1.0f), fig.scale);
+    model->setTransform(transform);
+
+    PoseSnapshot rows;
+    for (const auto& [name, value] : fig.pose) {
+        rows.emplace_back(name, value);
+    }
+    if (!fig.rootBone.empty()) {
+        rows.emplace_back(std::string(kPoseTranslationPrefix) + fig.rootBone, fig.rootTranslation);
+    }
+    for (const std::string& pin : fig.pins) {
+        rows.emplace_back(std::string(kPosePinPrefix) + pin, glm::vec3(1.0f, 0.0f, 0.0f));
+    }
+    for (const ProjectJoinedPin& pin : fig.joinedPins) {
+        const std::string joints = pin.a + kPoseJoinSeparator + pin.b;
+        rows.emplace_back(std::string(kPoseJoinPrefix) + joints, glm::vec3(1.0f, 0.0f, 0.0f));
+        // (A moved pin point: the snapshot's own row for it — "@join1:" the first joint's end.)
+        if (!pin.pointBoneA.empty()) {
+            rows.emplace_back(std::string(kPoseJoinPoint1Prefix) + joints + kPoseJoinSeparator + pin.pointBoneA, pin.pointOffsetA);
+        }
+        if (!pin.pointBoneB.empty()) {
+            rows.emplace_back(std::string(kPoseJoinPoint2Prefix) + joints + kPoseJoinSeparator + pin.pointBoneB, pin.pointOffsetB);
+        }
+    }
+    model->applyPose(rows);
+    return restoreProjectMaterials(modelIndex, fig.materials, what);
+}
+
+bool VulkanWindow::restoreProjectMaterials(int modelIndex, const std::vector<ProjectMaterial>& materials, const char* what) {
+    Model* model = (modelIndex >= 0 ? scene().modelAt(static_cast<std::size_t>(modelIndex)) : nullptr);
+    if (model == nullptr || materials.empty()) {
+        return true; // (nothing to restore onto, or nothing to restore)
+    }
+    // The saved material edits, by zone key (a zone the re-imported file no longer has is
+    // left out, as an unknown pose row would be). They create textures and vertex buffers on
+    // the GUI thread, whose VK_CHECKs can throw from inside this menu action — where an
+    // exception that escapes ends the application: the one device-loss path instead
+    // (failDevice releases the renderer, and everything of the scene with it).
+    try {
+        std::vector<std::pair<int, std::vector<MaterialOverlay>>> overlayStacks;
+        OverlayBake slotBake; // (one for the model: the zones of one map are handed the same derived image)
+        for (const ProjectMaterial& m : materials) {
+            // (A capture in memory — a hair taken off and fitted again by undo — holds every value
+            // whole, and says which of the zones with its name it is; a file's holds the values it
+            // names, for every zone with the name: ProjectMaterial::whole and ::occurrence.)
+            const std::vector<std::size_t> meshes = model->zoneMeshes(m.zone, m.occurrence);
+            model->applyMaterialOverride(m.zone, m.params, m.whole ? nullptr : &m.named, m.occurrence);
+            // … its overlays, painted once every slot below is in place (an overlay image that
+            // is gone is left out of the composite, with a warning in the log; the stack keeps it).
+            if (!m.params.overlays.empty()) {
+                for (const std::size_t i : meshes) {
+                    overlayStacks.emplace_back(static_cast<int>(i), m.params.overlays);
+                }
+            }
+            // … and its texture slots: a replaced map decoded from its file (a file that is gone
+            // leaves the import's own, with a warning in the log), a cleared one cleared. ALL OF
+            // A ZONE'S SLOTS AS ONE BATCH (applySlotSources): bound one at a time, each slot of a
+            // packed binding — the parameter map's four, the layer map's four, the base color
+            // and its cutout — packed and uploaded that map again with the partners it found, so
+            // a zone saved with a library material's maps cost about ten upload round trips at
+            // every Open where three or four make the same textures.
+            std::vector<std::pair<MaterialMap, std::string>> zoneSlots; // (not "slots": that word is Qt's)
+            for (const ProjectTexture& t : m.textures) {
+                MaterialMap map = MaterialMap::BaseColor;
+                if (materialMapByName(t.slot, map)) {
+                    zoneSlots.emplace_back(map, t.source);
+                }
+            }
+            if (!zoneSlots.empty()) {
+                for (const std::size_t i : meshes) {
+                    applySlotSources(modelIndex, static_cast<int>(i), zoneSlots, slotBake);
+                }
+            }
+        }
+        setModelOverlays(modelIndex, overlayStacks);
+        scene().syncSmoothing(modelIndex); // (a zone whose saved smoothing is not the import's: its geometry follows)
+    } catch (const VulkanError& e) {
+        failDevice(what, e);
+        return false;
+    }
+    return true;
+}
+
 int VulkanWindow::loadProjectFile(const QString& path,
                                   const std::map<std::string, std::string>& recovered,
                                   std::vector<std::string>& missing, std::string& error) {
@@ -283,15 +395,32 @@ int VulkanWindow::loadProjectFile(const QString& path,
     // 2. LINK RECOVERY PRE-FLIGHT — every figure's source must exist on disk (after applying the
     //    caller's re-pointed paths; a source the caller mapped to "" is SKIPPED: left out of the
     //    load, as the recovery dialog's Skip promises). Anything still missing is reported and the
-    //    scene is left exactly as it was.
-    auto resolve = [&recovered](const ProjectFigure& fig) -> std::string {
-        const auto it = recovered.find(fig.source);
-        return it != recovered.end() ? it->second : fig.source;
+    //    scene is left exactly as it was. The pieces ATTACHED to a figure (the hair fitted onto
+    //    her) are asked for the same way: until 2026-12-19 a hair whose file had moved was left
+    //    out with a line in the log alone, and the next Save wrote the project without it.
+    auto resolveSource = [&recovered](const std::string& source) -> std::string {
+        const auto it = recovered.find(source);
+        return it != recovered.end() ? it->second : source;
+    };
+    auto resolve = [&resolveSource](const ProjectFigure& fig) -> std::string { return resolveSource(fig.source); };
+    const auto askFor = [&missing](const std::string& source) {
+        if (std::find(missing.begin(), missing.end(), source) == missing.end()) {
+            missing.push_back(source);
+        }
     };
     for (const ProjectFigure& fig : doc.figures) {
         const std::string src = resolve(fig);
-        if (!src.empty() && !QFileInfo::exists(QString::fromStdString(src))) {
-            missing.push_back(fig.source);
+        if (src.empty()) {
+            continue; // (skipped: what she wore goes with her)
+        }
+        if (!QFileInfo::exists(QString::fromStdString(src))) {
+            askFor(fig.source);
+        }
+        for (const ProjectAttachment& piece : fig.attachments) {
+            const std::string pieceSrc = resolveSource(piece.source);
+            if (!pieceSrc.empty() && !QFileInfo::exists(QString::fromStdString(pieceSrc))) {
+                askFor(piece.source);
+            }
         }
     }
     if (!missing.empty()) {
@@ -348,86 +477,42 @@ int VulkanWindow::loadProjectFile(const QString& path,
             qWarning().noquote() << "[project] left out of the load, its import added nothing:" << import.path;
             continue;
         }
-        // Rebuild the saved TRS (translation · quaternion rotation · scale) and restore the pose
-        // (rotations + root translation + pins).
-        const glm::mat4 transform = glm::translate(glm::mat4(1.0f), fig.translation)
-                                * glm::mat4_cast(glm::quat(fig.rotation.w, fig.rotation.x, fig.rotation.y,
-                                                  fig.rotation.z))
-                                * glm::scale(glm::mat4(1.0f), fig.scale);
-        model->setTransform(transform);
-
-        PoseSnapshot rows;
-        for (const auto& [name, value] : fig.pose) {
-            rows.emplace_back(name, value);
-        }
-        if (!fig.rootBone.empty()) {
-            rows.emplace_back(std::string(kPoseTranslationPrefix) + fig.rootBone, fig.rootTranslation);
-        }
-        for (const std::string& pin : fig.pins) {
-            rows.emplace_back(std::string(kPosePinPrefix) + pin, glm::vec3(1.0f, 0.0f, 0.0f));
-        }
-        for (const ProjectJoinedPin& pin : fig.joinedPins) {
-            const std::string joints = pin.a + kPoseJoinSeparator + pin.b;
-            rows.emplace_back(std::string(kPoseJoinPrefix) + joints, glm::vec3(1.0f, 0.0f, 0.0f));
-            // (A moved pin point: the snapshot's own row for it — "@join1:" the first joint's end.)
-            if (!pin.pointBoneA.empty()) {
-                rows.emplace_back(std::string(kPoseJoinPoint1Prefix) + joints + kPoseJoinSeparator + pin.pointBoneA, pin.pointOffsetA);
-            }
-            if (!pin.pointBoneB.empty()) {
-                rows.emplace_back(std::string(kPoseJoinPoint2Prefix) + joints + kPoseJoinSeparator + pin.pointBoneB, pin.pointOffsetB);
-            }
-        }
-        model->applyPose(rows);
-        // The saved material edits, by zone key (a zone the re-imported file no longer has is
-        // left out, as an unknown pose row would be). They create textures and vertex buffers on
-        // the GUI thread, whose VK_CHECKs can throw from inside this menu action — where an
-        // exception that escapes ends the application: the one device-loss path instead
-        // (failDevice releases the renderer, and everything of the scene with it).
-        try {
-            const int modelIndex = static_cast<int>(scene().modelCount()) - 1;
-            std::vector<std::pair<int, std::vector<MaterialOverlay>>> overlayStacks;
-            OverlayBake slotBake; // (one for the model: the zones of one map are handed the same derived image)
-            for (const ProjectMaterial& m : fig.materials) {
-                model->applyMaterialOverride(m.zone, m.params, &m.named);
-                // … its overlays, painted once every slot below is in place (an overlay image that
-                // is gone is left out of the composite, with a warning in the log; the stack keeps it).
-                if (!m.params.overlays.empty()) {
-                    for (std::size_t i = 0; i < model->meshCount(); ++i) {
-                        if (model->zoneKey(i) == m.zone) {
-                            overlayStacks.emplace_back(static_cast<int>(i), m.params.overlays);
-                        }
-                    }
-                }
-                // … and its texture slots: a replaced map decoded from its file (a file that is gone
-                // leaves the import's own, with a warning in the log), a cleared one cleared. ALL OF
-                // A ZONE'S SLOTS AS ONE BATCH (applySlotSources): bound one at a time, each slot of a
-                // packed binding — the parameter map's four, the layer map's four, the base color
-                // and its cutout — packed and uploaded that map again with the partners it found, so
-                // a zone saved with a library material's maps cost about ten upload round trips at
-                // every Open where three or four make the same textures.
-                std::vector<std::pair<MaterialMap, std::string>> zoneSlots; // (not "slots": that word is Qt's)
-                for (const ProjectTexture& t : m.textures) {
-                    MaterialMap map = MaterialMap::BaseColor;
-                    if (materialMapByName(t.slot, map)) {
-                        zoneSlots.emplace_back(map, t.source);
-                    }
-                }
-                if (!zoneSlots.empty()) {
-                    for (std::size_t i = 0; i < model->meshCount(); ++i) {
-                        if (model->zoneKey(i) == m.zone) {
-                            applySlotSources(modelIndex, static_cast<int>(i), zoneSlots, slotBake);
-                        }
-                    }
-                }
-            }
-            setModelOverlays(modelIndex, overlayStacks);
-            scene().syncSmoothing(modelIndex); // (a zone whose saved smoothing is not the import's: its geometry follows)
-        } catch (const VulkanError& e) {
-            failDevice("Project open", e);
+        const int figureIndex = static_cast<int>(scene().modelCount()) - 1;
+        if (!restoreProjectFigure(figureIndex, fig, "Project open")) {
             error = tr("The graphics device failed while the project's materials were restored. The 3D viewport is "
                        "unavailable until PoseStudio is restarted.")
                         .toStdString();
             return -1;
+        }
+        // … and the pieces attached to her, fitted onto her again in order, each given its own
+        // material edits (a piece skipped in the recovery dialog is left out; one that fails to
+        // fit is left out too — she opens without it — with a line in the log; a figure of
+        // another format wears none).
+        for (const ProjectAttachment& piece : fig.attachments) {
+            const std::string pieceSrc = resolveSource(piece.source);
+            if (pieceSrc.empty()) {
+                continue; // skipped in the recovery dialog
+            }
+            const QString file = QString::fromStdString(pieceSrc);
+            QString       failure;
+            const int     added = QFileInfo::exists(file) ? attachHairFile(figureIndex, file, /*showProgress=*/true, &failure) : -1;
+            if (!m_renderer) {
+                error = tr("The graphics device failed while the project's hair was fitted. The 3D viewport is "
+                           "unavailable until PoseStudio is restarted.")
+                            .toStdString();
+                return -1;
+            }
+            if (added < 0) {
+                qWarning().noquote() << "[project] the hair fitted onto" << import.path << "could not be fitted again; the figure"
+                                     << "opens without it:" << file << (failure.isEmpty() ? QStringLiteral("(not there)") : "- " + failure);
+                continue;
+            }
+            if (!restoreProjectMaterials(added, piece.materials, "Project open")) {
+                error = tr("The graphics device failed while the project's materials were restored. The 3D viewport is "
+                           "unavailable until PoseStudio is restarted.")
+                            .toStdString();
+                return -1;
+            }
         }
     }
 

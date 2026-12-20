@@ -23,6 +23,7 @@
 #define MESH_H
 
 #include "materialparams.h" // MaterialParams / MaterialMaps / MaterialMap (the Materials tab's values and slots)
+#include "shademode.h"     // CardCut: which rule cuts a masked card (isCutCard)
 #include "vertex.h"         // Vertex (the CPU copy of the uploaded geometry)
 #include "vulkanbuffer.h"
 #include "zoneclass.h"      // ZoneClass: what the zone is to the cartoon renderer (pure std)
@@ -233,6 +234,11 @@ public:
     bool isCutoutCard() const {
         return m_hasOpacityMask && !m_softMask && !(m_eyeSurface && (m_transmissive || m_opacity < 0.9f));
     }
+    /// True if a masked card is CUT under @p rule — drawn solid along its mask, with depth, by
+    /// meshcutout.frag (ScenePipelines::cardCutout) — and not blended: the cartoon renderer cuts
+    /// every masked card (isCutoutCard); the photoreal modes cut those that do not TRANSMIT — a
+    /// card exported as glass keeps the glass look its render gives it (2026-12-18).
+    bool isCutCard(CardCut rule) const { return isCutoutCard() && (rule == CardCut::Cartoon || !m_transmissive); }
     /// True for a surface of an EYEBALL — the white, the iris, the pupil, the clear shells over
     /// them (the Model says which: Model's constructor, by the rig's Eye role and the zone's
     /// name). The cartoon renderer draws an eye as a drawing has it: its white is white (the
@@ -408,6 +414,17 @@ public:
     }
     /// Back to the file's geometry (uploaded likewise), which is then no longer kept apart.
     void restoreFileGeometry();
+    /// THE SHADE OF WHAT IS FITTED ONTO HER (Model::refreshAttachmentOcclusion): a factor on the
+    /// baked occlusion, one per vertex (empty: none). The GPU's copy of the vertices is uploaded
+    /// with the occlusion times the factor; the CPU's keeps the occlusion as baked. Uploaded again
+    /// on its own submit when it changes: THE CALLER HAS WAITED FOR THE DEVICE. A factor of
+    /// another length than the vertices is none, and the smoothing (which makes other vertices)
+    /// drops it — the owning Model works it out again.
+    void setOcclusionFactor(std::vector<float> factor);
+    const std::vector<float>& occlusionFactor() const { return m_aoFactor; }
+    /// How many times the uploaded vertices have been replaced by others (the smoothing): what
+    /// was worked out per vertex of an earlier geometry is told apart by it.
+    std::uint32_t geometryRevision() const { return m_geometryRevision; }
     /// The joint carrying most of this mesh's summed skin weight (0 for an unskinned mesh) —
     /// whose skin transform moves the centroid with the pose for the transparency sort.
     uint32_t dominantJoint() const { return m_dominantJoint; }
@@ -422,6 +439,8 @@ private:
     void rebindAll();
     /// m_cpuVertices / m_cpuIndices into new device buffers (the smoothing's; the old ones go).
     void uploadGeometry();
+    /// m_cpuVertices into a new vertex buffer, their occlusion times m_aoFactor where it is set.
+    void uploadVertices();
 
     VulkanContext*       m_context = nullptr;
     const VulkanTexture* m_fallbackDiffuse = nullptr;
@@ -438,6 +457,8 @@ private:
     std::vector<Vertex>            m_fileVertices;
     std::vector<uint32_t>          m_fileIndices;
     bool                           m_fileComplete = true;
+    std::vector<float>             m_aoFactor;          // see setOcclusionFactor (empty: none)
+    std::uint32_t                  m_geometryRevision = 0; // see geometryRevision()
     bool                           m_smoothApplied = false;
     float                          m_smoothAngleApplied = 60.0f;
     std::string                    m_name;              // the zone's name (MeshData::name)

@@ -88,8 +88,9 @@ public:
     /// is see-through AS ITS MATERIAL STANDS — a zone made translucent on the Materials tab
     /// since the import counts as it is now; a mesh beyond the vector's end counts as it was
     /// imported.
+    /// @p meshOut (optional): the mesh (material zone) of that first triangle of either kind.
     bool pickAnySurface(const Armature& armature, const Ray& ray, const std::vector<char>& seeThrough, float& tOut,
-                        float& tOpaqueOut) const;
+                        float& tOpaqueOut, int* meshOut = nullptr) const;
 
     /// The world height of the CURRENT pose's lowest point: positive = hovering that far above
     /// the floor, negative = sunk into it. With samples, the floor of the posed surface's box
@@ -99,6 +100,10 @@ public:
     /// that can't pose. False when there is nothing to measure.
     bool lowestY(const Armature& armature, const glm::vec3& boundsMin, const glm::vec3& boundsMax,
                  bool hasBounds, float& out) const;
+    /// The world height of THE HAIR's lowest point as drawn (the samples only hair joints weigh:
+    /// armaturehair.cpp) — no part of lowestY(), since hair rests on the floor and holds nobody
+    /// up. False for a model with no such sample.
+    bool hairLowestY(const Armature& armature, float& out) const;
 
 private:
     struct GroundSample {
@@ -134,6 +139,8 @@ private:
     mutable glm::vec3              m_worldLo{0.0f};
     mutable glm::vec3              m_worldHi{0.0f};
     mutable float                  m_worldLowest = 0.0f; ///< The lowest y of the samples a joint weighs (lowestY).
+    mutable float                  m_worldLowestHair = 0.0f; ///< The lowest y of the samples hair joints alone weigh.
+    mutable bool                   m_worldHasHair = false;   ///< Whether any sample is the hair's.
     mutable std::uint64_t          m_worldSkinVersion = 0;
     mutable glm::mat4              m_worldTransform{1.0f};
     mutable bool                   m_worldValid = false;
@@ -156,10 +163,11 @@ private:
     /// OPAQUE meshes into @p opaque and among those of SEE-THROUGH meshes into @p soft (each
     /// updated only by a nearer hit). @p seeThrough says which mesh is which as its material
     /// stands; @p listIsSoft is what a mesh beyond the flags' end counts as (the list it was
-    /// imported into).
+    /// imported into). @p opaqueMesh / @p softMesh: the mesh of each nearest triangle, written
+    /// with its distance.
     static void nearestOfEachKind(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
                                   const glm::vec3& origin, const glm::vec3& dir, const std::vector<char>& seeThrough,
-                                  bool listIsSoft, float& opaque, float& soft);
+                                  bool listIsSoft, float& opaque, float& soft, int& opaqueMesh, int& softMesh);
 };
 
 } // namespace pose

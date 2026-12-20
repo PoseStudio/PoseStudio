@@ -6,17 +6,19 @@
  * @brief VulkanWindow's UNDO STACK: Edit → Undo / Redo over every kind of edit the scene has.
  *
  * One of the translation units of VulkanWindow — see vulkanwindow.h for the map. The stack is
- * ONE chronological list (m_undoStack, with m_redoStack its mirror) of five kinds of entry
+ * ONE chronological list (m_undoStack, with m_redoStack its mirror) of six kinds of entry
  * (UndoEntry::Kind): a figure's POSE, the Environment tab's LIGHTING dials, an object's
- * MATERIALS, the LIGHT objects, and the cartoon renderer's settings (TOON) — so Ctrl+Z steps
- * back through all of them in the order the user made them.
+ * MATERIALS, the LIGHT objects, the cartoon renderer's settings (TOON), and what a figure WEARS
+ * (ATTACHMENTS: a hair fitted, taken off or deleted — each piece's file and its material edits)
+ * — so Ctrl+Z steps back through all of them in the order the user made them.
  *
  * Every entry is an ABSOLUTE snapshot of what it replaces (a whole pose, the whole light list,
  * all of an object's zone materials, the whole dial set), never a delta: applying one cannot
  * depend on another. Each kind is PUSHED where its edit is made — commitPoseUndo
  * (vulkanwindow_pose.cpp), registerLightingUndo (vulkanwindow_environment.cpp),
  * commitMaterialUndo (vulkanwindow_materials.cpp), pushLightUndo (vulkanwindow_lights.cpp),
- * registerToonUndo (vulkanwindow_toon.cpp) — and APPLIED here, by the one body undo and redo
+ * registerToonUndo (vulkanwindow_toon.cpp), pushAttachmentsUndo (vulkanwindow_hair.cpp) — and
+ * APPLIED here, by the one body undo and redo
  * share (swapUndoEntry). To add a kind: the enum value and its snapshot member in UndoEntry
  * (vulkanwindow.h), a push in the feature's file, and a branch below.
  */
@@ -25,8 +27,10 @@
 
 #include "rendering/vulkancommon.h" // VulkanError
 #include "rendering/vulkanrenderer.h"
+#include "scene/model.h"
 #include "scene/scene.h"
 
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -79,6 +83,20 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
             return;
         }
         scene().setSelectedModel(entry.figure);
+    } else if (entry.kind == UndoEntry::Kind::Attachments) {
+        // What the figure wore — the pieces attached to her and their material edits — by taking
+        // off what differs and fitting again what is missing (setAttachments, vulkanwindow_hair.cpp).
+        // She is not touched. A piece whose file is gone is left out, and the step is taken all
+        // the same: the counter holds what she wore, so the other direction puts it back.
+        const Model* model = scene().modelOrNull(entry.figure);
+        if (model == nullptr || !model->isFigure() || !entry.attachments) {
+            return; // (no such figure: the entry is dropped)
+        }
+        counter.figure = entry.figure;
+        counter.attachments = std::make_shared<const std::vector<ProjectAttachment>>(captureAttachments(*model));
+        if (!setAttachments(entry.figure, *entry.attachments, /*showProgress=*/true) && !m_renderer) {
+            return; // (the device failed on the way: failDevice has cleared both stacks)
+        }
     } else if (entry.kind == UndoEntry::Kind::Lights) {
         // The light objects back to the snapshot (the frame's notify tells the Lights tab).
         counter.lights = m_deferred.lights;

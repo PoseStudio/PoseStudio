@@ -64,7 +64,8 @@ OutlinePass::~OutlinePass() = default;
 
 bool OutlinePass::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex,
                          const OutlineMask& mask, Model& selected, VkDescriptorSet cameraSet,
-                         uint32_t orderSlot, bool asyncSort) {
+                         uint32_t orderSlot, bool asyncSort, const VulkanPipeline* cardPipeline,
+                         VkDescriptorSet iblSet) {
     // Clear to 0 ("not the selected object"); with MSAA the second slot is the resolve target,
     // whose load is DONT_CARE (the clear value is simply unused).
     std::array<VkClearValue, 2> clears{};
@@ -95,6 +96,16 @@ bool OutlinePass::record(VkCommandBuffer cmd, const Camera& camera, uint32_t fra
     } else {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->handle());
         selected.recordSilhouette(cmd, m_pipeline->layout(), camera.viewProjection(), frameIndex);
+        // A HAIR FITTED ONTO A FIGURE is cards: its outline is their shapes (outlinecutout.frag).
+        // (Only an attached model's: a figure's lashes and brows stay out of hers, as ever.)
+        if (selected.isAttached() && cardPipeline != nullptr && iblSet != VK_NULL_HANDLE) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cardPipeline->handle());
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cardPipeline->layout(), 0, 1, &cameraSet, 0,
+                                    nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cardPipeline->layout(), 3, 1, &iblSet, 0,
+                                    nullptr);
+            selected.recordMaskedSilhouette(cmd, cardPipeline->layout(), frameIndex);
+        }
     }
     vkCmdEndRenderPass(cmd);
     return true;

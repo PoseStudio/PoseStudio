@@ -45,6 +45,8 @@
 #include <vulkan/vulkan.h>
 
 #include <memory>
+#include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -99,7 +101,10 @@ public:
     /// upload blocks briefly on its own one-time submit; it touches no in-flight state).
     /// Returns FALSE, the scene unchanged, for data with nothing to draw (no mesh that has a
     /// triangle): such a model could be neither picked nor deleted. The caller reports it.
-    bool addModel(const ModelData& data);
+    /// @p attachTo, where it names a figure of the scene, makes the new model ATTACHED to her (a
+    /// hair fitted onto her: Model::attachedTo) — a model of its own, selected, picked and edited
+    /// as one, whose skeleton follows hers and whose hair moves with her soft body.
+    bool addModel(const ModelData& data, int attachTo = -1);
     /// Adds a Gaussian splat scene (splatcloud.h) as a static model at @p transform (the import
     /// service turns the capture's y-down frame over). Not selected either.
     void addSplatModel(const SplatData& data, const glm::mat4& transform);
@@ -193,6 +198,13 @@ public:
     /// VulkanRenderer::deleteModel() does this.
     void removeModel(std::size_t index);
 
+    /// The scene indices of the models ATTACHED to the model at @p index (Model::attachments), in
+    /// the order they were attached; empty for a model with none, or out of range.
+    std::vector<int> attachmentsOf(int index) const;
+    /// The scene index of the figure the model at @p index is attached to, -1 for a model that is
+    /// attached to none (or out of range).
+    int attachedToIndex(int index) const;
+
     /// Removes EVERY model, resetting the selection and the active figure — File → New and Open
     /// start from this (the renderer's own delete pass runs first, as for removeModel).
     void clearModels();
@@ -207,6 +219,10 @@ public:
     /// (out of range: nullptr).
     Model*       modelAt(std::size_t index);
     const Model* modelAt(std::size_t index) const;
+    /// Model @p index, or null where the index names none — a negative one included (-1 is "no
+    /// model" throughout the Scene's API: selectedModelIndex, activeFigureIndex, a caller's own).
+    Model*       modelOrNull(int index);
+    const Model* modelOrNull(int index) const;
 
     /// Records the key light's depth-only shadow pass (its own render pass on the shadow map).
     /// Call BEFORE the main render pass each frame — it is also where this frame's key-light
@@ -228,9 +244,15 @@ public:
     /// Updates this frame's camera UBO, then records in order: the HDRI backdrop (PBR mode),
     /// the surface passes (opaque, then every model's transparent meshes sorted back-to-front
     /// together, or the hidden-line depth fill) and the wireframe overlay. NOT the line overlay:
-    /// the renderer draws the floor grid next and then calls recordLineOverlay. The caller has
-    /// begun the render pass and set the dynamic viewport/scissor.
-    void record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex);
+    /// the renderer calls recordLineOverlay after this. The caller has begun the render pass and
+    /// set the dynamic viewport/scissor.
+    /// @p underSeeThrough, given, is recorded between the solid surfaces and the see-through ones
+    /// in the lit modes — the renderer's FLOOR GRID: a hair card's soft fringe, an eye's shell, a
+    /// pane of glass write no depth, and a grid drawn after them was laid over them at its full
+    /// strength (until 2026-12-18 its lines ran across a head of hair as if through it). In the
+    /// other fills, and with no model, it is recorded last.
+    void record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex,
+                const std::function<void()>& underSeeThrough = {});
     /// The line overlays alone (skeleton, pin markers, light markers, VR pointers, the
     /// orthographic floor line — even with no models), without touching the camera block: for
     /// the renderer to call AFTER the floor grid, inside the pass record() ran in, so the grid's
@@ -263,8 +285,15 @@ public:
     /// The occluder pipeline's shaders (the renderer hands them over once the scene exists).
     void buildSplatOccluderPipeline(VkRenderPass renderPass, const std::vector<char>& vertSpirv,
                                     const std::vector<char>& fragSpirv);
-    /// The cartoon renderer's cut-card pipeline (ScenePipelines::toonCutout), likewise.
-    void buildCartoonCutoutPipeline(VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+    /// The cut-card pipeline of every lit mode (ScenePipelines::cardCutout), likewise.
+    void buildCardCutoutPipeline(VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+                                 const std::vector<char>& fragSpirv);
+    /// The shadow map's card pipeline (ScenePipelines::shadowCutout: hair, lashes and brows
+    /// cast the shape they are cut to), against the shadow map's own pass.
+    void buildShadowCutoutPipeline(const std::vector<char>& vertSpirv, const std::vector<char>& fragSpirv);
+    /// The selection outline's card pipeline (ScenePipelines::outlineCutout: a selected hair's
+    /// outline), against the OutlineMask's pass, likewise.
+    void buildOutlineCutoutPipeline(VkRenderPass maskPass, const std::vector<char>& vertSpirv,
                                     const std::vector<char>& fragSpirv);
     /// The ORDER buffer's slot of a splat scene for this frame: the desktop frames alternate theirs
     /// with the frame in flight; VR Mode's two eyes (one VR frame in flight, waited for before the
@@ -455,6 +484,8 @@ public:
     /// The posable figure's current lowest world height (see Model::groundGap); false without one.
     /// The viewport's ground button animates the drop from this through translateModelY.
     bool figureGroundGap(float& lowestY) const;
+    /// The active figure's HAIR's lowest drawn point (Model::hairLowestY). False with no hair.
+    bool figureHairLowest(float& lowestY) const;
     /// Translates model @p index along world Y — the animated ground drop addresses the model it
     /// STARTED on by index, since undo can switch the active figure mid-fall. No-op for a bad index.
     void translateModelY(int index, float dy);
@@ -481,7 +512,8 @@ public:
     void  settleSoftBody(int index);
     /// A change that is no drag is about to move model @p index (Armature::primeSoftBody).
     void  primeSoftBody(int index);
-    void  applySoftBodySettings();
+    /// Returns the models whose hair a dial has woken, for the caller's soft tail to tick.
+    std::vector<int> applySoftBodySettings();
     float breastSwingDeg(int side) const;
     float breastHangMm(int side) const;
     float breastSideMm(int side) const;
@@ -586,10 +618,6 @@ private:
     /// that isn't the outlined selection.
     Model*       figureModel();
     const Model* figureModel() const;
-    /// Model @p index, or null where the index names none — a negative one included (-1 is "no
-    /// model" throughout the Scene's API: selectedModelIndex, activeFigureIndex, a caller's own).
-    Model*       modelOrNull(int index);
-    const Model* modelOrNull(int index) const;
     /// The selected model when it is STATIC (no skeleton: an OBJ, a splat scene) and no figure is
     /// active — what the Transform tab's Figure group places then; else null.
     Model*       selectedStaticModel();
@@ -599,10 +627,12 @@ private:
     bool unionBounds(glm::vec3& outMin, glm::vec3& outMax) const;
     /// record()'s transparent pass: every model's see-through meshes, sorted back-to-front
     /// together and drawn after the opaque pass (the caller has bound the camera and IBL sets).
-    /// @p skipCutoutCards leaves the masked cards out (the cartoon renderer has drawn them as cut
-    /// surfaces: Model::recordCutoutCards).
-    void recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex, bool skipCutoutCards = false,
-                           bool skipEyeDressing = false);
+    /// @p cutCards leaves out the masked cards cut under that rule (they have been drawn as cut
+    /// surfaces with the opaque meshes: Model::recordCutoutCards) — or, under the photoreal
+    /// rule, draws their FRINGE in their place (ScenePipelines::cardFringe: what the cut left of
+    /// each pixel's coverage, blended; POSESTUDIO_CARDS_NO_FRINGE=1 leaves it out).
+    void recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex,
+                           std::optional<CardCut> cutCards = std::nullopt, bool skipEyeDressing = false);
     /// writeCameraUbo for the shade-mode row @p spec — record() passes the row it draws with,
     /// which is not always the picker's (a wire mode on a device without wire pipelines).
     void writeCameraUbo(const Camera& camera, uint32_t frameIndex, const ShadeMode& spec);
@@ -665,6 +695,7 @@ private:
         float       distSq;
         Model*      model;
         const Mesh* mesh;
+        bool        fringe; ///< a cut card's FRINGE (ScenePipelines::cardFringe), not a blended mesh
     };
     std::vector<TransparentDraw> m_transparentScratch;
 };

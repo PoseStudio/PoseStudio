@@ -72,6 +72,15 @@ void followParentShape(FigureData& addon, const std::vector<glm::vec3>& baseCage
                        const std::vector<glm::vec3>& cageDeltas,
                        const std::vector<uint8_t>& eligibleCageVerts);
 
+/// The shape-follow of a WEARABLE fitted onto a figure (hair), which stands off her skin: every
+/// render vertex of @p addon displaced by the weighted mean of the morph deltas of the eligible
+/// cage vertices within a reach that grows with its distance from the skin — a continuous shift, so
+/// that a strand's points move alike (followParentShape's nearest vertex rippled them). No-op when
+/// @p baseCage or the addon is empty; POSESTUDIO_WEARABLE_FOLLOW_NEAREST is followParentShape.
+void followWearableShape(FigureData& addon, const std::vector<glm::vec3>& baseCage,
+                         const std::vector<glm::vec3>& cageDeltas,
+                         const std::vector<uint8_t>& eligibleCageVerts);
+
 /// Merges @p addon into @p parent: meshes appended with their joints remapped into the merged
 /// skeleton (shared bones by NAME resolve to the parent's; follower-only bones are appended) and
 /// their base-vertex indices offset out of the parent correctives' base-vertex space. The

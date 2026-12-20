@@ -215,7 +215,156 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     if (mine) {
         return known;
     }
+    known = scriptHairMetric(name, value, mine);
+    if (mine) {
+        return known;
+    }
     return scriptFigureMetric(name, value);
+}
+
+/// THE HAIR (armaturehair.cpp): hairjoints, hairguides, hairfree, hairswing, hairswingmax, hairfloat, hairfloatmax, hairoff, hairoffmax,
+/// hairdepth, hairfloor, hairmeshlow, hairmoving, hairshade, hairshadedeep — of the ACTIVE figure (the posing target, so a
+/// hair selected is read too) read TOGETHER with every piece attached to her: her own card hair
+/// or a VRM's chains are in her model, a hair preset fitted onto her is a model of its own.
+bool VulkanWindow::scriptHairMetric(const QString& name, double& value, bool& mine) {
+    const QString key = name.toLower();
+    mine = key.startsWith(QLatin1String("hair"));
+    if (!mine || !m_renderer) {
+        return false;
+    }
+    const int figure = scene().activeFigureIndex();
+    if (figure < 0) {
+        return false;
+    }
+    std::vector<const Armature*> arms{&scene().modelAt(static_cast<std::size_t>(figure))->armature()};
+    for (const int piece : scene().attachmentsOf(figure)) {
+        arms.push_back(&scene().modelAt(static_cast<std::size_t>(piece))->armature());
+    }
+    if (key == QLatin1String("hairjoints")) {
+        // Its joints after the bones (0: no card hair, or none that hangs) ...
+        std::size_t joints = 0;
+        for (const Armature* arm : arms) {
+            joints += arm->hairSim().jointCount();
+        }
+        value = static_cast<double>(joints);
+    } else if (key == QLatin1String("hairguides") || key == QLatin1String("hairfree")) {
+        // ... its guide chains, and how many of them hang (the rest ride the head) ...
+        int guides = 0, free = 0;
+        for (const Armature* arm : arms) {
+            for (const hair::Guide& g : arm->hairSim().guides()) {
+                ++guides;
+                free += g.free() ? 1 : 0;
+            }
+        }
+        value = static_cast<double>(key == QLatin1String("hairguides") ? guides : free);
+    } else if (key == QLatin1String("hairswing") || key == QLatin1String("hairswingmax")) {
+        // ... how far its free nodes stand from where they would ride the head rigidly, mm, on
+        // average and at most (0 with the hair off: it rides the head) ...
+        double sum = 0.0;
+        float  most = 0.0f;
+        int    nodes = 0;
+        for (const Armature* arm : arms) {
+            float mean = 0.0f, armMost = 0.0f;
+            int   count = 0;
+            arm->hairSwingMm(mean, armMost, &count);
+            sum += static_cast<double>(mean) * count;
+            nodes += count;
+            most = std::max(most, armMost);
+        }
+        value = key == QLatin1String("hairswing") ? (nodes > 0 ? sum / nodes : 0.0) : static_cast<double>(most);
+    } else if (key == QLatin1String("hairfloat") || key == QLatin1String("hairfloatmax")) {
+        // ... how far its free hair that nothing holds stands from hanging, degrees, on average
+        // and at most (hair::Sim::floating: hair that keeps a tilted head's tilt reads the tilt) ...
+        double sum = 0.0;
+        float  most = 0.0f;
+        int    segments = 0;
+        for (const Armature* arm : arms) {
+            float mean = 0.0f, armMost = 0.0f;
+            int   count = 0;
+            arm->hairFloatDeg(mean, armMost, &count);
+            sum += static_cast<double>(mean) * count;
+            segments += count;
+            most = std::max(most, armMost);
+        }
+        value = key == QLatin1String("hairfloat") ? (segments > 0 ? sum / segments : 0.0) : static_cast<double>(most);
+    } else if (key == QLatin1String("hairoff") || key == QLatin1String("hairoffmax")) {
+        // ... how far its free hair stands from its styled place re-hung for the head as it
+        // stands, mm, on average and at most (hair::Sim::fromHang: what it still has to travel
+        // to hang, or what the body keeps it from) ...
+        double sum = 0.0;
+        float  most = 0.0f;
+        int    nodes = 0;
+        for (const Armature* arm : arms) {
+            float mean = 0.0f, armMost = 0.0f;
+            int   count = 0;
+            arm->hairOffHangMm(mean, armMost, &count);
+            sum += static_cast<double>(mean) * count;
+            nodes += count;
+            most = std::max(most, armMost);
+        }
+        value = key == QLatin1String("hairoff") ? (nodes > 0 ? sum / nodes : 0.0) : static_cast<double>(most);
+    } else if (key == QLatin1String("hairdepth")) {
+        // ... how much deeper than as modelled any of its nodes stands inside the body's skin, mm
+        // (and, when it is a millimetre or more, which node it is: said in the log) ...
+        float       worst = 0.0f;
+        std::string where;
+        for (const Armature* arm : arms) {
+            std::string armWhere;
+            const float depth = arm->hairDepthMm(&armWhere);
+            if (depth > worst) {
+                worst = depth;
+                where = armWhere;
+            }
+        }
+        value = static_cast<double>(worst);
+        if (value >= 1.0 && !where.empty()) {
+            say("[ikscript]   hairdepth: %s\n", where.c_str());
+        }
+    } else if (key == QLatin1String("hairfloor")) {
+        // ... how high its lowest node stands over the floor, mm ...
+        bool  any = false;
+        float lowest = 0.0f;
+        for (const Armature* arm : arms) {
+            if (arm->hairSim().jointCount() == 0) {
+                continue;
+            }
+            const float floor = arm->hairFloorMm();
+            lowest = any ? std::min(lowest, floor) : floor;
+            any = true;
+        }
+        value = static_cast<double>(lowest);
+    } else if (key == QLatin1String("hairmeshlow")) {
+        // ... how high its lowest point AS DRAWN stands over the floor (the cards round the nodes), mm ...
+        float lowestY = 0.0f;
+        if (!scene().figureHairLowest(lowestY)) {
+            return false;
+        }
+        value = static_cast<double>(lowestY) * 1000.0;
+    } else if (key == QLatin1String("hairshade") || key == QLatin1String("hairshadedeep")) {
+        // ... how many of HER vertices what is fitted onto her shades (Model::refreshAttachmentOcclusion:
+        // a factor under 0.99 on the light around them), and the deepest of those factors (1: none) ...
+        const Model* her = scene().modelAt(static_cast<std::size_t>(figure));
+        std::size_t  shaded = 0;
+        float        deepest = 1.0f;
+        for (std::size_t m = 0; m < her->meshCount(); ++m) {
+            for (const float factor : her->mesh(m).occlusionFactor()) {
+                shaded += factor < 0.99f ? 1u : 0u;
+                deepest = std::min(deepest, factor);
+            }
+        }
+        value = key == QLatin1String("hairshade") ? static_cast<double>(shaded) : static_cast<double>(deepest);
+    } else if (key == QLatin1String("hairmoving")) {
+        // ... and whether it still moves.
+        bool moving = false;
+        for (const Armature* arm : arms) {
+            moving = moving || arm->hairSim().moving();
+        }
+        value = moving ? 1.0 : 0.0;
+    } else {
+        mine = false;
+        return false;
+    }
+    return true;
 }
 
 /// The document and the run's folder: figures, dirty, shademode, selection, exists.<path>, count.<glob>.
@@ -230,6 +379,17 @@ bool VulkanWindow::scriptDocumentMetric(const QString& name, double& value, bool
     }
     if (name.compare(QLatin1String("dirty"), Qt::CaseInsensitive) == 0) {
         value = isProjectDirty() ? 1.0 : 0.0;
+        return true;
+    }
+    if (name.compare(QLatin1String("wearables"), Qt::CaseInsensitive) == 0) {
+        // The pieces (hair) attached to the figure being posed (0 without one: vulkanwindow_hair.cpp).
+        const int index = m_renderer ? scene().activeFigureIndex() : -1;
+        value = index >= 0 ? static_cast<double>(scene().attachmentsOf(index).size()) : 0.0;
+        return true;
+    }
+    if (name.compare(QLatin1String("selectionattached"), Qt::CaseInsensitive) == 0) {
+        // 1 while the selection is a piece ATTACHED to a figure (her hair), else 0.
+        value = m_renderer && scene().attachedToIndex(scene().selectedModelIndex()) >= 0 ? 1.0 : 0.0;
         return true;
     }
     if (name.compare(QLatin1String("shademode"), Qt::CaseInsensitive) == 0) {

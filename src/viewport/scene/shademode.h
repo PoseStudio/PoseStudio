@@ -25,6 +25,13 @@
 
 namespace pose {
 
+/// Which renderer's rule decides that a masked card — hair, its scalp cap, lashes, brows — is
+/// CUT along its mask and drawn with depth rather than blended (Mesh::isCutCard): the cartoon
+/// renderer's (every masked card, gathered by the cartoon level), or the photoreal modes'
+/// (every one that does not transmit, tested sample by sample). Scene::record picks it by the
+/// mode it draws.
+enum class CardCut { Cartoon, Photoreal };
+
 /// How a shade mode draws each model's surface.
 enum class FillKind {
     Shaded,     ///< The lit/unlit mesh passes, shaded by mesh.frag's `fragMode`.

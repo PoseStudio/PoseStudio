@@ -107,21 +107,26 @@ VulkanPipeline::VulkanPipeline(VulkanContext& context, VkRenderPass renderPass,
     blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
 
     // Attachment 1 (the HDR pass's specular target — see PipelineConfig): plainly written by the
-    // opaque mesh pipeline, fully masked off for every other pipeline in that pass.
+    // opaque mesh pipeline, blended as attachment 0 is by the mesh variants that lay a layer over
+    // the frame, fully masked off for every other pipeline in that pass.
     constexpr VkColorComponentFlags kRgba =
         VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendAttachmentState blendAttachments[2] = {blendAttachment, {}};
     blendAttachments[1].colorWriteMask = config.writeColorAttachment1 ? kRgba : 0u;
     blendAttachments[1].blendEnable = VK_FALSE;
+    if (config.blendColorAttachment1) {
+        blendAttachments[1] = blendAttachment; // (its factors read the location-1 output's own alpha)
+    }
     if (config.colorAttachmentCount > 1 && !m_context.supportsIndependentBlend()) {
         // Without the independentBlend feature every element of pAttachments must be IDENTICAL
         // (VUID-VkPipelineColorBlendStateCreateInfo-pAttachments-00605), so the specular
-        // attachment inherits attachment 0's blend + write mask. On such a device the specular
-        // target then receives whatever each pipeline writes to location 1 — the opaque mesh
-        // pass's real specular, but also the (undeclared, hence undefined) location-1 output of
-        // the overlays and the transparent pass — and the SSS V-pass adds that back over the
-        // diffused image: a visual degradation of the skin's specular, not a crash. Every desktop
-        // GPU and MoltenVK has the feature; this keeps an exotic device conformant.
+        // attachment inherits attachment 0's blend + write mask (which the blended mesh variants
+        // ask for anyway). On such a device the specular target then receives whatever each
+        // pipeline writes to location 1 — the mesh passes' real specular, but also the
+        // (undeclared, hence undefined) location-1 output of the overlays — and the SSS V-pass
+        // adds that back over the diffused image: a visual degradation of the skin's specular,
+        // not a crash. Every desktop GPU and MoltenVK has the feature; this keeps an exotic
+        // device conformant.
         blendAttachments[1] = blendAttachments[0];
     }
 

@@ -105,6 +105,14 @@ bool Armature::ensureIkRig() {
         }
         m_ikRig = std::make_unique<IkRig>();
         m_ikRig->build(rigBones, m_bodyMesh.empty() ? nullptr : &m_bodyMesh);
+        if (!m_hairFloorFlesh.empty()) {
+            m_ikRig->addFloorFlesh(m_ikRig->headNode(), m_hairFloorFlesh); // (THE HAIR that rides the head: the head rests on it)
+        }
+        for (Armature* follower : m_follow.followers) {
+            if (!follower->m_hairFloorFlesh.empty()) {
+                m_ikRig->addFloorFlesh(m_ikRig->headNode(), follower->m_hairFloorFlesh, follower); // (a hair attached to her)
+            }
+        }
         pairMirrorsByRole(); // (what the names and the places left unpaired: the roles' twins)
         buildJointSolver();
         classifyBones(); // (the face rig and the digits: found with the rig, by structure)

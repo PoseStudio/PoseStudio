@@ -367,6 +367,14 @@ bool VulkanWindow::runImport(const PendingImport& import, bool showProgress) {
         ok = ModelImportService::importInto(*m_renderer, import.path, showProgress);
         break;
     case PendingImport::Kind::Figure:
+        // A native WEARABLE — a figure made to be fitted onto another (hair) — is no figure to add:
+        // it is fitted onto the figure being posed, as an object of its own attached to her
+        // (vulkanwindow_hair.cpp), from every route that ends here (File → Import, a double-click
+        // in a library, the command line). True when the scene changed.
+        if (isWearableFile(import.path)) {
+            ok = fitHairFile(import.path, showProgress);
+            break;
+        }
         // (By extension: a native figure file, or a rigged character in an interchange file —
         // FBX, glTF / GLB, USD — conformed to the rig standard on the way in, see
         // riggedimportservice.h.)
@@ -472,8 +480,16 @@ bool VulkanWindow::showSkeleton() const {
 
 void VulkanWindow::applySoftBodySettings() {
     // (The Soft Body Physics tab has written the engine's switches and dials already
-    // (scene/softbodysettings.h): every figure is re-posed with them.)
-    withRenderer([](VulkanRenderer& r) { r.scene().applySoftBodySettings(); });
+    // (scene/softbodysettings.h): every figure is re-posed with them — and a figure whose hair a
+    // dial woke is handed to the soft tail, which ticks the hair into the rest the dial gives it:
+    // Armature::applySoftBodySettings.)
+    if (!m_renderer) {
+        return;
+    }
+    for (const int index : scene().applySoftBodySettings()) {
+        continueSoftBody(index, 3); // (ticked at least that far: the hair is still asleep until its first step)
+    }
+    requestUpdate();
 }
 
 void VulkanWindow::exposeEvent(QExposeEvent*) {

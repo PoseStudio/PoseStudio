@@ -13,10 +13,13 @@
  * maps' binding), modelbake.cpp (bakePosedMesh) and foldcontactfields.cpp (foldOverlap). What
  * the constructor only CALLS lives beside it: zoneclass.h (what each zone is to the cartoon
  * renderer, by its name), softbodyfields.h (the body mesh sample and the soft-body delta
- * fields), foldcontactfields.h (the fold contacts' bake).
+ * fields), foldcontactfields.h (the fold contacts' bake), modelhair.h (THE HAIR: the card zones
+ * found, the hair built and handed to the armature, each hair vertex bound to its joints).
  */
 
 #include "model.h"
+
+#include "aobaker.h" // THE SHADE OF WHAT IS FITTED ONTO HER: a wearable's caster, her skin's openness to it
 
 #include "splatcloud.h"
 #include "splatimporter.h"
@@ -24,6 +27,7 @@
 #include "descriptorutil.h"
 #include "ikrig.h"
 #include "modeldata.h"
+#include "modelhair.h" // THE HAIR, the Model's side: the card zones, the hair built, each hair vertex bound
 #include "ray.h"
 #include "softbodyfields.h" // bodyMeshOf, softBodyFieldsOf: the armature's per-vertex import data
 #include "textureuploadcache.h"
@@ -32,16 +36,38 @@
 #include "vulkancontext.h"
 #include "vulkanimage.h"
 
+#include "envlever.h"
+
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <unordered_map>
 
 namespace pose {
 
 namespace {
+
+/// POSESTUDIO_IMPORT_TRACE=1: how long each step of a model's build took ("[import-time]" lines, a
+/// step each, from the constructor's start) — what to read when an import is slow.
+const bool kImportTrace = envSet("POSESTUDIO_IMPORT_TRACE");
+
+/// The build's stopwatch: lap(step) prints the time since the last lap (kImportTrace only).
+struct BuildClock {
+    std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+    void lap(const char* step) {
+        if (!kImportTrace) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        std::fprintf(stderr, "[import-time] %-26s %9.1f ms\n", step, std::chrono::duration<double, std::milli>(now - last).count());
+        last = now;
+    }
+};
 
 /// The importer's bones as the armature takes them. Bind transforms are translation-only, so
 /// each bone's local rest offset is the difference of the global rest positions.
@@ -69,11 +95,59 @@ std::vector<ArmatureBone> armatureBonesOf(const ModelData& data) {
     return armatureBones;
 }
 
+/// POSESTUDIO_DUMP_MESHES=<path>: every mesh as imported (its name, opacity, mask, vertices with
+/// their skin, triangles) and the bones with their bind places and the standard's roles — a
+/// binary file the hair prototype (and anything else that studies imported geometry) reads.
+void dumpMeshes(const char* path, const ModelData& data, const IkRig* rig) {
+    std::FILE* f = std::fopen(path, "wb");
+    if (f == nullptr) {
+        return;
+    }
+    const auto u32 = [f](std::uint32_t v) { std::fwrite(&v, 4, 1, f); };
+    const auto str = [f, &u32](const std::string& s) {
+        u32(static_cast<std::uint32_t>(s.size()));
+        std::fwrite(s.data(), 1, s.size(), f);
+    };
+    std::fwrite("PSMD", 1, 4, f);
+    u32(1);
+    u32(static_cast<std::uint32_t>(data.bones.size()));
+    for (std::size_t i = 0; i < data.bones.size(); ++i) {
+        const ModelBone& b = data.bones[i];
+        str(b.name);
+        const std::int32_t parent = b.parent;
+        std::fwrite(&parent, 4, 1, f);
+        const glm::vec3 p(b.bindGlobal[3]);
+        std::fwrite(&p, 4, 3, f);
+        const RigRoleTag tag = rig != nullptr ? rig->roles().tag(static_cast<int>(i)) : RigRoleTag{};
+        const unsigned char t[3] = {static_cast<unsigned char>(tag.role), static_cast<unsigned char>(tag.side), tag.index};
+        std::fwrite(t, 1, 3, f);
+    }
+    u32(static_cast<std::uint32_t>(data.meshes.size()));
+    for (const MeshData& m : data.meshes) {
+        str(m.name);
+        std::fwrite(&m.opacity, 4, 1, f);
+        const unsigned char mask = m.hasOpacityMask ? 1 : 0;
+        std::fwrite(&mask, 1, 1, f);
+        u32(static_cast<std::uint32_t>(m.vertices.size()));
+        for (const Vertex& v : m.vertices) {
+            std::fwrite(&v.pos, 4, 3, f);
+            std::fwrite(&v.normal, 4, 3, f);
+            std::fwrite(&v.uv, 4, 2, f);
+            std::fwrite(&v.joints, 4, 4, f);
+            std::fwrite(&v.weights, 4, 4, f);
+        }
+        u32(static_cast<std::uint32_t>(m.indices.size()));
+        std::fwrite(m.indices.data(), 4, m.indices.size(), f);
+    }
+    std::fclose(f);
+}
+
 } // namespace
 
 Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayout materialSetLayout,
              VkDescriptorSetLayout poseSetLayout, const VulkanTexture& fallbackDiffuse,
-             const VulkanTexture& fallbackNormal) {
+             const VulkanTexture& fallbackNormal, Model* attachTo)
+    : m_fitBasis(data.fitBasis) {
     // THE ORDER IS LOAD-BEARING. Each step needs the ones before it:
     //   1. the bounds and the descriptor pool (sized by the non-empty meshes);
     //   2. the armature, its body mesh sample, its rig and its soft-body setup — before the
@@ -144,15 +218,91 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     for (const MeshData& mesh : data.meshes) {
         m_linearSkinning = m_linearSkinning || mesh.linearSkinning; // (an FBX importer sets it on every mesh)
     }
+    BuildClock clock;
     m_armature.build(armatureBonesOf(data));
-    if (skinned) {
-        std::vector<BodyMeshPoint> bodyMesh = bodyMeshOf(data);
+    clock.lap("armature");
+    // AN ATTACHED MODEL (a hair fitted onto a figure: model.h): its armature FOLLOWS hers — the
+    // first bones, those whose names are hers in her order, are hers (FigureFitBasis made them so)
+    // — and it skins as she does. It builds no rig, body mesh, soft body, fold contacts or dent of
+    // its own: they are hers.
+    const bool attached = attachTo != nullptr && attachTo->isFigure() && skinned;
+    // (Should the rest of this construction throw — the device out of memory at the upload — no
+    // destructor of this Model runs to take it off her list: this does, unless told the model stands.)
+    struct OffHerListIfUnwound {
+        Model* self = nullptr;
+        Model* host = nullptr;
+        ~OffHerListIfUnwound() {
+            if (host != nullptr) {
+                std::vector<Model*>& list = host->m_attachments;
+                list.erase(std::remove(list.begin(), list.end(), self), list.end());
+            }
+        }
+    } unwound;
+    if (attached) {
+        const Armature& host = attachTo->m_armature;
+        std::size_t     shared = 0;
+        while (shared < m_armature.boneCount() && shared < host.boneCount() && m_armature.boneName(shared) == host.boneName(shared)) {
+            ++shared;
+        }
+        m_attachedTo = attachTo;
+        m_attached = true;
+        attachTo->m_attachments.push_back(this);
+        unwound.self = this;
+        unwound.host = attachTo;
+        m_armature.follow(attachTo->m_armature, shared);
+        m_linearSkinning = attachTo->m_linearSkinning;
+        std::fprintf(stderr, "[hair] attached to a figure: %zu of its %zu bones are hers\n", shared, m_armature.boneCount());
+    }
+    // THE HAIR (hair.h): the zones that are hair (cards, or the file's own chains') are found first — they are no skin of the
+    // body's, so neither the body mesh sample (the self-collision volumes, the skin shell the hair
+    // itself keeps out of) nor the breasts' dent nor the soft body's fields read them.
+    const std::vector<char> hairZone = skinned ? hairZonesOf(data) : std::vector<char>(data.meshes.size(), 0);
+    const bool              anyHair = std::any_of(hairZone.begin(), hairZone.end(), [](char z) { return z != 0; });
+    clock.lap("hair zones");
+    const bool figure = skinned && !attached; // (what only a figure of her own builds: her rig, her soft body)
+    if (figure) {
+        std::vector<BodyMeshPoint> bodyMesh = bodyMeshOf(data, anyHair ? &hairZone : nullptr);
         if (!bodyMesh.empty()) {
             m_armature.setBodyMesh(std::move(bodyMesh));
         }
     }
-    m_armature.prepareIkRig(); // (the rig and the standard's roles exist from the import on)
-    m_armature.setupSoftBodyFields();
+    clock.lap("body mesh sample");
+    if (!attached) {
+        m_armature.prepareIkRig(); // (the rig and the standard's roles exist from the import on)
+    }
+    clock.lap("rig (with the skin shell)");
+    // THE SHADE IT CASTS ON HER (refreshAttachmentOcclusion): how open her skin under it is to the
+    // light it blocks — worked out now, while its decoded masks are at hand; Scene::addModel
+    // applies it once the model is in the scene.
+    if (attached) {
+        m_shadeOnFigure = attachTo->shadeOf(data);
+        clock.lap("its shade on her");
+    }
+    if (const char* dumpPath = std::getenv("POSESTUDIO_DUMP_MESHES"); dumpPath != nullptr && !attached) {
+        dumpMeshes(dumpPath, data, m_armature.ikRig());
+    }
+    // THE HEAD'S SKIN the hair grows from and lies on: a figure's own (kept where a hair can be fitted
+    // onto her later: FigureFitBasis) — or, for an attached hair, hers.
+    const std::vector<glm::vec3>* headSkin = nullptr;
+    if (attached) {
+        headSkin = &attachTo->m_headSkin;
+    } else if (figure && m_armature.ikRig() != nullptr && (anyHair || m_fitBasis)) {
+        m_headSkin = headSkinOf(data, hairZone, *m_armature.ikRig());
+        headSkin = &m_headSkin;
+    }
+    // ... and built, hung from the rig's head: its joints after the bones (the armature's), and
+    // each hair vertex bound to them (boundToHair, as the meshes upload below).
+    const std::vector<std::vector<hair::Binding>> hairBindings =
+        anyHair ? buildHairOf(data, hairZone, m_armature, headSkin) : std::vector<std::vector<hair::Binding>>(data.meshes.size());
+    const int hairHead = m_armature.hairRig() != nullptr ? m_armature.hairRig()->headNode() : -1;
+    if (!m_fitBasis) {
+        std::vector<glm::vec3>().swap(m_headSkin); // (no hair will be fitted onto her: not kept)
+    }
+    clock.lap("hair built");
+    if (figure) {
+        m_armature.setupSoftBodyFields();
+    }
+    clock.lap("soft-body setup");
     // (The viewport window ticks the soft body on after a drag: armature.h. POSESTUDIO_SOFTBODY_TAIL_IN_DRAG=1
     // is the A/B — the drag ticks it to rest and snaps it there at its end, a press cutting it short.)
     static const bool kTailInDrag = std::getenv("POSESTUDIO_SOFTBODY_TAIL_IN_DRAG") != nullptr;
@@ -161,18 +311,24 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     // line) so the IK harness (tools/ikharness/) can run its drag-loop tests against REAL figure
     // rigs instead of synthetic approximations. No-op unless the environment variable is set.
     if (const char* dumpPath = std::getenv("POSESTUDIO_DUMP_SKELETON");
-        dumpPath != nullptr && m_armature.hasSkeleton()) {
+        dumpPath != nullptr && figure) {
         m_armature.dump(dumpPath);
     }
 
     // The soft-body delta fields the armature lays over the skin (softBodyFieldsOf) ...
     std::vector<SoftBodyField> softFields =
-        skinned ? softBodyFieldsOf(data, m_armature, meshCount) : std::vector<SoftBodyField>();
+        figure ? softBodyFieldsOf(data, m_armature, meshCount) : std::vector<SoftBodyField>();
     // ... and FOLD CONTACT's: each knee and elbow folded through its angles and the two skins'
     // contact solved at each (foldcontactfields.cpp). It poses the armature while it works and
     // leaves it at the bind.
-    if (skinned) {
+    clock.lap("soft-body fields");
+    if (figure) {
         bakeFoldContactFields(data, m_armature, meshCount, m_linearSkinning, softFields, m_foldRegions);
+    }
+    clock.lap("fold contacts");
+    // (No soft-body field reaches a hair zone: its vertices hang from the hair's own joints.)
+    if (anyHair) {
+        keepSoftFieldsOffHair(data, hairZone, softFields);
     }
     // Pose correctives (and the soft-body fields) resolve BEFORE the meshes upload: each touched
     // vertex's packed range into the GPU delta table rides in its vertex data (see Mesh's
@@ -180,12 +336,14 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     std::vector<std::vector<uint32_t>> perMeshRanges; // parallel to m_meshes; empty = untouched mesh
     std::vector<CorrectiveEntry>       correctiveEntries;
     // ... and THE DENT's vertices (breastdent.h): one entry each, its slot of the dent buffer.
-    if (skinned) {
-        m_breastDent.build(data, m_armature, meshCount);
+    if (figure) {
+        m_breastDent.build(data, m_armature, meshCount, anyHair ? &hairZone : nullptr);
     }
+    clock.lap("breast dent");
     if (!data.correctives.empty() || !softFields.empty() || !m_breastDent.empty()) {
         m_correctives.build(data, perMeshRanges, correctiveEntries, softFields, m_breastDent.empty() ? nullptr : &m_breastDent.vertexSlots());
     }
+    clock.lap("corrective table");
     if (!m_breastDent.empty() && m_correctives.dentEntriesWritten() == 0) {
         m_breastDent = BreastDent(); // (no vertex carries a slot — the table was given up: a dent drawn nowhere is no dent)
     }
@@ -211,10 +369,18 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     if (sampled) {
         m_ground.reserve(totalVerts, totalTris);
     }
-    for (const MeshData& meshData : data.meshes) {
-        if (meshData.indices.empty()) {
+    for (std::size_t m = 0; m < data.meshes.size(); ++m) {
+        if (data.meshes[m].indices.empty()) {
             continue;
         }
+        // (A hair zone's vertices bound to the hair: a copy of the zone, as it uploads and as the
+        // ground sampler poses it.)
+        MeshData        rebound;
+        const bool      toHair = !hairBindings[m].empty();
+        if (toHair) {
+            rebound = boundToHair(data.meshes[m], hairBindings[m], data.bones.size(), hairHead);
+        }
+        const MeshData& meshData = toHair ? rebound : data.meshes[m];
         const std::size_t mi = m_meshes.size();
         const std::vector<uint32_t>* ranges =
             (mi < perMeshRanges.size() && !perMeshRanges[mi].empty()) ? &perMeshRanges[mi] : nullptr;
@@ -227,13 +393,15 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
         }
     }
     m_correctives.createBuffers(context, std::move(correctiveEntries), batch, m_breastDent.slotCount());
+    clock.lap("meshes recorded");
     batch.submitAndWait();
+    clock.lap("upload submitted");
 
     // WHAT EACH ZONE IS TO THE CARTOON RENDERER — an eyeball's surface and its part, a feature
     // a drawing outlines, lashes, a brow, an eye's dressing — by the rig's Eye role and the
     // zone's name (zoneclass.h has the rules): each zone by itself first, then the rules that
     // take the whole model, then the meshes are told.
-    const IkRig* rig = m_armature.ikRig();
+    const IkRig* rig = m_armature.hairRig(); // (an attached model's: her rig, whose bones its first are)
     // (WHERE a zone is can only be asked of a rig that knows its head: a static model has no
     // bones to say, and on a skeleton whose head the standard's roles did not find every zone
     // would read "not on the head" — there the names decide alone, as for a static model.)
@@ -242,7 +410,10 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     zones.reserve(m_meshes.size());
     for (const Mesh& mesh : m_meshes) {
         const int     joint = static_cast<int>(mesh.dominantJoint());
-        const RigRole role = (skinned && rig != nullptr && joint < static_cast<int>(data.bones.size())) ? rig->roles().tag(joint).role
+        const bool    hairJoint = skinned && joint >= static_cast<int>(data.bones.size()) &&
+                               joint < static_cast<int>(m_armature.jointCount()); // (THE HAIR's joints hang from the head)
+        const RigRole role = hairJoint ? RigRole::Head
+                             : (skinned && rig != nullptr && joint < static_cast<int>(data.bones.size())) ? rig->roles().tag(joint).role
                                                                                                          : RigRole::None;
         const bool ridesEyeBone = role == RigRole::Eye;
         const bool onHead = !rigKnowsHead || role == RigRole::Eye || role == RigRole::Head || role == RigRole::Face || role == RigRole::Jaw;
@@ -274,6 +445,10 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     m_jointCount = m_armature.jointCount();
 
     createPoseBuffers(context, poseSetLayout);
+    if (attached) {
+        m_armature.reposeHair(); // (an attached hair comes to rest in her pose as it comes)
+    }
+    unwound.host = nullptr; // (the model stands: ~Model takes it off her list when it goes)
 }
 
 void Model::createPoseBuffers(VulkanContext& context, VkDescriptorSetLayout poseSetLayout) {
@@ -351,7 +526,17 @@ Model::Model(VulkanContext& context, const SplatData& data, VkDescriptorSetLayou
 // The pool frees every set it issued; the meshes (textures + buffers) and the pose buffers are
 // freed as members before it (reverse declaration order). The device is idle by the time a
 // Model dies (Scene waits before tearing models down), so nothing in flight references them.
-Model::~Model() = default;
+// THE LINKS of an attached model go both ways here (the armatures' link goes with the armatures:
+// ~Armature): it leaves her list, and a figure's attached models are attached to no one.
+Model::~Model() {
+    if (m_attachedTo != nullptr) {
+        std::vector<Model*>& list = m_attachedTo->m_attachments;
+        list.erase(std::remove(list.begin(), list.end(), this), list.end());
+    }
+    for (Model* attachedModel : m_attachments) {
+        attachedModel->m_attachedTo = nullptr;
+    }
+}
 
 void Model::updateBreastDent() {
     if (m_breastDent.empty()) {
@@ -397,6 +582,7 @@ void Model::uploadJointsIfDirty(uint32_t frameIndex) {
         std::min(quats.size(), std::size_t{2} * m_jointCount) * sizeof(glm::vec4);
     std::memcpy(dst, quats.data(), bytes);
     m_jointUploaded[frameIndex] = m_armature.skinVersion();
+    m_armature.noteHairDrawn(); // (THE HAIR: what a frame drew is where its next step goes on from)
 }
 
 void Model::applyPose(const std::vector<std::pair<std::string, glm::vec3>>& pose) {
@@ -474,13 +660,279 @@ void Model::recordOpaque(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t 
     recordShaded(cmd, layout, frameIndex, MeshDrawKind::Opaque, MeshFilter::Opaque, highlight);
 }
 
-void Model::recordCutoutCards(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, bool highlight,
-                              bool skipEyeDressing) {
+std::vector<glm::vec3> Model::opaqueBindTriangles(std::vector<glm::vec3>* outward) const {
+    std::size_t corners = 0;
+    for (const Mesh& mesh : m_meshes) {
+        if (!mesh.isTransparent()) {
+            corners += mesh.cpuIndices().size() / 3 * 3;
+        }
+    }
+    std::vector<glm::vec3> out;
+    out.reserve(corners);
+    if (outward != nullptr) {
+        outward->clear();
+        outward->reserve(corners / 3);
+    }
+    for (const Mesh& mesh : m_meshes) {
+        if (mesh.isTransparent()) {
+            continue;
+        }
+        const std::vector<Vertex>&   vertices = mesh.cpuVertices();
+        const std::vector<uint32_t>& indices = mesh.cpuIndices();
+        for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+            if (indices[i] < vertices.size() && indices[i + 1] < vertices.size() && indices[i + 2] < vertices.size()) {
+                const Vertex& a = vertices[indices[i]];
+                const Vertex& b = vertices[indices[i + 1]];
+                const Vertex& c = vertices[indices[i + 2]];
+                out.push_back(a.pos);
+                out.push_back(b.pos);
+                out.push_back(c.pos);
+                if (outward != nullptr) {
+                    const glm::vec3 n = a.normal + b.normal + c.normal;
+                    const float     length = glm::length(n);
+                    outward->push_back(length > 1e-6f ? n / length : glm::vec3(0.0f)); // (corners that cancel: no side is out)
+                }
+            }
+        }
+    }
+    return out;
+}
+
+namespace {
+
+/// The share of @p v's skin weight on the bones @p rides marks (refreshAttachmentOcclusion).
+float rideShare(const Vertex& v, const std::vector<char>& rides) {
+    float share = 0.0f;
+    for (int k = 0; k < 4; ++k) {
+        const uint32_t joint = v.joints[k];
+        if (joint < rides.size() && rides[joint] != 0) {
+            share += v.weights[k];
+        }
+    }
+    return std::clamp(share, 0.0f, 1.0f);
+}
+
+} // namespace
+
+std::vector<char> Model::bonesRidingHead() {
+    const std::size_t count = m_armature.boneCount();
+    if (count == 0 || m_attached) {
+        return {};
+    }
+    m_armature.prepareIkRig();
+    const IkRig* rig = m_armature.ikRig();
+    const int    head = rig != nullptr ? rig->headNode() : -1;
+    if (head < 0 || static_cast<std::size_t>(head) >= count) {
+        return {};
+    }
+    std::vector<char> rides(count, 0);
+    for (std::size_t b = 0; b < count; ++b) {
+        for (int p = static_cast<int>(b); p >= 0; p = m_armature.boneParent(static_cast<std::size_t>(p))) {
+            if (p == head) {
+                rides[b] = 1;
+                break;
+            }
+        }
+    }
+    // The neck chain: from the head's parent up to the neck's base, where that base is above it.
+    const int neck = rig->neckBase();
+    bool      neckAbove = false;
+    for (int p = m_armature.boneParent(static_cast<std::size_t>(head)); p >= 0; p = m_armature.boneParent(static_cast<std::size_t>(p))) {
+        if (p == neck) {
+            neckAbove = true;
+            break;
+        }
+    }
+    for (int p = m_armature.boneParent(static_cast<std::size_t>(head)); neckAbove && p >= 0;
+         p = m_armature.boneParent(static_cast<std::size_t>(p))) {
+        rides[static_cast<std::size_t>(p)] = 1;
+        if (p == neck) {
+            break;
+        }
+    }
+    return rides;
+}
+
+Model::ShadeOnFigure Model::shadeOf(const ModelData& wearable) {
+    ShadeOnFigure shade;
+    static const bool off = envSet("POSESTUDIO_HAIR_NO_SKIN_SHADE");
+    if (off || m_attached) {
+        return shade;
+    }
+    const auto                      started = std::chrono::steady_clock::now();
+    const std::shared_ptr<const AoCaster> caster = makeAoCaster(wearable);
+    const std::vector<char>         rides = bonesRidingHead();
+    if (caster == nullptr || rides.empty()) {
+        return shade;
+    }
+    // Her vertices that ride the head at all, every mesh of hers together (one pass across the cores).
+    std::vector<std::pair<uint32_t, uint32_t>> refs; // (mesh, vertex)
+    std::vector<glm::vec3>                     positions;
+    std::vector<glm::vec3>                     normals;
+    for (std::size_t m = 0; m < m_meshes.size(); ++m) {
+        const std::vector<Vertex>& vertices = m_meshes[m].cpuVertices();
+        for (std::size_t i = 0; i < vertices.size(); ++i) {
+            if (rideShare(vertices[i], rides) > 0.0f) {
+                refs.emplace_back(static_cast<uint32_t>(m), static_cast<uint32_t>(i));
+                positions.push_back(vertices[i].pos);
+                normals.push_back(vertices[i].normal);
+            }
+        }
+    }
+    std::vector<float> open = aoOpenness(*caster, positions, normals);
+
+    // SMOOTHED OVER HER SKIN: 32 rays a point through a head of strands and gaps leave each point
+    // a few hundredths off (aoOpenness turns every point's rays apart, so the error is each
+    // point's own), and a shade under hair is soft. Her points are WELDED by position — a seam's
+    // two vertices, a zone's border with the next, are one point of the skin — and each takes
+    // half of its neighbours' mean, kSmoothPasses times (about a centimetre and a half on a
+    // figure's subdivided head).
+    {
+        constexpr int kSmoothPasses = 16;
+        const auto    keyOf = [](const glm::vec3& p) {
+            std::array<uint32_t, 3> key{};
+            for (int c = 0; c < 3; ++c) {
+                const float value = p[c] == 0.0f ? 0.0f : p[c]; // (-0 is +0: one place)
+                std::memcpy(&key[static_cast<std::size_t>(c)], &value, sizeof(float));
+            }
+            return key;
+        };
+        struct KeyHash {
+            std::size_t operator()(const std::array<uint32_t, 3>& k) const {
+                return (static_cast<std::size_t>(k[0]) * 73856093u) ^ (static_cast<std::size_t>(k[1]) * 19349663u) ^
+                       (static_cast<std::size_t>(k[2]) * 83492791u);
+            }
+        };
+        std::unordered_map<std::array<uint32_t, 3>, uint32_t, KeyHash> pointOf;
+        pointOf.reserve(refs.size());
+        std::vector<uint32_t> point(refs.size());
+        for (std::size_t k = 0; k < refs.size(); ++k) {
+            point[k] = pointOf.emplace(keyOf(positions[k]), static_cast<uint32_t>(pointOf.size())).first->second;
+        }
+        const std::size_t points = pointOf.size();
+        std::vector<float> value(points, 0.0f);
+        std::vector<float> weight(points, 0.0f);
+        for (std::size_t k = 0; k < refs.size(); ++k) {
+            value[point[k]] += open[k];
+            weight[point[k]] += 1.0f;
+        }
+        for (std::size_t p = 0; p < points; ++p) {
+            value[p] /= std::max(weight[p], 1.0f);
+        }
+        // The edges between her points, from every mesh's triangles (both ends riding the head).
+        std::vector<std::vector<int32_t>> candidateOf(m_meshes.size());
+        for (std::size_t k = 0; k < refs.size(); ++k) {
+            std::vector<int32_t>& its = candidateOf[refs[k].first];
+            if (its.empty()) {
+                its.assign(m_meshes[refs[k].first].cpuVertices().size(), -1);
+            }
+            its[refs[k].second] = static_cast<int32_t>(k);
+        }
+        std::vector<std::pair<uint32_t, uint32_t>> edges;
+        for (std::size_t m = 0; m < m_meshes.size(); ++m) {
+            if (candidateOf[m].empty()) {
+                continue;
+            }
+            const std::vector<uint32_t>& indices = m_meshes[m].cpuIndices();
+            for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+                for (int e = 0; e < 3; ++e) {
+                    const uint32_t a = indices[i + static_cast<std::size_t>(e)];
+                    const uint32_t b = indices[i + static_cast<std::size_t>((e + 1) % 3)];
+                    if (a >= candidateOf[m].size() || b >= candidateOf[m].size() || candidateOf[m][a] < 0 || candidateOf[m][b] < 0) {
+                        continue;
+                    }
+                    const uint32_t pa = point[static_cast<std::size_t>(candidateOf[m][a])];
+                    const uint32_t pb = point[static_cast<std::size_t>(candidateOf[m][b])];
+                    if (pa != pb) {
+                        edges.emplace_back(std::min(pa, pb), std::max(pa, pb));
+                    }
+                }
+            }
+        }
+        std::sort(edges.begin(), edges.end());
+        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+        std::vector<float> next(points);
+        std::vector<float> sum(points);
+        std::vector<float> count(points);
+        for (int pass = 0; pass < kSmoothPasses; ++pass) {
+            std::fill(sum.begin(), sum.end(), 0.0f);
+            std::fill(count.begin(), count.end(), 0.0f);
+            for (const auto& [a, b] : edges) {
+                sum[a] += value[b];
+                count[a] += 1.0f;
+                sum[b] += value[a];
+                count[b] += 1.0f;
+            }
+            for (std::size_t p = 0; p < points; ++p) {
+                next[p] = count[p] > 0.0f ? 0.5f * value[p] + 0.5f * sum[p] / count[p] : value[p];
+            }
+            value.swap(next);
+        }
+        for (std::size_t k = 0; k < refs.size(); ++k) {
+            open[k] = value[point[k]];
+        }
+    }
+
+    shade.open.resize(m_meshes.size());
+    shade.revision.resize(m_meshes.size(), 0);
+    double sum = 0.0;
+    for (std::size_t k = 0; k < refs.size(); ++k) {
+        std::vector<float>& its = shade.open[refs[k].first];
+        if (its.empty()) {
+            its.assign(m_meshes[refs[k].first].cpuVertices().size(), 1.0f);
+            shade.revision[refs[k].first] = m_meshes[refs[k].first].geometryRevision();
+        }
+        its[refs[k].second] = open[k];
+        sum += open[k];
+    }
+    std::fprintf(stderr, "[hair] its shade on her: %zu of her vertices ride the head, mean openness %.2f (%.0f ms)\n", refs.size(),
+                 refs.empty() ? 1.0 : sum / static_cast<double>(refs.size()),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    return shade;
+}
+
+void Model::refreshAttachmentOcclusion() {
+    const std::vector<char> rides = bonesRidingHead();
+    for (std::size_t m = 0; m < m_meshes.size(); ++m) {
+        Mesh&                      mesh = m_meshes[m];
+        const std::vector<Vertex>& vertices = mesh.cpuVertices();
+        std::vector<float>         open;
+        for (const Model* attached : m_attachments) {
+            const ShadeOnFigure& its = attached->m_shadeOnFigure;
+            if (m >= its.open.size() || its.open[m].size() != vertices.size() || its.revision[m] != mesh.geometryRevision()) {
+                continue; // (it does not reach this mesh — or was made for a geometry of it since replaced)
+            }
+            if (open.empty()) {
+                open = its.open[m];
+            } else {
+                for (std::size_t i = 0; i < open.size(); ++i) {
+                    open[i] *= its.open[m][i];
+                }
+            }
+        }
+        std::vector<float> factor;
+        if (!open.empty() && !rides.empty()) {
+            factor.resize(vertices.size());
+            bool any = false;
+            for (std::size_t i = 0; i < vertices.size(); ++i) {
+                factor[i] = 1.0f - rideShare(vertices[i], rides) * (1.0f - open[i]);
+                any = any || factor[i] < 0.9995f;
+            }
+            if (!any) {
+                factor.clear();
+            }
+        }
+        mesh.setOcclusionFactor(std::move(factor));
+    }
+}
+
+void Model::recordCutoutCards(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, CardCut rule,
+                              bool highlight, bool skipEyeDressing) {
     bool bound = false;
     const int selected = highlight ? m_armature.highlightBone() : -1;
     const int twin = highlight ? m_armature.selectedHighlightTwin() : -1;
     for (const Mesh* mesh : m_transparentMeshes) {
-        if (!mesh->isCutoutCard() || (skipEyeDressing && mesh->isEyeDressing())) {
+        if (!mesh->isCutCard(rule) || (skipEyeDressing && mesh->isEyeDressing())) {
             continue;
         }
         if (!bound) {
@@ -514,8 +966,26 @@ void Model::recordDepthCutout(VkCommandBuffer cmd, VkPipelineLayout layout, uint
 
 void Model::recordShadow(VkCommandBuffer cmd, VkPipelineLayout layout,
                          const glm::mat4& lightViewProj, uint32_t frameIndex) {
-    // No alpha in this pass — cards/shells would cast solid shadows, so only the opaque meshes.
+    // No alpha in this pipeline — cards/shells would cast solid shadows, so only the opaque
+    // meshes (the cut cards cast through recordShadowCards).
     recordPositionOnly(cmd, layout, lightViewProj, frameIndex, MeshFilter::Opaque);
+}
+
+void Model::recordShadowCards(VkCommandBuffer cmd, VkPipelineLayout layout,
+                              const glm::mat4& lightViewProj, uint32_t frameIndex) {
+    bool      bound = false;
+    glm::mat4 toLight(1.0f);
+    for (const Mesh* mesh : m_transparentMeshes) {
+        if (!mesh->isCutCard(CardCut::Photoreal)) {
+            continue;
+        }
+        if (!bound) {
+            bindPose(cmd, layout, 2, frameIndex);
+            toLight = lightViewProj * m_armature.transform();
+            bound = true;
+        }
+        mesh->record(cmd, layout, toLight, MeshDrawKind::Opaque, -1, -1); // (no joint highlight in a depth draw)
+    }
 }
 
 void Model::recordSilhouette(VkCommandBuffer cmd, VkPipelineLayout layout,
@@ -525,20 +995,64 @@ void Model::recordSilhouette(VkCommandBuffer cmd, VkPipelineLayout layout,
     recordPositionOnly(cmd, layout, viewProj, frameIndex, MeshFilter::NotMasked);
 }
 
+void Model::recordMaskedSilhouette(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex) {
+    bool              bound = false;
+    const glm::mat4& transform = m_armature.transform();
+    for (const Mesh& mesh : m_meshes) {
+        if (!mesh.hasOpacityMask()) {
+            continue;
+        }
+        if (!bound) {
+            bindPose(cmd, layout, 2, frameIndex);
+            bound = true;
+        }
+        mesh.record(cmd, layout, transform, MeshDrawKind::DepthCutout, -1, -1); // (no joint highlight in the mask)
+    }
+}
+
 glm::vec3 Model::posedCentroid(const Mesh& mesh) const {
     glm::vec3 local = mesh.centroid();
     if (m_armature.hasSkeleton()) {
         const std::size_t joint = mesh.dominantJoint();
-        if (joint < m_armature.boneCount()) {
-            local = glm::vec3(m_armature.poseGlobal(joint) * m_armature.inverseBind(joint) *
-                              glm::vec4(local, 1.0f));
+        if (joint < m_armature.jointCount()) {
+            local = glm::vec3(m_armature.jointSkinTransform(joint) * glm::vec4(local, 1.0f)); // (a bone's, or THE HAIR's)
         }
     }
     return glm::vec3(m_armature.transform() * glm::vec4(local, 1.0f));
 }
 
 bool Model::worldBounds(glm::vec3& outMin, glm::vec3& outMax) const {
+    if (m_attached) {
+        glm::mat4 boxToWorld = m_armature.transform();
+        const int root = m_armature.figureRoot(); // (hers)
+        if (root >= 0 && static_cast<std::size_t>(root) < m_armature.boneCount()) {
+            const auto r = static_cast<std::size_t>(root);
+            boxToWorld = boxToWorld * (m_armature.poseGlobal(r) * m_armature.inverseBind(r));
+        }
+        return boxThrough(boxToWorld, outMin, outMax);
+    }
     return boundsThrough(m_armature.transform(), outMin, outMax);
+}
+
+bool Model::boxThrough(const glm::mat4& boxToWorld, glm::vec3& outMin, glm::vec3& outMax) const {
+    if (!m_hasBounds) {
+        return false;
+    }
+    // (Its joints are hers, and its box goes where she goes; what hangs from the head swings out of
+    // it by a little, so a margin.)
+    constexpr float kHairReach = 0.10f;
+    outMin = glm::vec3(std::numeric_limits<float>::max());
+    outMax = glm::vec3(std::numeric_limits<float>::lowest());
+    for (int i = 0; i < 8; ++i) {
+        const glm::vec3 corner((i & 1) ? m_boundsMax.x : m_boundsMin.x, (i & 2) ? m_boundsMax.y : m_boundsMin.y,
+                               (i & 4) ? m_boundsMax.z : m_boundsMin.z);
+        const glm::vec3 world = glm::vec3(boxToWorld * glm::vec4(corner, 1.0f));
+        outMin = glm::min(outMin, world);
+        outMax = glm::max(outMax, world);
+    }
+    outMin -= glm::vec3(kHairReach);
+    outMax += glm::vec3(kHairReach);
+    return true;
 }
 
 bool Model::posedBounds(glm::vec3& outMin, glm::vec3& outMax) const {
@@ -557,6 +1071,9 @@ bool Model::posedBounds(glm::vec3& outMin, glm::vec3& outMax) const {
             const auto r = static_cast<std::size_t>(root);
             boxToWorld = boxToWorld * (m_armature.poseGlobal(r) * m_armature.inverseBind(r));
         }
+    }
+    if (m_attached) {
+        return boxThrough(boxToWorld, outMin, outMax); // (an attached model's joints are hers: its own box alone)
     }
     return boundsThrough(boxToWorld, outMin, outMax);
 }
@@ -645,6 +1162,13 @@ bool Model::intersectRay(const Ray& ray, float& tOut) const {
     if (!m_hasBounds) {
         return false;
     }
+    if (m_attached) {
+        // An ATTACHED model's box is its own, where she has carried it (worldBounds) — her joints'
+        // box would be hers, and a click beside her would find her hair as readily as her.
+        glm::vec3 lo;
+        glm::vec3 hi;
+        return worldBounds(lo, hi) && rayHitsBox(ray.origin, ray.direction, lo, hi, tOut);
+    }
     if (m_armature.hasSkeleton()) {
         // A POSED figure is picked against the world-space box of its live joints plus a flesh
         // margin, not its bind box: full-body IK walks and crouches move the whole figure
@@ -676,6 +1200,10 @@ bool Model::intersectRay(const Ray& ray, float& tOut) const {
 
 bool Model::groundGap(float& lowestY) const {
     return m_ground.lowestY(m_armature, m_boundsMin, m_boundsMax, m_hasBounds, lowestY);
+}
+
+bool Model::hairLowestY(float& lowestY) const {
+    return m_ground.hairLowestY(m_armature, lowestY);
 }
 
 bool Model::pickSurface(const Ray& ray, float& tOut, glm::vec3& hitWorld, int& bone, int* mesh) const {
@@ -718,7 +1246,7 @@ bool Model::pickExact(const Ray& ray, ModelHit& hit) const {
     for (std::size_t i = 0; i < m_meshes.size(); ++i) {
         seeThrough[i] = m_meshes[i].isTransparent() ? 1 : 0;
     }
-    return m_ground.pickAnySurface(m_armature, ray, seeThrough, hit.t, hit.tSolid);
+    return m_ground.pickAnySurface(m_armature, ray, seeThrough, hit.t, hit.tSolid, &hit.mesh);
 }
 
 } // namespace pose

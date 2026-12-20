@@ -81,6 +81,19 @@ The selected model wears a blue outline. It is drawn around the object's whole s
 
 **View → Show Skeleton** and the strip's **Skeleton** button draw the figure's bones as lines from each joint to its parent. It is off by default because you do not need it: joints are grabbed directly on the body, and the part of the body a selected joint drives is tinted blue so you can see what you have hold of. Turn the overlay on when you want to see exactly where the joints are — for example to find a twist bone in the middle of a limb.
 
+## Hair and other textured cards
+
+Hair, eyelashes, eyebrows and foliage are usually made of **cards**: flat strips whose texture's transparency gives the strands their shape. Every lit mode but Cartoon Shaded draws such a card the way a render does:
+
+- **Each pixel is covered by the share of it the strands cover.** The solid part of a strand hides what lies behind it, whatever order the strands are drawn in, and the soft edge of a strand — or a strand finer than a pixel — is blended in over the rest. A lock of hair reads as a soft, dense mass, not as a thin veil, and its scalp cap stays under it.
+- **Hair casts shadows through its strands**: onto her skin, onto the floor, onto its own inner layers and onto the scalp beneath it. Under the hair her skin is also in its shade from the environment's light, and the layers of hair shade each other.
+- **Hair reflects the environment fully**, as in a render. The measures that keep skin from looking wet in the viewport are not applied to cards, and cards get no rim light (it would light every strand as a streak).
+- The **floor grid** is drawn behind the hair, not over its soft edges.
+
+On a head of dark, curly hair the viewport's coverage matches a render's to a percent, and the hair's brightness comes within about 10-15 % of the render's, a little darker.
+
+Where the hair is densest, a few pixels between strands can still show the scalp beneath for a moment — a faint, warm speckle along a parting — where a render shows only hair. In front of a Gaussian splat capture the soft edge of each strand is left out (see [Troubleshooting](troubleshooting.md)).
+
 ## Anti-aliasing and the picture
 
 The viewport renders with multisample anti-aliasing (4× where the graphics card supports it) and in high dynamic range; the PBR mode's picture goes through subsurface scattering for skin, bloom for the brightest highlights and the ACES filmic tone mapper before it reaches the screen. The other modes skip that chain and show their colors directly. Rendering happens only when something changes, so an idle PoseStudio uses no graphics power — except in the **Rendered** mode, whose renderer goes on working until its picture is finished.

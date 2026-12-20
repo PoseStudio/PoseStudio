@@ -19,6 +19,7 @@
 
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
+#include "scene/model.h"
 #include "scene/scene.h"
 
 #include <QAction>
@@ -93,6 +94,8 @@ void VulkanWindow::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && m_renderer) {
         m_pointer.leftClickCandidate = false;
         m_pointer.leftPressPos = event->position();
+        m_pointer.leftPressPlain = !event->modifiers().testFlag(Qt::ShiftModifier) &&
+                                   !event->modifiers().testFlag(Qt::ControlModifier);
         // A left press while a left-button gesture is still flagged means its release never
         // reached this window (a modal/shortcut swallowed the mouse-up — the m_pointer.activeDragButtons
         // event-leak class): close it out, or the 60 Hz timer runs forever and this press hijacks
@@ -179,6 +182,19 @@ void VulkanWindow::selectModelAtClick(const QPointF& localPos) {
     }
 }
 
+bool VulkanWindow::selectAttachmentAtClick(const QPointF& localPos) {
+    const Ray    ray = cursorRay(localPos);
+    const int    picked = scene().pickModel(ray);
+    const Model* model = picked >= 0 ? scene().modelAt(static_cast<std::size_t>(picked)) : nullptr;
+    if (model == nullptr || !model->isAttached()) {
+        return false;
+    }
+    scene().setSelectedModel(picked); // (her joint selection goes with her: the hair is the selection)
+    scene().selectZoneAt(ray);        // (the zone under the click, for the Materials tab)
+    requestUpdate();
+    return true;
+}
+
 void VulkanWindow::mouseReleaseEvent(QMouseEvent* event) {
     if (m_modal.swallow & event->button()) {
         m_modal.swallow &= ~event->button(); // the click that ended the joint mouse mode: all of it
@@ -201,7 +217,13 @@ void VulkanWindow::mouseReleaseEvent(QMouseEvent* event) {
     }
     if (event->button() == Qt::LeftButton) {
         if (dragInFlight() && m_renderer) {
+            // (A plain press on a joint released as a click — no solve moved the pose — where the
+            // cursor is on HER HAIR, which the press saw through: the hair is selected.)
+            const bool plainClick = m_ik.dragging && !m_ik.poseChanged && m_pointer.leftPressPlain;
             releaseIkDrag(); // a click on a joint ends with nothing; a drag goes to its animated settle
+            if (plainClick) {
+                selectAttachmentAtClick(m_pointer.leftPressPos);
+            }
             requestUpdate();
         } else if (m_pointer.leftClickCandidate && m_renderer) {
             // The orbit gesture that never began: a CLICK. The pointer never left the platform's
@@ -295,12 +317,24 @@ void VulkanWindow::showObjectContextMenu(const QPointF& localPos, const QPoint& 
         return; // empty space — no menu (for now)
     }
 
+    // THE FIGURE THE MENU'S RESET POSE ACTS ON: the clicked joint's (boneAt made its figure the
+    // active one), else the clicked model where it is a figure (a click on a figure that found no
+    // joint). A static model has no pose to reset, nor has a piece attached to a figure (her hair).
+    int poseFigure = -1;
+    if (joint >= 0) {
+        poseFigure = scene().activeFigureIndex();
+    } else if (const Model* model = picked >= 0 ? scene().modelAt(static_cast<std::size_t>(picked)) : nullptr;
+               model != nullptr && model->isFigure()) {
+        poseFigure = picked;
+    }
+
     QMenu menu;
     QAction* pinAction = nullptr;
     QAction* joinAction = nullptr;
     QAction* unpinAllAction = nullptr;
     QAction* resetJointAction = nullptr;
     QAction* resetLimbAction = nullptr;
+    QAction* resetPoseAction = nullptr;
     QAction* mirrorLimbAction = nullptr;
     if (joint >= 0) {
         pinAction = menu.addAction(scene().selectedBonePinned() ? tr("Unpin Joint\tP")
@@ -317,21 +351,44 @@ void VulkanWindow::showObjectContextMenu(const QPointF& localPos, const QPoint& 
             unpinAllAction = menu.addAction(tr("Unpin All Joints"));
         }
         // Pose utilities on the clicked joint (boneAt selected it): "limb" = the joint and
-        // everything below it. The Edit menu carries the same plus the whole-pose variants.
+        // everything below it; Reset Pose the whole figure. The Edit menu carries the same plus
+        // Mirror Pose.
         menu.addSeparator();
         resetJointAction = menu.addAction(tr("Reset Joint"));
         resetLimbAction = menu.addAction(tr("Reset Limb"));
+        resetPoseAction = menu.addAction(tr("Reset Pose"));
         mirrorLimbAction = menu.addAction(tr("Mirror Limb to Other Side"));
         if (picked >= 0) {
             menu.addSeparator();
         }
+    } else if (poseFigure >= 0) {
+        // A figure clicked where no joint was found: its whole-pose reset, then Delete.
+        resetPoseAction = menu.addAction(tr("Reset Pose"));
+        menu.addSeparator();
     }
+    // A figure WEARING HAIR (pieces attached to her: vulkanwindow_hair.cpp) — the clicked one, the
+    // one the clicked piece is attached to, else the figure the clicked joint is on: all of it
+    // taken off. (Delete, below, takes the clicked piece alone.)
+    int hairFigure = picked >= 0 ? picked : poseFigure;
+    if (const int wearer = scene().attachedToIndex(hairFigure); wearer >= 0) {
+        hairFigure = wearer;
+    }
+    QAction* removeHairAction = hairFigure >= 0 && !scene().attachmentsOf(hairFigure).empty() && !poseEditInFlight()
+                                    ? menu.addAction(tr("Remove Hair"))
+                                    : nullptr;
     QAction* deleteAction = picked >= 0 ? menu.addAction(tr("Delete")) : nullptr;
     QAction* chosen = menu.exec(globalPos);
     if (chosen != nullptr && chosen == resetJointAction) {
         runPoseUtility(PoseUtility::ResetJoint);
     } else if (chosen != nullptr && chosen == resetLimbAction) {
         runPoseUtility(PoseUtility::ResetLimb);
+    } else if (chosen != nullptr && chosen == resetPoseAction) {
+        // The pose utilities act on the ACTIVE figure, and the undo entry records it: the clicked
+        // figure is made the active one (and the selection) first — what the menu was opened on.
+        if (poseFigure != scene().activeFigureIndex() || scene().selectedModelIndex() != poseFigure) {
+            scene().setActiveFigure(poseFigure);
+        }
+        runPoseUtility(PoseUtility::ResetPose);
     } else if (chosen != nullptr && chosen == mirrorLimbAction) {
         runPoseUtility(PoseUtility::MirrorLimb);
     } else if (chosen != nullptr && chosen == pinAction) {
@@ -340,6 +397,8 @@ void VulkanWindow::showObjectContextMenu(const QPointF& localPos, const QPoint& 
         togglePinSelectionTogether();
     } else if (chosen != nullptr && chosen == unpinAllAction) {
         unpinAllJoints();
+    } else if (chosen != nullptr && chosen == removeHairAction) {
+        removeHairFrom(hairFigure);
     } else if (chosen != nullptr && chosen == deleteAction) {
         deleteModel(picked);
     }

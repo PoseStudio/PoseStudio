@@ -31,6 +31,8 @@
 
 namespace pose {
 
+struct FigureFitBasis; // (figure/figuredata.h: a ModelData only carries it)
+
 /// Where one of a mesh's texture maps comes from. An importer sets exactly one of these (or
 /// neither, for a slot without a map): an external file that lives on disk (a Wavefront .mtl's
 /// map_Kd, resolved to an absolute path), or encoded image bytes embedded inside the model file
@@ -73,6 +75,10 @@ struct MeshData {
     /// material's): what the Materials tab lists and a project's material overrides are keyed
     /// by. Empty = unnamed (the tab shows "Zone N").
     std::string           name;
+    /// The WEARABLE this zone came from (its file): a zone of a hair preset fitted onto a native
+    /// figure (FigureImporter::loadWearable — hair, today, which modelhair.h reads as hair whatever
+    /// the zone is called). Empty for every other zone.
+    std::string           wearable;
     // Material diffuse color when present, else this default for geometry with no material/texture:
     // a light neutral grey, hex #D1D1D1. Stored LINEAR (sRGB->linear of 209/209/209) because the lit
     // fragment output is hardware-encoded to the sRGB swapchain — so a fully-lit surface reads as
@@ -303,6 +309,20 @@ struct MeshData {
     // came from — the key that maps a corrective's base-vertex deltas onto these render vertices.
     // Parallel to `vertices`; empty for static/OBJ meshes (they have no correctives).
     std::vector<uint32_t> baseVertex;
+
+    /// A vertex ADDED between two of the file's along a strand (the hair's rounding:
+    /// scene/modelhair.h's roundHairCards): @p t of the way from vertex `a` to vertex `b`.
+    struct Between {
+        uint32_t a = 0;
+        uint32_t b = 0;
+        float    t = 0.0f;
+    };
+    /// The added vertices: the LAST between.size() of `vertices`, in order, each between two of the
+    /// vertices before them. What is baked per vertex and runs smoothly along a strand (the
+    /// occlusion) is baked for the file's vertices and blended for these: a rounded hairstyle has
+    /// two or three times the vertices it was modelled with, and nothing new to say between them.
+    /// Empty for every other mesh, and of no account once the geometry is replaced (fileVertices).
+    std::vector<Between> between;
 };
 
 // --- Pose correctives (joint-driven corrective morphs) ----------------------------------------
@@ -407,6 +427,20 @@ struct ModelBone {
     std::string roleHint;
 };
 
+/// One SPRING-BONE CHAIN the file hangs part of the model from — a VRM avatar's spring bones: the
+/// bones of one strand, ROOT FIRST, each the parent of the next. The hair reads the chains that hang
+/// from the head (scene/hair/: a chain is one of its guides, and the weights the file gave the
+/// chain's bones say which vertices hang from it); nothing else reads them yet. The file's own
+/// settings are kept as read, in its units, for what may read them later.
+struct ModelSpringChain {
+    std::string      name;             ///< The file's name for the spring or its group (may be empty).
+    std::vector<int> bones;            ///< Model bone indices, root first; the last bone's tip ends the strand where the file marked it.
+    bool             fromHead = false; ///< Its root hangs from the head: a strand of hair, a ribbon in it.
+    float            stiffness = 1.0f;
+    float            gravity = 0.0f;
+    float            drag = 0.5f;
+};
+
 /// One imported model: its material groups, plus an optional skeleton. An empty `bones` list means a
 /// static model — the renderer binds a single identity joint, which its vertices default to.
 struct ModelData {
@@ -416,6 +450,14 @@ struct ModelData {
     /// Anything the reader wants in the import log (a conversion it made, a channel it could not
     /// read) — the Qt layer prints them under the import's line, as the rigged readers' notes are.
     std::vector<std::string>    notes;
+    /// The chains the file hangs strands from (a VRM avatar's spring bones); empty for every
+    /// other format.
+    std::vector<ModelSpringChain> springChains;
+    /// What a WEARABLE fitted onto this figure later needs of it (FigureFitBasis, figuredata.h:
+    /// her cage before and after her morphs, her skeleton, her units and her place on the floor) —
+    /// kept by the Model (Model::fitBasis) so that a hair is fitted onto her as its own model,
+    /// with no re-import of her. Set for a native figure alone; null for every other model.
+    std::shared_ptr<const FigureFitBasis> fitBasis;
 };
 
 } // namespace pose

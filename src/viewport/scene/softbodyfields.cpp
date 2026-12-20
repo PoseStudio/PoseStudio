@@ -36,10 +36,11 @@ int dominantJointOf(const Vertex& v, std::size_t boneCount) {
 
 /// The BODY MESH SAMPLE for the self-collision volumes (bodymesh.h): every skinned vertex's
 /// bind position with the bone that weighs most on it, and its normal.
-std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data) {
+std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data, const std::vector<char>* skipMesh) {
     std::vector<BodyMeshPoint> bodyMesh;
-    for (const MeshData& meshData : data.meshes) {
-        if (meshData.indices.empty()) {
+    for (std::size_t m = 0; m < data.meshes.size(); ++m) {
+        const MeshData& meshData = data.meshes[m];
+        if (meshData.indices.empty() || (skipMesh != nullptr && m < skipMesh->size() && (*skipMesh)[m] != 0)) {
             continue;
         }
         for (const Vertex& v : meshData.vertices) {

@@ -25,7 +25,17 @@ float keyShadow(vec3 worldPos, vec3 geomN, float ndlGeom) {
     vec3  r0 = vec3(cam.lightViewProj[0][0], cam.lightViewProj[1][0], cam.lightViewProj[2][0]);
     float mapSize = float(textureSize(uShadowMap, 0).x);
     float texelWorld = 2.0 / (max(length(r0), 1e-6) * mapSize);
+#ifdef MESH_CUTOUT
+    // A MASKED CARD receives half a texel off its surface (2026-12-18). Hair lies in layers a few
+    // millimetres apart over its scalp cap, and the full offset below (one to three and a half
+    // texels: 2-6 mm at a figure's usual map) put the cap's sample above the strands that should
+    // shade it — the cap, lit through the hair, showed as an orange band along the parting where a
+    // render shows dark hair. Card casters lose their slope bias with it
+    // (ShadowPass::kCardDepthBiasSlope): together the band's warm pixels fall by about 60 %.
+    vec3  offsetPos = worldPos + geomN * texelWorld * 0.5;
+#else
     vec3  offsetPos = worldPos + geomN * texelWorld * (1.0 + 2.5 * (1.0 - ndlGeom));
+#endif
 
     vec4 lp = cam.lightViewProj * vec4(offsetPos, 1.0);
     vec3 p = lp.xyz / lp.w;

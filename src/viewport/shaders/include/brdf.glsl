@@ -27,10 +27,11 @@ vec3 fresnelSchlick(float cosTheta, vec3 f0) {
     return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
-// --- Anisotropic GGX (Burley's stretched lobe with the height-correlated Smith visibility, as
-// Filament): the highlight drawn out along the surface's tangent frame — brushed metal, hair, a
-// record's grooves. at / ab are the roughness α along the two tangent axes; at = ab is the
-// isotropic lobe exactly. The visibility carries the 1 / (4 N·V N·L) already.
+// --- Anisotropic GGX (the stretched lobe with the height-correlated Smith visibility, in
+// Filament's forms; stretched as the render engine stretches it, ggxAnisoDV below): the highlight
+// drawn out along the surface's tangent frame — brushed metal, hair, a record's grooves. at / ab
+// are the roughness α along the two tangent axes; at = ab is the isotropic lobe exactly. The
+// visibility carries the 1 / (4 N·V N·L) already.
 float distGGXAniso(float ndh, float tdh, float bdh, float at, float ab) {
     float a2 = at * ab;
     vec3  d = vec3(ab * tdh, at * bdh, a2 * ndh);
@@ -43,16 +44,31 @@ float visSmithGGXAniso(float ndv, float ndl, float tdv, float bdv, float tdl, fl
     float lambdaL = ndv * length(vec3(at * tdl, ab * bdl, ndl));
     return 0.5 / max(lambdaV + lambdaL, 1e-5);
 }
-// One stretched lobe's D·V for a roughness α and an anisotropy in 0..1 (0 = round): α along the
-// grain grows by (1 + anisotropy), across it shrinks by (1 − anisotropy).
+// HOW AN ANISOTROPY STRETCHES THE LOBE — as the render engine stretches it (Cycles' principled
+// BSDF, kernel/svm/closure.h): α along the grain over sqrt(1 − 0.9 anisotropy), across it times
+// the same, so the lobe keeps its area, and a full anisotropy is a lobe ten times as long as it is
+// wide (2026-12-18). Until then it was Burley's 1 + anisotropy along and 1 − anisotropy across, as
+// Filament has it: at a full anisotropy the lobe had NO WIDTH — a needle-thin highlight that lit
+// single pixels, the white sparkles all over a head of hair whose material is fully anisotropic,
+// where the render has a soft streak — and at any anisotropy a narrower, brighter lobe than the
+// render's. Returns the factor: α_along = α / aspect, α_across = α · aspect.
+float anisoAspect(float aniso) {
+    return sqrt(1.0 - 0.9 * clamp(aniso, 0.0, 1.0));
+}
+// One stretched lobe's D·V for a roughness α and an anisotropy in 0..1 (0 = round).
 float ggxAnisoDV(float a, float aniso, float ndh, float ndv, float ndl, float tdh, float bdh, float tdv,
                  float bdv, float tdl, float bdl) {
-    float at = max(a * (1.0 + aniso), 1e-3);
-    float ab = max(a * (1.0 - aniso), 1e-3);
+    float aspect = anisoAspect(aniso);
+    float at = max(a / aspect, 1e-3);
+    float ab = max(a * aspect, 1e-3);
     return distGGXAniso(ndh, tdh, bdh, at, ab) * visSmithGGXAniso(ndv, ndl, tdv, bdv, tdl, bdl, at, ab);
 }
 // The environment's reflection under a stretched lobe: the normal bent toward the grain's plane
-// (Filament's bent normal), so the prefiltered environment smears along the stretch too.
+// (Filament's bent normal), so the prefiltered environment smears along the stretch too. (Bent by
+// the anisotropy itself, all the way at a full one, though the lobe above is no longer Filament's:
+// bent by the share Filament's form would give the new lobe's length over its width — 0.82 at a
+// full anisotropy, tried 2026-12-18 — the hair's strands seen edge-on at the silhouette caught
+// the studio's light as a white frost the render does not have, four times as many pixels of it.)
 vec3 anisoReflect(vec3 v, vec3 n, vec3 bitangent, float aniso) {
     vec3 anisoT = cross(bitangent, v);
     vec3 anisoN = cross(anisoT, bitangent);

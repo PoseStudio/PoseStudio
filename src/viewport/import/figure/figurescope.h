@@ -43,6 +43,28 @@ std::string findGeometryUri(const nlohmann::json& root);
 /// figure of the file and is passed over.
 const nlohmann::json* findFigureNode(const nlohmann::json& root);
 
+/// The figure node of @p root's scene whose id is @p nodeId (nullptr when there is none); with an
+/// empty @p nodeId, findFigureNode(root). How one figure of a scene of several is loaded — a
+/// wearable preset that fits several pieces (FigureImporter::loadWearable).
+const nlohmann::json* findFigureNode(const nlohmann::json& root, const std::string& nodeId);
+
+/// findGeometryUri for the figure node findFigureNode(root, nodeId) names.
+std::string findGeometryUri(const nlohmann::json& root, const std::string& nodeId);
+
+/// The FITTED figures of a wearable preset's scene, by node id in scene order: every figure node
+/// that names a conform_target — fitted onto the figure the wearable is put on, or onto another
+/// figure of the same preset (a hairstyle fitted onto its own cap, which is fitted onto her). A
+/// figure that only hangs from a bone (a "parent" of "name://@selection/head:" and no
+/// conform_target: a prop, the hidden shield a simulation keeps hair off the face with) is not
+/// one. A scene whose figures name no conform_target gives its first figure (a prop on a bone, as
+/// such a preset loads on its own); a scene with no figure, nothing.
+std::vector<std::string> fittedFigureNodes(const nlohmann::json& root);
+
+/// Whether @p root's scene holds STRAND-BASED hair: a modifier that generates the strands from
+/// guide curves when the scene is rendered ("studio/modifier/dynamic_generate_hair"). Such hair's
+/// geometry is the guide curves alone, no surface to draw.
+bool hasGeneratedStrands(const nlohmann::json& root);
+
 /// WHICH FIGURE of a scene something belongs to. A preset's scene can hold several figures — a
 /// character, her eyelashes, her hair, a ring, a second character — and it lists every one's
 /// modifiers and materials side by side. A modifier names its figure through `parent` (the
@@ -101,7 +123,12 @@ enum class FigureFileKind {
 /// file); a figure with at least kCharacterMinBones of them is a character. A file that names no
 /// geometry at all skips the JSON parse (the textual prefilter), so a folder of pose or material
 /// presets costs its reads; anything unreadable is NotAFigure, never an exception.
-FigureFileKind figureFileKind(std::vector<std::uint8_t> bytes);
+/// @p figureName (optional) receives the figure node's label, else its name ("" for a base file):
+/// what a caller names the figure by in a message, and one more thing it may read the kind of
+/// wearable off (the hair test, VulkanWindow::isWearableFile). @p generatedStrands (optional)
+/// receives hasGeneratedStrands: hair whose strands only a render makes.
+FigureFileKind figureFileKind(std::vector<std::uint8_t> bytes, std::string* figureName = nullptr,
+                              bool* generatedStrands = nullptr);
 
 } // namespace pose
 

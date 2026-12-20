@@ -128,6 +128,20 @@ ProjectDocument makeDoc() {
         moved.pointOffsetA = glm::vec3(0.0123456789f, -0.0456f, 1.0e-4f);
         f1.joinedPins.push_back(moved);
     }
+    // Two pieces attached to her (a hairstyle and an accessory beside it), in the order fitted —
+    // the accessory with a material edit of its own.
+    {
+        pose::ProjectAttachment hairstyle;
+        hairstyle.source = "C:/figures/Hair/Long Hair.duf";
+        pose::ProjectAttachment sticks;
+        sticks.source = "C:/figures/Hair/Hair Sticks.duf";
+        pose::ProjectMaterial sticksWood;
+        sticksWood.zone = "Sticks";
+        sticksWood.params.baseColor = glm::vec3(0.3f, 0.12f, 0.05f);
+        sticksWood.params.roughness = 0.35f;
+        sticks.materials.push_back(sticksWood);
+        f1.attachments = {hairstyle, sticks};
+    }
     f1.rootBone = "hip";
     f1.rootTranslation = glm::vec3(0.0f, -0.31f, 0.12f);
     f1.translation = glm::vec3(0.5f, 0.0f, -1.25f);
@@ -368,6 +382,12 @@ void checkRoundTrip() {
               b.joinedPins[1].pointBoneA == "Left Forearm Twist" && vec3Equal(b.joinedPins[1].pointOffsetA, a.joinedPins[1].pointOffsetA) &&
               b.joinedPins[1].pointBoneB.empty(),
           "f1 joined pins: a moved pin point comes back on its bone with its offset, an unmoved one at its joint");
+    check(b.attachments.size() == 2 && b.attachments[0].source == a.attachments[0].source &&
+              b.attachments[1].source == a.attachments[1].source && b.attachments[0].materials.empty(),
+          "f1 attachments (the files fitted onto her, in order)");
+    check(b.attachments.size() == 2 && b.attachments[1].materials.size() == 1 && b.attachments[1].materials[0].zone == "Sticks" &&
+              b.attachments[1].materials[0].params == a.attachments[1].materials[0].params,
+          "f1 an attachment's material edit (every value)");
     check(b.rootBone == "hip" && vec3Equal(b.rootTranslation, a.rootTranslation),
           "f1 root bone + translation");
     check(vec3Equal(b.translation, a.translation), "f1 translation");
@@ -400,7 +420,7 @@ void checkRoundTrip() {
           "f1 Flip Normal rides the round trip (and the file SAYS so)");
 
     const ProjectFigure& c = out.figures[1];
-    check(c.source == kModelSource && c.pose.empty() && c.pins.empty() && c.joinedPins.empty() && c.materials.empty() &&
+    check(c.source == kModelSource && c.pose.empty() && c.pins.empty() && c.joinedPins.empty() && c.attachments.empty() && c.materials.empty() &&
               c.rootBone.empty() && vec3Equal(c.translation, glm::vec3(0.0f)) &&
               vec3Equal(c.scale, glm::vec3(1.0f)) &&
               vec4Equal(c.rotation, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f)),
@@ -701,6 +721,21 @@ void checkForwardCompatibility() {
     // (Joined pins: a file from before there were any names none; one that is no pair of names
     // rejects the file, as a pin that is no name does.)
     check(d.figures.size() == 1 && d.figures[0].joinedPins.empty(), "a figure that names no joined pins has none");
+    // (Attachments: a file from before 2026-12-18 has none; a list that holds something that is
+    // no fitted file — or an attachment's material that is no material — rejects the file, as a
+    // joined pin that is no pair does.)
+    check(d.figures.size() == 1 && d.figures[0].attachments.empty(), "a figure that names no attachments has none");
+    for (const char* attachments : {R"("attachments":"/hair.duf")", R"("attachments":["/hair.duf"])",
+                                    R"("attachments":[{"source":7}])",
+                                    R"("attachments":[{"source":"/hair.duf","materials":[{"zone":"Hair","roughness":"x"}]}])"}) {
+        writeText(path("badattach.json"), std::string(R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf","pins":[],)") +
+                                              attachments +
+                                              R"(}],"environment":{"hdri":"","settings":{}},"camera":{"target":[0,1,0],"yaw":0.1,"pitch":0.2,"distance":3.0}})");
+        ProjectDocument bad;
+        std::string     why;
+        check(!pose::readProjectFile(path("badattach.json"), bad, why) && why.find("attachment") != std::string::npos,
+              std::string("attachments that are no list of fitted files reject the file, saying so (") + attachments + ")");
+    }
     {
         writeText(path("badjoin.json"),
                   R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf","pins":[],"joinedPins":[["lHand"]]}],

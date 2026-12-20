@@ -43,6 +43,7 @@ src/main.cpp                 wiring only: the startup order, the tabs, the signa
       rendering/             Vulkan: device, targets, passes, the frame
       scene/                 what is drawn and posed: models, materials, the skeleton
       scene/ik/              the full-body IK: the rig's policy and the solver
+      scene/hair/            the hair: card hair as chains that hang, swing and lie on the body
       import/                the file readers
       util/  vr/  shaders/   small shared helpers; OpenXR; GLSL
 engines/cycles/              the render engine plugin (built apart, loaded at run time)
@@ -77,10 +78,10 @@ The files directly in `src/viewport/` are the **Qt-facing layer**: `ViewportWidg
 `QWidget`, the facade), `VulkanWindow` (the `QWindow` with the Vulkan surface), the control strip,
 the four import services, the texture decode layer and the panorama loader.
 
-Everything in the folders beneath it — `rendering/`, `scene/`, `scene/ik/`, `import/`, `util/`,
-`vr/` — is the **Qt-free engine core**: Vulkan, the standard library and GLM, and no `#include` of
-a Qt header anywhere. It takes `std::string` paths and decoded pixel buffers, not `QString` or
-`QImage`.
+Everything in the folders beneath it — `rendering/`, `scene/`, `scene/ik/`, `scene/hair/`,
+`import/`, `util/`, `vr/` — is the **Qt-free engine core**: Vulkan, the standard library and
+GLM, and no `#include` of a Qt header anywhere. It takes `std::string` paths and decoded pixel
+buffers, not `QString` or `QImage`.
 
 That border is the most important rule in the code base, for a practical reason: **the tests link
 the engine's own source files without Qt, a window or a graphics device.** The IK harness
@@ -92,9 +93,10 @@ change the posing engine without breaking it. When engine code needs something Q
 image codec, a file dialog, a worker thread), the need is met one layer up, in `VulkanWindow` or a
 service, and the engine is handed plain data.
 
-Two narrower rules follow the same logic: `scene/ik/` and the `Armature` (the `scene/armature*`
-files) use the standard library and GLM only — no Vulkan either; and inside `rendering/` only the
-frame orchestrator (`VulkanRenderer`, the `vulkanrenderer*` files) may include `scene/` headers.
+Two narrower rules follow the same logic: `scene/ik/`, `scene/hair/` and the `Armature` (the
+`scene/armature*` files) use the standard library and GLM only — no Vulkan either; and inside
+`rendering/` only the frame orchestrator (`VulkanRenderer`, the `vulkanrenderer*` files) may
+include `scene/` headers.
 
 ### The render engine is a plugin
 
@@ -392,13 +394,53 @@ loosely — hands, feet, an arm against a leg, a leg that is being moved against
 leg, limbs pinned to each other. Tuning constants live in
 `ik/ikrig_constants.h` and `scene/armatureiksolvetuning.h`, each with its reason.
 
+**`scene/hair/` — the hair.** Standard library and GLM only, part of `posestudio_ik`. A figure's
+hair cards — or a VRM avatar's own spring-bone chains — become GUIDE CHAINS: short hair rides the
+head, long hair hangs from it, swings and lies on the body and the floor, in place of the skin
+weights the file gave them. `hair.h` is
+the folder's map (its files, the model in words, what is built and what moves). `hairbuild.h`
+is what is built at import (`buildGuides`: the cards read in `haircards.cpp`; the locks, a guide
+per lock and each vertex's binding in `hairbuild.cpp`; a file's own chains of bones made into
+guides in `hairchains.cpp`; what they share in `hairbuild_detail.h`); `hairsim.h` is what moves (`hair::Sim`: its life and a tick in
+`hairsim.cpp`, one substep in its stages in `hairsubstep.cpp`, the chain's frames and the hair
+joints in `hairframes.cpp`, every constant of the motion with its reason in `hairsim_detail.h`);
+`hairround.h` is what is DRAWN (`roundCards`: a card cut finer along its length where it turns,
+on the curve through its own points, before the build).
+Outside the folder the Model's side is `scene/modelhair.{h,cpp}` (which zones are card hair or
+hang from the file's chains, the build at import, each hair vertex bound to the hair's own joints) and the Armature's
+three files over `armaturehair_detail.h`: `scene/armaturehair.cpp` (the life: the guides taken in,
+the soft body's tick that moves them, the hair joints after the bones), `armaturehaircollide.cpp`
+(the collision against the figure's own skin and the floor) and `armaturehairtrace.cpp` (the traces
+and the scripts' measures). Its check, `hair-check`, hashes
+everything the builder makes and the motion tick by tick (`PoseStudioHairCheck --digest`): a
+reorganization of this code leaves the hash as it was.
+A HAIR PRESET — a hairstyle made to be fitted onto a figure, a `.duf` — is fitted as a model of
+its OWN, ATTACHED to the figure: her import keeps what a wearable needs of her (`FigureFitBasis`:
+her cage and morph deltas for the followers' projection, her skeleton in her order, her scale and
+her floor shift — `FigureData::fitBasis` → `ModelData::fitBasis` → `Model::fitBasis()`), the hair
+is loaded against it (`FigureImporter::loadWearable`, every fitted figure node of the preset found
+by `fittedFigureNodes` in `import/figure/figurescope`) into a `FigureData` whose skeleton is hers,
+converted in her units and at her place (`toModelData`'s `fitTo`), and added by
+`FigureImportService::attachInto` → `Scene::addModel(data, attachTo)`: the new model's armature
+FOLLOWS hers (`Armature::follow` — her pose copied onto it before every skinning, its hair ticked
+and settled with hers), it is no figure (`Model::isFigure()` is false; `isAttached()`,
+`attachedTo()`, `Scene::attachmentsOf` / `attachedToIndex`), a click on it selects it
+(`VulkanWindow::selectAttachmentAtClick`, after a plain press on her joint is released as a click:
+the joint pick sees through it) and its masked cards are drawn into the selection outline by
+`outlinecutout.frag`. The window's side is `vulkanwindow_hair.cpp` (`fitHairFile`,
+`removeHairFrom`, `removeAttachment`, `setAttachments`: one undo entry of the kind `Attachments`
+each — what she wore, each piece's file and material edits), and a project names what each figure
+wears (`ProjectFigure::attachments`, each with its material edits). A follower or a wearable is subdivided as its own
+file declares (`declaredSubdivisionLevels` in `figureimporter.cpp`): most card hair is a plain
+polygon mesh and is used as it was modelled.
+
 **`import/` — the file readers.** No Qt; a reader never decodes an image.
 
 | Files | What they are |
 | --- | --- |
 | `modeldata.h`, `vertex.h`, `decodedimage.h` | The format-neutral result every reader produces: `ModelData` (meshes, materials, texture sources, bones) and the `Vertex` layout. |
 | `meshimporter.h`, `importerregistry`, `obj/` | The static-mesh interface (`MeshImporter`), its registry, and the OBJ reader. |
-| `figure/` | The native figure reader (`.duf` / `.dsf`): documents, URIs, geometry, UVs, materials, skeleton, skin, morphs, correctives, subdivision, followers. `figureimporter.{h,cpp}` orchestrates; `figuremodel` turns its `FigureData` into `ModelData`. Linked by tools as the library `posestudio_figureimport`. |
+| `figure/` | The native figure reader (`.duf` / `.dsf`): documents, URIs, geometry, UVs, materials, skeleton, skin, morphs, correctives, subdivision, followers and the wearables fitted onto a figure (each subdivided as its own file declares). `figureimporter.{h,cpp}` orchestrates; `figuremodel` turns its `FigureData` into `ModelData`. Linked by tools as the library `posestudio_figureimport`. |
 | `fbx/`, `gltf/`, `usd/`, `rigged/` | The rigged-character readers (ufbx, cgltf, LightUSD) and what they share (`riggedimport`, `riggedskeleton`). |
 | `splat/` | Gaussian splat scenes (`.ply` / `.splat` / `.spz`). |
 | `texturefinder`, `meshrepair`, `materialfill.h`, `specgloss`, `smoothnormals`, `aobaker`, `tangentgen`, `texturegutters` | What several readers or the shared import pipeline need: finding a texture file, repairing a mesh, converting a specular / glossiness material, smoothing by angle, the occlusion bake, tangents, the gutter fill. |
@@ -436,9 +478,10 @@ in the file whose concern it is, with its declaration under that file's banner.*
 
 | Class | Its files | Where the map is | Notes for an addition |
 | --- | --- | --- | --- |
-| `VulkanWindow` | `vulkanwindow.cpp` (lifecycle) and `vulkanwindow_<concern>.cpp`: `_input`, `_camera`, `_ik`, `_pose`, `_undo`, `_project`, `_environment`, `_materials`, `_materialfile`, `_lights`, `_render`, `_traced`, `_toon`, `_vr`, `_bench`, `_script*` | the file comment of `vulkanwindow.h` | Input handlers only *route*; the gesture lives in the concern's file. A script command or metric that drives a single feature is defined in that feature's file. |
+| `VulkanWindow` | `vulkanwindow.cpp` (lifecycle) and `vulkanwindow_<concern>.cpp`: `_input`, `_camera`, `_ik`, `_pose`, `_undo`, `_project`, `_environment`, `_materials`, `_materialfile`, `_lights`, `_backdrop`, `_hair`, `_render`, `_traced`, `_toon`, `_vr`, `_bench`, `_script*` | the file comment of `vulkanwindow.h` | Input handlers only *route*; the gesture lives in the concern's file. A script command or metric that drives a single feature is defined in that feature's file. |
 | `Armature` | `armature.cpp` and `armature<part>.cpp` — structure, selection, the joined pins and their movable pin points (`armaturejoinedpins.cpp`), dials, the IK drag's lifecycle (`armatureik.cpp`), the per-tick solve (`armatureiksolve*.cpp`), the post-steps (`armatureikhang*.cpp`, `armatureikhead.cpp`), the soft body (`armaturesoftbody.cpp` and its parts) | the file comment of `armature.h`; the solve's stages in the file comment of `armatureiksolve.cpp` | Functions are grouped by defining file, **data by lifetime** (each banner says when its members are valid and who resets them). A new solve stage is a member function called from `solveIk` in order; a value two stages share goes into `IkSolveScratch` (`armatureiksolvestate.h`); a number goes into `armatureiksolvetuning.h` with its reason. |
 | `IkRig` | `ikrig.cpp` (build), `ikrigstructure.cpp`, `ikrigvolumes.cpp`, `ikrigskin.cpp`, `ikrigdrag.cpp`, `ikrigpolicy.cpp`, `ikrigstepping.cpp`, `ikrigcontacts.cpp`, over `ikrig_constants.h` | the file comment of `scene/ik/ikrig.h` | A new function goes under its file's banner; a new data member at the **end** of the data. |
+| `hair::Sim` | `scene/hair/hairsim.cpp` (its life: setup, the style hold, a tick, rest and sleep), `hairsubstep.cpp` (one substep: the stages of `Sim::Substep`), `hairframes.cpp` (the chain's frames, the cards' reach, the joints), over `hairsim_detail.h` | the file comment of `scene/hair/hair.h`; a tick's parts in `hairsim.cpp`'s, a substep's stages in `hairsubstep.cpp`'s | A new stage of the substep is a member of `Sim::Substep`, called in its order from `Sim::substep`; a constant goes into `hairsim_detail.h` with its reason, an A/B lever into the one file that reads it. A move meant to change nothing leaves `PoseStudioHairCheck --digest` as it was. |
 | `Scene` | `scene.cpp` (the only one that records draw commands), `scenepicking.cpp`, `sceneposing.cpp`, `scenematerials.cpp` | `scene.h` | Posing calls here are forwarders to the active figure. |
 | `Model` | `model.cpp`, `modelmaterials.cpp`, `modelbake.cpp`, `foldcontactfields.cpp`; its constructor's helpers are free functions in `zoneclass`, `softbodyfields`, `foldcontactfields` | `model.h` | New posing behaviour belongs in `Armature`, never in `Model` (see section 5). |
 | `VulkanRenderer` | `vulkanrenderer.cpp` (the frame and the frame graph), `vulkanrenderer_vr.cpp`, `vulkanrenderer_offscreen.cpp`, over `vulkanrenderer_detail.h` | `vulkanrenderer.h` | A new pass is a step of `recordScenePasses`, so that VR Mode and the offscreen renders get it too. |
@@ -469,7 +512,9 @@ library tab or named on the command line.
    to apply. The callers — `MenuManager::importWithDialog`, `AssetManagerWidget::openWithinApp` —
    then call `ViewportWidget::importObj`, `importFigure` or `importSplat`.
 2. **Queue or run.** `VulkanWindow::importOrQueue` makes the path absolute and, if the renderer
-   does not exist yet, remembers the import; `VulkanWindow::runImport` picks the service.
+   does not exist yet, remembers the import; `VulkanWindow::runImport` picks the service (a hair
+   preset imported with a figure in the scene is fitted onto her instead, as a model of its own
+   attached to her: `fitHairFile`, in `vulkanwindow_hair.cpp`).
 3. **The reader fills the format-neutral result.** Each service's `importInto` runs a Qt-free
    reader that produces a `ModelData` (`import/modeldata.h`): meshes of `Vertex`es grouped by
    material, each material's values, each texture as a *source* (a file path or embedded bytes —
@@ -551,16 +596,16 @@ is given with each one, because a rule whose reason is known gets kept.
 ### Layers
 
 - **The engine core includes no Qt.** Everything under `rendering/`, `scene/`, `scene/ik/`,
-  `import/`, `util/` and `vr/` is C++17 with the standard library, GLM and (where it draws)
+  `scene/hair/`, `import/`, `util/` and `vr/` is C++17 with the standard library, GLM and (where it draws)
   Vulkan: `std::string` paths, `std::vector` bytes. What needs Qt (a file dialog, an image codec,
   a progress window, a preference) is done in the Qt-facing layer, the files at the root of
   `src/viewport/`, and handed down as plain data. *Why:* the check tools and the IK harness
   compile these sources as they are, with no window and no device; one Qt include and they stop
   linking.
-- **`scene/armature*` and `scene/ik/` include no Vulkan either.** They are the library
-  `posestudio_ik`, the object code the harness runs. New posing behaviour goes into `Armature`,
-  never into `Model`: `Model`'s posing calls are forwarders, and what is written in `Model` the
-  harness cannot reach.
+- **`scene/armature*`, `scene/ik/` and `scene/hair/` include no Vulkan either.** They are the
+  library `posestudio_ik`, the object code the harness and the hair's check run. New posing
+  behaviour goes into `Armature`, never into `Model`: `Model`'s posing calls are forwarders, and
+  what is written in `Model` the harness cannot reach.
 - **Inside `rendering/` only the frame orchestrator knows the scene.** `VulkanRenderer` (the
   `vulkanrenderer*` files) includes `scene/` headers; every other rendering class takes what it
   needs as a plain struct (`rendering/ibldata.h`, `rendering/selectionstyle.h`).
@@ -628,6 +673,7 @@ that exist:
 | How a pressed breast changes shape | `scene/armaturebreastsquash.cpp`: the strain a push puts the breast in (`breastSquashOf`, `updateBreastSquash`), where its body stands (`setupBreastSquash`), how much of a push the skin at a place takes (`breastBodyShare`, `breastAcross`, `breastFirmness`), and the twelve squash fields and three carry fields a breast's skin shows it by (`breastSquashFieldAt` → `softBodyFieldsOf` in `scene/softbodyfields.cpp`); the tab's **Squish** dial is `softbody::breastSquish()` |
 | How a limb dents a breast where it lies | `scene/breastdent.{h,cpp}` (Qt-free, `BreastDent`: the breast's drawn skin read against the limbs' own skin, walked off them, the rim and the flow over a support), `scene/armaturebreastdent.cpp` (the limbs' skins, `breastDentShare` / `breastDentMost`); the GPU draws it as `CorrectiveKind::Dent` entries (`scene/correctiveset.h`), updated by `Model::updateBreastDent` |
 | How the soft body goes on moving after a drag ends | the window's soft tail in `viewport/vulkanwindow_ik.cpp` (`continueSoftBody`, `onSoftTailTick`; a dial's change primes it, `primeDialSoftBody`), switched on per figure by `Armature::setSoftBodyTailOutside` (the harness never sets it) |
+| How a figure's hair hangs, swings and lies on the body | `scene/hair/hair.h`, the map (what is built at import, what moves); the Model's side `scene/modelhair.cpp`, the Armature's `scene/armaturehair.cpp` (life), `armaturehaircollide.cpp` (collision) and `armaturehairtrace.cpp` (traces, measures); the cards' rounding at import `scene/hair/hairround.cpp`; the Soft Body Physics tab's **Hair** switch is `softbody::hairMotion()` and its dials `hairHold()`, `hairWeight()`, `hairSway()`; a VRM's spring-bone chains are read by `vrmSpringChains` (`import/gltf/vrmhumanoid.cpp`) into `ModelData::springChains`; a hair preset fitted onto a figure: `vulkanwindow_hair.cpp`, `FigureImporter::loadWearable` and `FigureImportService::attachInto`; the scripts' `fithair`, `removehair`, `hairjoints`, `hairguides`, `hairfree`, `hairswing`, `hairswingmax`, `hairdepth`, `hairfloor`, `hairmeshlow`, `hairmoving`, `wearables`, `selectionattached` |
 | What each bone is to the rig (its role) | `scene/ik/rigroles.h`; the standard is `docs/RIG_STANDARD.md` |
 | Which file extension takes which import route | `core/importformats.h` |
 | Comparing and cleaning paths; names hidden from the browsers | `core/pathrules.h`, `core/hiddennames.h` |
@@ -701,7 +747,7 @@ rows mention it where it does.
 
 | To add… | Touch |
 |---|---|
-| **A source file** | The application's list, `add_executable(PoseStudio …)` in `CMakeLists.txt`, under its subsystem. A new folder under `src/` also goes into `target_include_directories` there (headers are included by bare name). A file of `scene/armature*` or `scene/ik/` goes into `posestudio_ik`'s list instead, and one of `import/figure/` into `posestudio_figureimport`'s: each source is listed once. Start the file with the licence notice. |
+| **A source file** | The application's list, `add_executable(PoseStudio …)` in `CMakeLists.txt`, under its subsystem. A new folder under `src/` also goes into `target_include_directories` there (headers are included by bare name). A file of `scene/armature*`, `scene/ik/` or `scene/hair/` goes into `posestudio_ik`'s list instead, and one of `import/figure/` into `posestudio_figureimport`'s: each source is listed once (a new folder of `posestudio_ik`'s goes into its `target_include_directories` too: the harness and the hair's check include through it). Start the file with the licence notice. |
 | **A static model format** | A reader under `import/<format>/` that implements `MeshImporter` (`import/meshimporter.h`) and returns `ModelData`; one `push_back` in `ImporterRegistry`'s constructor (`import/importerregistry.cpp`); its extension in `core/importformats.h`; a row in the `importFormats` table of `shell/menumanager.cpp`; the sources and the include folder in `CMakeLists.txt`. A case in `tools/importcheck/`. |
 | **A rigged character format** | A reader under `import/<format>/` that fills `ModelData` with meshes, skin weights and raw bones and ends with `finishRiggedModel` (`import/rigged/riggedimport.h`); a branch in `RiggedImportService` (`riggedimportservice.cpp`), which then runs `conformRigToStandard`; the extension in `core/importformats.h` and the menu table. The reader gives the bones as the file has them: frames, limits, rotation orders and names are the conformer's (`docs/RIG_STANDARD.md`). A new library also gets its licence file in `packaging/licenses/`, a line in `NOTICES.txt` there and a row in `ATTRIBUTIONS.md`. |
 | **A third-party library** | Its `FetchContent` declaration in `cmake/Dependencies.cmake`, pinned to a tag or commit; the licence file and notices as above. It must be compatible with the AGPL and not GPL-only (`LICENSING.md`). |

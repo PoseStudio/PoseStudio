@@ -15,6 +15,8 @@
 #include "import/figure/figureimporter.h"
 #include "import/figure/figuremodel.h" // toModelData: units, materials, the figure on the floor
 #include "rendering/vulkanrenderer.h"
+#include "scene/model.h"
+#include "scene/scene.h"
 
 #include "figurecontentroots.h" // the content folders the user has located (core/)
 #include "runmode.h"            // RunMode::scripted: no dialogs in a scripted run
@@ -66,15 +68,25 @@ std::vector<std::string> detectContentRoots(const QString& path) {
 // (FigureContentRoots::sameFolder): the detected root is spelled as the file system spells it
 // (backslashes on Windows) and a configured one cleaned (forward slashes) — compared as strings
 // the same folder was listed twice, and every reference that resolves nowhere walked it twice.
-std::vector<std::string> buildContentRoots(const QString& path) {
+std::vector<std::string> buildContentRoots(const QString& path, const std::vector<std::string>& wearables = {}) {
     std::vector<std::string> roots = detectContentRoots(path);
-    for (const QString& configured : FigureContentRoots::configured()) {
+    const auto add = [&roots](const QString& folder) {
         bool listed = false;
         for (const std::string& root : roots) {
-            listed = listed || FigureContentRoots::sameFolder(QString::fromStdString(root), configured);
+            listed = listed || FigureContentRoots::sameFolder(QString::fromStdString(root), folder);
         }
         if (!listed) {
-            roots.push_back(configured.toStdString());
+            roots.push_back(folder.toStdString());
+        }
+    };
+    for (const QString& configured : FigureContentRoots::configured()) {
+        add(configured);
+    }
+    // … and the library each WEARABLE being fitted onto the figure lies in (a hair from another
+    // library than the character's), after the configured ones.
+    for (const std::string& wearable : wearables) {
+        for (const std::string& root : detectContentRoots(QString::fromStdString(wearable))) {
+            add(QString::fromStdString(root));
         }
     }
     return roots;
@@ -222,8 +234,7 @@ void runFigureImport(VulkanRenderer& renderer, const QString& path,
 
 } // namespace
 
-bool FigureImportService::importInto(VulkanRenderer& renderer, const QString& path,
-                                     bool showProgress) {
+bool FigureImportService::importInto(VulkanRenderer& renderer, const QString& path, bool showProgress) {
     // Candidate content roots: auto-detected from the file's location, plus any the user has
     // configured or located before — and, for the second attempt, the folder located just now.
     std::vector<std::string> roots = buildContentRoots(path);
@@ -288,6 +299,44 @@ bool FigureImportService::importInto(VulkanRenderer& renderer, const QString& pa
         return false;
     }
     return false;
+}
+
+bool FigureImportService::attachInto(VulkanRenderer& renderer, const QString& path, int figureIndex,
+                                     bool showProgress, QString* failure) {
+    const Model* figure =
+        figureIndex >= 0 ? renderer.scene().modelAt(static_cast<std::size_t>(figureIndex)) : nullptr;
+    if (figure == nullptr || !figure->fitBasis()) {
+        if (failure != nullptr) {
+            *failure = QObject::tr("The figure keeps nothing a wearable can be fitted onto.");
+        }
+        return false;
+    }
+    // The roots the figure's own references resolved against (her library, the configured ones)
+    // and then the wearable's own library: a hair from another library than the character's.
+    const std::vector<std::string> roots =
+        buildContentRoots(QString::fromStdString(figure->sourcePath()), {path.toStdString()});
+    // (Held: the figure's model stays where it is while this one is added.)
+    const std::shared_ptr<const FigureFitBasis> basis = figure->fitBasis();
+    try {
+        ImportProgress progress(showProgress, QObject::tr("Fitting Hair"), QObject::tr("Reading the hair…"));
+        FigureImporter importer;
+        FigureData     wearable = importer.loadWearable(path.toStdString(), roots, *basis);
+        progress.parsed();
+        for (const std::string& skipped : wearable.skipped) {
+            qWarning("[figure] left out of the wearable: %s", skipped.c_str());
+        }
+        ModelData data = toModelData(std::move(wearable), nullptr, basis.get());
+        // (A suffix of the import's LOG line, not interface text: never translated.)
+        const QString counts = QStringLiteral(", %1 zones, fitted onto model %2").arg(data.meshes.size()).arg(figureIndex);
+        ModelImportService::uploadModelData(renderer, data, progress, "hair ", path, counts, figureIndex);
+    } catch (const std::exception& e) {
+        qWarning() << "[viewport] Wearable not fitted:" << path << "-" << e.what();
+        if (failure != nullptr) {
+            *failure = QString::fromUtf8(e.what());
+        }
+        return false;
+    }
+    return true;
 }
 
 } // namespace pose

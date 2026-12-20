@@ -29,10 +29,18 @@
 #include "ikmath.h" // normalizedFrame
 #include "softbodysettings.h"
 
+#include "envlever.h"
+
 #include <algorithm>
 #include <cmath>
 
 namespace pose {
+
+namespace {
+/// POSESTUDIO_HAIR_DIALS_REPOSE=1: the A/B — a Style Hold or Weight turned re-poses the hair from
+/// scratch at once, as first built (applySoftBodySettings' note).
+const bool kHairDialsRepose = pose::envSet("POSESTUDIO_HAIR_DIALS_REPOSE");
+} // namespace
 
 glm::vec3 Armature::worldInBoneFrame(int bone, const glm::vec3& world) const {
     // The model transform taken off first; the bone's rotation is its world rotation away from the
@@ -66,7 +74,7 @@ void Armature::setupSoftBodyFields() {
     }
 }
 
-void Armature::applySoftBodySettings() {
+bool Armature::applySoftBodySettings() {
     if (softbody::breastMotion()) {
         if (!m_breastsReady && !m_bodyMesh.empty() && ensureIkRig()) {
             setupBreasts();
@@ -82,7 +90,42 @@ void Armature::applySoftBodySettings() {
     settleBreasts(); // (the spring, its reader and the effective gravity at rest: a dial turned mid-bounce otherwise drew the rest pose with a stale jolt)
     settleButtocks(); // (the buttocks' field exists from the import; off, its weights read 0)
     settleThighs();   // (the thighs' likewise)
+    // THE HAIR'S SETTINGS: her own hair's, and the hair of every armature that follows her (a hair
+    // attached to her, a model of its own: follow).
+    bool hairWoken = applyHairSettings();
+    for (Armature* follower : m_follow.followers) {
+        hairWoken = follower->applyHairSettings() || hairWoken;
+    }
     computeSkinMatrices(); // (on: the resting swing; off: the bind's pectorals again)
+    return hairWoken;
+}
+
+bool Armature::applyHairSettings() {
+    bool hairWoken = false;
+    const bool hairSwitch = softbody::hairMotion() != m_hairSettingOn;
+    if (hairSwitch || softbody::hairHold() != m_hairSettingHold || softbody::hairWeight() != m_hairSettingWeight) {
+        // ITS OWN SETTINGS MOVED (a dial of the breasts must move nothing of the hair: re-posed
+        // from scratch, a lock resting on a shoulder may come to rest on the other side of it).
+        // The SWITCH re-poses it at once — hanging, or rigid with the head. A STYLE HOLD or a
+        // WEIGHT turned with the switch on wakes it where it lies and it moves into the rest it
+        // now has, ticked by the window's soft tail: a scrub of the dial is live, and costs a
+        // tick a frame. (Re-posed from scratch at every step of a scrub, as first built, each step
+        // waited for the hair to come to rest — 40 to 150 ms a step on a test figure lying down,
+        // the scrub at a handful of frames a second.) Where the drag ticks the soft body (the
+        // harness; POSESTUDIO_SOFTBODY_TAIL_IN_DRAG) nothing would tick it: re-posed. The Sway moves
+        // nothing of where the hair rests: it re-poses nothing.
+        m_hairSettingOn = softbody::hairMotion();
+        m_hairSettingHold = softbody::hairHold();
+        m_hairSettingWeight = softbody::hairWeight();
+        // (Whose tail ticks a follower is the figure's: her flag, the window's soft tail or the drag.)
+        const bool tailOutside = m_follow.parent != nullptr ? m_follow.parent->m_softBodyTailOutside : m_softBodyTailOutside;
+        if (hairSwitch || !tailOutside || !softbody::hairMotion() || kHairDialsRepose) {
+            reposeOwnHair();
+        } else {
+            hairWoken = wakeHair();
+        }
+    }
+    return hairWoken;
 }
 
 bool Armature::tickSoftBody(float dt) {
@@ -101,7 +144,13 @@ bool Armature::tickSoftBody(float dt) {
     const bool breasts = softbody::breastMotion() && m_breastsReady && !m_breasts.empty();
     const bool buttocks = softbody::buttockMotion() && m_buttocksReady && !m_buttocks.empty();
     const bool thighs = softbody::thighMotion() && m_thighsReady && !m_thighs.empty();
-    if (!breasts && !buttocks && !thighs) {
+    const bool hair = softbody::hairMotion() && !m_hair.empty();
+    // (... and the hair of every armature that follows her: a hair attached to her, a model of its own.)
+    bool followersHair = false;
+    for (const Armature* follower : m_follow.followers) {
+        followersHair = followersHair || (softbody::hairMotion() && !follower->m_hair.empty());
+    }
+    if (!breasts && !buttocks && !thighs && !hair && !followersHair) {
         return false;
     }
     bool moving = false;
@@ -113,6 +162,16 @@ bool Armature::tickSoftBody(float dt) {
     }
     if (thighs) {
         tickThighs(dt, readDt, moving);
+    }
+    if (hair) {
+        tickHair(dt, moving); // (armaturehair.cpp: the head as the pose has it; the joints written by the skin matrices)
+    }
+    // (A follower's bones are hers as of her last pose change — the pose this tick is of: its hair
+    // steps from them, and the skin matrices below write its joints with hers.)
+    for (Armature* follower : m_follow.followers) {
+        if (softbody::hairMotion() && !follower->m_hair.empty()) {
+            follower->tickHair(dt, moving);
+        }
     }
     computeSkinMatrices();
     return moving;
@@ -183,17 +242,39 @@ void Armature::settleSoftBody() {
     settleBreasts();
     settleButtocks();
     settleThighs();
+    // THE HAIR STOPS WHERE IT IS: a sequence that ends ends at rest (the soft tail's last tick, a
+    // drag's end in the harness), and the hair lies where it came to rest — on a shoulder, behind
+    // it. Put back at the rest the pose would give it from scratch it could land on the other side
+    // of the shoulder. A pose that JUMPED re-poses it (reposeHair, at applyPose and the utilities).
+    m_hair.stop();
+    m_hairDynamic = false;
+    for (Armature* follower : m_follow.followers) {
+        follower->m_hair.stop(); // (a hair attached to her stops with hers)
+        follower->m_hairDynamic = false;
+    }
     if (was) {
         computeSkinMatrices(); // (the resting displacement; the buttocks' and the thighs' weights back to 0)
     }
 }
 
 bool Armature::softBodyMoving() const {
-    return breastsMoving() || buttocksMoving() || thighsMoving();
+    if (breastsMoving() || buttocksMoving() || thighsMoving() || (m_hairDynamic && m_hair.moving())) {
+        return true;
+    }
+    for (const Armature* follower : m_follow.followers) {
+        if (follower->m_hairDynamic && follower->m_hair.moving()) {
+            return true; // (a hair attached to her, still moving)
+        }
+    }
+    return false;
 }
 
 void Armature::primeSoftBody() {
-    if (m_breastDynamic || m_buttockDynamic || m_thighDynamic) {
+    bool followerRuns = false;
+    for (const Armature* follower : m_follow.followers) {
+        followerRuns = followerRuns || follower->m_hairDynamic;
+    }
+    if (m_breastDynamic || m_buttockDynamic || m_thighDynamic || m_hairDynamic || followerRuns) {
         return; // (a sequence is running: it feels what comes next as it is)
     }
     // A tick of a body at rest: each part starts a sequence (its readers at the place they stand,

@@ -10,7 +10,7 @@ The viewport has an orbit camera: it looks at a target point and turns around it
 | **Middle-drag** | Pans: the view slides with the mouse. |
 | **Mouse wheel** | Zooms in and out (dollies toward and away from the target). |
 | **Left-click** (the pointer stays within a few pixels) | Selects the model under the cursor, or clears the selection on empty space. See [Selecting objects](#selecting-objects). |
-| **Right-click** on a model or joint | Opens the context menu (Delete, and the joint tools). |
+| **Right-click** on a model or joint | Opens the context menu (Delete, Reset Pose on a figure, and the joint tools). |
 
 A left-drag that starts on a **figure** does not orbit — it poses the part you pressed on. If you want to orbit around a figure, start the drag beside it; a click on the figure that never moves selects it, and the joint under the pointer.
 

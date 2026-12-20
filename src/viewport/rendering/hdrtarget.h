@@ -84,9 +84,10 @@ public:
     /// The resolved (single-sample) HDR texture, in SHADER_READ_ONLY layout after the pass.
     VkDescriptorImageInfo resolveInfo() const;
 
-    /// The resolved SPECULAR texture (color attachment 1) — the opaque mesh pass routes its
-    /// specular here so the screen-space SSS blur (which runs on the main resolve) can never
-    /// smear glints into a wet-looking film; the blur's V pass adds it back after diffusing.
+    /// The resolved SPECULAR texture (color attachment 1) — the mesh passes route their specular
+    /// here (the opaque one plainly, the layers over the frame blended by their alpha) so the
+    /// screen-space SSS blur (which runs on the main resolve) can never smear glints into a
+    /// wet-looking film; the blur's V pass adds it back after diffusing.
     VkDescriptorImageInfo specResolveInfo() const;
 
     /// The depth attachment (at the context's MSAA count) through a NEAREST non-comparison

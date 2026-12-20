@@ -20,6 +20,7 @@
 #include "import/modeldata.h"
 #include "rendering/vulkanrenderer.h"
 #include "scene/model.h"
+#include "scene/modelhair.h" // roundHairCards
 #include "scene/scene.h"
 
 #include <QDebug>
@@ -35,7 +36,7 @@ namespace pose {
 
 void ModelImportService::uploadModelData(VulkanRenderer& renderer, ModelData& data,
                                          ImportProgress& progress, const char* kindPrefix,
-                                         const QString& path, const QString& logSuffix) {
+                                         const QString& path, const QString& logSuffix, int attachTo) {
     // Decode every unique texture once — shared across the meshes that sample it — with the
     // decodes running across cores (see decodeModelTextures). Qt layer, so the importers and
     // the renderer stay codec-free.
@@ -47,21 +48,51 @@ void ModelImportService::uploadModelData(VulkanRenderer& renderer, ModelData& da
     // — a normal per face, or none — is smoothed by angle, before the occlusion and the tangents
     // are made for it. (POSESTUDIO_NO_IMPORT_SMOOTHING: every file as it is, the A/B.)
     static const bool noImportSmoothing = qEnvironmentVariableIsSet("POSESTUDIO_NO_IMPORT_SMOOTHING");
+    // (POSESTUDIO_IMPORT_TRACE=1: each step's time, "[import-time]" — and the Model's own steps.)
+    static const bool importTrace = qEnvironmentVariableIsSet("POSESTUDIO_IMPORT_TRACE");
+    qint64            lapAt = progress.elapsedMs();
+    const auto        lap = [&](const char* step) {
+        if (importTrace) {
+            const qint64 now = progress.elapsedMs();
+            qDebug().noquote().nospace() << "[import-time] " << step << " " << (now - lapAt) << " ms";
+            lapAt = now;
+        }
+    };
+    // THE HAIR'S CARDS ROUNDED (scene/modelhair.h, hair/hairround.h): a curl modelled as a few
+    // straight pieces is cut finer along its length, on the curve through its points — before the
+    // smoothing, the occlusion and the tangents, which are then made for the rounded cards.
+    roundHairCards(data);
+    lap("hair rounding");
     if (!noImportSmoothing) {
         applyImportSmoothing(data);
     }
+    lap("smoothing");
 
     // Bake per-vertex ambient occlusion (skipped internally for very large meshes; parallel
     // across cores) + UV tangents on the FINAL render mesh — post-morph, post-subdivision, all
     // zones together. See aobaker.h / tangentgen.h.
     progress.phase(QObject::tr("Baking ambient occlusion…"));
-    bakeVertexAO(data);
+    // A WEARABLE's bake counts the figure it is fitted onto (aobaker.h): her opaque skin as she
+    // was uploaded — her bind, in the space toModelData fitted the wearable into — so the scalp
+    // cap under a hair and its inner locks lie in her head's shade, not in an open room.
+    // Her skin says which side of it is in her: a ray that leaves it from inside started in her
+    // head and is no ray in the open (a scalp cap within the rays' start offset of her skull).
+    std::vector<glm::vec3> figureOccluders;
+    std::vector<glm::vec3> figureOutward;
+    if (attachTo >= 0) {
+        if (const Model* figure = renderer.scene().modelAt(static_cast<std::size_t>(attachTo))) {
+            figureOccluders = figure->opaqueBindTriangles(&figureOutward);
+        }
+    }
+    bakeVertexAO(data, figureOccluders, figureOutward);
+    lap("ambient occlusion");
     computeTangents(data);
+    lap("tangents");
 
     // Show "Uploading…" below the max so the dialog stays up during the blocking GPU upload,
     // then jump to the max afterwards to auto-close it.
     progress.phase(QObject::tr("Uploading to GPU…"));
-    if (!renderer.addModel(data)) {
+    if (!renderer.addModel(data, attachTo)) {
         // Nothing was added (Scene::addModel): reported like any failed import — and the source
         // path below must not be stamped on the model that was imported before this one.
         throw std::runtime_error(

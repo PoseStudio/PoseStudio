@@ -10,6 +10,7 @@
 
 #include "figuredata.h"
 #include "figureutils.h"
+#include "envlever.h"
 #include "geometryparser.h"
 #include "parallelfor.h"
 
@@ -250,6 +251,171 @@ void followParentShape(FigureData& addon, const std::vector<glm::vec3>& baseCage
         parallelFor(static_cast<int>(mesh.vertices.size()), [&](int vi) {
             Vertex& v = mesh.vertices[static_cast<std::size_t>(vi)];
             v.pos += nearestDelta(v.pos);
+        });
+    }
+}
+
+namespace {
+
+/// A/B lever: a fitted wearable follows her shape by its NEAREST cage vertex alone, as a follower
+/// does and as it did at first (POSESTUDIO_WEARABLE_FOLLOW_NEAREST; followWearableShape's note).
+const bool kWearableFollowNearest = envSet("POSESTUDIO_WEARABLE_FOLLOW_NEAREST");
+
+/// THE SMOOTH FOLLOW'S REACH (native cm): a point's shift is the weighted mean of the cage vertices
+/// within kFollowSpread times its distance from the nearest one, plus kFollowLeast — a centimetre
+/// and a half on the skin itself (two or three cage vertices on a head), wider the further off the
+/// skin the point stands, where "the nearest vertex" changes most from point to point; no wider
+/// than kFollowMost — except that the reach always takes in the nearest vertex with a little to
+/// spare (kFollowBeyond times its distance, plus kFollowBeyondLeast), so there is no distance
+/// from her at which a point stops following: capped outright, a point 16 cm off went with her
+/// and one a millimetre further kept its place.
+constexpr float kFollowLeast = 1.5f;
+constexpr float kFollowSpread = 1.25f;
+constexpr float kFollowMost = 16.0f;
+constexpr float kFollowBeyond = 1.05f;
+constexpr float kFollowBeyondLeast = 0.5f;
+/// The cells the cage's vertices are kept in for it (native cm).
+constexpr float kFollowCell = 2.0f;
+
+/// The eligible cage vertices in a dense grid of cells over the cage's box, for two questions: how
+/// far the nearest is from a point, and which lie within a reach of it.
+struct CageCells {
+    glm::vec3             lo{0.0f};
+    glm::ivec3            n{1};
+    std::vector<uint32_t> start; ///< (cells + 1: each cell's first entry in items)
+    std::vector<uint32_t> items; ///< (cage vertex indices, cell by cell)
+
+    CageCells(const std::vector<glm::vec3>& cage, const std::vector<uint8_t>& eligible) {
+        glm::vec3 hi(0.0f);
+        bool      any = false;
+        for (std::size_t i = 0; i < cage.size(); ++i) {
+            if (!eligible.empty() && !eligible[i]) {
+                continue;
+            }
+            lo = any ? glm::min(lo, cage[i]) : cage[i];
+            hi = any ? glm::max(hi, cage[i]) : cage[i];
+            any = true;
+        }
+        if (!any) {
+            return;
+        }
+        n = glm::max(glm::ivec3(glm::floor((hi - lo) / kFollowCell)) + 1, glm::ivec3(1));
+        start.assign(static_cast<std::size_t>(n.x) * static_cast<std::size_t>(n.y) * static_cast<std::size_t>(n.z) + 1, 0);
+        for (std::size_t i = 0; i < cage.size(); ++i) {
+            if (eligible.empty() || eligible[i]) {
+                ++start[index(cellOf(cage[i])) + 1];
+            }
+        }
+        for (std::size_t c = 1; c < start.size(); ++c) {
+            start[c] += start[c - 1];
+        }
+        items.resize(start.back());
+        std::vector<uint32_t> next(start.begin(), start.end() - 1);
+        for (std::size_t i = 0; i < cage.size(); ++i) {
+            if (eligible.empty() || eligible[i]) {
+                items[next[index(cellOf(cage[i]))]++] = static_cast<uint32_t>(i);
+            }
+        }
+    }
+
+    bool empty() const { return items.empty(); }
+    /// The cell a point lies in, which may be outside the grid (a point beyond the cage's box).
+    glm::ivec3 cellOf(const glm::vec3& p) const { return glm::ivec3(glm::floor((p - lo) / kFollowCell)); }
+    std::size_t index(const glm::ivec3& c) const {
+        return (static_cast<std::size_t>(c.z) * static_cast<std::size_t>(n.y) + static_cast<std::size_t>(c.y)) * static_cast<std::size_t>(n.x) +
+               static_cast<std::size_t>(c.x);
+    }
+
+    /// Calls @p each(vertex) for every vertex in the cells within @p ring cells of @p centre (every
+    /// axis), or — @p shellOnly — in the cells exactly that far.
+    template <typename F> void visit(const glm::ivec3& centre, int ring, bool shellOnly, F&& each) const {
+        const glm::ivec3 from = glm::max(centre - ring, glm::ivec3(0)), to = glm::min(centre + ring, n - 1);
+        for (int z = from.z; z <= to.z; ++z) {
+            for (int y = from.y; y <= to.y; ++y) {
+                const bool face = std::abs(z - centre.z) == ring || std::abs(y - centre.y) == ring;
+                for (int x = from.x; x <= to.x; ++x) {
+                    if (shellOnly && !face && std::abs(x - centre.x) != ring) {
+                        continue;
+                    }
+                    const std::size_t c = index(glm::ivec3(x, y, z));
+                    for (uint32_t k = start[c]; k < start[c + 1]; ++k) {
+                        each(items[k]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// How far the nearest vertex is from @p p (exact: the rings go on until none nearer can come).
+    float nearest(const std::vector<glm::vec3>& cage, const glm::vec3& p) const {
+        const glm::ivec3 centre = cellOf(p);
+        // (A point outside the box starts as many rings out as it stands outside it.)
+        const glm::ivec3 outside = glm::max(glm::max(-centre, centre - (n - 1)), glm::ivec3(0));
+        const int        first = std::max({outside.x, outside.y, outside.z});
+        const int        last = first + std::max({n.x, n.y, n.z});
+        float            best = std::numeric_limits<float>::max();
+        for (int ring = first; ring <= last; ++ring) {
+            // (A cell `ring` cells off holds nothing nearer than ring - 1 cells.)
+            if (static_cast<float>(ring - 1) * kFollowCell > best) {
+                break;
+            }
+            visit(centre, ring, ring > first, [&](uint32_t i) { best = std::min(best, glm::distance(cage[i], p)); });
+        }
+        return best;
+    }
+};
+
+} // namespace
+
+// THE SMOOTH FOLLOW — a wearable fitted onto a figure (hair) made to follow her shape.
+//
+// followParentShape gives every vertex the shift of its ONE nearest cage vertex. For what lies ON
+// the skin (lashes, brows) that is right. Hair stands centimetres off it, and from there "the
+// nearest vertex" is a different one for points a millimetre apart, with a shift of its own: a
+// strand of a lock hanging by the neck of a character with a shape of her own came out RIPPLED —
+// each of its points shifted a little differently — and parts of it were pushed under her skin.
+//
+// Here a point's shift is the weighted MEAN of the shifts of the cage vertices within a reach of it
+// that grows with how far off the skin it stands (kFollowLeast, kFollowSpread), each weighted
+// (1 - (r / reach)^2)^2 — nothing at the reach's edge, so the shift is a CONTINUOUS function of the
+// place: neighbouring points of a strand move alike, and a strand keeps its line. On the skin the
+// reach is a centimetre and a half: a cap follows the skull as before, to the cage's own detail.
+void followWearableShape(FigureData& addon, const std::vector<glm::vec3>& baseCage,
+                         const std::vector<glm::vec3>& cageDeltas,
+                         const std::vector<uint8_t>& eligibleCageVerts) {
+    if (kWearableFollowNearest) {
+        followParentShape(addon, baseCage, cageDeltas, eligibleCageVerts);
+        return;
+    }
+    if (baseCage.empty() || addon.meshes.empty()) {
+        return;
+    }
+    const CageCells cells(baseCage, eligibleCageVerts);
+    if (cells.empty()) {
+        return;
+    }
+    const auto shiftAt = [&](const glm::vec3& p) -> glm::vec3 {
+        const float      nearest = cells.nearest(baseCage, p);
+        const float      reach = std::max(std::min(kFollowSpread * nearest + kFollowLeast, kFollowMost), kFollowBeyond * nearest + kFollowBeyondLeast);
+        const int        ring = static_cast<int>(std::ceil(reach / kFollowCell));
+        glm::dvec3       sum(0.0);
+        double           total = 0.0;
+        cells.visit(cells.cellOf(p), ring, false, [&](uint32_t i) {
+            const glm::vec3 d = baseCage[i] - p;
+            const float     t = glm::dot(d, d) / (reach * reach);
+            if (t < 1.0f) {
+                const double w = static_cast<double>((1.0f - t) * (1.0f - t));
+                sum += w * glm::dvec3(cageDeltas[i]);
+                total += w;
+            }
+        });
+        // (Nothing within the reach: there is no such point — the reach takes in the nearest.)
+        return total > 1.0e-12 ? glm::vec3(sum / total) : glm::vec3(0.0f);
+    };
+    for (FigureMesh& mesh : addon.meshes) {
+        parallelFor(static_cast<int>(mesh.vertices.size()), [&](int vi) {
+            Vertex& v = mesh.vertices[static_cast<std::size_t>(vi)];
+            v.pos += shiftAt(v.pos);
         });
     }
 }

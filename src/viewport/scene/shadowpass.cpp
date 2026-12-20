@@ -34,8 +34,8 @@ ShadowPass::ShadowPass(VulkanContext& context, VkDescriptorSetLayout poseSetLayo
     shadowConfig.pushConstantStages = VK_SHADER_STAGE_VERTEX_BIT;
     shadowConfig.singleSample = true;
     shadowConfig.hasColorAttachment = false;
-    shadowConfig.depthBiasConstant = 1.25f;
-    shadowConfig.depthBiasSlope = 1.9f;
+    shadowConfig.depthBiasConstant = kDepthBiasConstant;
+    shadowConfig.depthBiasSlope = kDepthBiasSlope;
     // No culling: imported winding is inconsistent (same as the main pass) — PipelineConfig's
     // default.
     const VkVertexInputBindingDescription binding = vertexBindingDescription();
@@ -121,7 +121,7 @@ bool ShadowPass::fit(const std::vector<std::unique_ptr<Model>>& models, const gl
 }
 
 void ShadowPass::record(VkCommandBuffer cmd, const std::vector<std::unique_ptr<Model>>& models,
-                        uint32_t frameIndex) {
+                        uint32_t frameIndex, const VulkanPipeline* cards) {
     VkClearValue clear{};
     clear.depthStencil = {1.0f, 0};
     VkRenderPassBeginInfo rp{};
@@ -138,6 +138,14 @@ void ShadowPass::record(VkCommandBuffer cmd, const std::vector<std::unique_ptr<M
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline->handle());
     for (const std::unique_ptr<Model>& model : models) {
         model->recordShadow(cmd, m_pipeline->layout(), m_lightViewProj, frameIndex);
+    }
+    // The masked cards, through the mesh pipelines' layout (their map and material entry are
+    // read: shadowcutout.frag) — the viewport and scissor set above are dynamic and stay.
+    if (cards != nullptr) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cards->handle());
+        for (const std::unique_ptr<Model>& model : models) {
+            model->recordShadowCards(cmd, cards->layout(), m_lightViewProj, frameIndex);
+        }
     }
     vkCmdEndRenderPass(cmd);
 }

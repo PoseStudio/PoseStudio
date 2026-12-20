@@ -13,14 +13,41 @@
  *
  * Baked on the FINAL render mesh (post-morph, post-subdivision, all zones together — occlusion is
  * cross-zone: the eyelid occludes the eyeball). See-through meshes (eye shells, glass — a low
- * opacity or a transmission above a half — and lash/brow cutout cards) receive AO but never
- * occlude: a clear cornea must not darken the iris behind it. Bind
+ * opacity or a transmission above a half) receive AO but never occlude: a clear cornea must not
+ * darken the iris behind it. A CUTOUT CARD — hair, its scalp cap, lashes, brows: a zone whose
+ * opacity mask is a shape and not a gradient (opacitymask.h) — occludes where its mask is SOLID:
+ * a ray that meets a card is stopped only if the mask is half or more at the point it meets it
+ * (the hit's UV, through the zone's UV transform, read in the decoded base color's alpha, where
+ * the decode layer baked the mask), so a head of hair darkens its inner layers and the cap
+ * under it as its strands do and its gaps do not (2026-12-18: until then cards cast nothing, and
+ * a viewport's hair was lit as if every strand stood alone in the room). A card's OWN occlusion is
+ * read off its more open side — both hemispheres are sampled and the more open one kept — since a
+ * card is drawn two-sided and shows its open side: an outer strand whose normal happens to point
+ * into the head is not taken for an inner one. A triangle may say which way is OUT of the body it
+ * belongs to (the figure a wearable is fitted onto: her skin): a ray that LEAVES such a triangle
+ * from inside started in her and was never in the open, and counts as fully blocked (2026-12-18:
+ * a scalp cap lies within the rays' 3 mm start offset of her skull, its inner side's rays started
+ * inside her head and read the room beyond her skull — a quarter open — and the cap, a card,
+ * took that side for its more open one). A card's rays start HALF A MILLIMETRE off it, not 3 mm:
+ * a hair's innermost strands lie within a millimetre or two of its cap, and the cap's rays began
+ * above them. Bind
  * pose only: the bake is static, so a deep pose change won't update it (SSAO later supersedes
  * this dynamically). Pure std + GLM (parallelFor across vertices) — no Qt, no Vulkan.
+ *
+ * THE SHADE OF A WEARABLE ON HER (AoCaster, aoOpenness): what a model blocks can be kept as a
+ * caster and asked how open other points are to it — the figure a hair is fitted onto, whose skin
+ * under the hair it darkens (Model::refreshAttachmentOcclusion). Those rays start 0.2 mm off her
+ * skin, and each point's are turned about its normal by a share of a turn of its own, so that
+ * neighbours sample different directions and the caller's smoothing takes the error out.
  */
 
 #ifndef AOBAKER_H
 #define AOBAKER_H
+
+#include <glm/glm.hpp>
+
+#include <memory>
+#include <vector>
 
 namespace pose {
 
@@ -31,7 +58,28 @@ struct ModelData;
 /// A triangle with an index past its mesh's vertices, or with a corner at a position that is not
 /// a number, casts no occlusion (the readers hand over neither — meshrepair.h takes such
 /// vertices out — but the bake does not rely on it).
-void bakeVertexAO(ModelData& data);
+/// @p extraOccluders are more triangles that block light — three corners each, in the model's
+/// own space — and receive nothing: the figure a wearable is fitted onto (her head under a
+/// hair's scalp cap and inner locks; FigureImportService::attachInto). Corners that are not
+/// numbers are passed over, as the model's own. @p extraOutward, when it has one entry per extra
+/// triangle, is each one's OUTWARD normal (zero: no side is out): a ray that leaves such a
+/// triangle from inside counts as fully blocked (the file comment).
+void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders = {},
+                  const std::vector<glm::vec3>& extraOutward = {});
+
+/// What a model BLOCKS for the bake — its opaque triangles, and its cards through their masks — in
+/// a tree, the images its masks are read from kept with it. Made once and asked many times.
+class AoCaster;
+
+/// The caster of @p data's meshes (null when nothing of it blocks light, or past the triangle cap).
+/// The masks are read from the decoded base colors, so the textures are decoded first.
+std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data);
+
+/// How open each point is to the light @p caster blocks — and nothing else: one hemisphere about
+/// its normal, read as bakeVertexAO reads a vertex (1 open … 0 occluded). @p normals runs with
+/// @p positions; across the cores.
+std::vector<float> aoOpenness(const AoCaster& caster, const std::vector<glm::vec3>& positions,
+                              const std::vector<glm::vec3>& normals);
 
 } // namespace pose
 

@@ -59,8 +59,10 @@ struct SoftBodyField {
 };
 
 /// The BODY MESH SAMPLE for the self-collision volumes (bodymesh.h): every skinned vertex's
-/// bind position with the bone that weighs most on it.
-std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data);
+/// bind position with the bone that weighs most on it — but those of a zone @p skipMesh marks
+/// (indexed as data.meshes: THE HAIR's card zones, which are no body's skin and move by
+/// themselves).
+std::vector<BodyMeshPoint> bodyMeshOf(const ModelData& data, const std::vector<char>* skipMesh = nullptr);
 
 /// The joint that weighs most on a render vertex (the first of equals), or -1 when that joint is no
 /// bone of @p boneCount or nothing weighs on it — the one reading of "the vertex's bone" for the

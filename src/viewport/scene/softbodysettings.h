@@ -6,7 +6,8 @@
  * @brief The process-wide soft-body switches the posing engine reads (Qt-free): whether the
  *        breasts follow the pose (armaturebreasts.cpp), whether the buttocks and the thighs jiggle
  *        with movement (armaturebuttocks.cpp, armaturethighs.cpp), whether a folded limb's skins
- *        press (armaturefoldcontact.cpp), and how strongly. Set by the Soft Body Physics tab
+ *        press (armaturefoldcontact.cpp), whether the hair hangs and swings (armaturehair.cpp), and
+ *        how strongly. Set by the Soft Body Physics tab
  *        (SoftBodyPanel) from the stored preferences; the parts are OFF by default, so the IK
  *        harness and every tool that never sets them run the engine as it was.
  */
@@ -51,6 +52,17 @@ inline bool  g_foldContact = false;
 /// A multiplier on how far the two skins press and spread there (the tab's Amount, 0-200 %:
 /// 1 = the amount baked at import; a figure with more or less flesh wants more or less).
 inline float g_foldStrength = 1.0f;
+/// THE HAIR (hair.h, armaturehair.cpp): a figure's hair hangs from her head, swings and lies on
+/// her body, where off it rides the head rigidly.
+inline bool  g_hairMotion = false;
+/// The tab's Style Hold as a share (0-2: 0 = the hair hangs limp, 1 = its 100 %).
+inline float g_hairHold = 1.0f;
+/// The tab's Weight as a share (0-2: 0 = weightless, the styled shape in every pose; 1 = its
+/// 100 %, the style answering the hair's weight exactly; 2 = heavy, drooping below its style).
+inline float g_hairWeight = 1.0f;
+/// The tab's Sway as a share (0-2: 0 = moves with the head, no swing; 1 = its 100 %; 2 = half the
+/// damping, longer swings).
+inline float g_hairSway = 1.0f;
 
 inline float clampShare(float v) { return v < 0.0f ? 0.0f : v > 2.0f ? 2.0f : v; }
 
@@ -75,8 +87,18 @@ inline constexpr float kBreastSquishUnit = 0.9f;
 inline bool  breastMotion() { return g_enabled && g_breastMotion; }
 inline bool  buttockMotion() { return g_enabled && g_buttockMotion; }
 inline bool  thighMotion() { return g_enabled && g_thighMotion; }
-/// Any part that MOVES is on (the breasts, the buttocks, the thighs): the soft body is ticked.
-inline bool  anyMotion() { return g_enabled && (g_breastMotion || g_buttockMotion || g_thighMotion); }
+inline bool  hairMotion() { return g_enabled && g_hairMotion; }
+inline float hairHold() { return g_hairHold; }
+inline float hairWeight() { return g_hairWeight; }
+inline float hairSway() { return g_hairSway; }
+inline void  setHairMotion(bool on, float hold = 1.0f, float weight = 1.0f, float sway = 1.0f) {
+    g_hairMotion = on;
+    g_hairHold = clampShare(hold);
+    g_hairWeight = clampShare(weight);
+    g_hairSway = clampShare(sway);
+}
+/// Any part that MOVES is on (the breasts, the buttocks, the thighs, the hair): the soft body is ticked.
+inline bool  anyMotion() { return g_enabled && (g_breastMotion || g_buttockMotion || g_thighMotion || g_hairMotion); }
 inline bool  foldContact() { return g_enabled && g_foldContact; }
 inline float foldStrength() { return g_foldStrength; }
 inline void  setFoldContact(bool on, float strength = 1.0f) {

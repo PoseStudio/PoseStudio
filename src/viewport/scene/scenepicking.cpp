@@ -75,7 +75,7 @@ PinPointRef Scene::pickPinPoint(const Camera& camera, float x, float y, float wi
     float           bestDepth = std::numeric_limits<float>::max();
     for (std::size_t m = 0; m < m_models.size(); ++m) {
         const Model& model = *m_models[m];
-        if (!model.hasSkeleton()) {
+        if (!model.isFigure()) {
             continue;
         }
         for (std::size_t p = 0; p < model.joinedPins().size(); ++p) {
@@ -120,7 +120,7 @@ bool Scene::pinPointAtJoint(const PinPointRef& ref) const {
 
 bool Scene::movePinPointTo(const PinPointRef& ref, const Ray& ray, float depth) {
     Model* model = modelOrNull(ref.model);
-    if (model == nullptr || !model->hasSkeleton() || ref.pin < 0 ||
+    if (model == nullptr || !model->isFigure() || ref.pin < 0 ||
         static_cast<std::size_t>(ref.pin) >= model->joinedPins().size()) {
         return false;
     }
@@ -194,10 +194,12 @@ int Scene::pickModel(const Ray& ray) const {
     if (best >= 0) {
         return best;
     }
-    // On no surface: the nearest model whose box the ray enters.
+    // On no surface: the nearest model whose box the ray enters. (Never a model ATTACHED to a
+    // figure — her hair, whose box stands round her head: a click beside her head is hers, and
+    // the hair is selected by its own cards alone.)
     for (std::size_t i = 0; i < m_models.size(); ++i) {
         float t = 0.0f;
-        if (m_models[i]->intersectRay(ray, t) && t < bestT) {
+        if (!m_models[i]->isAttached() && m_models[i]->intersectRay(ray, t) && t < bestT) {
             bestT = t;
             best = static_cast<int>(i);
         }
@@ -213,7 +215,9 @@ bool Scene::otherSurfaceAt(const Ray& ray, float& tOut) const {
     float nearest = std::numeric_limits<float>::max();
     for (const std::unique_ptr<Model>& model : m_models) {
         Model::ModelHit hit;
-        if (!model->hasSkeleton() && model->pickExact(ray, hit) && hit.tSolid < nearest) {
+        // (Never a figure, nor a model attached to one — her hair: a press through the hair on her
+        // head is a press on her, and a click there selects the hair: VulkanWindow's press.)
+        if (!model->hasSkeleton() && !model->isAttached() && model->pickExact(ray, hit) && hit.tSolid < nearest) {
             nearest = hit.tSolid;
             found = true;
         }
@@ -365,7 +369,7 @@ bool fallbackPick2D(const std::vector<std::unique_ptr<Model>>& models, const Ray
             float     t = 0.0f;
             glm::vec3 point(0.0f);
             int       bone = -1;
-            if (other->hasSkeleton() && other->pickSurface(toward, t, point, bone) && t < dist - kFallbackFleshDepth) {
+            if (other->isFigure() && other->pickSurface(toward, t, point, bone) && t < dist - kFallbackFleshDepth) {
                 return false; // hidden behind another part: not what the cursor is on
             }
         }
@@ -411,7 +415,7 @@ bool Scene::pickBoneAt(float px, float py, float vpW, float vpH, const Camera& c
             glm::vec3 point(0.0f);
             int       bone = -1;
             int       zone = -1;
-            if (fig->hasSkeleton() && fig->pickSurface(ray, t, point, bone, &zone) && t < hitT) {
+            if (fig->isFigure() && fig->pickSurface(ray, t, point, bone, &zone) && t < hitT) {
                 hitT = t;
                 pickedModel = static_cast<int>(m);
                 pickedBone = bone;
@@ -491,7 +495,7 @@ int Scene::selectNearestBone(const glm::vec3& point, float radius) {
     float best = radius;
     for (std::size_t m = 0; m < m_models.size(); ++m) {
         const Model* fig = m_models[m].get();
-        if (!fig->hasSkeleton()) {
+        if (!fig->isFigure()) {
             continue;
         }
         const Armature& arm = fig->armature();

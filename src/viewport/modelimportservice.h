@@ -63,10 +63,11 @@ public:
     /// per-phase timing as "[viewport] imported <kindPrefix><path> in ... (parse, decode,
     /// upload)<logSuffix>" — @p kindPrefix is "" for a model, "figure " for a figure; @p logSuffix
     /// trails the line (the figure's zone/corrective counts). @p progress must have had parsed()
-    /// called. Throws on Vulkan failure too (the caller's catch reports it).
+    /// called. Throws on Vulkan failure too (the caller's catch reports it). @p attachTo is the scene
+    /// index of the figure a wearable is fitted onto (Scene::addModel), -1 for a model of its own.
     static void uploadModelData(VulkanRenderer& renderer, ModelData& data, ImportProgress& progress,
                                 const char* kindPrefix, const QString& path,
-                                const QString& logSuffix = QString());
+                                const QString& logSuffix = QString(), int attachTo = -1);
 };
 
 } // namespace pose

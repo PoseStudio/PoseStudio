@@ -56,6 +56,16 @@ struct ProjectMaterial {
     /// get: the re-imported zone keeps its own (Model::applyMaterialOverride takes this list;
     /// materialWithNamedValues is the rule).
     std::vector<std::string>    named;
+    /// Whether `params` is the zone's WHOLE value set, every value meant: a capture made in
+    /// memory (VulkanWindow::captureProjectFigure, for a hair fitted, taken off or undone), never
+    /// a file read. Such a capture names nothing, and read as a file's — only the named values —
+    /// it would give the re-imported zone its own imported values back: every edit lost. Not
+    /// written, not read: the reader leaves it false.
+    bool                        whole = false;
+    /// WHICH of the zones with this key the override is (Model::MaterialOverride::occurrence), for
+    /// a capture in memory; -1 for a file's — it does not say — every zone with the key. Not
+    /// written, not read.
+    int                         occurrence = -1;
 
     /// Whether the file named @p key.
     bool names(const char* key) const {
@@ -80,9 +90,21 @@ struct ProjectJoinedPin {
     glm::vec3   pointOffsetB{0.0f};
 };
 
+/// One piece ATTACHED to a figure (2026-12-18): a hair preset fitted onto her — an object of its
+/// own in the scene, posed by her skeleton (Model::isAttached): the file it was fitted from, and
+/// its Materials tab edits, which follow a figure's rules (ProjectFigure::materials).
+struct ProjectAttachment {
+    std::string                  source;    ///< Absolute path of the fitted file.
+    std::vector<ProjectMaterial> materials; ///< Its zones' edits (`materials`; written only where there are any).
+};
+
 /// One saved figure: its source file plus the state to restore onto the re-imported model.
 struct ProjectFigure {
     std::string          source;   ///< Absolute path of the imported file (any format the application imports).
+    /// What is ATTACHED to the figure — the hair fitted onto it (Model::attachments), in the order
+    /// it was fitted, each fitted onto her again when the project is opened (`attachments`;
+    /// written only where there are any, absent in every file from before 2026-12-18).
+    std::vector<ProjectAttachment> attachments;
     PoseRows             pose;     ///< The pose snapshot's rotation rows: (bone name, Euler degrees).
     std::vector<std::string> pins; ///< The user's pinned bone names (the snapshot's @pin: rows).
     /// The JOINED PINS: joints pinned to each other (the snapshot's @join: rows), each with its

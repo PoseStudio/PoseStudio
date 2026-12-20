@@ -1,0 +1,290 @@
+# THE HAIR (src/viewport/scene/hair/, hair.h its map): a figure's card hair hangs from her head,
+# swings, and rests on her body and the floor, where the file's skin weights carried it with the
+# skeleton. Runs on POSESTUDIO_HAIR_FIGURE (run_extra.sh), a character whose hair is cards — long
+# enough to reach the shoulders; with that unset it is skipped.
+#
+# What it holds: the hair is found and built; standing as imported it stands as modelled, at rest,
+# nothing in the skin; a bow lets it fall forward and it comes to rest; a head tilted sideways
+# lets it hang; lying on her back and face down it lies on the floor and nothing goes under it,
+# lying on her side (her head held up by her shoulder) it hangs toward the floor; switched off it
+# rides the head as modelled; the Style Hold changes how far it gives way; the Weight droops it
+# or keeps its style, the Sway lets it lag a quick turn of the head or carries it with the head;
+# a pose reset puts it back exactly. The Soft Body tab is pictured at the end, scrolled to its Hair
+# group (run_extra.sh sets POSESTUDIO_SOFTBODY_SCROLL).
+#
+# THE NUMBERS were read on a shoulder-length character of 115 locks (48 of them hanging; the
+# GLB test character the hair round was built on); the gates leave room for another's. hairswing
+# is the free nodes' mean distance from where they would ride the head rigidly, in mm (read
+# 2026-12-19, the hair HANGING — past the head's hold its style is re-hung, so on a tilted head it
+# falls where it used to keep the tilt): standing as imported 2.5 (the collision with the
+# shoulders, and the sag the style spring leaves), a bow 25.4 (13.7 before the hang), the head
+# tilted 15.4 (7.6), lying 81-83 (36-39); at Weight 200 standing 8.3, then at Weight 0 0.6, on her
+# side at 0 0.36. hairfloat is how far the free hair nothing holds stands from hanging, degrees
+# (2 standing, 4 in a bow; 46 standing at a Style Hold of 0, whose limp hair hangs straight where
+# the style flicks out), and hairoff its mean distance from its style re-hung, mm: at the end of
+# a quick drag of the head 8.1 at Sway 0 (the hair carried with it) and 13.5 at 100 (lagging). A
+# dial, a fall or a landing moves the hair over the ticks that follow, so
+# each is followed by a `wait` before it is read (an `expect` reads the state as it stands): a
+# Style Hold or a Weight turned wakes the hair where it lies and the soft tail ticks it into its
+# new rest, which the script's tail drain runs to the end once a `wait` has handed it the turn.
+wait 30
+jointstyle 5b87cc 0
+
+# --- 1. Standing as imported ------------------------------------------------------------------
+expect hairjoints > 100
+expect hairguides > 20
+expect hairfree > 5
+expect hairswing < 12
+expect hairswingmax < 120
+expect hairdepth < 2
+expect hairfloor > 500
+expect hairmoving == 0
+view front
+shot 01_front_standing
+view right
+closeup head 0.32
+shot 02_side_standing
+view back
+closeup head 0.32
+shot 03_back_standing
+view home
+
+# --- 2. A bow by the chest, held, then let go of ----------------------------------------------
+view right
+press chest@0.6
+dragv -0.25 -0.10 50 40
+expect hairswing > 10
+# (THE HANG, 2026-12-19: what nothing holds hangs — 3.9 degrees from it held, 4.3 let go of.)
+expect hairfloat < 10
+shot 04_bow_held
+release
+expect hairmoving == 0
+expect hairswing > 12
+expect hairfloat < 10
+expect hairdepth < 2
+shot 05_bow_rest
+closeup head 0.35
+shot 06_bow_rest_close
+view front
+closeup head 0.35
+shot 07_bow_front_close
+view home
+# ... and Reset Pose puts it back exactly as it stood.
+reset
+expect hairswing < 12
+expect hairmoving == 0
+
+# --- 3. The head tilted sideways by its dial --------------------------------------------------
+view front
+click head
+dial side 70
+wait 90
+# (Over 8 until 2026-12-19, read 9.2: the hair made to flow — smoother guides, a node every 2 cm —
+# and light — damped in the air, it creeps the last millimetres into its hang, and the soft tail
+# ends at a centimetre a second — reads 7.6: 8.2 with the air damped as before, 8.6 with the
+# guides as before.)
+expect hairswing > 6
+expect hairdepth < 2
+expect hairmoving == 0
+closeup head 0.32
+shot 08_head_tilted
+view home
+reset
+
+# --- 4. Lying on her back, on her side, face down ---------------------------------------------
+# On her back: the hair comes down onto the floor round her head, and nothing goes under it.
+tip -90
+ground
+wait 150
+expect hairmoving == 0
+expect hairfloor > 0
+expect hairfloor < 30
+expect hairmeshlow > -2
+expect hairdepth < 2
+expect hairswing > 20
+view right
+closeup head 0.35
+shot 09_on_her_back_side
+view top
+closeup head 0.35
+shot 10_on_her_back_top
+view home
+reset
+# On her side, the arms lowered first (the A-pose arm would prop her up): her shoulder holds the
+# head off the floor, and the hair hangs toward it.
+fk lShldr 0 0 -40
+fk rShldr 0 0 40
+tilt 90
+ground
+wait 150
+expect hairmoving == 0
+expect hairfloor > 0
+expect hairmeshlow > -2
+expect hairdepth < 2
+expect hairswing > 20
+view front
+closeup head 0.35
+shot 11_on_her_side_front
+view top
+closeup head 0.35
+shot 12_on_her_side_top
+view home
+reset
+# Face down: the hair falls round her face onto the floor.
+# (Within 6 cm of the floor since 2026-12-19, 3 before: the locks are grouped over more of their
+# length, the wisp that hung lowest beside her chin is part of another lock, and the lowest guide
+# node reads 49 mm where it read 17 — the two pictures looked at side by side are one pose.)
+tip 90
+ground
+wait 150
+expect hairmoving == 0
+expect hairfloor > 0
+expect hairfloor < 60
+expect hairmeshlow > -2
+expect hairdepth < 2
+expect hairswing > 20
+view right
+closeup head 0.4
+shot 13_face_down_side
+view home
+reset
+
+# --- 5. Switched off: the hair rides the head as it was modelled -------------------------------
+view right
+press chest@0.6
+dragv -0.25 -0.10 50 40
+release
+ui check softbody.hair 0 0
+expect hairswing < 0.001
+expect hairswingmax < 0.001
+closeup head 0.35
+shot 14_bow_hair_off
+view home
+ui check softbody.hair 0 1
+# (Over 12 until 2026-12-19, read 12.8: with the air's drag growing with speed the hair that
+# falls back into its hang comes to rest a millimetre sooner, 11.6.)
+expect hairswing > 10.5
+reset
+
+# --- 6. The Style Hold -------------------------------------------------------------------------
+# At 0 the hair hangs straight under gravity standing; at 200 it keeps its styled shape — and
+# still HANGS in a bow: no Style Hold keeps hair up against gravity (the Weight does that).
+ui set softbody.hairhold 0 0
+wait 1
+expect hairswing > 12
+expect hairmoving == 0
+view right
+closeup head 0.32
+shot 15_hold_0_standing
+view home
+ui set softbody.hairhold 0 200
+wait 1
+expect hairswing < 3.5
+view right
+press chest@0.6
+dragv -0.25 -0.10 50 40
+release
+# (Until the hang, 2026-12-19: hairswing < 14, read 6.7 — at 200 the hair kept the bow's tilt,
+# standing out behind her head in the air. It reads 23 now, hanging: 3.9 degrees from it, 8.8 mm
+# from its style re-hung, where the shoulders keep some of it.)
+expect hairfloat < 10
+expect hairoff < 14
+expect hairswing > 15
+closeup head 0.35
+shot 16_hold_200_bow
+view home
+ui set softbody.hairhold 0 100
+wait 1
+# (Over 10 since 2026-12-19, as the bow itself is asked above: with the locks grouped over more of
+# their length this hair has 51 hanging locks where it had 45, the new ones short, and the mean
+# swing over all of them reads 11.4 where it read 13.)
+expect hairswing > 10
+reset
+expect hairswing < 12
+expect hairmoving == 0
+
+# --- 7. The Weight ------------------------------------------------------------------------------
+# Heavier, the hair droops below its style even standing; at 0 it keeps its style whatever the
+# pose — on her side, where at 100 it falls toward the floor, it stays as styled.
+ui set softbody.hairweight 0 200
+wait 1
+expect hairswing > 7
+expect hairmoving == 0
+view right
+closeup head 0.32
+shot 17_weight_200_standing
+view home
+ui set softbody.hairweight 0 0
+wait 1
+# (Under 0.5 until 2026-12-19, read 0.26: what the droop laid on the shoulders creeps back into
+# its style, and the soft tail ends at a centimetre a second with a lock's tip 6 mm short — 0.58
+# on average; 0.40 with the air damped as before, 0.42 with the guides as before, and straight
+# from Weight 100, 0.21.)
+expect hairswing < 1
+fk lShldr 0 0 -40
+fk rShldr 0 0 40
+tilt 90
+ground
+wait 150
+expect hairmoving == 0
+expect hairswing < 6
+expect hairdepth < 2
+view front
+closeup head 0.35
+shot 18_weight_0_on_her_side
+view home
+ui set softbody.hairweight 0 100
+wait 1
+expect hairswing > 20
+expect hairmoving == 0
+reset
+expect hairswing < 12
+
+# --- 8. The Sway --------------------------------------------------------------------------------
+# A quick drag of the head: at 100 the hair lags it and swings after; at 0 it is carried with the
+# head and falls into its new hang without swinging past it. The ticks of the drag and of what
+# follows are the soft body's own here (`softtail live`).
+softtail live
+view front
+ui set softbody.hairsway 0 0
+press head
+dragv 0.12 0 6 0
+# (Read off the hair's distance from its style RE-HUNG since the hang, 2026-12-19 — 8.1 at Sway 0
+# and 13.5 at 100: from its place riding the head, hairswing, hung hair stands far whenever the
+# head tilts, lagging or not — 16.7 here.)
+expect hairoff < 10.5
+release
+wait 160
+expect hairmoving == 0
+expect hairdepth < 2
+reset
+ui set softbody.hairsway 0 100
+press head
+dragv 0.12 0 6 0
+# (Over 30 until 2026-12-19, read 44: light hair, damped in the air against the head's motion,
+# lags the drag 31 mm. Over 22 until the air's drag grew with speed the same day, read 24:
+# flung, light hair is stopped the harder the faster it goes, and lags the drag 12 mm. And read
+# off hairoff since the hang, the same day: 13.5, against Sway 0's 8.1.)
+expect hairoff > 11
+shot 19_sway_100_quick_drag
+release
+wait 160
+expect hairmoving == 0
+expect hairdepth < 2
+reset
+ui set softbody.hairsway 0 200
+press head
+dragv 0.12 0 6 0
+release
+wait 330
+expect hairmoving == 0
+expect hairdepth < 2
+ui set softbody.hairsway 0 100
+reset
+softtail drain
+expect hairswing < 12
+expect hairmoving == 0
+
+# --- 9. The tab ---------------------------------------------------------------------------------
+ui pick sidepanel 0 4
+uishot 20_softbody_tab_hair

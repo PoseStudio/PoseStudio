@@ -21,6 +21,11 @@
  *   Knees and Elbows           the fold contact's switch and its Amount (%): how far the flesh
  *                              presses and spreads where a limb folds (the press whole at 100,
  *                              the spread going on to 200)
+ *   Hair                       THE HAIR's switch (armaturehair.cpp): long hair hangs from the
+ *                              head, swings and rests on the body; its Style Hold (%): how
+ *                              firmly it keeps the shape it was styled in; its Weight (%): how
+ *                              hard gravity pulls it; and its Sway (%): how freely it swings
+ *                              when she moves
  *   Restore Defaults           everything back to the calibrated amounts, all on
  *
  * The values are PREFERENCES (PREF_SOFTBODY_*): remembered between sessions, read into the
@@ -46,6 +51,7 @@
 class QCheckBox;
 class QFormLayout;
 class QPushButton;
+class QScrollArea;
 
 namespace pose {
 
@@ -68,7 +74,7 @@ public:
     static void storeDefaults();
 
 protected:
-    /// The first show: one label column over the tab's groups.
+    /// The first show: one label column over the tab's groups (and the UI shot's scroll lever).
     void showEvent(QShowEvent* event) override;
 
 private:
@@ -104,9 +110,14 @@ private:
     QCheckBox*      m_folds = nullptr; ///< FOLD CONTACT: a knee's and an elbow's skins press where the limb folds.
     Row             m_foldAmount;      ///< ... and how far: the fields' weight — the press whole from 100, the swell beside
                                        ///< the crease going on past it at half the dial's pace (armaturefoldcontact.cpp).
+    QCheckBox*      m_hair = nullptr;  ///< THE HAIR: card hair hangs, swings and lies on the body (armaturehair.cpp).
+    Row             m_hairHold;        ///< ... its Style Hold: how firmly it keeps its styled shape ...
+    Row             m_hairWeight;      ///< ... its Weight: how hard gravity pulls it ...
+    Row             m_hairSway;        ///< ... and its Sway: how freely it swings when she moves.
     QPushButton*    m_reset = nullptr;
     int             m_gestureDepth = 0; ///< open scrubs / type-ins on the dials (their values apply live, unstored)
     propertyrows::LabelColumn m_labelColumn; ///< the dials' labels: one column over the tab's groups
+    QScrollArea*    m_scroll = nullptr; ///< the tab's scroll area (the UI shot's lever: POSESTUDIO_SOFTBODY_SCROLL)
 };
 
 } // namespace pose

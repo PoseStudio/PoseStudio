@@ -52,9 +52,14 @@ public:
     /// Records the pass — begins @p mask's render pass, draws @p selected's silhouette through
     /// @p camera (a splat scene's through @p cameraSet and the order in slot @p orderSlot, sorted
     /// for this view first — with @p asyncSort on the worker thread, VR Mode's way), ends it.
+    /// A selected ATTACHED model (a hair fitted onto a figure) also has its masked cards drawn by
+    /// their own shape through @p cardPipeline (ScenePipelines::outlineCutout; null: none), over
+    /// @p cameraSet and the scene-wide @p iblSet as the mesh passes bind them — left out of the
+    /// silhouette as every model's cards are, they were all of a hair's outline.
     /// Returns true (the composite then draws the outline).
     bool record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex, const OutlineMask& mask,
-                Model& selected, VkDescriptorSet cameraSet, uint32_t orderSlot, bool asyncSort);
+                Model& selected, VkDescriptorSet cameraSet, uint32_t orderSlot, bool asyncSort,
+                const VulkanPipeline* cardPipeline = nullptr, VkDescriptorSet iblSet = VK_NULL_HANDLE);
 
 private:
     std::unique_ptr<VulkanPipeline> m_pipeline;      // the meshes'

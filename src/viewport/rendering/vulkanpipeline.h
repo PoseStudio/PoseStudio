@@ -90,7 +90,8 @@ struct PipelineConfig {
     // Color attachments in the target render pass. The HDR scene pass has TWO: attachment 0 is
     // the (SSS-blurred) diffuse scene, attachment 1 the SPECULAR the blur must never smear
     // (smeared glints read as a wet film on skin). Attachment 0 keeps this config's blend state;
-    // attachment 1 is written plainly by the opaque mesh pipeline (writeColorAttachment1) and
+    // attachment 1 is written plainly by the opaque mesh pipeline (writeColorAttachment1),
+    // BLENDED by the mesh variants that lay a layer over the frame (blendColorAttachment1), and
     // masked off entirely for every other scene pipeline, whose shaders don't even declare it.
     // (The Gaussian splats' PHOTO LAYER is a single-attachment pass of its own — hdrtarget.h —
     // where the splat pipeline blends with this config's standard "over" state: premultiplied
@@ -99,6 +100,13 @@ struct PipelineConfig {
     // VulkanContext::supportsIndependentBlend() and the note in vulkanpipeline.cpp.)
     uint32_t colorAttachmentCount   = 1;
     bool     writeColorAttachment1  = false;
+    // Attachment 1 takes attachment 0's whole state — this config's blend factors, read with the
+    // location-1 output's OWN alpha, and its write mask: a layer laid over the frame (the
+    // transparent mesh variant, the transmission's two draws, a hair card's fringe) lays itself
+    // over the specular target too, so the specular of what lies beneath comes back only by the
+    // share the layer leaves uncovered (2026-12-18: masked, as it was, it came back at full
+    // strength over the layer — white sparkles all over a head of hair in the PBR mode).
+    bool     blendColorAttachment1  = false;
 
     // Vertex input. Empty (the default) means "no vertex buffers" — vertices come from
     // gl_VertexIndex (the grid, the fullscreen passes). The mesh and skeleton pipelines supply an

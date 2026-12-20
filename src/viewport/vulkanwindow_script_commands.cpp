@@ -956,9 +956,37 @@ ScriptFlow VulkanWindow::scriptDocumentCommand(const QString& cmd, const QString
             say("[ikscript]   %s was NOT imported\n", qPrintable(file));
         }
         requestUpdate();
+    } else if (command.is("fithair")) {
+        // fithair [<file> | $<VARIABLE>]: a native HAIR PRESET fitted onto the figure being
+        // posed — what importing it does (vulkanwindow_hair.cpp: an object of its own attached to
+        // her, one undo entry). The file named (a relative path
+        // resolves like `import`'s), the file an environment variable names ($NAME), else the
+        // run's POSESTUDIO_IK_SCRIPT_HAIR: hair wearables are vendor content, no test asset, so a
+        // script names none of its own.
+        const QString named = line.section(QLatin1Char(' '), 1).trimmed();
+        const QString variable = named.isEmpty() ? QStringLiteral("POSESTUDIO_IK_SCRIPT_HAIR")
+                                 : named.startsWith(QLatin1Char('$')) ? named.mid(1)
+                                                                      : QString();
+        const QString file = variable.isEmpty() ? s.assetPath(named) : qEnvironmentVariable(variable.toUtf8().constData());
+        if (file.isEmpty()) {
+            say("[ikscript]   fithair: no file named, and %s is not set\n", qPrintable(variable));
+            return ScriptFlow::Malformed;
+        }
+        closeSettlingEdits();
+        say("[ikscript]   %s %s\n", qPrintable(file), fitHairFile(ImportFormats::absolutePath(file), /*showProgress=*/false) ? "fitted" : "was NOT fitted");
+        requestUpdate();
+    } else if (command.is("removehair")) {
+        // removehair: the hair fitted onto the figure being posed taken off (the context menu's
+        // Remove Hair; one undo entry).
+        closeSettlingEdits();
+        if (!removeHairFrom(scene().activeFigureIndex())) {
+            say("[ikscript]   no hair was taken off\n");
+        }
+        requestUpdate();
     } else if (command.is("delete")) {
         // delete: the Delete key — the selected light goes (one undo entry), else the selected
-        // model (whose own entries leave the undo history).
+        // model (whose own entries leave the undo history; a piece attached to a figure, her hair,
+        // is taken off her instead: one undo entry).
         deleteSelectedObject();
         requestUpdate();
     } else {

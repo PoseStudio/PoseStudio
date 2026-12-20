@@ -624,6 +624,30 @@ float IkRig::socketLeash(int node, const glm::vec3& target,
 // clearance is a constant of the tick. The joints bound under the contact height (the feet's:
 // every foot-class joint of the rigs seen — build()'s note) keep their bind heights — the standing
 // contact model is what it was — and nothing is ever less than the old radius.
+namespace {
+/// The directions a bone's flesh is kept along for the floor: 128, evenly over the sphere — a
+/// Fibonacci lattice of 64 AND ITS MIRROR IMAGE across the sagittal plane. A lattice alone is not
+/// mirror-symmetric, so the extreme points it found on a symmetric pelvis were not either, nor a
+/// left thigh's the mirror of the right's: the floor's rows on that flesh were lopsided, and a sit
+/// pushed hard into the floor rolled over to one side (both knees 5-7cm across on two
+/// generations; found by the harness's symmetry measure).
+const std::vector<glm::vec3>& floorDirections() {
+    static const std::vector<glm::vec3> directions = [] {
+        constexpr int          kDirections = 64;
+        std::vector<glm::vec3> out;
+        for (int k = 0; k < kDirections; ++k) {
+            const float y = 1.0f - 2.0f * (static_cast<float>(k) + 0.5f) / static_cast<float>(kDirections);
+            const float r = std::sqrt(std::max(0.0f, 1.0f - y * y));
+            const float a = 2.399963f * static_cast<float>(k); // the golden angle
+            out.emplace_back(r * std::cos(a), y, r * std::sin(a));
+            out.emplace_back(-r * std::cos(a), y, r * std::sin(a));
+        }
+        return out;
+    }();
+    return directions;
+}
+} // namespace
+
 void IkRig::fitFloorClearances(const std::vector<BodyMeshPoint>& mesh) {
     const std::size_t n = m_bindPos.size();
     std::vector<std::vector<glm::vec3>> own(n);
@@ -632,20 +656,7 @@ void IkRig::fitFloorClearances(const std::vector<BodyMeshPoint>& mesh) {
             own[static_cast<std::size_t>(point.bone)].push_back(point.pos);
         }
     }
-    // 128 directions, evenly over the sphere: a Fibonacci lattice of 64 AND ITS MIRROR IMAGE across
-    // the sagittal plane. A lattice alone is not mirror-symmetric, so the extreme points it found on
-    // a symmetric pelvis were not either, nor a left thigh's the mirror of the right's: the floor's
-    // rows on that flesh were lopsided, and a sit pushed hard into the floor rolled over to one side
-    // (both knees 5-7cm across on two generations; found by the harness's symmetry measure).
-    constexpr int kDirections = 64;
-    std::vector<glm::vec3> directions;
-    for (int k = 0; k < kDirections; ++k) {
-        const float y = 1.0f - 2.0f * (static_cast<float>(k) + 0.5f) / static_cast<float>(kDirections);
-        const float r = std::sqrt(std::max(0.0f, 1.0f - y * y));
-        const float a = 2.399963f * static_cast<float>(k); // the golden angle
-        directions.emplace_back(r * std::cos(a), y, r * std::sin(a));
-        directions.emplace_back(-r * std::cos(a), y, r * std::sin(a));
-    }
+    const std::vector<glm::vec3>& directions = floorDirections();
     constexpr std::size_t kMinPoints = 32; // less skin than this is a token bone's: the old radius
     static const bool kTrace = std::getenv("IK_FLOOR_TRACE") != nullptr;
     m_fleshPoints.assign(n, {});
@@ -755,6 +766,93 @@ void IkRig::fitFloorClearances(const std::vector<BodyMeshPoint>& mesh) {
     // anything reads them in a drag).
     std::vector<glm::mat3> rest(n, glm::mat3(1.0f));
     setBoneRotations(rest);
+}
+
+void IkRig::addFloorFlesh(int node, const std::vector<glm::vec3>& points, const void* owner) {
+    const std::size_t i = static_cast<std::size_t>(node);
+    if (node < 0 || i >= m_fleshPoints.size() || points.empty() || m_fleshPoints[i].empty() || (i < m_fleshBorrowed.size() && m_fleshBorrowed[i])) {
+        return; // (a joint with no flesh of its own keeps its clearance as it is)
+    }
+    // (What it was fitted with is kept the first time: an owner's flesh can be taken away again.)
+    m_fleshFitted.resize(m_fleshPoints.size());
+    m_fleshFittedKept.resize(m_fleshPoints.size(), 0);
+    if (!m_fleshFittedKept[i]) {
+        m_fleshFitted[i] = m_fleshPoints[i];
+        m_fleshFittedKept[i] = 1;
+    }
+    FloorFlesh added;
+    added.owner = owner;
+    added.node = node;
+    added.points.reserve(points.size());
+    for (const glm::vec3& p : points) {
+        added.points.push_back(p - m_bindPos[i]);
+    }
+    m_floorFlesh.push_back(std::move(added));
+    refitFloorFlesh(i);
+}
+
+void IkRig::removeFloorFlesh(const void* owner) {
+    if (owner == nullptr) {
+        return; // (the figure's own is hers for good)
+    }
+    std::vector<std::size_t> reached;
+    for (std::size_t k = 0; k < m_floorFlesh.size();) {
+        if (m_floorFlesh[k].owner == owner) {
+            const std::size_t node = static_cast<std::size_t>(m_floorFlesh[k].node);
+            if (std::find(reached.begin(), reached.end(), node) == reached.end()) {
+                reached.push_back(node);
+            }
+            m_floorFlesh.erase(m_floorFlesh.begin() + static_cast<std::ptrdiff_t>(k));
+        } else {
+            ++k;
+        }
+    }
+    for (const std::size_t node : reached) {
+        refitFloorFlesh(node);
+    }
+}
+
+void IkRig::refitFloorFlesh(std::size_t i) {
+    if (i >= m_fleshPoints.size() || i >= m_fleshFitted.size() || !m_fleshFittedKept[i]) {
+        return;
+    }
+    // The extremes of what it was fitted with and every addition together: along each direction the
+    // farthest of the fitted extremes and of the added points. (With nothing added, what it was
+    // fitted with, exactly.)
+    std::vector<glm::vec3> all = m_fleshFitted[i];
+    bool                   anyAdded = false;
+    for (const FloorFlesh& f : m_floorFlesh) {
+        if (static_cast<std::size_t>(f.node) == i) {
+            all.insert(all.end(), f.points.begin(), f.points.end());
+            anyAdded = true;
+        }
+    }
+    if (!anyAdded) {
+        m_fleshPoints[i] = m_fleshFitted[i];
+        setBoneRotations(m_boneRot.size() == m_bindPos.size() ? m_boneRot : std::vector<glm::mat3>(m_bindPos.size(), glm::mat3(1.0f)));
+        return;
+    }
+    std::vector<std::size_t> extreme;
+    for (const glm::vec3& d : floorDirections()) {
+        std::size_t best = 0;
+        float       farthest = -1.0e9f;
+        for (std::size_t k = 0; k < all.size(); ++k) {
+            const float t = glm::dot(all[k], d);
+            if (t > farthest) {
+                farthest = t;
+                best = k;
+            }
+        }
+        if (std::find(extreme.begin(), extreme.end(), best) == extreme.end()) {
+            extreme.push_back(best);
+        }
+    }
+    m_fleshPoints[i].clear();
+    for (const std::size_t k : extreme) {
+        m_fleshPoints[i].push_back(all[k]);
+    }
+    // (The clearances read off the rotations as they stand: at the import, the rest.)
+    setBoneRotations(m_boneRot.size() == m_bindPos.size() ? m_boneRot : std::vector<glm::mat3>(m_bindPos.size(), glm::mat3(1.0f)));
 }
 
 float IkRig::floorClearanceAlong(int node, const glm::vec3& downInBoneFrame) const {

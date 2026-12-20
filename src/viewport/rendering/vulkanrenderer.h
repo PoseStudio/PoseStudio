@@ -191,8 +191,9 @@ public:
     /// Uploads an already-parsed model (geometry + decoded textures) to the scene. Call from the
     /// GUI thread (the upload blocks briefly). Throws on Vulkan failure. Parsing + image decoding
     /// happen in the Qt layer (VulkanWindow), keeping this core free of file/codec concerns.
-    /// False — nothing added — for data with nothing to draw (Scene::addModel).
-    bool addModel(const ModelData& data);
+    /// False — nothing added — for data with nothing to draw (Scene::addModel). @p attachTo is the
+    /// scene index of the figure a wearable is ATTACHED to (Scene::addModel), -1 for none.
+    bool addModel(const ModelData& data, int attachTo = -1);
     /// Uploads a Gaussian splat scene (splatcloud.h) as a static model at @p transform.
     void addSplatModel(const SplatData& data, const glm::mat4& transform);
 

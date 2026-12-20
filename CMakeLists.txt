@@ -200,6 +200,25 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/armaturefoldcontact.cpp # FOLD CONTACT, the armature's side: which joints fold a limb onto itself, and each baked field's weight from the pose
     src/viewport/scene/armaturethighs.cpp      # SOFT THIGHS: the thighs' flesh jiggles with the legs' movement (a soft-body delta field, as the buttocks')
     src/viewport/scene/softbodysettings.h      # ... and their process-wide switches (off unless the Soft Body Physics tab sets them)
+    # scene/hair/: THE HAIR — hair cards (or a file's own chains of hair bones) turned into guide chains that hang, swing and lie on the body
+    # (scene/hair/hair.h is the folder's map, and the model in words).
+    src/viewport/scene/hair/hair.h             # the map: the files, the model, what is built and what moves
+    src/viewport/scene/hair/hairbuild.h        # BUILT, the interface: what is read as hair, a guide, a vertex's binding, buildGuides
+    src/viewport/scene/hair/hairbuild_detail.h # ... what its files share: a card, the point grid, a place along a guide, a binding
+    src/viewport/scene/hair/hairround.h        # ROUNDED, the interface: a zone's cards cut finer along their length where they turn (the recipe)
+    src/viewport/scene/hair/hairround.cpp      # ... a card read as a grid, its cuts planned, each new point on the curve through its rail
+    src/viewport/scene/hair/haircards.cpp      # ... a zone read as hair: its cards (connected pieces) and their centrelines
+    src/viewport/scene/hair/hairbuild.cpp      # ... the locks, a guide per lock, where each vertex goes along its guide
+    src/viewport/scene/hair/hairchains.cpp     # ... hair a file hangs from chains of bones of its own (a VRM avatar's spring bones): a guide per chain
+    src/viewport/scene/hair/hairsim.h          # MOVING, the interface: the Sim, its settings, the collision it is handed
+    src/viewport/scene/hair/hairsim_detail.h   # ... every constant of the motion, with its reason
+    src/viewport/scene/hair/hairsim.cpp        # ... the Sim's life: setup, the style hold, a tick, the floor's line, rest and sleep
+    src/viewport/scene/hair/hairsubstep.cpp    # ... one substep in its stages: forces, the bend, follow the leader, contact, velocities
+    src/viewport/scene/hair/hairframes.cpp     # ... the chain's frames (lying flat on the floor), the cards' reach, the joints
+    src/viewport/scene/armaturehair.cpp        # the Armature's side of the hair: its joints after the bones, the soft-body tick, the skin it keeps out of
+    src/viewport/scene/armaturehaircollide.cpp # ... what the hair is kept out of: the skin's fields as posed, the floor
+    src/viewport/scene/armaturehairtrace.cpp   # ... what is read of the hair: the traces, the scripted tests' measures
+    src/viewport/scene/armaturehair_detail.h   # ... what those three share: the numbers two read, the trace switch, their free functions
     src/viewport/scene/armatureikfigure.cpp # the figure move: Ctrl + the body itself moves the figure as she is posed
     src/viewport/scene/armaturedials.cpp    # the transform dials: a joint's rotation as Bend Forward / Bend Sideways / Twist, 0-100
     src/viewport/scene/armaturefigureplace.cpp # the figure's place and heading: the Transform tab's Figure group
@@ -242,6 +261,7 @@ posestudio_engine_library(posestudio_ik STATIC
 target_include_directories(posestudio_ik PUBLIC
     src/viewport/scene
     src/viewport/scene/ik
+    src/viewport/scene/hair
     src/viewport/util                        # the layer-free helpers the Armature's files use (pure std)
 )
 target_link_libraries(posestudio_ik PUBLIC posestudio_glm)
@@ -556,6 +576,7 @@ add_executable(
     src/viewport/vulkanwindow_pose.cpp    # pose utilities, pins, pose files, delete, the dials + mouse mode
     src/viewport/vulkanwindow_undo.cpp    # the undo / redo stack: every kind of edit applied (swapUndoEntry)
     src/viewport/vulkanwindow_project.cpp # the document: File -> New, the .pss project saved and opened
+    src/viewport/vulkanwindow_hair.cpp # a hair wearable fitted onto the figure being posed, and taken off
     src/viewport/vulkanwindow_materials.cpp # the Materials tab's side: the view, the edit bracket, the texture slots (decode + bake + upload)
     src/viewport/vulkanwindow_render.cpp  # the scene captured for a render engine (captureRenderScene)
     src/viewport/vulkanwindow_materialfile.cpp # a material saved (.psm), its ball icon rendered, a saved one applied
@@ -597,6 +618,8 @@ add_executable(
     src/viewport/import/texturegutters.h
     src/viewport/import/aobaker.cpp        # per-vertex ambient-occlusion bake (BVH hemisphere rays)
     src/viewport/import/aobaker.h
+    src/viewport/import/opacitymask.cpp    # an opacity mask: a shape (cut, blocks light) or a gradient (blended)
+    src/viewport/import/opacitymask.h
     src/viewport/import/tangentgen.cpp     # per-vertex UV tangent generation (Lengyel)
     src/viewport/import/tangentgen.h
     src/viewport/import/smoothnormals.cpp  # THE SMOOTHING BY ANGLE: shading normals computed from the faces
@@ -763,6 +786,8 @@ add_executable(
     src/viewport/scene/zoneclass.h
     src/viewport/scene/softbodyfields.cpp # ... its vertices for the armature at import: the body mesh sample, the soft-body delta fields
     src/viewport/scene/softbodyfields.h
+    src/viewport/scene/modelhair.cpp     # ... THE HAIR, its side: the card zones found, the hair built and handed to the armature, each hair vertex bound
+    src/viewport/scene/modelhair.h
     src/viewport/scene/modelbake.cpp     # Model::bakePosedMesh: the vertex stage on the CPU, for a render engine
     src/viewport/scene/cpuskinning.h     # ... the skinning of one vertex on the CPU (skinning.glsl's arithmetic), shared with the fold contact's bake
     src/viewport/scene/foldcontact.cpp   # FOLD CONTACT: two skins pressed flat against each other where a limb folds, their flesh spread at the sides (the geometry of one fold in one pose)
@@ -954,6 +979,7 @@ target_include_directories(PoseStudio PRIVATE
     src/viewport/rendering
     src/viewport/scene
     src/viewport/scene/ik
+    src/viewport/scene/hair
     src/viewport/import
     src/viewport/import/obj
     src/viewport/import/figure

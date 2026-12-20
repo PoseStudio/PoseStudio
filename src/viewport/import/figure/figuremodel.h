@@ -48,8 +48,13 @@ struct FigureModelReport {
 /// figure's native centimetres to world units (÷100, times the character's own scale), so a
 /// ~180 cm figure lands at a grid-friendly ~1.8 units; and the figure is put ON THE FLOOR, mesh
 /// and skeleton together. A zone with no triangles is left out. @p report (optional) says what
-/// was done about the floor.
-ModelData toModelData(FigureData&& fig, FigureModelReport* report = nullptr);
+/// was done about the floor. A figure's fit basis (FigureData::fitBasis) is completed with her
+/// floor shift and carried on (ModelData::fitBasis).
+/// A WEARABLE fitted onto a figure (FigureImporter::loadWearable) is converted with @p fitTo, the
+/// figure's basis: in HER units and moved by HER floor shift, never put on the floor by its own
+/// lowest point — so that the bones it shares with her come out exactly as hers (the same
+/// arithmetic on the same numbers) and the hair lies where it would on her.
+ModelData toModelData(FigureData&& fig, FigureModelReport* report = nullptr, const FigureFitBasis* fitTo = nullptr);
 
 } // namespace pose
 

@@ -4,22 +4,29 @@
 /**
  * @file check_meshes.cpp
  * @brief The import check's group for what is not about any one format: the mesh repairs
- *        (import/meshrepair.h), the occlusion bake (import/aobaker.h), the specular / glossiness
- *        solve (import/specgloss.h) and the material helpers (import/materialfill.h).
+ *        (import/meshrepair.h), the occlusion bake (import/aobaker.h) with what it reads of an
+ *        opacity mask (import/opacitymask.h), the specular / glossiness solve (import/specgloss.h)
+ *        and the material helpers (import/materialfill.h).
  */
 
 #include "checks.h"
 
 #include "aobaker.h"
+#include "decodedimage.h"
 #include "materialfill.h"
 #include "meshrepair.h"
 #include "modeldata.h"
+#include "opacitymask.h"
 #include "specgloss.h"
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <memory>
+#include <utility>
 
 using namespace pose;
 
@@ -58,6 +65,70 @@ MeshData lid(float half, float height) {
                  0, 1, 5, 0, 5, 4,  // the four walls
                  1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7};
     return m;
+}
+
+/// An image @p size texels across whose ALPHA is @p alphaAt(u, v) (0..1 across it) — a mask as the
+/// decode layer leaves one, in a base color's alpha, its color white.
+template <typename AlphaAt>
+DecodedImagePtr maskImage(uint32_t size, AlphaAt alphaAt) {
+    auto image = std::make_shared<DecodedImage>();
+    image->width = size;
+    image->height = size;
+    image->pixels.assign(static_cast<std::size_t>(size) * size * 4u, uint8_t{255});
+    for (uint32_t y = 0; y < size; ++y) {
+        for (uint32_t x = 0; x < size; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(size);
+            const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
+            const float a = std::clamp(static_cast<float>(alphaAt(u, v)), 0.0f, 1.0f);
+            image->pixels[(static_cast<std::size_t>(y) * size + x) * 4u + 3u] = static_cast<uint8_t>(std::lround(a * 255.0f));
+        }
+    }
+    return image;
+}
+
+/// A mask solid all over.
+DecodedImagePtr solidMask() {
+    return maskImage(16, [](float, float) { return 1.0f; });
+}
+
+/// A CARD: square(@p y, @p half) with UVs across it (u along x, v along z), its normals @p normalY
+/// (+1 up, -1 down) and @p mask its opacity mask.
+MeshData card(float y, float half, DecodedImagePtr mask, float normalY = 1.0f) {
+    MeshData m = square(y, half, true);
+    for (Vertex& v : m.vertices) {
+        v.uv = glm::vec2((v.pos.x + half) / (2.0f * half), (v.pos.z + half) / (2.0f * half));
+        v.normal = glm::vec3(0.0f, normalY, 0.0f);
+    }
+    m.hasOpacityMask = true;
+    m.diffuseImage = std::move(mask);
+    return m;
+}
+
+/// @p m moved @p dx along x.
+MeshData shifted(MeshData m, float dx) {
+    for (Vertex& v : m.vertices) {
+        v.pos.x += dx;
+    }
+    return m;
+}
+
+/// The mean of a mesh's baked occlusion.
+float meanAo(const MeshData& m) {
+    double sum = 0.0;
+    for (const Vertex& v : m.vertices) {
+        sum += v.ao;
+    }
+    return m.vertices.empty() ? 1.0f : static_cast<float>(sum / static_cast<double>(m.vertices.size()));
+}
+
+/// Every vertex's occlusion set to @p value (so a bake that does not run cannot pass for one that
+/// found the vertex open).
+void markAo(ModelData& model, float value) {
+    for (MeshData& mesh : model.meshes) {
+        for (Vertex& v : mesh.vertices) {
+            v.ao = value;
+        }
+    }
 }
 
 void checkRepairs() {
@@ -152,7 +223,127 @@ void checkOcclusion() {
         clear.meshes[1].transmission = 0.0f;
         clear.meshes[1].hasOpacityMask = true;
         bakeVertexAO(clear);
-        check(clear.meshes[0].vertices[4].ao > 0.999f, "occlusion: a cutout card casts none");
+        check(clear.meshes[0].vertices[4].ao > 0.999f, "occlusion: a masked zone with no mask to read casts none");
+
+        // THE CARDS (2026-12-18): the same lid as a card blocks light where its mask is solid.
+        ModelData cards = clear;
+        cards.meshes[1].diffuseImage = solidMask();
+        markAo(cards, -1.0f);
+        bakeVertexAO(cards);
+        check(std::abs(cards.meshes[0].vertices[4].ao - inside) < 1e-6f,
+              "occlusion: a card whose mask is solid blocks light as the solid lid does");
+        cards.meshes[1].diffuseImage = maskImage(16, [](float, float) { return 0.0f; });
+        markAo(cards, -1.0f);
+        bakeVertexAO(cards);
+        check(cards.meshes[0].vertices[4].ao > 0.999f, "occlusion: ... whose mask is clear, none");
+        cards.meshes[1].diffuseImage = maskImage(64, [](float u, float) { return u; });
+        markAo(cards, -1.0f);
+        bakeVertexAO(cards);
+        check(cards.meshes[0].vertices[4].ao > 0.999f, "occlusion: ... and whose mask is a gradient (an eye's shadow), none");
+
+        // EXTRA OCCLUDERS (the figure a wearable is fitted onto): the lid handed over, not a mesh.
+        ModelData floorOnly;
+        floorOnly.meshes.push_back(model.meshes[0]);
+        std::vector<glm::vec3> extra;
+        const MeshData         theLid = lid(0.2f, 0.1f);
+        for (const uint32_t i : theLid.indices) {
+            extra.push_back(theLid.vertices[i].pos);
+        }
+        markAo(floorOnly, -1.0f);
+        bakeVertexAO(floorOnly, extra);
+        check(std::abs(floorOnly.meshes[0].vertices[4].ao - inside) < 1e-6f,
+              "occlusion: triangles handed over as extra occluders block light as the same lid in the model does");
+    }
+    {
+        // A card over a floor, solid over its x < 0 half and clear over the rest: the floor is in
+        // its shade under the solid half alone.
+        ModelData       model;
+        MeshData        floor = square(0.0f, 1.0f, true);
+        const glm::vec3 up(0.0f, 1.0f, 0.0f);
+        floor.vertices.push_back(vertexAt(-0.3f, 0.0f, 0.0f, up));
+        floor.vertices.push_back(vertexAt(0.3f, 0.0f, 0.0f, up));
+        model.meshes.push_back(floor);
+        model.meshes.push_back(card(0.05f, 1.0f, maskImage(64, [](float u, float) { return u < 0.5f ? 1.0f : 0.0f; })));
+        bakeVertexAO(model);
+        const float underSolid = model.meshes[0].vertices[4].ao;
+        const float underClear = model.meshes[0].vertices[5].ao;
+        check(underSolid < 0.3f && underClear > 0.9f, "occlusion: a card blocks light where its mask is solid and not where it is clear");
+    }
+    {
+        // A card 5 cm over an opaque floor with its normals pointing DOWN at it: drawn two-sided, it
+        // shows its open top and reads that side; an opaque sheet beside it with the same normals
+        // reads the floor's shade.
+        ModelData model;
+        model.meshes.push_back(square(0.0f, 1.0f, true));
+        model.meshes.push_back(shifted(card(0.05f, 0.2f, solidMask(), -1.0f), -0.5f));
+        MeshData sheet = shifted(square(0.05f, 0.2f, true), 0.5f);
+        for (Vertex& v : sheet.vertices) {
+            v.normal = glm::vec3(0.0f, -1.0f, 0.0f);
+        }
+        model.meshes.push_back(sheet);
+        bakeVertexAO(model);
+        check(meanAo(model.meshes[1]) > 0.99f && meanAo(model.meshes[2]) < 0.3f,
+              "occlusion: a card reads the more open of its two sides, an opaque sheet its own");
+    }
+    {
+        // A scalp CAP 1 cm over a floor, under a card 2 mm above it: both its sides are in shade.
+        // Its rays start half a millimetre off it — from 3 mm, as a skin's, they began above the
+        // card over it and found the room open.
+        ModelData model;
+        model.meshes.push_back(square(0.0f, 1.0f, true));
+        model.meshes.push_back(card(0.010f, 0.5f, solidMask()));
+        model.meshes.push_back(card(0.012f, 0.8f, solidMask()));
+        bakeVertexAO(model);
+        check(meanAo(model.meshes[1]) < 0.2f, "occlusion: a card two millimetres under another card's strand is in its shade");
+    }
+    {
+        // HER BODY handed over with its OUTWARD normals, a closed box, and a small square inside it:
+        // every ray from the square leaves the box from inside, and the square is in full shade.
+        // Without the normals the same rays are read by their distance, as every hit was before.
+        std::vector<glm::vec3> box;
+        std::vector<glm::vec3> outward;
+        const float            h = 0.2f;
+        const glm::vec3        corner[8] = {{-h, -h, -h}, {h, -h, -h}, {h, h, -h}, {-h, h, -h},
+                                            {-h, -h, h},  {h, -h, h},  {h, h, h},  {-h, h, h}};
+        const int              faces[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {3, 2, 6, 7}, {0, 3, 7, 4}, {1, 2, 6, 5}};
+        const glm::vec3        out[6] = {{0.0f, 0.0f, -1.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, -1.0f, 0.0f},
+                                         {0.0f, 1.0f, 0.0f},  {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}};
+        for (int f = 0; f < 6; ++f) {
+            const glm::vec3& a = corner[faces[f][0]];
+            const glm::vec3& b = corner[faces[f][1]];
+            const glm::vec3& c = corner[faces[f][2]];
+            const glm::vec3& d = corner[faces[f][3]];
+            box.insert(box.end(), {a, b, c, a, c, d});
+            outward.insert(outward.end(), {out[f], out[f]});
+        }
+        ModelData model;
+        model.meshes.push_back(square(0.0f, 0.05f, true));
+        bakeVertexAO(model, box, outward);
+        const float within = meanAo(model.meshes[0]);
+        markAo(model, -1.0f);
+        bakeVertexAO(model, box);
+        const float byDistance = meanAo(model.meshes[0]);
+        check(within < 0.01f && byDistance > 0.25f,
+              "occlusion: a ray that leaves her body from inside is blocked in full (by its distance without her outward normals)");
+    }
+    {
+        // A CASTER: what a model blocks, asked how open other points are to it (the shade of a hair
+        // on the skin under it).
+        ModelData lidOnly;
+        lidOnly.meshes.push_back(lid(0.2f, 0.1f));
+        const std::shared_ptr<const AoCaster> caster = makeAoCaster(lidOnly);
+        check(caster != nullptr, "occlusion: a model that blocks light makes a caster");
+        if (caster != nullptr) {
+            const std::vector<glm::vec3> points = {glm::vec3(0.0f), glm::vec3(3.0f, 0.0f, 0.0f), glm::vec3(0.0f)};
+            const std::vector<glm::vec3> normals = {glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f)};
+            const std::vector<float>     open = aoOpenness(*caster, points, normals);
+            check(open.size() == 3 && open[0] < 0.5f && open[1] > 0.999f && open[2] == 1.0f,
+                  "occlusion: ... under the lid a point is in its shade, beside it open, and one with no normal left open");
+        }
+        ModelData glass;
+        glass.meshes.push_back(lid(0.2f, 0.1f));
+        glass.meshes[0].transmission = 0.9f;
+        check(makeAoCaster(glass) == nullptr, "occlusion: a model that blocks no light makes no caster");
     }
     {
         // Triangles the bake must pass over: one names a vertex its mesh has not got, one has a
@@ -180,6 +371,18 @@ void checkOcclusion() {
         bakeVertexAO(model);
         check(model.meshes[0].vertices.empty(), "occlusion: a model with nothing in it is left alone");
     }
+}
+
+void checkMasks() {
+    check(!maskIsGradient(nullptr), "masks: no image is no gradient");
+    const DecodedImagePtr edge = maskImage(64, [](float u, float) { return u < 0.5f ? 1.0f : 0.0f; });
+    check(!maskIsGradient(edge.get()), "masks: a shape with a hard edge is a shape");
+    const DecodedImagePtr strands = maskImage(64, [](float u, float) { return std::fmod(u * 16.0f, 1.0f) < 0.3f ? 1.0f : 0.0f; });
+    check(!maskIsGradient(strands.get()), "masks: fine strands are a shape");
+    const DecodedImagePtr ramp = maskImage(64, [](float u, float) { return u; });
+    check(maskIsGradient(ramp.get()), "masks: a soft ramp (an eye's shadow) is a gradient");
+    const DecodedImagePtr clear = maskImage(64, [](float, float) { return 0.0f; });
+    check(!maskIsGradient(clear.get()), "masks: a mask that covers nothing is no gradient");
 }
 
 void checkMaterialHelpers() {
@@ -229,6 +432,7 @@ void checkMaterialHelpers() {
 
 void checkMeshes() {
     checkRepairs();
+    checkMasks();
     checkOcclusion();
     checkMaterialHelpers();
 }

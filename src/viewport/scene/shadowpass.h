@@ -35,6 +35,16 @@ class VulkanPipeline;
 
 class ShadowPass {
 public:
+    /// The static depth bias of the pass's pipelines (shadow acne): the opaque casters' and
+    /// the masked cards' (ScenePipelines::buildShadowCutout) — one bias, so a card and the skin
+    /// it lies on are offset alike.
+    static constexpr float kDepthBiasConstant = 1.25f;
+    static constexpr float kDepthBiasSlope = 1.9f;
+    // A masked card's caster (2026-12-18): the constant bias alone. The slope term pushed a hair
+    // card's depth some 3 mm away from the light, and the scalp cap under the hair was lit through
+    // the layers that should shade it (key_shadow.glsl's card receiver offset is the other half).
+    static constexpr float kCardDepthBiasSlope = 0.0f;
+
     /// Builds the shadow map and the depth-only pipeline (shadow.vert/frag: the mesh pass's
     /// skinned vertex layout rendered into the map's single-sample pass with a static depth bias
     /// against acne and no color attachment). Its only descriptor set is the per-model POSE
@@ -65,9 +75,11 @@ public:
              bool enabled);
 
     /// Records the pass: begins the map's render pass, draws every model's opaque meshes
-    /// through the fitted matrix, ends it. Call only when fit() returned true.
+    /// through the fitted matrix — and, given @p cards (ScenePipelines::shadowCutout), every
+    /// masked card the photoreal modes cut (Model::recordShadowCards: hair, lashes, brows cast
+    /// the shape they are drawn with) — then ends it. Call only when fit() returned true.
     void record(VkCommandBuffer cmd, const std::vector<std::unique_ptr<Model>>& models,
-                uint32_t frameIndex);
+                uint32_t frameIndex, const VulkanPipeline* cards = nullptr);
 
 private:
     std::unique_ptr<ShadowMap>      m_shadowMap;

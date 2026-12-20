@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
 # Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 #
-# Runs the SUBFOLDER scripts — materials/, library/, softbody/, splats/, render/ — which
+# Runs the SUBFOLDER scripts — materials/, library/, softbody/, splats/, render/, hair/ — which
 # run_all.sh leaves out because each needs a scene or assets of its own. This script makes those
 # assets (the generators under tools/materials, tools/assets and tools/splat; no vendor content)
 # and starts every script on the scene its header names.
@@ -12,11 +12,15 @@
 #
 # softbody/settle.txt and softbody/lying.txt are about a FULL bust and run on
 # POSESTUDIO_FULL_BUST_FIGURE (a character preset of fullness 1.6 or more); with that unset they
-# are SKIPPED, and said so — they do not fail.
+# are SKIPPED, and said so — they do not fail. hair/gallery.txt is about card hair long enough to
+# reach the shoulders and runs on POSESTUDIO_HAIR_FIGURE (a character whose hair is cards); with
+# that unset it is SKIPPED the same way. hair/wearable.txt fits hair WEARABLES onto the test figure
+# and needs two hairstyle presets made for its generation, POSESTUDIO_HAIR_WEARABLE and
+# POSESTUDIO_HAIR_WEARABLE_2 (vendor content, never a test asset); with either unset it is SKIPPED.
 #
 # <outdir>/<group>_<script> is each script's folder (run.sh's rules apply to it); the generated
 # assets go to <outdir>/assets, <outdir>/assets_smoothing and <outdir>/assets_library. With no
-# group named, all five run; `render` needs a build with the render engine (the scripts fail
+# group named, all six run; `render` needs a build with the render engine (the scripts fail
 # their engine expectations without one). Needs Python with Pillow.
 #
 # One line a script is printed and kept in <outdir>/summary.txt. The exit code is the number of
@@ -35,12 +39,12 @@ if [ -z "${POSESTUDIO_TEST_FIGURE:-}" ]; then
     exit 2
 fi
 if [ $# -lt 1 ]; then
-    echo "usage: run_extra.sh <outdir> [materials|library|softbody|splats|render ...]" >&2
+    echo "usage: run_extra.sh <outdir> [materials|library|softbody|splats|render|hair ...]" >&2
     exit 2
 fi
 out="$1"; shift
 groups=("$@")
-if [ ${#groups[@]} -eq 0 ]; then groups=(materials library softbody splats render); fi
+if [ ${#groups[@]} -eq 0 ]; then groups=(materials library softbody splats render hair); fi
 figure="$POSESTUDIO_TEST_FIGURE"
 
 mkdir -p "$out"
@@ -80,10 +84,11 @@ make_assets() {
 
 # --- the table: what each script starts on -----------------------------------------------------
 # Sets `scene` (the file on the command line) and `extra` (NAME=value arguments for run.sh) for
-# the script <group>/<name>; returns 1 for a script that has no row. $dir is the script's folder.
+# the script <group>/<name>; returns 1 for a script that has no row, and 2 for one whose scene
+# is not set (`skip` says which variable). $dir is the script's folder.
 scene_of() {
     local key="$1" dir="$2"
-    scene=""; extra=()
+    scene=""; extra=(); skip=""
     case "$key" in
         materials/ext_cube)          scene="$assets/ext_cube.gltf" ;;
         materials/obj_cube)          scene="$assets/pbr_cube.obj" ;;
@@ -113,7 +118,7 @@ scene_of() {
                                      scene="$figure" ;;
         softbody/settle|softbody/lying)
                                      scene="${POSESTUDIO_FULL_BUST_FIGURE:-}"
-                                     [ -n "$scene" ] || return 2 ;;
+                                     [ -n "$scene" ] || { skip="POSESTUDIO_FULL_BUST_FIGURE"; return 2; } ;;
         splats/edge|splats/pick)     scene="$figure"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
         render/button|render/figure|render/rendered_mode|render/window)
@@ -137,6 +142,14 @@ scene_of() {
                                             "POSESTUDIO_ENHANCE_HELPER=$fake"
                                             "POSESTUDIO_ENHANCE_MANIFESTS=$enhance/manifests"
                                             "POSESTUDIO_ENHANCE_MODELS_DIR=$enhance/standard") ;;
+        hair/gallery)                scene="${POSESTUDIO_HAIR_FIGURE:-}"
+                                     [ -n "$scene" ] || { skip="POSESTUDIO_HAIR_FIGURE"; return 2; }
+                                     extra=("POSESTUDIO_SOFTBODY_SCROLL=1") ;;
+        hair/wearable)               scene="$figure"
+                                     [ -n "${POSESTUDIO_HAIR_WEARABLE:-}" ] || { skip="POSESTUDIO_HAIR_WEARABLE"; return 2; }
+                                     [ -n "${POSESTUDIO_HAIR_WEARABLE_2:-}" ] || { skip="POSESTUDIO_HAIR_WEARABLE_2"; return 2; }
+                                     extra=("POSESTUDIO_IK_SCRIPT_HAIR=$POSESTUDIO_HAIR_WEARABLE"
+                                            "POSESTUDIO_IK_SCRIPT_HAIR2=$POSESTUDIO_HAIR_WEARABLE_2") ;;
         *) return 1 ;;
     esac
     return 0
@@ -158,7 +171,7 @@ for group in "${groups[@]}"; do
         row=0
         scene_of "$group/$name" "$dir" || row=$?
         if [ "$row" -eq 2 ]; then
-            echo "  $name: SKIPPED (POSESTUDIO_FULL_BUST_FIGURE is not set)" | tee -a "$out/summary.txt"
+            echo "  $name: SKIPPED ($skip is not set)" | tee -a "$out/summary.txt"
             continue
         fi
         if [ "$row" -ne 0 ]; then

@@ -10,6 +10,7 @@
 
 #include "descriptorutil.h"
 #include "modeldata.h"
+#include "opacitymask.h" // maskIsGradient: a cut card's mask is a shape, a blended one's a gradient
 #include "tangentgen.h"
 #include "textureuploadcache.h"
 #include "vertex.h"
@@ -39,40 +40,6 @@ std::size_t idx(MaterialMap map) {
     return static_cast<std::size_t>(map);
 }
 
-/// Whether an image's alpha — an opacity mask — is a GRADIENT (an eye's occlusion shadow, a tear
-/// line, a faded hem) and not a shape with edges (hair, lashes, a leaf). Read off a grid of at
-/// most 256 x 256 texels: a gradient is mostly neither clear nor solid where it covers at all,
-/// AND changes by little from one texel to the next; a strand mask, however fine, jumps.
-bool maskIsGradient(const DecodedImage* image) {
-    if (image == nullptr || image->width < 2 || image->height < 2 ||
-        image->pixels.size() < static_cast<std::size_t>(image->width) * image->height * 4u) {
-        return false;
-    }
-    const uint32_t stepX = std::max<uint32_t>(image->width / 256u, 1u);
-    const uint32_t stepY = std::max<uint32_t>(image->height / 256u, 1u);
-    std::size_t    covered = 0;
-    std::size_t    between = 0;
-    double         change = 0.0;
-    for (uint32_t y = 0; y < image->height; y += stepY) {
-        const uint8_t* row = image->pixels.data() + static_cast<std::size_t>(y) * image->width * 4u;
-        for (uint32_t x = 0; x + 1 < image->width; x += stepX) {
-            const int a = row[static_cast<std::size_t>(x) * 4u + 3u];
-            if (a < 8) {
-                continue;
-            }
-            ++covered;
-            if (a > 25 && a < 230) {
-                ++between;
-            }
-            change += std::abs(a - static_cast<int>(row[static_cast<std::size_t>(x + 1) * 4u + 3u]));
-        }
-    }
-    if (covered < 16) {
-        return false;
-    }
-    return static_cast<double>(between) > 0.5 * static_cast<double>(covered) && change / static_cast<double>(covered) < 6.0;
-}
-
 } // namespace
 
 Mesh::Mesh(VulkanContext& context, const MeshData& data, VkDescriptorSetLayout materialSetLayout,
@@ -86,7 +53,7 @@ Mesh::Mesh(VulkanContext& context, const MeshData& data, VkDescriptorSetLayout m
     // most of the mesh's skin weight (which carries that centroid through the pose). An unskinned
     // mesh's vertices all weight joint 0 fully, so it lands on the identity joint.
     if (!data.vertices.empty()) {
-        constexpr uint32_t kMaxJointIndex = 4096; // sanity bound on a corrupt index
+        constexpr uint32_t kMaxJointIndex = 65536; // sanity bound on a corrupt index (the bones and THE HAIR's joints after them)
         glm::vec3 sum(0.0f);
         std::vector<float> jointWeight; // summed skin weight per joint index
         for (const Vertex& v : data.vertices) {
@@ -482,10 +449,36 @@ void Mesh::prepareFileGeometry() {
 
 void Mesh::uploadGeometry() {
     m_indexCount = static_cast<uint32_t>(m_cpuIndices.size());
-    m_vertexBuffer = createDeviceLocalBuffer(*m_context, m_cpuVertices.data(), sizeof(Vertex) * m_cpuVertices.size(),
-                                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    uploadVertices();
     m_indexBuffer = createDeviceLocalBuffer(*m_context, m_cpuIndices.data(), sizeof(uint32_t) * m_cpuIndices.size(),
                                             VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+}
+
+void Mesh::uploadVertices() {
+    if (m_aoFactor.size() != m_cpuVertices.size()) {
+        m_aoFactor.clear();
+    }
+    if (m_aoFactor.empty()) {
+        m_vertexBuffer = createDeviceLocalBuffer(*m_context, m_cpuVertices.data(), sizeof(Vertex) * m_cpuVertices.size(),
+                                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        return;
+    }
+    std::vector<Vertex> shaded = m_cpuVertices; // (the CPU's copy keeps the occlusion as baked)
+    for (std::size_t i = 0; i < shaded.size(); ++i) {
+        shaded[i].ao *= m_aoFactor[i];
+    }
+    m_vertexBuffer = createDeviceLocalBuffer(*m_context, shaded.data(), sizeof(Vertex) * shaded.size(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+}
+
+void Mesh::setOcclusionFactor(std::vector<float> factor) {
+    if (factor.size() != m_cpuVertices.size()) {
+        factor.clear();
+    }
+    if (factor == m_aoFactor) {
+        return;
+    }
+    m_aoFactor = std::move(factor);
+    uploadVertices();
 }
 
 void Mesh::setSmoothedGeometry(std::vector<Vertex> vertices, std::vector<uint32_t> indices, float angle) {
@@ -494,6 +487,8 @@ void Mesh::setSmoothedGeometry(std::vector<Vertex> vertices, std::vector<uint32_
     }
     m_cpuVertices = std::move(vertices);
     m_cpuIndices = std::move(indices);
+    m_aoFactor.clear(); // (another geometry: the owning Model works the shade out again)
+    ++m_geometryRevision;
     markSmoothed(angle);
     uploadGeometry();
 }
@@ -509,6 +504,8 @@ void Mesh::restoreFileGeometry() {
     m_fileVertices.clear();
     m_fileIndices.clear();
     m_fileComplete = true;
+    m_aoFactor.clear(); // (as in setSmoothedGeometry)
+    ++m_geometryRevision;
     uploadGeometry();
 }
 

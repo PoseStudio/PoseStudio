@@ -59,6 +59,7 @@
 #include "bodymesh.h"
 #include "armaturesoftbody.h" // the soft body's state types
 #include "armaturetypes.h"    // the other nested state types
+#include "hair.h"              // THE HAIR: the guide chains and their simulation
 
 #include <glm/glm.hpp>
 
@@ -212,10 +213,10 @@ public:
         const auto it = m_boneIndex.find(name);
         return it == m_boneIndex.end() ? -1 : it->second;
     }
-    /// The number of skinning joints the shaders see: the bone count, or 1 (identity) for a
-    /// static armature.
+    /// The number of skinning joints the shaders see: the bone count — and after the bones THE
+    /// HAIR's joints (setHair) — or 1 (identity) for a static armature.
     std::uint32_t jointCount() const {
-        return static_cast<std::uint32_t>(m_bones.empty() ? 1 : m_bones.size());
+        return static_cast<std::uint32_t>(m_bones.empty() ? 1 : m_bones.size() + static_cast<std::size_t>(m_hair.jointCount()));
     }
 
     // --- World transform (the model matrix) ---
@@ -714,6 +715,69 @@ public:
     /// Ends the landing; the feet stay as last posed.
     void endHangFeetLanding() { m_hangFeet.clear(); }
 
+    // --- THE HAIR (hair.h, armaturehair.cpp) ---
+    /// The figure's hair GUIDES (hair::buildGuides, at import): their joints come after the bones
+    /// (jointCount); the hair's vertices are the Model's to bind to them. Needs the rig (the head,
+    /// the skin's fields the hair keeps out of); measures each node's margin from the skin at bind.
+    void setHair(const std::vector<hair::Guide>& guides, int jointCount);
+    bool hasHair() const { return m_hair.jointCount() > 0; }
+    /// The hair's simulation, as it stands (the scripts' metrics read it).
+    const hair::Sim& hairSim() const { return m_hair; }
+    /// The skin transform of joint @p j (model space): a bone's (poseGlobal · inverseBind) or,
+    /// past the bones, a hair joint's — what the shaders skin with (no breast swing).
+    glm::mat4 jointSkinTransform(std::size_t j) const;
+    /// A frame was drawn with the hair as it stands (the Model, as it uploads the joints): the
+    /// next step of the hair goes on from what was drawn — riding the head since its last step.
+    void noteHairDrawn();
+    /// How far the hair's free nodes stand, on average and at most, from where they would ride
+    /// the head rigidly (mm): the scripts' `hairswing` / `hairswingmax`.
+    void hairSwingMm(float& mean, float& most, int* count = nullptr) const;
+    /// THE FLOAT (hair::Sim::floating): how far the free hair that nothing holds stands from
+    /// hanging, in degrees, on average and at most: the scripts' `hairfloat` / `hairfloatmax`.
+    void hairFloatDeg(float& mean, float& most, int* count = nullptr) const;
+    /// How far the free hair stands from its styled place RE-HUNG for the head as it stands
+    /// (hair::Sim::fromHang), mm, on average and at most: the scripts' `hairoff` / `hairoffmax`.
+    void hairOffHangMm(float& mean, float& most, int* count = nullptr) const;
+    /// How deep the hair's nodes stand inside the body's skin beyond what they did as modelled,
+    /// at most (mm), and how far the lowest stands over the floor (mm): `hairdepth`, `hairfloor`.
+    /// @p where (when given and the depth is over nothing) names the deepest node: its guide, its
+    /// node and the bone whose skin it is in.
+    float hairDepthMm(std::string* where = nullptr) const;
+    float hairFloorMm() const;
+    /// Whether skinning joint @p j moves with the body: a bone, or a hair joint whose segment lies
+    /// wholly on the part of its guide held to the head (the Ground button reads the hair that
+    /// rides the head as the head's: GroundSampler).
+    bool jointRidesBody(std::size_t j) const {
+        return j < m_bones.size() || (j - m_bones.size() < static_cast<std::size_t>(m_hair.jointCount()) && m_hair.jointRigid(static_cast<int>(j - m_bones.size())));
+    }
+    /// The hair that rides the head (bind space): what the head lying on the floor rests on — the
+    /// rig's floor reads it as the head's flesh (IkRig::addFloorFlesh), every time the rig is built.
+    void setHairFloorFlesh(std::vector<glm::vec3> points);
+    /// THE HAIR at rest in the pose as it stands — this armature's own, and the hair of every
+    /// armature that follows it (follow): rigid with the head with the hair switched off, else
+    /// settled under it; its joints written. Every pose that ARRIVES rather than being dragged to
+    /// (a pose file, undo, a reset) calls it — and a hair attached to a figure, once, as it comes.
+    void reposeHair();
+
+    // --- AN ATTACHED OBJECT'S SKELETON (2026-12-18): a hair fitted onto a figure is a model of its
+    //     own, whose armature FOLLOWS hers ---
+    /// Makes this armature FOLLOW @p parent: its first @p shared bones are hers — the same bones in
+    /// the same order with the same binds (the importer's FigureFitBasis makes them so) — and at
+    /// every pose change of hers (computeSkinMatrices) they take her posed transforms, her skinning
+    /// and her joints' places, and the model transform with them; the bones after them hang from
+    /// those as bound. Its HAIR (setHair) hangs from her head and keeps out of HER skin (hairRig),
+    /// and is ticked, settled and re-posed with her soft body. Nothing poses a follower by itself.
+    /// The link ends when either armature is destroyed (unfollow).
+    void follow(Armature& parent, std::size_t shared);
+    /// Ends the link, both ways: this armature follows no one any more, and its hair's floor flesh
+    /// leaves her rig.
+    void unfollow();
+    /// The armature this one follows, or null.
+    const Armature* following() const { return m_follow.parent; }
+    /// The rig THE HAIR hangs from and keeps out of: this armature's own — or, for one that
+    /// follows a figure, hers. Null before either exists.
+    const IkRig* hairRig() const;
+
     // --- THE SOFT BODY (armaturesoftbody.cpp; armaturebreasts.cpp, armaturebreastfield.cpp, armaturebuttocks.cpp, armaturethighs.cpp) ---
     /// One tick of the soft body (the breasts', the buttocks' and the thighs' springs): called
     /// from the drag and settle ticks, the figure move, the landing bounce and the fall. Returns
@@ -738,8 +802,11 @@ public:
     /// readers start HERE and the change that follows is felt — a lag and a swing — where the
     /// resting swing would have jumped with the pose. Nothing if a sequence is already running.
     void  primeSoftBody();
-    /// The settings changed (the Soft Body Physics tab): set up if needed and re-pose.
-    void  applySoftBodySettings();
+    /// The settings changed (the Soft Body Physics tab): set up if needed and re-pose. True when
+    /// a dial of the hair's (its Style Hold or Weight) has woken the hair to move into the rest it
+    /// now has, from where it lies: the caller's soft tail is to tick it there (a change of the
+    /// hair's switch, and every change where the drag ticks the soft body, re-poses it at once).
+    bool  applySoftBodySettings();
     /// The swing of the left (0) or right (1) breast, degrees — the scripts' `breastl` / `breastr`.
     float breastSwingDeg(int side) const;
     /// How far that breast is drawn out along its tether (mm): the hang, dynamic or resting.
@@ -2146,6 +2213,93 @@ private:
     bool                       m_thighDynamic = false;  ///< The springs' state is in use (between ticks).
     std::vector<FoldJoint>     m_folds;              ///< The limb folds (FOLD CONTACT): the knees and the elbows the roles name.
     bool                       m_foldsReady = false; ///< setupFoldContacts ran (with the rig).
+
+    // --- K. THE HAIR (armaturehair.cpp): the guides from setHair (at import); the chains' state
+    //        from the first tick of a sequence on (a teleport settles them again) -------------
+    hair::Sim m_hair;                       ///< The guide chains and their joints' transforms (relative to the head).
+    int       m_hairHead = -1;              ///< The bone the hair hangs from (the rig's head).
+    glm::mat4 m_hairDrawnHead{1.0f};        ///< The head as the last frame drew the hair (noteHairDrawn) ...
+    bool      m_hairDrawnSinceStep = false; ///< ... and whether one was drawn since the hair's last step.
+    bool      m_hairDynamic = false;        ///< A tick sequence of the hair runs (between ticks).
+    bool      m_hairSettingOn = false;      ///< The hair's switch, Style Hold and Weight as the hair was last put at rest under
+    float     m_hairSettingHold = -1.0f;    ///< them (reposeHair) or woken to move to the rest they give it (applySoftBodySettings: a
+    float     m_hairSettingWeight = -1.0f;  ///< dial of another part moves nothing of the hair's, nor does the Sway: where it rests).
+    /// One field the hair keeps out of: its bone as the last step left it and as the pose has it
+    /// now (refreshed a step), and as it stands at the substep in hand (between the two).
+    struct HairField {
+        int       bone = -1;
+        bool      head = false;
+        glm::quat turnWas{1.0f, 0.0f, 0.0f, 0.0f}, turnNow{1.0f, 0.0f, 0.0f, 0.0f};
+        glm::vec3 atWas{0.0f}, atNow{0.0f};
+        glm::vec3 centreLocal{0.0f};
+        float     radius = 0.0f;
+        glm::mat3 turn{1.0f};   ///< At the substep in hand.
+        glm::vec3 at{0.0f};
+        glm::vec3 centre{0.0f};
+        glm::mat3 turnPrev{1.0f}; ///< ... and at the substep before it (what a node's friction follows).
+        glm::vec3 atPrev{0.0f};
+    };
+    std::vector<int>       m_hairFieldBones; ///< The bones whose skin has a field (setHair) ...
+    std::vector<char>      m_hairFieldHead;  ///< ... and which of them are the head's.
+    std::vector<HairField> m_hairFields;     ///< Posed, for the step in hand.
+    float                  m_hairFieldPhase = -1.0f; ///< The substep m_hairFields stand at (placeHairFields; -1: not yet put there) ...
+    float                  m_hairFieldPhasePrev = -1.0f; ///< ... and the one before it.
+    std::vector<std::vector<float>> m_hairRestHead, m_hairRestBody; ///< Per guide, per node: its rest distance to the head's skin, the body's (m).
+    std::vector<glm::vec3> m_hairFloorFlesh; ///< The hair that rides the head (bind space): the head's flesh for the floor (setHairFloorFlesh).
+    /// The hair's step / settle and their helpers (armaturehair.cpp).
+    /// The head's skin transform as the pose has it — what the hair hangs from, and rides between
+    /// steps (the identity where the hair has no head).
+    glm::mat4 hairHeadSkin() const;
+    /// The world's down in the model's frame, unit.
+    glm::vec3 hairGravity() const;
+    /// Each skin field the hair keeps out of (m_hairFields), as the pose has it now and — with
+    /// @p fromLastStep — as the last step left it (the substeps put it between: placeHairFields);
+    /// else as it stands now at both ends.
+    void      refreshHairFields(bool fromLastStep);
+    /// m_hairFields put where they stand @p phase of the way through the tick, and @p phasePrev (the
+    /// substep before: what a node's friction follows) — only when either changed since the last call.
+    void      placeHairFields(float phasePrev, float phase);
+    /// THE HAIR'S COLLISION (what hair::Collide says): node @p p kept off the floor by its margin and
+    /// its cards' reach @p floorReach, then out of the skin fields by @p marginHead / @p marginBody,
+    /// never pushed back under the floor's line; in @p carried how far the surfaces that pushed it
+    /// moved at its place since @p phasePrev. Returns what pushed it (hair::kPushedBySkin / Floor).
+    int       collideHair(glm::vec3& p, float marginHead, float marginBody, float floorReach, float phasePrev, float phase, glm::vec3& carried);
+    hair::Collide hairCollide(); ///< collideHair, as the hair's step and settle are handed it.
+    /// The hair's part of the soft body's tick (armaturesoftbody.cpp): the hair carried to where the
+    /// last frame drew it, the fields refreshed, one Sim step of @p dt; @p moving set while it moves.
+    void      tickHair(float dt, bool& moving);
+    /// This armature's OWN hair at rest in the pose that came (reposeHair, for it and its
+    /// followers): rigid with the head with the hair switched off, else settled under it; then its
+    /// joints written.
+    void      reposeOwnHair();
+    /// The hair's switch, Style Hold and Weight as they now stand, applied to this armature's own
+    /// hair (applySoftBodySettings, for a figure and every armature following her): re-posed at a
+    /// switch, woken where it lies at a dial. True when it was woken (the soft tail ticks it on).
+    bool      applyHairSettings();
+    /// A dial of the hair's turned (applySoftBodySettings): the hair woken where it lies, to move
+    /// into the rest the dial gives it at the soft tail's ticks. False with no hair to wake.
+    bool      wakeHair();
+    /// The hair's joints, after the bones', into the skinning dual quaternions: the head's skin
+    /// transform times each joint's transform relative to the head as the last step left it.
+    void      writeHairJoints();
+
+    // --- L. THE FOLLOW LINK (follow, armature.cpp): set when an attached object's armature is linked
+    //        to its figure's; cleared when either is destroyed — never carried by a move or a copy -
+    /// Whom this armature follows (and how many of its bones are hers), and who follows it. A
+    /// moved or copied armature carries no link (the pointers name the objects that were linked);
+    /// one assigned afresh — build()'s `*this = Armature()` — keeps its own.
+    struct FollowLinks {
+        Armature*              parent = nullptr;
+        std::size_t            shared = 0;
+        std::vector<Armature*> followers;
+        FollowLinks() = default;
+        FollowLinks(const FollowLinks&) noexcept {}
+        FollowLinks& operator=(const FollowLinks&) noexcept { return *this; }
+    };
+    FollowLinks m_follow;
+    /// computeSkinMatrices for a follower: her shared bones' transforms, skinning and places copied,
+    /// the bones after them posed from those, its hair's joints written.
+    void followParentPose();
 };
 
 } // namespace pose

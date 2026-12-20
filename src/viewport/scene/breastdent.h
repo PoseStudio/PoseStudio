@@ -85,7 +85,8 @@ public:
     /// (Armature::breastSquashFieldAt) — welds them into points by place, and lays out their
     /// neighbours and triangles. At import, before the meshes upload: each vertex's slot rides in
     /// the vertex data as one corrective entry (vertexSlots()). @p armature has its breasts set up.
-    void build(const ModelData& data, const Armature& armature, uint32_t meshCount);
+    /// A zone @p skipMesh marks (indexed as data.meshes: THE HAIR's card zones) has none.
+    void build(const ModelData& data, const Armature& armature, uint32_t meshCount, const std::vector<char>* skipMesh = nullptr);
     bool     empty() const { return m_slotCount == 0; }
     uint32_t slotCount() const { return m_slotCount; }
     /// Per non-empty mesh (the Model's order): each dentable vertex with its slot.

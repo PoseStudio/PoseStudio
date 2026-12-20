@@ -49,7 +49,27 @@ The same goes for a character that is distributed as **shaping presets** — a "
 
 A character saved from a scene is often saved *with* what she wore: her eyelashes, her hair, a ring, sometimes a second character — each a figure of its own in the same file, with its own shape dials and materials. PoseStudio imports the **first figure in the file**, which is the character, with the dials and the materials the file lists for *her*: a morph dialed on her hair is not added to her body, and where two figures have a material zone of the same name (her eye and her eyelash figure both have an eye-moisture zone) each keeps its own.
 
-The other figures of such a file — hair, eyelashes, clothes and accessories saved as separate figures beside her — are **not imported yet**. Followers a preset *declares* as add-ons are (see the list above), which is how the standard characters get their eyelashes.
+The other figures of such a file — hair, eyelashes, clothes and accessories saved as separate figures beside her — are **not imported yet**. Followers a preset *declares* as add-ons are (see the list above), which is how the standard characters get their eyelashes. A hair that comes as a preset of its own is fitted onto her by importing it: see [Fitting hair onto a figure](#fitting-hair-onto-a-figure).
+
+### Fitting hair onto a figure
+
+A **hair preset** — a hairstyle made for a figure's generation, to be fitted onto the figure — is imported *onto the figure you are posing*: import its `.duf` with **File → Import → .DUF**, or double-click it in the Asset Manager, with her in the scene. The hair comes in as an **object of its own, attached to her**, shaped to her head if she is a character with a shape of her own — smoothly, each strand following the shape of the skin around it, so a lock keeps the line it was styled in. She is not loaded again: nothing of hers changes — her pose, her place and turn, her pins and the material edits you made stay as they are. The hair is posed by her skeleton, goes wherever she goes, and hangs and moves as her own hair would (see [Hair](posing.md#hair)).
+
+- **Select the hair** by clicking it. It gets its own outline, and the **Materials** tab shows its zones, so its colors, gloss and maps can be changed like any object's. A drag that starts on the hair still poses her: the hair is never in the way of her joints. Shift- and Ctrl-clicks are her joints', as always.
+- **One hairstyle at a time.** A second hairstyle replaces the first. A hair **accessory** — a clip, a band, pins, hair sticks, a comb, an add-on ponytail or tail, a scalp, a flower that comes with a hairstyle — goes on beside the hair she has. PoseStudio tells the two apart by the file's own name and the folder it is in: a file named for an accessory (*Hair Clip*, *Hairband*, *Hair Sticks*) is one, though its name says hair too.
+- **A preset of several parts** — a hairstyle shipped as a bun and the hair it is fitted onto, say — comes in whole.
+- **Remove Hair**, on the context menu of a figure that wears hair or of the hair itself, takes it all off; **Delete** with a hair selected takes that piece off; deleting the figure takes her hair with her. Fitting, replacing, removing and deleting are each one step of **Undo**, and a hair brought back by Undo comes back with the material edits it had.
+- A **project** remembers what each figure wears, with the hair's own material edits, and fits it again when it is opened. A hair file that has moved since is asked for, as a figure's is (see [If a figure file has moved](project-files.md#if-a-figure-file-has-moved)).
+- The hair is used **as it was modelled**: a hair whose file declares its mesh a plain polygon mesh is not smoothed the way the figure is, so its cards stay as shaped as its artist made them — but for the rounding every hair gets, which cuts a strip finer where it turns and moves none of its points (see [Hair](posing.md#hair)).
+- Fitting takes a moment — the hair is loaded and shaped to her; a hairstyle with many textures takes longer.
+
+What is not fitted, with a message saying why:
+
+- **Strand-based hair**, whose strands its own application generates from guide curves when the scene is rendered: PoseStudio draws hair made of cards.
+- **Clothing** and other wearables that are not hair: only hair is fitted so far.
+- Hair onto a character imported from an **FBX, glTF or USD** file: a hair preset fits a figure imported from a `.duf`.
+
+A few hairstyles are made to be **draped by a simulation** in their own application and are modelled spread out around the head, waiting for it. Such a hairstyle comes in as it was modelled; turn its **Style Hold** down in the Soft Body Physics tab and it falls.
 
 ### When a shape is missing
 
@@ -75,7 +95,7 @@ A `.glb` holds everything in one file; a `.gltf` keeps its buffers (`.bin`) and 
 
 ### VRM avatars (.vrm)
 
-A VRM avatar is a `.glb` with a humanoid bone map (VRM 0.x and VRM 1.0 alike), so everything said of glTF applies. The map names the bones outright — the hips, the spine links, each arm and leg, the hands, every finger joint, the eyes and the jaw — and PoseStudio takes the file's word over its own structural reading of the skeleton: those bones get the rig standard's names (`hips`, `spine1`, `upper_arm_l`, `thumb1_r` …) and roles as the map says, which matters on an avatar whose hair or skirt chains would otherwise be mistaken for limbs; the import log names every bone where the two readings differed. The avatar's title is logged. Hair, skirt and other spring-bone chains import as ordinary bones that ride their parents; the toon material (MToon) renders as its base color and texture under the viewport's lighting; expressions (blend shapes) are not read.
+A VRM avatar is a `.glb` with a humanoid bone map (VRM 0.x and VRM 1.0 alike), so everything said of glTF applies. The map names the bones outright — the hips, the spine links, each arm and leg, the hands, every finger joint, the eyes and the jaw — and PoseStudio takes the file's word over its own structural reading of the skeleton: those bones get the rig standard's names (`hips`, `spine1`, `upper_arm_l`, `thumb1_r` …) and roles as the map says, which matters on an avatar whose hair or skirt chains would otherwise be mistaken for limbs; the import log names every bone where the two readings differed. The avatar's title is logged. The hair hangs from the file's own spring-bone chains that hang from the head (see [Hair](posing.md#hair)); a skirt's and other chains import as ordinary bones that ride their parents; the toon material (MToon) renders as its base color and texture under the viewport's lighting; expressions (blend shapes) are not read.
 
 ### USD files (.usd, .usda, .usdc, .usdz)
 
@@ -90,6 +110,7 @@ What to expect, compared with a native figure:
 - **A T-pose character** imports with her arms out, and the posing engine reads arms held out as *posed* (see [Posing](posing.md)): lower them first, with the dials or the mouse mode, and the idle-arm behaviour follows. An A-pose character (arms down, a little out) needs nothing.
 - **Skinning and helper bones.** A rig authored for linear blend skinning is skinned linearly, as in its authoring tool. Its helper bones — the twist helpers along a limb, the corrective bones at a knee or an elbow — are driven from the joints they serve (the file carries no driver expressions), so a twist spreads along the limb and a knee folds in two steps. There are no pose correctives, as a native figure has, so a very deep fold is the rig's own.
 - **The face** is not posed (a face rig, where the file has one, lights with the head as the native figures' does).
+- **Hair.** Hair made of cards, in a part of the character named as hair — or, on a VRM avatar, hung from the file's own spring bones — hangs from her head and moves with her instead of following the skin weights it was saved with; what lies on the skull, and short hair, rides the head (see [Hair](posing.md#hair)).
 - **A biped rig from an animation package** — the digits named only by number, the twist bones carrying end markers of their own, the chest one long bone on a two-link spine — reads like the others: the thumb is the digit whose base sits at the wrist, the twist helpers spread the limb's twist, the one toe bone curls as a toe, and she sits on her hips (such a rig has no pelvis bone). Take hold of the chest where the chest is, up by the breastbone, to bow her; the chest joint itself sits low on this kind of rig and is read as the waist.
 - A rig whose structure PoseStudio cannot read completely — no arms found, say — still imports and poses joint by joint with the dials; the import log names the roles it could not place.
 

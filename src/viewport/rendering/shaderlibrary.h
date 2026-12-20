@@ -29,12 +29,13 @@ namespace pose {
 inline constexpr const char* kShaderNames[] = {
     "grid.vert",        "grid.frag",       "mesh.vert",       "mesh.frag",
     "skeleton.vert",    "skeleton.frag",   "shadow.vert",     "shadow.frag",
+    "shadowcutout.vert", "shadowcutout.frag",
     "background.vert",  "background.frag", "fullscreen.vert", "bloombright.frag",
     "bloomblur.frag",   "composite.frag",  "sssblur.frag",    "outlinemask.frag",
     "depthresolve.frag", "splat.vert",      "splat.frag",      "splatmask.frag",
     "traced.frag",       "depthcutout.frag", "photoresolve.frag",
     "toonedge.frag",     "toonline.frag",    "toonfeature.frag", "toonthin.frag",
-    "backdropimage.vert", "backdropimage.frag",
+    "backdropimage.vert", "backdropimage.frag", "outlinecutout.frag",
     "backdroptraced.frag", // (a VARIANT: backdropimage.frag compiled with BACKDROP_OVER_TRACED, the Rendered mode's)
     "meshcutout.frag", // (a VARIANT: mesh.frag compiled with MESH_CUTOUT — cmake/Shaders.cmake's SHADER_VARIANTS)
     "toonedgems.frag", // (a VARIANT: toonedge.frag compiled with TOON_EDGE_MS, for a multisampled device)

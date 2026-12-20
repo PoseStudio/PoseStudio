@@ -150,7 +150,56 @@ bool readLightingSettings(const json& j, LightingSettings& s, std::string& at) {
     return true;
 }
 
-/// One figure entry: `source` (a non-empty string), `pose` rows of [name, rx, ry, rz], `pins`
+/// The Materials tab's per-zone edits of @p j's `materials` list (a figure's, an attachment's):
+/// each entry names its zone and carries the zone's values (a non-numeric or non-finite one
+/// rejects the file, as everywhere). Which of them the entry NAMES is kept beside them: an absent
+/// value reads as the struct's default here, and the loader gives the zone its own imported value
+/// for it instead (ProjectMaterial::named). Absent = no edits. False with @p at saying why.
+bool readMaterials(const json& j, std::vector<ProjectMaterial>& out, std::string& at) {
+    const auto materialsIt = j.find("materials");
+    if (materialsIt == j.end()) {
+        return true;
+    }
+    if (!materialsIt->is_array()) {
+        at = "\"materials\" is not a list";
+        return false;
+    }
+    std::size_t entryNumber = 0;
+    for (const json& entry : *materialsIt) {
+        ++entryNumber;
+        const std::string which = "material entry " + std::to_string(entryNumber);
+        if (!entry.is_object()) {
+            at = which + " is not an object";
+            return false;
+        }
+        const auto zoneIt = entry.find("zone");
+        if (zoneIt == entry.end() || !zoneIt->is_string()) {
+            at = which + " names no \"zone\"";
+            return false;
+        }
+        ProjectMaterial m;
+        m.zone = zoneIt->get<std::string>();
+        std::string badKey; // (the key the material's codec stopped at: "roughness", "overlays[1].opacity")
+        if (!materialFromJson(entry, m.params, m.textures, &badKey)) {
+            at = which + " (zone " + inQuotes(m.zone) + ")" +
+                 (badKey.empty() ? std::string(" holds a value") : ": " + inQuotes(badKey) + " is a value") +
+                 " of the wrong kind, or one that is no finite number";
+            return false;
+        }
+        // (A `null` is a value the file does NOT have — the codec reads it as absent and keeps
+        // what is there — so it is not among the named: named, the zone would have been given
+        // the struct's default for it, where the re-imported zone's own value is meant.)
+        for (const auto& item : entry.items()) {
+            if (!item.value().is_null()) {
+                m.named.push_back(item.key());
+            }
+        }
+        out.push_back(std::move(m));
+    }
+    return true;
+}
+
+/// One figure entry: `source` (a non-empty string), `attachments` (the pieces fitted onto it), `pose` rows of [name, rx, ry, rz], `pins`
 /// names, `joinedPins` (pairs of names, or objects with their moved pin points), `rootTranslation`, and the `transform` TRS. A malformed row rejects the WHOLE file;
 /// @p at says which part it was (fig.source is filled first, for the caller's message).
 bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
@@ -164,6 +213,39 @@ bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
         return false;
     }
     fig.source = sourceIt->get<std::string>();
+
+    // What is attached to the figure (absent in a file from before 2026-12-18): a list of objects,
+    // each the file fitted onto her ("source", a non-empty string) and its zones' edits
+    // ("materials", read as a figure's).
+    const auto attachmentsIt = j.find("attachments");
+    if (attachmentsIt != j.end()) {
+        if (!attachmentsIt->is_array()) {
+            at = "\"attachments\" is not a list";
+            return false;
+        }
+        std::size_t number = 0;
+        for (const json& entry : *attachmentsIt) {
+            ++number;
+            const std::string which = "attachment " + std::to_string(number);
+            if (!entry.is_object()) {
+                at = which + " is not an object";
+                return false;
+            }
+            const auto attachedIt = entry.find("source");
+            if (attachedIt == entry.end() || !attachedIt->is_string() || attachedIt->get<std::string>().empty()) {
+                at = which + " names no \"source\" file";
+                return false;
+            }
+            ProjectAttachment attachment;
+            attachment.source = attachedIt->get<std::string>();
+            std::string inner;
+            if (!readMaterials(entry, attachment.materials, inner)) {
+                at = which + ": " + inner;
+                return false;
+            }
+            fig.attachments.push_back(std::move(attachment));
+        }
+    }
 
     const auto poseIt = j.find("pose");
     if (poseIt != j.end()) {
@@ -250,48 +332,9 @@ bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
         }
     }
 
-    // The Materials tab's per-zone edits: each entry names its zone and carries the zone's
-    // values (a non-numeric or non-finite one rejects the file, as everywhere). Which of them
-    // the entry NAMES is kept beside them: an absent value reads as the struct's default here,
-    // and the loader gives the zone its own imported value for it instead (ProjectMaterial::named).
-    const auto materialsIt = j.find("materials");
-    if (materialsIt != j.end()) {
-        if (!materialsIt->is_array()) {
-            at = "\"materials\" is not a list";
-            return false;
-        }
-        std::size_t entryNumber = 0;
-        for (const json& entry : *materialsIt) {
-            ++entryNumber;
-            const std::string which = "material entry " + std::to_string(entryNumber);
-            if (!entry.is_object()) {
-                at = which + " is not an object";
-                return false;
-            }
-            const auto zoneIt = entry.find("zone");
-            if (zoneIt == entry.end() || !zoneIt->is_string()) {
-                at = which + " names no \"zone\"";
-                return false;
-            }
-            ProjectMaterial m;
-            m.zone = zoneIt->get<std::string>();
-            std::string badKey; // (the key the material's codec stopped at: "roughness", "overlays[1].opacity")
-            if (!materialFromJson(entry, m.params, m.textures, &badKey)) {
-                at = which + " (zone " + inQuotes(m.zone) + ")" +
-                     (badKey.empty() ? std::string(" holds a value") : ": " + inQuotes(badKey) + " is a value") +
-                     " of the wrong kind, or one that is no finite number";
-                return false;
-            }
-            // (A `null` is a value the file does NOT have — the codec reads it as absent and keeps
-            // what is there — so it is not among the named: named, the zone would have been given
-            // the struct's default for it, where the re-imported zone's own value is meant.)
-            for (const auto& item : entry.items()) {
-                if (!item.value().is_null()) {
-                    m.named.push_back(item.key());
-                }
-            }
-            fig.materials.push_back(std::move(m));
-        }
+    // The Materials tab's per-zone edits (readMaterials).
+    if (!readMaterials(j, fig.materials, at)) {
+        return false;
     }
 
     const auto rootBoneIt = j.find("rootBone");
@@ -499,6 +542,18 @@ int projectShadeModeRow(const std::string& name) {
     return -1;
 }
 
+/// The Materials tab's per-zone edits as the file writes them (readMaterials reads them): each
+/// zone's whole value set and its texture slots, with its key.
+json materialsToJson(const std::vector<ProjectMaterial>& materials) {
+    json out = json::array();
+    for (const ProjectMaterial& m : materials) {
+        json mat = materialToJson(m.params, m.textures);
+        mat["zone"] = m.zone;
+        out.push_back(std::move(mat));
+    }
+    return out;
+}
+
 bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::string* reason) {
     if (reason != nullptr) {
         reason->clear();
@@ -511,6 +566,17 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
     for (const ProjectFigure& fig : doc.figures) {
         json entry;
         entry["source"] = fig.source;
+        if (!fig.attachments.empty()) { // (written only where there are any)
+            json attachments = json::array();
+            for (const ProjectAttachment& attachment : fig.attachments) {
+                json object = {{"source", attachment.source}};
+                if (!attachment.materials.empty()) {
+                    object["materials"] = materialsToJson(attachment.materials);
+                }
+                attachments.push_back(std::move(object));
+            }
+            entry["attachments"] = std::move(attachments);
+        }
 
         json pose = json::array();
         for (const auto& [name, value] : fig.pose) {
@@ -556,13 +622,7 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
             {"scale",       json::array({fig.scale.x, fig.scale.y, fig.scale.z})},
         };
         if (!fig.materials.empty()) {
-            json materials = json::array();
-            for (const ProjectMaterial& m : fig.materials) {
-                json mat = materialToJson(m.params, m.textures);
-                mat["zone"] = m.zone;
-                materials.push_back(std::move(mat));
-            }
-            entry["materials"] = std::move(materials);
+            entry["materials"] = materialsToJson(fig.materials);
         }
         figures.push_back(std::move(entry));
     }

@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <utility>
 
@@ -128,7 +129,9 @@ VulkanRenderer::VulkanRenderer(VulkanContext& context, VkExtent2D initialExtent,
                                       shaders.get("splat.vert"), shaders.get("splat.frag"),
                                       shaders.get("splatmask.frag"));
     m_scene->buildSplatOccluderPipeline(m_hdrTarget->renderPass(), shaders.get("mesh.vert"), shaders.get("depthcutout.frag"));
-    m_scene->buildCartoonCutoutPipeline(m_hdrTarget->renderPass(), shaders.get("mesh.vert"), shaders.get("meshcutout.frag"));
+    m_scene->buildCardCutoutPipeline(m_hdrTarget->renderPass(), shaders.get("mesh.vert"), shaders.get("meshcutout.frag"));
+    m_scene->buildShadowCutoutPipeline(shaders.get("shadowcutout.vert"), shaders.get("shadowcutout.frag"));
+    m_scene->buildOutlineCutoutPipeline(m_outlineMask->renderPass(), shaders.get("mesh.vert"), shaders.get("outlinecutout.frag"));
 
     // The grid samples the scene's shadow map (ground/contact shadow) through the scene-wide
     // set 3, so its pipeline is built against that layout — Scene must exist first.
@@ -197,8 +200,8 @@ void VulkanRenderer::notifyResize(VkExtent2D newExtent) {
     m_framebufferResized = true;
 }
 
-bool VulkanRenderer::addModel(const ModelData& data) {
-    return m_scene->addModel(data);
+bool VulkanRenderer::addModel(const ModelData& data, int attachTo) {
+    return m_scene->addModel(data, attachTo);
 }
 
 void VulkanRenderer::addSplatModel(const SplatData& data, const glm::mat4& transform) {
@@ -474,13 +477,12 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
     // a picture whose background is to be nothing.
     const bool backdropDrawn = clearOverride == nullptr && recordBackdrop(cmd, extent, clearColor, frameSlot, /*floorShadow=*/true);
 
-    // Imported meshes first (opaque, depth test+write), then the grid — a transparent overlay
-    // that depth-tests against scene geometry and blends; the scene's set 3 + light matrix +
-    // shadow dials feed its PCSS ground shadow.
+    // Imported meshes (opaque, depth test+write) and the grid — a transparent overlay that
+    // depth-tests against scene geometry and blends; the scene's set 3 + light matrix + shadow
+    // dials feed its PCSS ground shadow — drawn by the Scene BETWEEN its solid surfaces and its
+    // see-through ones (Scene::record's @p underSeeThrough: a hair's soft fringe, a pane of glass
+    // write no depth, and the grid drawn after them was laid over them).
     // (… and the PBR mode's panorama backdrop likewise: drawn by Scene::record, held back there.)
-    m_scene->setEnvironmentBackdropHeld(clearOverride != nullptr);
-    m_scene->record(cmd, camera, frameSlot);
-    m_scene->setEnvironmentBackdropHeld(false);
     const LightingSettings& lighting = m_scene->lightingSettings();
     // (A picture's floor is its shadow alone: the grid's lines are the viewport's.) Over an image
     // backdrop no grid at all: the backdrop has laid the floor's shadow on its picture itself, in
@@ -488,11 +490,17 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
     // (Camera::floorEdgeOn): the floor is seen exactly edge-on, every eye ray is level and meets
     // the plane nowhere — the grid's full-screen quad would be rasterized to discard every
     // fragment. The line overlay draws the floor as the one line it is.
+    std::function<void()> drawGrid;
     if (!camera.floorEdgeOn() && !backdropDrawn) {
-        m_grid->record(cmd, camera, m_scene->iblSet(), m_scene->lightViewProj(),
-                       glm::vec4(lighting.shadowIntensity, lighting.shadowSoftness,
-                                 lighting.shadowReach, picture ? 1.0f : 0.0f));
+        drawGrid = [&]() {
+            m_grid->record(cmd, camera, m_scene->iblSet(), m_scene->lightViewProj(),
+                           glm::vec4(lighting.shadowIntensity, lighting.shadowSoftness,
+                                     lighting.shadowReach, picture ? 1.0f : 0.0f));
+        };
     }
+    m_scene->setEnvironmentBackdropHeld(clearOverride != nullptr);
+    m_scene->record(cmd, camera, frameSlot, drawGrid);
+    m_scene->setEnvironmentBackdropHeld(false);
     // The line overlays LAST of the lines: markers and the skeleton are drawn over the grid and
     // its contact shadow, never under them (a pin on an ankle stood in the foot's shadow, and the
     // grid's lines ran across a light's marker near the floor). Nothing for a picture: the scene

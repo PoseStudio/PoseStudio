@@ -215,6 +215,9 @@ bool Model::applySmoothing() {
     if (changed) {
         ++m_materialRevision;
         m_breastDent.remap(m_meshes, m_correctives); // (THE DENT names its points by vertex index: found again in the rebuilt lists)
+        if (!m_attachments.empty()) {
+            refreshAttachmentOcclusion(); // (a rebuilt mesh lost the shade of what is fitted onto her: put back where it still holds)
+        }
     }
     return changed;
 }
@@ -262,6 +265,11 @@ std::vector<Model::MaterialOverride> Model::materialOverrides() const {
         MaterialOverride o;
         o.zone = zoneKey(i);
         o.params = mesh.material();
+        for (std::size_t j = 0; j < i; ++j) {
+            if (zoneKey(j) == o.zone) {
+                ++o.occurrence;
+            }
+        }
         for (int m = 0; m < kMaterialMapCount; ++m) {
             const std::string& now = mesh.material().maps[static_cast<std::size_t>(m)].source;
             if (now != mesh.importedMaterial().maps[static_cast<std::size_t>(m)].source) {
@@ -273,17 +281,30 @@ std::vector<Model::MaterialOverride> Model::materialOverrides() const {
     return out;
 }
 
-bool Model::applyMaterialOverride(const std::string& zone, const MaterialParams& params, const std::vector<std::string>* named) {
+bool Model::applyMaterialOverride(const std::string& zone, const MaterialParams& params, const std::vector<std::string>* named,
+                                  int occurrence) {
     bool any = false;
-    for (std::size_t i = 0; i < m_meshes.size(); ++i) {
-        if (zoneKey(i) == zone) {
-            // The values the file named, over the zone's own (materialparams.h): what the file
-            // says nothing of — a value newer than the file — stays the zone's.
-            const MaterialParams next = named != nullptr ? materialWithNamedValues(m_meshes[i].material(), params, *named) : params;
-            any = setMeshMaterial(i, next) || any;
-        }
+    for (const std::size_t i : zoneMeshes(zone, occurrence)) {
+        // The values the file named, over the zone's own (materialparams.h): what the file
+        // says nothing of — a value newer than the file — stays the zone's.
+        const MaterialParams next = named != nullptr ? materialWithNamedValues(m_meshes[i].material(), params, *named) : params;
+        any = setMeshMaterial(i, next) || any;
     }
     return any;
+}
+
+std::vector<std::size_t> Model::zoneMeshes(const std::string& zone, int occurrence) const {
+    std::vector<std::size_t> out;
+    int                      seen = 0;
+    for (std::size_t i = 0; i < m_meshes.size(); ++i) {
+        if (zoneKey(i) == zone) {
+            if (occurrence < 0 || seen == occurrence) {
+                out.push_back(i);
+            }
+            ++seen;
+        }
+    }
+    return out;
 }
 
 } // namespace pose

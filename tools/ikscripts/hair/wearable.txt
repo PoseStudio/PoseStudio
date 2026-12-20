@@ -1,0 +1,240 @@
+# HAIR FITTED ONTO A FIGURE (src/viewport/vulkanwindow_hair.cpp): a native hair PRESET — a hair
+# figure of the figure format, made to be fitted onto one — imported onto the figure being posed:
+# an object of its OWN, attached to her (she is not imported again), posed by her skeleton, one
+# undo entry. A second hairstyle REPLACES the first; Remove Hair takes it off; a click selects it;
+# Delete takes it off; a project keeps it with its own material edits.
+# Runs on POSESTUDIO_TEST_FIGURE (a native figure preset) with POSESTUDIO_HAIR_WEARABLE and
+# POSESTUDIO_HAIR_WEARABLE_2 — two HAIRSTYLE presets made for that figure's generation, which
+# run_extra.sh hands to the run as POSESTUDIO_IK_SCRIPT_HAIR and POSESTUDIO_IK_SCRIPT_HAIR2. Hair is
+# vendor content and no test asset, so the script names none; with either unset it is skipped.
+#
+# What it holds: the hair is fitted as a model of its own (two models, one wearable, its guides
+# built), stands as modelled, at rest, nothing in the skin; the figure keeps the pose, the place,
+# the turn and the material edit she had (nothing of her is imported again); the same file fitted
+# again changes nothing; a click on the hair selects THE HAIR, and a material edit there is the
+# hair's alone; a drag through the hair still poses HER; Delete on the selected hair takes it off
+# (one undo step, its edit coming back with it); a project saved with the hair opens with it, its
+# edit, her pose and place, and clean; a second hairstyle replaces the first; Remove Hair and its
+# Undo and Redo; and a bow lets the hair fall forward, where it comes to rest. Throughout, the hair
+# SHADES HER SKIN under it (hairshade: how many of her vertices; hairshadedeep: the deepest factor),
+# and the shade goes with the hair and comes back with it.
+#
+# The model indices: she is model 0, the hair is model 1 (a piece is added after its figure).
+wait 30
+jointstyle 5b87cc 0
+expect wearables == 0
+
+# --- 1. A pose, a place and a material edit, then the hair fitted ---------------------------------
+fk lShldr 0 0 -30
+move 30 0 0
+turn 25
+select 0
+zone Torso
+material roughness 30
+fithair
+wait 30
+expect figures == 2
+expect wearables == 1
+expect hairguides > 0
+expect hairmoving == 0
+expect hairdepth < 3
+expect hairshade > 1000
+expect hairshadedeep < 0.5
+expect selectionattached == 0
+select 0
+expect figure.x > 29
+expect figure.x < 31
+expect figure.turn > 24
+expect figure.turn < 26
+expect euler.lShldr.z < -25
+zone Torso
+expect mat.roughness > 29.9
+expect mat.roughness < 30.1
+expect dirty == 1
+view front
+closeup head 0.45
+shot 01_fitted_front
+view right
+closeup head 0.45
+shot 02_fitted_side
+view back
+closeup head 0.45
+shot 03_fitted_back
+
+# --- 2. The same file fitted again changes nothing ------------------------------------------------
+fithair
+wait 10
+expect figures == 2
+expect wearables == 1
+
+# --- 3. A click on the hair selects the hair; an edit there is the hair's alone -------------------
+view back
+closeup head 0.45
+clickpx 50 42
+expect selectionattached == 1
+shot 04_hair_selected_back
+material roughness 70
+expect mat.roughness > 69.9
+select 0
+zone Torso
+expect mat.roughness > 29.9
+expect mat.roughness < 30.1
+
+# --- 4. A drag through the hair poses HER ---------------------------------------------------------
+view back
+closeup head 0.45
+press head
+dragv 0.06 0 20 20
+release
+wait 20
+expect moved.head > 20
+expect selectionattached == 0
+expect wearables == 1
+undo
+wait 10
+
+# --- 5. Delete on the selected hair takes it off; Undo puts it back with its edit -----------------
+view back
+closeup head 0.45
+clickpx 50 42
+expect selectionattached == 1
+delete
+wait 10
+expect figures == 1
+expect wearables == 0
+expect hairguides == 0
+expect hairshade == 0
+undo
+wait 20
+expect figures == 2
+expect wearables == 1
+expect hairguides > 0
+expect hairshade > 1000
+view back
+closeup head 0.45
+clickpx 50 42
+expect selectionattached == 1
+expect mat.roughness > 69.9
+
+# --- 6. A project saved with the hair opens with it -----------------------------------------------
+select 0
+saveproject hair_wearable.pss
+expect dirty == 0
+new
+wait 10
+expect figures == 0
+openproject hair_wearable.pss
+wait 60
+expect figures == 2
+expect wearables == 1
+expect hairguides > 0
+expect hairmoving == 0
+expect hairdepth < 3
+expect hairshade > 1000
+expect dirty == 0
+select 0
+expect figure.x > 29
+expect figure.turn > 24
+expect euler.lShldr.z < -25
+zone Torso
+expect mat.roughness > 29.9
+expect mat.roughness < 30.1
+view back
+closeup head 0.45
+clickpx 50 42
+expect selectionattached == 1
+expect mat.roughness > 69.9
+view front
+closeup head 0.45
+shot 05_reopened_front
+
+# --- 7. A second hairstyle replaces the first; Remove Hair; Undo and Redo -------------------------
+select 0
+fithair $POSESTUDIO_IK_SCRIPT_HAIR2
+wait 30
+expect figures == 2
+expect wearables == 1
+expect hairguides > 0
+expect hairmoving == 0
+expect hairshade > 1000
+select 0
+expect figure.x > 29
+expect euler.lShldr.z < -25
+view front
+closeup head 0.45
+shot 06_second_hairstyle
+removehair
+wait 10
+expect figures == 1
+expect wearables == 0
+expect hairguides == 0
+expect hairshade == 0
+undo
+wait 10
+expect figures == 2
+expect wearables == 1
+expect hairshade > 1000
+redo
+wait 10
+expect wearables == 0
+expect hairshade == 0
+undo
+wait 10
+expect wearables == 1
+expect hairguides > 0
+expect hairshade > 1000
+
+# --- 8. A bow: the hair falls forward and comes to rest --------------------------------------------
+select 0
+view right
+closeup chest 0.6
+press chest@0.6
+dragv -0.25 -0.10 50 40
+release
+wait 60
+expect hairmoving == 0
+expect hairdepth < 3
+# (THE HANG, 2026-12-19: in a bow the long hair that nothing holds hangs — 6 degrees from it.)
+expect hairfloat < 12
+closeup chest 0.9
+shot 07_bow_side
+view front
+closeup chest 0.9
+shot 08_bow_front
+
+# --- 9. Her joined pins and material edits are untouched by Remove Hair and Undo --------------
+# Nothing of her is imported again: a fit, a removal and their undo add and take away the hair's
+# own model alone.
+join lHand rHand
+movepin lHand rHand lForearmBend@0.85
+select 0
+zone Torso
+material roughness 40
+material color 0.9 0.5 0.5
+material smooth 1
+overlay add
+zone EyeMoisture
+expect mat.transmission > 90
+removehair
+wait 20
+expect wearables == 0
+expect joined.lHand.rHand == 1
+select 0
+zone Torso
+expect mat.roughness > 39.9
+expect mat.roughness < 40.1
+expect mat.color.g < 0.51
+expect mat.smooth == 1
+expect overlays == 1
+zone EyeMoisture
+expect mat.transmission > 90
+undo
+wait 20
+expect wearables == 1
+expect joined.lHand.rHand == 1
+select 0
+zone Torso
+expect mat.roughness > 39.9
+expect mat.roughness < 40.1
+expect mat.color.g < 0.51
+expect overlays == 1

@@ -31,10 +31,14 @@
  *   - vulkanwindow_pose.cpp         pose edits as undo entries: commit, utilities, pins, save/load,
  *                                   delete, the Transform tab's dials and the joint mouse mode
  *                                   (B / S / T); the gate every edit passes (closeOpenPoseEdits).
- *   - vulkanwindow_undo.cpp         the unified undo / redo stack every edit commits into: five
+ *   - vulkanwindow_undo.cpp         the unified undo / redo stack every edit commits into: six
  *                                   kinds of entry, applied by one body (swapUndoEntry).
  *   - vulkanwindow_project.cpp      the document: File → New's scene reset, the .pss project saved
  *                                   and opened, its path and unsaved flag.
+ *   - vulkanwindow_hair.cpp         a HAIR PRESET (a native .duf hair figure) fitted onto the
+ *                                   figure being posed as an object of its own, ATTACHED to her
+ *                                   (she is not re-imported), and taken off again — one undo
+ *                                   entry each (setAttachments).
  *   - vulkanwindow_materials.cpp    the Materials tab: its view, its edit bracket (one undo entry
  *                                   a gesture), the texture slots and the overlays — decode,
  *                                   composite, bake, upload.
@@ -231,7 +235,8 @@ public:
     /// selected light (one undo entry), else the selected model. No-op without a selection or
     /// before the renderer exists; a drag in flight is ended first. A deleted MODEL takes its own
     /// entries out of the undo history — its poses, its material edits — and leaves the rest
-    /// (deleteModel); the delete itself is not undoable.
+    /// (deleteModel); the delete itself is not undoable — but a piece ATTACHED to a figure (her
+    /// hair) is taken off her, one undo entry, as Remove Hair is.
     void deleteSelectedObject();
     /// Whether anything is selected in the scene: a model (and with it, perhaps, a joint), or a
     /// light object.
@@ -825,11 +830,17 @@ private:
     int boneAt(const QPointF& localPos);
     /// Picks the object under @p localPos (window pixels) and, if a joint or model is hit, pops
     /// up the object context menu at @p globalPos: Pin/Unpin Joint (+ Unpin All), Reset Joint /
-    /// Reset Limb / Mirror Limb, and Delete. No-op on empty space.
+    /// Reset Limb / Reset Pose / Mirror Limb, and Delete (a figure clicked with no joint found:
+    /// Reset Pose and Delete). No-op on empty space.
     void showObjectContextMenu(const QPointF& localPos, const QPoint& globalPos);
     /// A left CLICK (press + release without dragging) at @p localPos: selects the model under
     /// the cursor — the one the viewport outlines — or clears the selection on empty space.
     void selectModelAtClick(const QPointF& localPos);
+    /// A plain left press on a JOINT released as a click (no solve moved the pose): where the model
+    /// the cursor is ON at @p localPos is a piece ATTACHED to a figure — her hair, which a press
+    /// sees through to the joint under it, so that a drag through the hair poses her — that piece
+    /// is selected (with the zone under the click, for the Materials tab). True if it was.
+    bool selectAttachmentAtClick(const QPointF& localPos);
 
     /// The mouse as the handlers of vulkanwindow_input.cpp last saw it.
     struct PointerState {
@@ -846,6 +857,10 @@ private:
         // viewport outlines.
         bool    leftClickCandidate = false;
         QPointF leftPressPos;
+        /// The left press held neither Shift nor Ctrl: released on a joint as a click, it may
+        /// select the hair over that joint (selectAttachmentAtClick); a Shift or Ctrl click is
+        /// the joint's alone.
+        bool    leftPressPlain = false;
     };
     PointerState m_pointer;
 
@@ -1140,8 +1155,15 @@ private:
     void removeJoinedPin(const PinPointRef& ref);
     /// Removes model @p index from the scene (the context menu's Delete and deleteSelectedObject
     /// share it): every open edit is closed first, then the model's own entries leave the undo
-    /// and redo stacks and the entries of the models after it are re-indexed.
+    /// and redo stacks and the entries of the models after it are re-indexed (eraseModel). A
+    /// FIGURE goes with every piece attached to her; a piece ATTACHED to a figure (her hair) is
+    /// taken off her instead — one undo entry (removeAttachment).
     void deleteModel(int index);
+    /// THE ONE REMOVAL of a model at @p index: the soft tail forgets it, the renderer deletes it
+    /// (after the device has gone idle), its own history entries go and those of the models after
+    /// it are re-indexed, the project is marked changed. No cascade, no undo entry, no edit closed:
+    /// the callers' (deleteModel, the hair's fitting and taking off, an undone fit).
+    void eraseModel(int index);
 
     // The pose at the start of the bracketed pose edit that is open (or was the last): what
     // commitPoseUndo pushes as that edit's undo entry.
@@ -1204,16 +1226,21 @@ private:
     // The undo stack (vulkanwindow_undo.cpp)
     // =========================================================================================
 
-    // One committed, undoable edit. A single stack holds all five kinds — a pose, the lighting
-    // dials, an object's materials, the light objects, the cartoon settings — so undo walks them
-    // together, in the order the user made them. Joint PIN toggles are pose edits too: the
+    // One committed, undoable edit. A single stack holds all six kinds — a pose, the lighting
+    // dials, an object's materials, the light objects, the cartoon settings, what a figure wears —
+    // so undo walks them together, in the order the user made them. Joint PIN toggles are pose edits too: the
     // snapshot carries the pins ("@pin:" rows), so undoing a pin or a drag restores the pins of
     // that moment. Every entry is an ABSOLUTE snapshot of what it replaces, never a delta.
     struct UndoEntry {
-        enum class Kind { Pose, Lighting, Material, Lights, Toon };
+        enum class Kind { Pose, Lighting, Material, Lights, Toon, Attachments };
         Kind             kind = Kind::Pose;
         PoseSnapshot     pose;        // the pre-edit pose  (kind == Pose)
-        int              figure = -1; // which model the pose / materials belong to (kind == Pose / Material)
+        int              figure = -1; // which model the pose / materials / attachments belong to (kind == Pose / Material / Attachments)
+        /// What the figure WORE — the pieces attached to her (a hair fitted or taken off), each its
+        /// file and its material edits, in order (kind == Attachments). Undone, what differs is
+        /// taken off or fitted again (setAttachments); she is never touched. Shared: an entry is
+        /// copied as the stacks grow.
+        std::shared_ptr<const std::vector<ProjectAttachment>> attachments;
         LightingSettings lighting;    // the pre-edit dials (kind == Lighting)
         QString          backdropImage; // ... and the image backdrop's picture then (kind == Lighting)
         std::vector<MaterialParams> materials; // the pre-edit zone materials, in mesh order (kind == Material)
@@ -1580,6 +1607,83 @@ private:
     /// source path, pose snapshot, world transform and material edits, the lighting dials and the
     /// chosen HDRI's path, the light objects, and the camera framing. False without a renderer.
     bool captureProjectDocument(ProjectDocument& out) const;
+    /// One model as a project writes it (captureProjectDocument's per-model part): its source,
+    /// the pieces attached to it (captureAttachments), pose rows, pins, joined pins, root
+    /// translation, transform and material edits.
+    ProjectFigure captureProjectFigure(const Model& figure) const;
+    /// @p model's Materials tab edits — every zone whose material differs from the imported one,
+    /// each WHOLE (every value meant) with which of the zones of its name it is: what a project
+    /// writes, and what the undo of a hair taken off gives back.
+    static std::vector<ProjectMaterial> captureMaterialEdits(const Model& model);
+    /// @p fig's state given to the model at @p modelIndex, freshly imported from fig's source
+    /// (loadProjectFile's per-figure restore): the transform, the pose with its pins and joined
+    /// pins, and the material edits (restoreProjectMaterials). The pieces attached to it are the
+    /// caller's. False only where the graphics device failed on the way (failDevice has run,
+    /// under @p what).
+    bool restoreProjectFigure(int modelIndex, const ProjectFigure& fig, const char* what);
+    /// @p materials given to the model at @p modelIndex — values, texture slots, overlays,
+    /// smoothing — by zone key (a zone the model has not is left out): a figure's
+    /// (restoreProjectFigure), a piece attached to one (a project's, an undone fit's). False only
+    /// where the graphics device failed on the way (failDevice has run, under @p what).
+    bool restoreProjectMaterials(int modelIndex, const std::vector<ProjectMaterial>& materials, const char* what);
+
+    // =========================================================================================
+    // The hair fitted onto a figure (vulkanwindow_hair.cpp)
+    // =========================================================================================
+
+    /// A HAIR PRESET file — a native `.duf` whose figure is fitted onto another (FigureFileKind::
+    /// Wearable) and reads as hair (WearableInfo) — fitted onto the figure being posed
+    /// (Scene::activeFigureIndex) as an object of its own ATTACHED to her (attachHairFile); she is
+    /// not touched. A HAIRSTYLE REPLACES whatever hair was fitted before (a figure wears one
+    /// hairstyle: trying them one after another must not pile them up); an ACCESSORY of one (a
+    /// flower, hair sticks, a scalp: WearableInfo::hairstyle) is fitted BESIDE it. One undo entry.
+    /// Interactive (@p showProgress), a refusal says why in a box (no figure; a figure of another
+    /// format; a wearable that is no hair; strand-based hair; a file that cannot be read); every
+    /// refusal is a line in the log. True when the scene changed.
+    bool fitHairFile(const QString& path, bool showProgress);
+    /// Takes every piece attached to the figure at @p index off her (the context menu's "Remove
+    /// Hair", the scripts' `removehair`; asked of a piece, its figure's). One undo entry. True when
+    /// the scene changed.
+    bool removeHairFrom(int index);
+    /// Takes the ATTACHED piece at @p index off its figure (Delete on a selected hair). One undo
+    /// entry. False where @p index is no attached piece.
+    bool removeAttachment(int index);
+    /// THE ATTACH both fits and an undone removal are: @p path loaded against the figure at
+    /// @p figure and added as a model ATTACHED to her (FigureImportService::attachInto). No undo
+    /// entry. The new model's index, or -1 with @p failure saying why (a model added that the scene
+    /// did not attach is deleted again).
+    int attachHairFile(int figure, const QString& path, bool showProgress, QString* failure = nullptr);
+    /// What the figure @p figure WEARS: each piece attached to her (Model::attachments), its file
+    /// and its material edits (captureMaterialEdits) — an Attachments entry's state, and a
+    /// project's.
+    static std::vector<ProjectAttachment> captureAttachments(const Model& figure);
+    /// THE UNDO BODY of an Attachments entry: the pieces attached to the figure at @p figure made
+    /// @p target. A piece she wears whose file AND material edits the target names is kept; every
+    /// other piece she wears is taken off; what the target names and she does not wear is fitted
+    /// again, given its edits. A file that is gone or fails is left out (a line in the log; false).
+    bool setAttachments(int figure, const std::vector<ProjectAttachment>& target, bool showProgress);
+    /// Pushes an Attachments entry for the figure at @p figure: what she wore @p before the step.
+    void pushAttachmentsUndo(int figure, std::vector<ProjectAttachment> before);
+    /// What isWearableFile reads of a wearable file.
+    struct WearableInfo {
+        /// It reads as HAIR: one of its folders' names below its content library, its file's own
+        /// name, or its figure's name or label (hair::nameIsHair) — such files' zones are called
+        /// "Back1", "Bangs", "Cap" and say nothing.
+        bool    hair = false;
+        /// A HAIRSTYLE: its OWN name — its file's, or its figure's — reads as hair. A wearable that
+        /// reads as hair only by the folder it lies in (the sticks, the flower, the scalp that come
+        /// with a hairstyle) is an ACCESSORY of one: fitted beside the hair, where a hairstyle
+        /// replaces it.
+        bool    hairstyle = false;
+        /// STRAND-BASED hair: a modifier generates its strands from guide curves when the scene is
+        /// rendered (hasGeneratedStrands) — no surface PoseStudio draws.
+        bool    strands = false;
+        QString name; ///< Its figure's label (else its name), for a message.
+    };
+    /// Whether @p path is a native wearable file at all (FigureFileKind::Wearable) — and, in
+    /// @p info, what of a hair it is. Reads the file. False for anything else (a character, a
+    /// prop, a preset, a file that cannot be read).
+    static bool isWearableFile(const QString& path, WearableInfo* info = nullptr);
 
     // =========================================================================================
     // Diagnostics (vulkanwindow_bench.cpp; see ikdiagnostics.h)
@@ -1656,6 +1760,7 @@ private:
     bool scriptUiMetric(const QString& name, double& value, bool& mine);
     bool scriptFigureMetric(const QString& name, double& value);
     bool scriptSoftBodyMetric(const QString& key, const Armature& arm, double& value, bool& mine);        ///< `breastl` …, `buttl` …, `thighl` …
+    bool scriptHairMetric(const QString& name, double& value, bool& mine); ///< `hairjoints` …: the active figure's own hair and every piece attached to her
     bool scriptFoldMetric(const QString& key, const Armature& arm, int bone, double& value, bool& mine); ///< `folds`, `fold<what>.<bone>`
     void scriptReport(const char* label); ///< `report`: what a user would see, as numbers.
     std::unique_ptr<IkScript> m_script;

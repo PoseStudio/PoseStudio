@@ -21,6 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -154,6 +155,10 @@ struct FigureMesh {
     std::vector<uint32_t> baseVertex;         ///< Source base-vertex index per render vertex (for correctives).
     std::string           materialZone;      ///< polygon_material_groups name this mesh came from.
     FigureMaterial        material;
+    /// The WEARABLE this zone came from (its file, as the caller named it), for a zone of a
+    /// wearable fitted onto a figure (FigureImporter::loadWearable); empty for a figure's own
+    /// zones and its post-load followers'.
+    std::string           wearable;
 };
 
 /// One skeleton joint. `parent` indexes into FigureData::bones (-1 for the figure root). `origin` is
@@ -208,6 +213,28 @@ struct ShapeReport {
     int                      jointsMoved = 0; ///< Bones whose rest origin the morphs moved.
 };
 
+/// WHAT A WEARABLE NEEDS OF THE FIGURE IT IS FITTED ONTO (FigureImporter::loadWearable), kept
+/// from the figure's own import so that a hair fitted onto her later is fitted exactly as one
+/// fitted at her import would be — her shape followed by the same projection her post-load
+/// followers are (followParentShape: her cage before her morphs, each cage vertex's morph delta
+/// and which of them may supply one), its bones matched to hers by name (mergeAddonFigure) and
+/// brought into the scene in her units and at her place on the floor (toModelData's `fitTo`) —
+/// with no re-import of her. Native centimetres throughout but `floorShift`, which toModelData
+/// fills in world units.
+struct FigureFitBasis {
+    std::vector<glm::vec3>  baseCage;          ///< Her cage's positions before her morphs (cm).
+    std::vector<glm::vec3>  cageDeltas;        ///< Per cage vertex: morphed − base (cm).
+    std::vector<uint8_t>    eligibleCageVerts; ///< Per cage vertex: may supply a delta (a VISIBLE zone's).
+    bool                    anyDelta = false;  ///< False for an unmorphed figure: no projection.
+    /// Her skeleton as imported — her post-load followers' bones merged in — in her own order, so
+    /// that a wearable's bones matched to hers by name come out at her indices.
+    std::vector<FigureBone> bones;
+    float                   figureScale = 1.0f; ///< Her overall scale (FigureData::figureScale).
+    /// How far toModelData moved her DOWN to put her on the floor (world units: the y subtracted
+    /// from every vertex and bone; 0 where she stood on it as authored). A wearable is moved alike.
+    float                   floorShift = 0.0f;
+};
+
 /// One imported figure: its per-zone meshes plus the skeleton and the pose correctives. The skin
 /// weights ride each render vertex (Vertex::joints / weights, indices into `bones`); `bones` is
 /// empty for an unrigged import. Character-identity morphs don't appear here — they are baked into
@@ -244,6 +271,10 @@ struct FigureData {
     /// defaults). Reported, never consumed, like the shape: the import service logs each line and
     /// tools/figurecheck prints it. A merged follower's lines are carried over.
     std::vector<std::string>    skipped;
+    /// What a wearable fitted onto this figure later needs of it (FigureFitBasis): set by
+    /// FigureImporter::load for the figure it imports (null for a follower's or a wearable's load),
+    /// completed by toModelData (her floor shift) and carried on to the model (ModelData::fitBasis).
+    std::shared_ptr<FigureFitBasis> fitBasis;
 };
 
 } // namespace pose

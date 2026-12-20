@@ -107,7 +107,17 @@ bool Scene::selectZoneAt(const Ray& ray) {
     glm::vec3 point(0.0f);
     int       bone = -1;
     int       zone = -1;
-    if (!model->pickSurface(ray, t, point, bone, &zone) || zone < 0) {
+    if (model->isAttached()) {
+        // A HAIR FITTED ONTO A FIGURE is cards, which the skin cast leaves out (see-through): the
+        // zone of the first triangle of any kind under the click.
+        Model::ModelHit hit;
+        if (model->pickExact(ray, hit)) {
+            zone = hit.mesh;
+        }
+    } else if (!model->pickSurface(ray, t, point, bone, &zone)) {
+        zone = -1;
+    }
+    if (zone < 0) {
         return false;
     }
     m_selectedZone = zone;

@@ -230,6 +230,10 @@ namespace Constants {
     inline constexpr const char* PREF_SOFTBODY_THIGH_STRENGTH = "SoftBodyThighSoftness";     // ... and their own Softness dial, 0-200 (absent = 100). The key was "SoftBodyThighStrength" for the one day the dial's 100 was 1.67 times this one's (2026-12-01: the 60 found right then is the 100 of now — a value stored under the old key is in the old unit and is not read)
     inline constexpr const char* PREF_SOFTBODY_FOLDS = "SoftBodyFolds";                      // FOLD CONTACT: a folded knee's or elbow's skins press and spread (absent = on)
     inline constexpr const char* PREF_SOFTBODY_FOLD_STRENGTH = "SoftBodyFoldStrength";       // ... and its Amount dial, 0-200 (absent = 100)
+    inline constexpr const char* PREF_SOFTBODY_HAIR = "SoftBodyHair";                        // THE HAIR: a figure's card hair hangs, swings and lies on the body (absent = on)
+    inline constexpr const char* PREF_SOFTBODY_HAIR_HOLD = "SoftBodyHairHold";               // ... and its Style Hold dial, 0-200 (absent = 100)
+    inline constexpr const char* PREF_SOFTBODY_HAIR_WEIGHT = "SoftBodyHairWeight";           // ... its Weight dial, 0-200 (absent = 100)
+    inline constexpr const char* PREF_SOFTBODY_HAIR_SWAY = "SoftBodyHairSway";               // ... and its Sway dial, 0-200 (absent = 100)
     /// VR Mode (src/core/vrsettings.h): whether the headset runtime is consulted at startup
     /// ("1"/"0", absent = OFF — opt-in, takes a restart), and the per-eye render scale ("1.00",
     /// a fraction of the headset's recommended resolution, applied when VR Mode next starts).

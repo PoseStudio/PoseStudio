@@ -42,6 +42,9 @@ int Armature::figureRoot() const {
     // from the import and in the harness; asked before it does, it is built, as a dial read builds
     // it (jointDial) — a second statement of the rule stood here until 2026-12-01, and walked an
     // unbranched skeleton to its LEAF where the rig keeps the root.
+    if (m_follow.parent != nullptr) {
+        return m_follow.parent->figureRoot(); // (an attached object's: hers — its first bones are hers)
+    }
     if (!m_ikRig) {
         const_cast<Armature*>(this)->prepareIkRig();
     }

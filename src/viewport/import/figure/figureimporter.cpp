@@ -215,7 +215,8 @@ void resolveZoneUvSets(const GeometryData& geo, const nlohmann::json& root, cons
     }
 }
 
-FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool includeAddons);
+FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool includeAddons,
+                          const std::string& nodeId = {});
 
 // Where a file's figure geometry is, and the file it is in.
 struct BaseGeometry {
@@ -232,12 +233,12 @@ struct BaseGeometry {
 // saved as an asset is embedded in the scene file — and taken for a base file on the strength
 // of that key, one such character imported as her prop (found 2026-11-10).
 BaseGeometry locateBaseGeometry(const nlohmann::json& root, const std::string& path,
-                                const std::string& presetDir, UriResolver& resolver) {
+                                const std::string& presetDir, UriResolver& resolver, const std::string& nodeId) {
     BaseGeometry base;
     base.directory = presetDir;
     base.file = path;
 
-    const std::string geomUri = findGeometryUri(root);
+    const std::string geomUri = findGeometryUri(root, nodeId);
     if (geomUri.empty() || geomUri[0] == '#') {
         if (!root.contains("geometry_library")) {
             throw FigureImportError(FigureImportError::Kind::NotAFigure,
@@ -259,6 +260,56 @@ BaseGeometry locateBaseGeometry(const nlohmann::json& root, const std::string& p
         throw std::runtime_error("figure import: base geometry library is empty");
     }
     return base;
+}
+
+// How many times a FOLLOWER's or a FITTED WEARABLE's cage is subdivided: as its own file says.
+// The figure herself is always subdivided once (every reading the engine makes of a body — the skin
+// shell, the body mesh sample, the fold contacts — is calibrated on that mesh), but a figure loaded
+// beside her is its author's: of the hair figures in one content library (surveyed 2026-12-17) 148
+// of 204 declare their geometry a POLYGON MESH — cards as they were modelled, never smoothed — and
+// subdivided like a body a hairstyle had four times the vertices it was made with (a long one 181,000
+// of them, 720,000 after), card corners rounded, and four times the memory and the time to fit.
+// The geometry instance in the scene node says it ("type", "current_subdivision_level"), else the
+// geometry itself: a polygon mesh is not subdivided, a subdivision surface once at most (a level of
+// 2 or 3 is a render setting: the viewport's level is one), and a file that says nothing is
+// subdivided once, as every file was. POSESTUDIO_FIGURE_SUBDIVIDE_ALL is the A/B (every file once).
+int declaredSubdivisionLevels(const nlohmann::json* figureNode, const nlohmann::json& geometryEntry) {
+    if (std::getenv("POSESTUDIO_FIGURE_SUBDIVIDE_ALL") != nullptr) {
+        return 1;
+    }
+    const nlohmann::json* instance = nullptr;
+    if (figureNode != nullptr) {
+        const auto g = figureNode->find("geometries");
+        if (g != figureNode->end() && g->is_array() && !g->empty() && g->front().is_object()) {
+            instance = &g->front();
+        }
+    }
+    const auto typeOf = [](const nlohmann::json* object) -> std::string {
+        if (object == nullptr || !object->is_object()) {
+            return {};
+        }
+        const auto it = object->find("type");
+        return it != object->end() && it->is_string() ? it->get<std::string>() : std::string();
+    };
+    const auto levelOf = [](const nlohmann::json* object) -> int {
+        if (object == nullptr || !object->is_object()) {
+            return -1;
+        }
+        const auto it = object->find("current_subdivision_level");
+        return it != object->end() && it->is_number() ? std::max(0, it->get<int>()) : -1;
+    };
+    std::string type = typeOf(instance);
+    if (type.empty()) {
+        type = typeOf(&geometryEntry);
+    }
+    if (type == "polygon_mesh") {
+        return 0;
+    }
+    int level = levelOf(instance);
+    if (level < 0) {
+        level = levelOf(&geometryEntry);
+    }
+    return level < 0 ? 1 : std::min(level, 1);
 }
 
 // Skeleton + skin weights (from the base file's node_library + its SkinBinding modifier), parsed
@@ -323,11 +374,9 @@ std::vector<VertexSkin> loadSkeletonAndSkin(const nlohmann::json& baseRoot, cons
 // addon — a missing follower must not sink the character import. @p geo is the figure's MORPHED
 // cage, @p baseCagePositions its positions before the morphs: the followers are authored against
 // the latter and projected onto the former.
-void mergePostLoadAddons(FigureData& out, const nlohmann::json& root, const GeometryData& geo,
+void mergePostLoadAddons(FigureData& out, const nlohmann::json& root, const AddonProjection& projection,
                          const std::vector<glm::vec3>& baseCagePositions, UriResolver& resolver,
                          const std::string& presetDir) {
-    const AddonProjection projection =
-        buildAddonProjection(geo, baseCagePositions, out.meshes);
 
     // Every follower is loaded and given the presets ITS slot lists first, in slot order; a
     // failure skips that follower alone.
@@ -424,14 +473,23 @@ void mergePostLoadAddons(FigureData& out, const nlohmann::json& root, const Geom
 // the top-level figure": pose correctives are only discovered and carried for it, since a merged
 // follower's correctives are dropped anyway (their delta indices mean nothing in the merged
 // base-vertex space). @p resolver is shared with the recursion — same roots, one document cache.
-FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool includeAddons) {
+FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool includeAddons,
+                          const std::string& nodeId) {
     const std::string presetDir = directoryOf(path);
 
     FigureDocument presetDoc = FigureDocument::loadFromFile(path);
     const nlohmann::json& root = presetDoc.root();
 
-    BaseGeometry base = locateBaseGeometry(root, path, presetDir, resolver);
+    // WHICH figure node: the scene's first (findFigureNode), or the one a wearable's piece names.
+    const nlohmann::json* figureNode = findFigureNode(root, nodeId);
+    if (!nodeId.empty() && figureNode == nullptr) {
+        throw std::runtime_error("figure import: no figure node '" + nodeId + "' in " + path);
+    }
+
+    BaseGeometry base = locateBaseGeometry(root, path, presetDir, resolver, nodeId);
     GeometryData geo = parseGeometry(*base.entry);
+    // (Read now: the figure's own geometry entry is let go of below, before the subdivision.)
+    const int subdivisionLevels = includeAddons ? 1 : declaredSubdivisionLevels(figureNode, *base.entry);
 
     // Pre-morph copy of the base cage: follower addons are authored against THIS shape, so their
     // shape-follow projection (followParentShape) needs base positions + the morph deltas.
@@ -443,7 +501,7 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     // WHICH FIGURE of the scene this load is for. A user-saved character is a scene of several —
     // the character, her eyelashes, her hair, a ring — whose dials and materials are listed side
     // by side; everything read out of the scene below is read for this one (see FigureScope).
-    const FigureScope scope = figureScopeOf(root);
+    const FigureScope scope = figureScopeOf(root, figureNode);
 
     // The character's shape: bake the dialed morphs into the cage.
     FigureData out;
@@ -459,7 +517,7 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     out.figureScale = shape.figureScale;
     out.zonesOnOwnUvSet = uvSets.zonesOnOwnSet;
     out.graftPopulated = geo.graftPopulated;
-    if (const nlohmann::json* figureNode = findFigureNode(root)) {
+    if (figureNode != nullptr) {
         out.figureNodeId = stringOf(*figureNode, "id");
         out.figureNodeName = stringOf(*figureNode, "name");
     }
@@ -507,8 +565,9 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     // each corrective's sparse base-cage deltas are carried onto the subdivided cage by the SAME
     // stencils (carryCorrectivesToSubdivided), so the GPU's live corrective blend needs no change.
     // Level 1 (4x faces) is a good editing-time smoothness; raise for finer at a vertex-count cost.
-    constexpr int kSubdivisionLevels = 1;
-    SubdivisionResult sub = subdivideFigure(geo, uvSets.perZone, vertexSkins, kSubdivisionLevels);
+    // A follower or a wearable is subdivided as its file says (declaredSubdivisionLevels): hair
+    // cards are mostly polygon meshes, used as modelled.
+    SubdivisionResult sub = subdivideFigure(geo, uvSets.perZone, vertexSkins, subdivisionLevels);
     out.meshes = std::move(sub.meshes);
     out.baseVertexCount = sub.vertexCount;
     if (!out.correctives.empty()) {
@@ -520,9 +579,22 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     // to on-disk paths inside.
     applySceneMaterials(out, root, resolver, presetDir, &scope, /*followerPreset=*/!includeAddons);
 
-    // The followers the preset declares in its post-load block, fitted to her shape and merged in.
+    // The followers the preset declares in its post-load block, fitted to her shape and merged in
+    // (the projection is read off the figure's own zones, before any follower is merged) — and
+    // what a WEARABLE fitted onto her later needs of her (FigureFitBasis: the same projection, her
+    // skeleton with the followers' bones in it, her scale), so that it is fitted exactly as a
+    // follower is, as a model of its own (FigureImporter::loadWearable), with no re-import of her.
     if (includeAddons) {
-        mergePostLoadAddons(out, root, geo, baseCagePositions, resolver, presetDir);
+        AddonProjection projection = buildAddonProjection(geo, baseCagePositions, out.meshes);
+        mergePostLoadAddons(out, root, projection, baseCagePositions, resolver, presetDir);
+        auto basis = std::make_shared<FigureFitBasis>();
+        basis->baseCage = std::move(baseCagePositions);
+        basis->cageDeltas = std::move(projection.cageDeltas);
+        basis->eligibleCageVerts = std::move(projection.eligibleCageVerts);
+        basis->anyDelta = projection.anyDelta;
+        basis->bones = out.bones;
+        basis->figureScale = out.figureScale;
+        out.fitBasis = std::move(basis);
     }
 
     return out;
@@ -530,10 +602,64 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
 
 } // namespace
 
-FigureData FigureImporter::load(const std::string& path,
-                                const std::vector<std::string>& contentRoots) const {
+FigureData FigureImporter::load(const std::string& path, const std::vector<std::string>& contentRoots) const {
     UriResolver resolver(contentRoots);
     return loadFigureFile(path, resolver, /*includeAddons=*/true);
+}
+
+FigureData FigureImporter::loadWearable(const std::string& path, const std::vector<std::string>& contentRoots,
+                                        const FigureFitBasis& basis) const {
+    // A self-describing wearable preset (hair, today): every FITTED figure of its scene
+    // (fittedFigureNodes: a hairstyle and the cap it is fitted onto, a ponytail and its bun — a prop
+    // that only hangs from a bone is not one) loaded through the same pipeline a post-load follower
+    // is — its own preset's materials applied — its shape made to follow the character's morphs by
+    // her own projection (a wearable is authored against the base figure, as the followers are),
+    // and merged, its bones matched to hers by name (mergeAddonFigure), onto HER SKELETON: the
+    // wearable's FigureData begins as her bones (in her order, so that what it shares with her comes
+    // out at her indices) and its own bones follow. Each zone is marked with the file
+    // (FigureMesh::wearable). A piece that cannot be loaded or has no surface (a strand-based hair's
+    // guide curves) is left out with a line in `skipped`; with no piece fitted the load throws.
+    UriResolver              resolver(contentRoots);
+    std::vector<std::string> pieces = fittedFigureNodes(FigureDocument::loadFromFile(path).root());
+    if (pieces.empty()) {
+        throw FigureImportError(FigureImportError::Kind::NotAFigure, "the wearable " + path + " names no figure fitted onto another");
+    }
+    FigureData out;
+    out.bones = basis.bones;
+    out.figureScale = basis.figureScale;
+    bool fitted = false;
+    for (const std::string& piece : pieces) {
+        // A scene of one fitted figure is loaded as it always was (by its first figure node).
+        const std::string node = pieces.size() > 1 ? piece : std::string();
+        const std::string what = pieces.size() > 1 ? "the wearable " + path + " (" + piece + ")" : "the wearable " + path;
+        try {
+            FigureData data = loadFigureFile(path, resolver, false, node);
+            if (data.meshes.empty()) {
+                out.skipped.push_back(what + ": it has no surface");
+                continue;
+            }
+            for (FigureMesh& mesh : data.meshes) {
+                mesh.wearable = path;
+            }
+            // (A populated graft is a vendor's fit in place, as for a follower: not projected. A
+            // wearable stands off her skin, so its follow is the SMOOTH one: followWearableShape.)
+            if (basis.anyDelta && !data.graftPopulated) {
+                followWearableShape(data, basis.baseCage, basis.cageDeltas, basis.eligibleCageVerts);
+            }
+            mergeAddonFigure(out, std::move(data));
+            fitted = true;
+        } catch (const std::exception& e) {
+            out.skipped.push_back(what + ": " + e.what());
+        }
+    }
+    if (!fitted) {
+        std::string why = "no part of the wearable " + path + " could be fitted";
+        for (const std::string& line : out.skipped) {
+            why += "; " + line;
+        }
+        throw std::runtime_error(why);
+    }
+    return out;
 }
 
 std::string FigureImporter::contentRootOf(const std::string& path) {

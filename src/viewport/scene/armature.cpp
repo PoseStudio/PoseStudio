@@ -20,6 +20,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -36,7 +37,15 @@ namespace pose {
 // armature.h — shared with the .pss project codec.)
 
 Armature::Armature() = default;
-Armature::~Armature() = default;
+Armature::~Armature() {
+    // (A link names objects: when either end goes, the link goes — a follower leaves her list,
+    // taking its hair's floor flesh off her rig, and her followers follow no one.)
+    unfollow();
+    for (Armature* follower : m_follow.followers) {
+        follower->m_follow.parent = nullptr;
+        follower->m_follow.shared = 0;
+    }
+}
 Armature::Armature(Armature&&) noexcept = default;
 Armature& Armature::operator=(Armature&&) noexcept = default;
 
@@ -421,6 +430,10 @@ void Armature::computeSkinMatrices() {
         dst[1] = glm::vec4(0.0f);
         return;
     }
+    if (m_follow.parent != nullptr) {
+        followParentPose(); // (AN ATTACHED OBJECT: the figure's pose, never one of its own — follow)
+        return;
+    }
     // THE DRIVEN BONES (ArmatureBone::drivenBy, 2026-11-03): a rig's helper whose driver
     // expression the file could not carry — a knee's "share" bone taking half the bend, a twist
     // helper taking its share of the segment's twist — is re-derived from its driver here, the
@@ -495,6 +508,73 @@ void Armature::computeSkinMatrices() {
             dst[2 * i + 1] = 0.5f * glm::vec4(d.x, d.y, d.z, d.w);
         }
     }
+    // THE HAIR's joints, after the bones' (armaturehair.cpp): the head's skin transform times
+    // each joint's as the hair's last step left it — between steps the hair rides the head.
+    writeHairJoints();
+    // ... and every armature that follows this one (a hair attached to her: follow) takes the pose.
+    for (Armature* follower : m_follow.followers) {
+        follower->computeSkinMatrices();
+    }
+}
+
+void Armature::follow(Armature& parent, std::size_t shared) {
+    unfollow();
+    if (&parent == this) {
+        return;
+    }
+    m_follow.parent = &parent;
+    m_follow.shared = std::min({shared, m_bones.size(), parent.m_bones.size()});
+    parent.m_follow.followers.push_back(this);
+    computeSkinMatrices(); // (her pose, from now on)
+}
+
+void Armature::unfollow() {
+    Armature* parent = m_follow.parent;
+    if (parent == nullptr) {
+        return;
+    }
+    std::vector<Armature*>& list = parent->m_follow.followers;
+    list.erase(std::remove(list.begin(), list.end(), this), list.end());
+    if (parent->m_ikRig) {
+        parent->m_ikRig->removeFloorFlesh(this); // (its hair is no flesh of her head's any more)
+    }
+    m_follow.parent = nullptr;
+    m_follow.shared = 0;
+}
+
+void Armature::followParentPose() {
+    // HER POSE, NOT ONE OF ITS OWN: the bones it shares with her — the first m_follow.shared, the
+    // same bones with the same binds — take her posed transforms, her skinning (a pectoral's
+    // breast swing in it, as a merged import drew it) and her joints' places, and her model
+    // transform; her joints' angles too (what a corrective of its own reads). Its own bones after
+    // them hang from those as bound. Then its hair's joints, from her head as the pose has it.
+    const Armature&   parent = *m_follow.parent;
+    glm::vec4*        dst = m_skinDualQuats.data();
+    const std::size_t shared = std::min({m_follow.shared, m_bones.size(), parent.m_bones.size()});
+    m_transform = parent.m_transform;
+    for (std::size_t i = 0; i < shared; ++i) {
+        m_poseGlobal[i] = parent.m_poseGlobal[i];
+        m_boneEuler[i] = parent.m_boneEuler[i];
+        m_boneWorldPos[i] = parent.m_boneWorldPos[i];
+        if (2 * i + 1 < parent.m_skinDualQuats.size() && 2 * i + 1 < m_skinDualQuats.size()) {
+            dst[2 * i] = parent.m_skinDualQuats[2 * i];
+            dst[2 * i + 1] = parent.m_skinDualQuats[2 * i + 1];
+        }
+    }
+    for (std::size_t i = shared; i < m_bones.size(); ++i) {
+        const Bone& bone = m_bones[i];
+        m_poseGlobal[i] = bone.parent >= 0 ? m_poseGlobal[static_cast<std::size_t>(bone.parent)] * bone.poseLocal : bone.poseLocal;
+        const glm::mat4 skin = m_poseGlobal[i] * bone.inverseBind;
+        const glm::quat q = glm::normalize(glm::quat_cast(glm::mat3(skin)));
+        const glm::vec3 t = glm::vec3(skin[3]);
+        const glm::quat d = glm::quat(0.0f, t.x, t.y, t.z) * q; // (0,t)·q
+        if (2 * i + 1 < m_skinDualQuats.size()) {
+            dst[2 * i] = glm::vec4(q.x, q.y, q.z, q.w);
+            dst[2 * i + 1] = 0.5f * glm::vec4(d.x, d.y, d.z, d.w);
+        }
+        m_boneWorldPos[i] = glm::vec3(m_transform * m_poseGlobal[i][3]);
+    }
+    writeHairJoints();
 }
 
 void Armature::clampBoneEuler(int index) {
@@ -680,6 +760,7 @@ void Armature::applyPose(const std::vector<std::pair<std::string, glm::vec3>>& p
         recomposePoseLocal(i);
     }
     computeSkinMatrices();
+    reposeHair(); // (THE HAIR at rest in the pose that came: armaturehair.cpp)
 }
 
 void Armature::collectSubtree(int index, std::vector<int>& out) const {
@@ -732,6 +813,7 @@ bool Armature::resetBone(int index, bool subtree) {
         }
     }
     reposeAll();
+    reposeHair();
     return true;
 }
 
@@ -750,6 +832,7 @@ void Armature::resetPose() {
         t = glm::vec3(0.0f);
     }
     reposeAll();
+    reposeHair();
 }
 
 void Armature::mirrorPose() {
@@ -772,6 +855,7 @@ void Armature::mirrorPose() {
     }
     mirrorHangFeetMemory(all); // (THE HANGING FEET's memory changes sides with the pose: armaturehangfeet.cpp)
     reposeAll();
+    reposeHair();
 }
 
 bool Armature::mirrorSubtreeToOpposite(int index) {
@@ -793,6 +877,7 @@ bool Armature::mirrorSubtreeToOpposite(int index) {
     }
     mirrorHangFeetMemory(bones); // (as mirrorPose: a mirrored leg's hanging foot is remembered on the side it is now)
     reposeAll();
+    reposeHair();
     return true;
 }
 

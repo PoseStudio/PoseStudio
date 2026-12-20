@@ -31,6 +31,12 @@
  * also refresh this model's correctives, which the armature can't know about); new posing
  * behaviour belongs in the armature, never here — the split is what lets the IK harness drive
  * the real drag loop without Vulkan. Qt-free.
+ *
+ * AN ATTACHED MODEL (2026-12-18): a hair fitted onto a figure is a model of its own — selected,
+ * picked, edited on the Materials tab and deleted as one — ATTACHED to her (attachedTo): its
+ * armature FOLLOWS hers (Armature::follow), so it takes her pose at every change of it and its hair
+ * moves with her soft body; it builds no rig, soft body, fold contacts or dent of its own, and is
+ * never posed by itself. Fitting one onto her, or taking it off, changes nothing of her.
  */
 
 #ifndef MODEL_H
@@ -66,6 +72,7 @@ namespace pose {
 class VulkanContext;
 class VulkanTexture;
 struct DecodedImage;
+struct FigureFitBasis;
 struct ModelData;
 struct Ray;
 class SplatCloud;
@@ -77,9 +84,11 @@ public:
     /// resolves its pose correctives, builds its armature, and allocates its descriptors:
     /// set 1 per mesh from @p materialSetLayout, and one set 2 per frame in flight from
     /// @p poseSetLayout. Meshes without a given map bind the shared 1x1 fallbacks.
+    /// @p attachTo, a FIGURE (isFigure) and @p data skinned, makes the model ATTACHED to her (see
+    /// the file comment): its first bones — those whose names are hers, in her order — follow hers.
     Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayout materialSetLayout,
           VkDescriptorSetLayout poseSetLayout, const VulkanTexture& fallbackDiffuse,
-          const VulkanTexture& fallbackNormal);
+          const VulkanTexture& fallbackNormal, Model* attachTo = nullptr);
     /// A GAUSSIAN SPLAT scene (splatcloud.h): a static model with no meshes and no skeleton,
     /// drawn by the Scene's splat pass; its bounds are the splats' centres'.
     Model(VulkanContext& context, const SplatData& data, VkDescriptorSetLayout splatSetLayout);
@@ -111,10 +120,11 @@ public:
     /// every model (see transparentMeshes / posedCentroid).
     /// @p highlight false leaves the selected joint's tint out (a picture, not the viewport).
     void recordOpaque(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, bool highlight = true);
-    /// THE CARTOON RENDERER's masked cards (Mesh::isCutoutCard: hair, lashes, brows), drawn as
-    /// solid surfaces cut along their masks — the caller has bound ScenePipelines::toonCutout.
-    void recordCutoutCards(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, bool highlight = true,
-                           bool skipEyeDressing = false);
+    /// The masked cards CUT under @p rule (Mesh::isCutCard: hair, its scalp cap, lashes, brows),
+    /// drawn as solid surfaces cut along their masks, with depth — the caller has bound
+    /// ScenePipelines::cardCutout.
+    void recordCutoutCards(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, CardCut rule,
+                           bool highlight = true, bool skipEyeDressing = false);
 
     /// Records EVERY mesh as wireframe edges (the caller has bound the wire pipeline): the
     /// wireframe shade modes' edge overlay, or their whole drawing when there is no surface.
@@ -135,6 +145,13 @@ public:
     /// lash/brow cards) are skipped — the pass has no alpha, so they'd cast solid-card shadows.
     void recordShadow(VkCommandBuffer cmd, VkPipelineLayout layout,
                       const glm::mat4& lightViewProj, uint32_t frameIndex);
+    /// ... and the MASKED CARDS the photoreal modes cut (Mesh::isCutCard: hair, its scalp cap,
+    /// lashes, brows) into the same pass, by their own shape (the caller has bound
+    /// ScenePipelines::shadowCutout, whose layout is the mesh pipelines'): each card through
+    /// Mesh::record, the light's view-projection carried in the push block's model matrix.
+    /// Binds the pose set; nothing for a model with no such card.
+    void recordShadowCards(VkCommandBuffer cmd, VkPipelineLayout layout,
+                           const glm::mat4& lightViewProj, uint32_t frameIndex);
 
     /// Records the model's silhouette into the selection-outline mask pass (the caller has
     /// bound the mask pipeline and begun its render pass): every mesh, skinned and projected by
@@ -144,6 +161,11 @@ public:
     /// drawn: a selected translucent object still has a silhouette.
     void recordSilhouette(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& viewProj,
                           uint32_t frameIndex);
+    /// The OPACITY-MASKED meshes recordSilhouette leaves out, drawn through the mesh pipelines'
+    /// layout by their own shape (the caller has bound ScenePipelines::outlineCutout and the
+    /// camera and scene-wide sets, inside the mask pass): a selected ATTACHED model's outline —
+    /// a hair fitted onto a figure is cards. Binds the pose set; nothing for a model with none.
+    void recordMaskedSilhouette(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex);
 
     /// The meshes that must be drawn in the alpha-blended pass (Mesh::isTransparent), partitioned
     /// at construction and again when a material edit changes a mesh's transparency.
@@ -152,6 +174,12 @@ public:
     // --- THE MATERIALS TAB (2026-11-09): the zones' editable materials (materialparams.h) ---
     std::size_t meshCount() const { return m_meshes.size(); }
     const Mesh& mesh(std::size_t i) const { return m_meshes[i]; }
+    /// Every triangle of the OPAQUE meshes (not Mesh::isTransparent) as uploaded — the bind, in
+    /// the model's own space — three corners each: what a wearable fitted onto this figure counts
+    /// as blocking light in its occlusion bake (aobaker.h; ModelImportService::uploadModelData).
+    /// With @p outward, each triangle's OUTWARD normal too (its corners' normals, summed): which
+    /// side of her skin is in her — a ray leaving it from that side started inside her.
+    std::vector<glm::vec3> opaqueBindTriangles(std::vector<glm::vec3>* outward = nullptr) const;
     /// The key a project's material override addresses mesh @p i by: its zone name, or "#i" for
     /// an unnamed zone (an MTL without names).
     std::string zoneKey(std::size_t i) const;
@@ -170,13 +198,21 @@ public:
         std::string                                      zone;
         MaterialParams                                   params;
         std::vector<std::pair<std::string, std::string>> textures;
+        /// WHICH of the zones with this key it is, in mesh order (0 = the first). Two zones of one
+        /// model can share a name — a figure's eye moisture and the one her eyelashes bring — and
+        /// a key alone cannot tell them apart.
+        int                                              occurrence = 0;
     };
     std::vector<MaterialOverride> materialOverrides() const;
     /// (@p named: the values of @p params that count — the keys the override's file named,
     /// ProjectMaterial::named. Every other value stays as the zone has it: a project saved by a
     /// build that did not know a value yet says nothing of it, and the zone keeps the import's.
-    /// Null: every value of @p params.)
-    bool applyMaterialOverride(const std::string& zone, const MaterialParams& params, const std::vector<std::string>* named = nullptr);
+    /// Null: every value of @p params. @p occurrence: the n-th zone with key @p zone alone
+    /// (MaterialOverride::occurrence); -1, every zone with the key — a project file does not say.)
+    bool applyMaterialOverride(const std::string& zone, const MaterialParams& params, const std::vector<std::string>* named = nullptr,
+                               int occurrence = -1);
+    /// The meshes with key @p zone — the @p occurrence-th alone, or every one for -1.
+    std::vector<std::size_t> zoneMeshes(const std::string& zone, int occurrence = -1) const;
     /// THE TEXTURE SLOTS: replaces slot @p map of mesh @p i (Mesh::setSlotImage — the caller has
     /// derived @p gpuImage and waited for the device), re-partitioning the meshes if the cutout
     /// changed the mesh's transparency; bumps materialRevision(). False for a bad index.
@@ -252,8 +288,34 @@ public:
     const std::string& sourcePath() const { return m_sourcePath; }
     void setSourcePath(std::string path) { m_sourcePath = std::move(path); }
 
-    /// Whether this model has a skeleton (i.e. is a posable figure rather than a static mesh).
+    /// Whether this model has a skeleton (a posable figure — or a model attached to one, whose
+    /// skeleton follows hers: isFigure tells the two apart).
     bool hasSkeleton() const { return m_armature.hasSkeleton(); }
+    /// A POSABLE FIGURE: a skeleton of its own, attached to no one.
+    bool isFigure() const { return hasSkeleton() && !m_attached; }
+    /// Whether the model was made ATTACHED to a figure (a hair fitted onto her) — for good: a model
+    /// whose figure has gone is still no figure.
+    bool isAttached() const { return m_attached; }
+    /// The figure it is attached to (null for one attached to none, or whose figure has gone).
+    const Model* attachedTo() const { return m_attachedTo; }
+    /// The models attached to this figure, in the order they were attached.
+    const std::vector<Model*>& attachments() const { return m_attachments; }
+    /// THE SHADE OF WHAT IS FITTED ONTO HER (2026-12-18): her skin's baked occlusion times how open
+    /// it is to the light the models attached to her block (Mesh::setOcclusionFactor) — a scalp
+    /// under a head of hair, a forehead under a fringe, lie in its shade as they do in a render,
+    /// where her own bake (made before the hair was there) had them in the open. Only for the skin
+    /// that RIDES HER HEAD — the head, the face rig and the neck chain, by each vertex's share of
+    /// them: a lock hangs from the head, and a shoulder that moves under it on another bone would
+    /// carry a bind's shade where the lock no longer is. Read from each attached model's shade
+    /// (shadeOf, made when it was attached), the product where several are; a mesh of hers whose
+    /// geometry has changed since (the smoothing) is passed over. New vertex buffers where it
+    /// changes: THE CALLER HAS WAITED FOR THE DEVICE (Scene::addModel / removeModel, applySmoothing).
+    /// POSESTUDIO_HAIR_NO_SKIN_SHADE=1 leaves her skin as her own bake has it (the A/B).
+    void refreshAttachmentOcclusion();
+    /// What a wearable fitted onto this figure needs of her (her base cage and its morphs, her
+    /// bones, her scale and floor shift: FigureFitBasis), kept from her import — null for a model
+    /// that takes none (not a figure of the native format).
+    const std::shared_ptr<const FigureFitBasis>& fitBasis() const { return m_fitBasis; }
 
     // --- Posing-UI support (world-space skeleton for overlay/picking + interactive rotation) ---
     std::size_t      boneCount() const { return m_armature.boneCount(); }
@@ -313,7 +375,7 @@ public:
     void  settleSoftBody() { m_armature.settleSoftBody(); }
     bool  softBodyMoving() const { return m_armature.softBodyMoving(); }
     void  primeSoftBody() { m_armature.primeSoftBody(); }
-    void  applySoftBodySettings() { m_armature.applySoftBodySettings(); }
+    bool  applySoftBodySettings() { return m_armature.applySoftBodySettings(); } ///< (Armature::applySoftBodySettings)
     float breastSwingDeg(int side) const { return m_armature.breastSwingDeg(side); }
     float breastHangMm(int side) const { return m_armature.breastHangMm(side); }
     float breastSideMm(int side) const { return m_armature.breastSideMm(side); }
@@ -419,6 +481,10 @@ public:
         /// A splat scene fainter than a half under the cursor: on it, but only just — any other
         /// surface under the cursor is what the click means.
         bool faint = false;
+        /// The mesh (material zone) of the first triangle along the ray, of either kind — what the
+        /// Materials tab shows after a click on a hair's cards (Scene::selectZoneAt); -1 for a
+        /// splat scene.
+        int mesh = -1;
     };
     /// WHETHER THE CURSOR IS ON THIS MODEL ITSELF — its surface, not its box — and where along
     /// @p ray (world): a figure's or a prop's triangles (GroundSampler::pickAnySurface), a
@@ -457,6 +523,9 @@ public:
     /// geometry to measure. The viewport animates the ground button's drop from this and
     /// applies it through translateY.
     bool groundGap(float& lowestY) const;
+    /// The world height of THE HAIR's lowest point as drawn (GroundSampler::hairLowestY). False
+    /// for a model with no hair joints.
+    bool hairLowestY(float& lowestY) const;
     /// Moves the model by @p dy along world Y (the animated ground drop applies its per-frame fall
     /// increments through this): a FIGURE in her pose — the root's pose translation, so the drop is
     /// a pose edit (Armature::shiftPoseY) — a static model by its transform.
@@ -490,6 +559,9 @@ private:
     /// worldBounds / posedBounds: the bind box's corners through @p boxToWorld, unioned with a
     /// figure's live joints plus the flesh margin.
     bool boundsThrough(const glm::mat4& boxToWorld, glm::vec3& outMin, glm::vec3& outMax) const;
+    /// The bind box through @p boxToWorld (its 8 corners), with no joints: an attached model's
+    /// bounds (its joints are hers), padded by the reach of its hair.
+    bool boxThrough(const glm::mat4& boxToWorld, glm::vec3& outMin, glm::vec3& outMax) const;
     /// The world AABB of the posed joints, with no margin (the caller has a skeleton: with no
     /// bones the box comes back inverted). A bone the figure's root does not carry (the figure
     /// node above the hips) is counted where the root's motion takes it, so the box is where
@@ -526,6 +598,30 @@ private:
     Armature                 m_armature;
 
     std::string              m_sourcePath; // the import source file (the .pss document's reference)
+    // AN ATTACHED MODEL'S LINKS (the file comment): the figure it is attached to and, for a figure,
+    // the models attached to her — both cleared when either is destroyed (~Model) — and whether it
+    // was made attached (isAttached, kept for good).
+    Model*                   m_attachedTo = nullptr;
+    std::vector<Model*>      m_attachments;
+    bool                     m_attached = false;
+    // THE SHADE IT CASTS ON HER (an attached model's; refreshAttachmentOcclusion): how open each of
+    // her vertices that ride the head is to the light this model blocks, per mesh of hers (empty:
+    // none it reaches), with the geometry of each it was made for (Mesh::geometryRevision).
+    struct ShadeOnFigure {
+        std::vector<std::vector<float>> open;
+        std::vector<std::uint32_t>      revision;
+    };
+    ShadeOnFigure            m_shadeOnFigure;
+    /// What @p wearable — a model being attached to this figure, its textures decoded — casts on
+    /// her skin that rides the head (aobaker.h: makeAoCaster, aoOpenness).
+    ShadeOnFigure shadeOf(const ModelData& wearable);
+    /// Which of her bones ride the head: the head, every bone below it (the face rig) and the
+    /// neck chain up to it (empty: no head found, or no skeleton).
+    std::vector<char> bonesRidingHead();
+    // What a wearable fitted onto her needs (fitBasis), and THE HEAD'S SKIN (modelhair.h:
+    // headSkinOf) — what a hair fitted onto her grows from and lies on, kept where one can be.
+    std::shared_ptr<const FigureFitBasis> m_fitBasis;
+    std::vector<glm::vec3>   m_headSkin;
     std::uint64_t            m_materialRevision = 0; // see materialRevision()
     SlotUploads              m_slotUploads;          // the texture slots' shared uploads (weak: see mesh.h)
     std::unique_ptr<SplatCloud> m_splats;    // a Gaussian splat scene's cloud (splatcloud.h); null for a mesh model

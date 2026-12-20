@@ -34,7 +34,7 @@ BonePick pickBone(const std::vector<std::unique_ptr<Model>>& models, float px, f
     std::vector<char>      visible;
     for (std::size_t m = 0; m < models.size(); ++m) {
         const Model* fig = models[m].get();
-        if (!fig->hasSkeleton()) {
+        if (!fig->isFigure()) {
             continue;
         }
         const std::size_t n = fig->boneCount();

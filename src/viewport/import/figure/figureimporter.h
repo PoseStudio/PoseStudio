@@ -72,8 +72,23 @@ public:
     /// its base geometry is under none of the roots (ContentNotFound), and std::runtime_error on
     /// every other failure (the file cannot be read or parsed, its geometry is malformed).
     /// Texture paths that don't resolve are left empty (the zone renders with its base color), so
-    /// a missing map degrades gracefully rather than failing the import.
+    /// a missing map degrades gracefully rather than failing the import. The figure comes with
+    /// what a wearable fitted onto her later needs of her (FigureData::fitBasis).
     FigureData load(const std::string& path, const std::vector<std::string>& contentRoots) const;
+
+    /// Loads the WEARABLE @p path (hair, today: VulkanWindow::fitHairFile) fitted onto the figure
+    /// @p basis was kept from (FigureData::fitBasis): every fitted figure of its scene, each loaded
+    /// as a post-load follower is, its shape made to follow her morphs (followParentShape) and its
+    /// bones matched to hers by name (mergeAddonFigure) — a FigureData whose skeleton is HERS, in her
+    /// order, with the wearable's own bones after hers, ready to be brought into the scene as a model
+    /// of its own attached to her (toModelData's `fitTo`). Its zones are marked with the file
+    /// (FigureMesh::wearable). A piece that cannot be loaded is left out with a line in `skipped`.
+    /// A file that names no FITTED figure is loaded by its first figure (a hair accessory that hangs
+    /// from a bone of hers rather than being fitted: fittedFigureNodes); one that names no figure
+    /// at all throws FigureImportError (NotAFigure), and std::runtime_error is thrown when no piece
+    /// of it could be fitted. (Which files are hair is the caller's: VulkanWindow::fitHairFile.)
+    FigureData loadWearable(const std::string& path, const std::vector<std::string>& contentRoots,
+                            const FigureFitBasis& basis) const;
 
     /// The content root the file at @p path lies in: the first folder above it that contains
     /// "data" — the anchor its "/data/…" and "/Runtime/…" references resolve against — or empty

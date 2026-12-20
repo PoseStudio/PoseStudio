@@ -167,7 +167,7 @@ void emitUserPins(LineWriter& out, const std::vector<std::unique_ptr<Model>>& mo
                   const PinPointRef& mark) {
     for (std::size_t m = 0; m < models.size(); ++m) {
         const std::unique_ptr<Model>& anyFig = models[m];
-        if (!anyFig->hasSkeleton()) {
+        if (!anyFig->isFigure()) {
             continue;
         }
         for (std::size_t i = 0; i < anyFig->boneCount(); ++i) {

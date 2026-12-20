@@ -197,7 +197,7 @@ PlaceKey placeOf(const glm::vec3& p) {
 
 } // namespace
 
-void BreastDent::build(const ModelData& data, const Armature& armature, uint32_t meshCount) {
+void BreastDent::build(const ModelData& data, const Armature& armature, uint32_t meshCount, const std::vector<char>* skipMesh) {
     m_vertexSlots.assign(meshCount, {});
     m_slotCount = 0;
     for (Side& side : m_sides) {
@@ -208,7 +208,8 @@ void BreastDent::build(const ModelData& data, const Armature& armature, uint32_t
     pointOf[0].resize(meshCount);
     pointOf[1].resize(meshCount);
     uint32_t k = 0;
-    for (const MeshData& md : data.meshes) {
+    for (std::size_t m = 0; m < data.meshes.size(); ++m) {
+        const MeshData& md = data.meshes[m];
         if (md.indices.empty()) {
             continue;
         }
@@ -217,7 +218,8 @@ void BreastDent::build(const ModelData& data, const Armature& armature, uint32_t
         }
         pointOf[0][k].assign(md.vertices.size(), -1);
         pointOf[1][k].assign(md.vertices.size(), -1);
-        for (uint32_t lv = 0; lv < md.vertices.size(); ++lv) {
+        const bool skipped = skipMesh != nullptr && m < skipMesh->size() && (*skipMesh)[m] != 0;
+        for (uint32_t lv = 0; lv < md.vertices.size() && !skipped; ++lv) {
             const Vertex& v = md.vertices[lv];
             const int     bone = dominantJointOf(v, data.bones.size()); // (softbodyfields.h: the squash's own reading)
             float         best = 0.0f;

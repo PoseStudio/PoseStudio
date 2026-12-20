@@ -59,10 +59,14 @@ void GroundSampler::ensurePosed(const Armature& armature) const {
     // (A STATIC model — an OBJ, a prop — has no skeleton: its samples go through the transform
     // alone, so a click can find its material zone as it finds a figure's.)
     const bool        skinned = armature.hasSkeleton() && armature.boneCount() > 0;
-    const std::size_t boneCount = skinned ? armature.boneCount() : 0;
-    std::vector<glm::mat4> skin(boneCount);
-    for (std::size_t i = 0; i < boneCount; ++i) {
-        skin[i] = armature.transform() * armature.poseGlobal(i) * armature.inverseBind(i);
+    // (Past the bones, THE HAIR's joints: armaturehair.cpp. Hair is drawn where they put it and is
+    // part of the box a cast tests — but the hair that HANGS is no part of the lowest point: it
+    // rests on the floor, it holds nobody up, and the Ground button sets her down on her own body.
+    // The hair that rides the head is the head's: lying down, she rests on it.)
+    const std::size_t jointCount = skinned ? static_cast<std::size_t>(armature.jointCount()) : 0;
+    std::vector<glm::mat4> skin(jointCount);
+    for (std::size_t i = 0; i < jointCount; ++i) {
+        skin[i] = armature.transform() * armature.jointSkinTransform(i);
     }
     // A SAMPLE NO JOINT WEIGHS (a skinned model's vertex whose weights are all zero — the native
     // skin reader gives one to a vertex no joint's map lists — or whose joints are all past the
@@ -77,11 +81,13 @@ void GroundSampler::ensurePosed(const Armature& armature) const {
     glm::vec3 lo(std::numeric_limits<float>::max());
     glm::vec3 hi(std::numeric_limits<float>::lowest());
     float     lowest = std::numeric_limits<float>::max();
+    float     lowestHair = std::numeric_limits<float>::max();
     for (std::size_t i = 0; i < m_samples.size(); ++i) {
         const GroundSample& s = m_samples[i];
         const glm::vec4 p(s.pos, 1.0f);
         glm::vec3 posed(0.0f);
         bool      weighed = !skinned;
+        float     weight = 0.0f, bodyWeight = 0.0f; // (all its weight, and the share that moves with the body)
         if (!skinned) {
             posed = glm::vec3(armature.transform() * p);
         }
@@ -90,10 +96,16 @@ void GroundSampler::ensurePosed(const Armature& armature) const {
             if (w > 0.0f && s.joints[j] < skin.size()) {
                 posed += w * glm::vec3(skin[s.joints[j]] * p);
                 weighed = true;
+                weight += w;
+                bodyWeight += armature.jointRidesBody(s.joints[j]) ? w : 0.0f;
             }
         }
         if (weighed) {
-            lowest = std::min(lowest, posed.y);
+            if (!skinned || bodyWeight >= 0.5f * weight) {
+                lowest = std::min(lowest, posed.y);
+            } else {
+                lowestHair = std::min(lowestHair, posed.y);
+            }
         } else {
             posed = glm::vec3(armature.transform() * p);
         }
@@ -105,6 +117,8 @@ void GroundSampler::ensurePosed(const Armature& armature) const {
     m_worldHi = hi;
     // (A model of nothing but unweighed samples stands where they do.)
     m_worldLowest = lowest != std::numeric_limits<float>::max() ? lowest : lo.y;
+    m_worldHasHair = lowestHair != std::numeric_limits<float>::max();
+    m_worldLowestHair = m_worldHasHair ? lowestHair : 0.0f;
     m_worldSkinVersion = armature.skinVersion();
     m_worldTransform = armature.transform();
     m_worldValid = true;
@@ -173,7 +187,7 @@ void GroundSampler::nearestTriangle(const std::vector<PickTriangle>& triangles, 
 
 void GroundSampler::nearestOfEachKind(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
                                       const glm::vec3& origin, const glm::vec3& dir, const std::vector<char>& seeThrough,
-                                      bool listIsSoft, float& opaque, float& soft) {
+                                      bool listIsSoft, float& opaque, float& soft, int& opaqueMesh, int& softMesh) {
     for (const PickTriangle& tri : triangles) {
         float t = 0.0f, u = 0.0f, v = 0.0f;
         if (!hitTriangle(tri, world, origin, dir, t, u, v)) {
@@ -186,12 +200,13 @@ void GroundSampler::nearestOfEachKind(const std::vector<PickTriangle>& triangles
         float& best = isSoft ? soft : opaque;
         if (t < best) {
             best = t;
+            (isSoft ? softMesh : opaqueMesh) = tri.mesh;
         }
     }
 }
 
 bool GroundSampler::pickAnySurface(const Armature& armature, const Ray& ray, const std::vector<char>& seeThrough,
-                                   float& tOut, float& tOpaqueOut) const {
+                                   float& tOut, float& tOpaqueOut, int* meshOut) const {
     tOpaqueOut = std::numeric_limits<float>::max();
     if (m_samples.empty() || (m_triangles.empty() && m_softTriangles.empty())) {
         return false;
@@ -210,13 +225,20 @@ bool GroundSampler::pickAnySurface(const Armature& armature, const Ray& ray, con
     // is of the one kind or the other by its mesh's material as it stands).
     float opaque = std::numeric_limits<float>::max();
     float soft = std::numeric_limits<float>::max();
-    nearestOfEachKind(m_triangles, world, ray.origin, dir, seeThrough, /*listIsSoft=*/false, opaque, soft);
-    nearestOfEachKind(m_softTriangles, world, ray.origin, dir, seeThrough, /*listIsSoft=*/true, opaque, soft);
+    int   opaqueMesh = -1;
+    int   softMesh = -1;
+    nearestOfEachKind(m_triangles, world, ray.origin, dir, seeThrough, /*listIsSoft=*/false, opaque, soft, opaqueMesh,
+                      softMesh);
+    nearestOfEachKind(m_softTriangles, world, ray.origin, dir, seeThrough, /*listIsSoft=*/true, opaque, soft, opaqueMesh,
+                      softMesh);
     if (!(opaque < std::numeric_limits<float>::max()) && !(soft < std::numeric_limits<float>::max())) {
         return false; // the ray meets no triangle of either kind
     }
     tOut = std::min(opaque, soft);
     tOpaqueOut = opaque;
+    if (meshOut != nullptr) {
+        *meshOut = soft < opaque ? softMesh : opaqueMesh;
+    }
     return true;
 }
 
@@ -425,6 +447,18 @@ bool GroundSampler::lowestY(const Armature& armature, const glm::vec3& boundsMin
         return false; // nothing sampled
     }
     out = minY;
+    return true;
+}
+
+bool GroundSampler::hairLowestY(const Armature& armature, float& out) const {
+    if (!armature.hasSkeleton() || m_samples.empty()) {
+        return false;
+    }
+    ensurePosed(armature);
+    if (!m_worldHasHair) {
+        return false;
+    }
+    out = m_worldLowestHair;
     return true;
 }
 

@@ -35,7 +35,9 @@
 //
 // Pass:    the HDR scene pass (HdrTarget), through every mesh pipeline of ScenePipelines: opaque,
 //          transparent, the transmission pair, wire, hidden-line — and, compiled with
-//          MESH_CUTOUT as meshcutout.frag.spv, the cartoon renderer's cut cards.
+//          MESH_CUTOUT as meshcutout.frag.spv, the masked cards of every lit mode (cut along
+//          their masks, with depth: the cartoon renderer's rule, or the photoreal modes' test of
+//          each sample).
 // Inputs:  set 0.0 the camera/lighting UBO (camera_ubo.glsl); set 1.0-10 the material maps
 //          (MaterialBinding, mesh.h: 10 is the cartoon map); set 2.3 the model's material buffer
 //          (material.glsl); set 3 the IBL maps + shadow map; push: MeshPushConstants (mesh.h: the
@@ -122,10 +124,92 @@ const float PI = 3.14159265359;
 #include "toon_record.glsl"   // the cartoon record's layout (what toonShade writes for the line passes)
 #include "toon.glsl"          // toonShade: the cartoon renderer's surface (mode 5)
 
+#ifdef MESH_CUTOUT
+// THE STANDARD SAMPLE LOCATIONS (the Vulkan specification's table, which desktop devices use:
+// VkPhysicalDeviceLimits::standardSampleLocations), as offsets from the pixel's centre in pixels —
+// where each of the pass's samples lies, for the photoreal cut's test of the mask at each. (On a
+// device that places its samples elsewhere the test is made a little off its sample: the coverage
+// it counts is still the pixel's.)
+vec2 cutSampleOffset(int count, int i) {
+    if (count == 2) {
+        return i == 0 ? vec2(0.25, 0.25) : vec2(-0.25, -0.25);
+    }
+    if (count == 4) {
+        const vec2 at4[4] = vec2[](vec2(-0.125, -0.375), vec2(0.375, -0.125), vec2(-0.375, 0.125), vec2(0.125, 0.375));
+        return at4[i];
+    }
+    if (count == 8) {
+        const vec2 at8[8] = vec2[](vec2(0.0625, -0.1875), vec2(-0.0625, 0.1875), vec2(0.3125, 0.0625),
+                                   vec2(-0.1875, -0.3125), vec2(-0.3125, 0.3125), vec2(-0.4375, -0.0625),
+                                   vec2(0.1875, 0.4375), vec2(0.4375, -0.4375));
+        return at8[i];
+    }
+    return vec2(0.0);
+}
+
+// THE PHOTOREAL CUT (every lit mode but the cartoon's; 2026-12-18): which of the pixel's samples
+// this card covers SOLIDLY — with its depth, so a card hides what lies behind it and is hidden by
+// what lies in front, whatever order the cards are drawn in. (Blended and sorted mesh by mesh, as
+// they were, a hair's scalp cap — one mesh, solid on top — came in front of the cards lying on it
+// and was drawn over them, and the hair was a thin veil where a render has hair.)
+// HOW MANY: never more than the card's COVERAGE of the pixel allows (@p coverage: the mask over
+// the pixel's whole footprint — its mip chain's average, the share of the pixel the strands cover —
+// times the opacity): floor(coverage x samples); the FRINGE, the card's second draw, blends what is
+// left into the other samples, so the pixel is covered by the share of it the strands really
+// cover, as by a path tracer's many samples. WHICH: those where the mask, read over the sample's
+// own footprint (the samples half a pixel apart at 4x: a level of detail finer than the pixel's),
+// is highest, and a half at least, so a solid sample lies on a strand. (Cut wherever the sample's
+// mask was a half, as it was first, the pixel's coverage was the mask THRESHOLDED at a coarse level
+// of its mip chain: where strands are sparse they vanished, and where they are dense — a lock
+// seen from a little way off — the card came out solid black with stepped edges, where a render
+// has a soft lock the skin shows through.) Equal samples — a solid card's — are taken in an order
+// turned by a dither fixed on the map's texels, so two layers of a half-transparent card keep
+// different samples and do not hide each other.
+int photorealCut(int samples, float coverage) {
+    vec2  dx = dFdx(vUv);
+    vec2  dy = dFdy(vUv);
+    // (A sample's own footprint: the pixel's, narrowed to the samples' spacing — the level of
+    // detail is the sampler's own from there.)
+    float spacing = inversesqrt(float(samples));
+    float mask[8];
+    for (int i = 0; i < samples; ++i) {
+        vec2 o = cutSampleOffset(samples, i);
+        mask[i] = textureGrad(uDiffuse, vUv + dx * o.x + dy * o.y, dx * spacing, dy * spacing).a;
+    }
+    float dither = fract(52.9829189 * fract(dot(floor(vUv * 2048.0), vec2(0.06711056, 0.00583715))));
+    int   turn = int(dither * float(samples));
+    int   want = int(floor(clamp(coverage, 0.0, 1.0) * float(samples) + 1.0e-3));
+    int   keep = 0;
+    for (int n = 0; n < want; ++n) {
+        int   best = -1;
+        float bestMask = 0.5 - 1.0e-6; // (a half at least)
+        for (int j = 0; j < samples; ++j) {
+            int i = (j + turn) % samples;
+            if ((keep & (1 << i)) == 0 && mask[i] > bestMask) {
+                best = i;
+                bestMask = mask[i];
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        keep |= 1 << best;
+    }
+    return keep;
+}
+#endif
+
 // The shading proper (main() below wraps it with the selection highlight). Every mode returns
-// from here with outColor (and, in the PBR opaque case, outSpec) written.
+// from here with outColor (and, in the PBR mode, outSpec) written.
 void shade() {
-    outSpec = vec4(0.0); // only the PBR opaque path routes specular here
+    // Only the PBR paths route specular into attachment 1, and the cartoon's opaque pass its
+    // RECORD (toon.glsl); every other draw must leave what lies there as it is, since the
+    // transparent pipelines BLEND the attachment (blendColorAttachment1, 2026-12-18): alpha 0 under
+    // the over blend, nothing added under the add — and 1 under the transmission's MULTIPLY (kind
+    // 4), which a 0 would turn into an erasure: the cartoon renderer's record under an eye's clear
+    // shell was wiped, and the lines round the eye came out a pixel thinner (found by the suite's
+    // exact compare of the cartoon gallery).
+    outSpec = abs(mod(pc.meta.y, 8.0) - 4.0) < 0.5 ? vec4(1.0) : vec4(0.0);
     // pc.meta.y packs the DRAW KIND (its low 3 bits — the rest is the selected joint, read by
     // the vertex stage). Kinds beyond the lit passes: the hidden-line DEPTH FILL (3) has every
     // color write masked in its pipeline — nothing to shade, so return before any texture
@@ -209,7 +293,9 @@ void shade() {
 #ifdef MESH_CUTOUT
     // THE CUTOUT VARIANT (this file compiled with MESH_CUTOUT, as meshcutout.frag.spv): a masked
     // card — hair, lashes, brows, a leaf — drawn as a SOLID surface cut along its mask, through
-    // the opaque pipeline's state. The cartoon renderer draws such cards this way: a blended card
+    // the opaque pipeline's state (ScenePipelines::cardCutout). EVERY lit mode draws such cards
+    // this way since 2026-12-18, the photoreal ones by photorealCut (above: each sample tests the
+    // mask where it lies). THE CARTOON RENDERER cut them first, by the rule below: a blended card
     // writes no depth and records nothing for the line passes, so its lines would be those of
     // whatever is behind it, and in a line drawing it would not be there at all. WHAT IS CUT IS
     // THE MASK — the texture's own alpha — whatever the material says beside it: hair is often
@@ -233,7 +319,7 @@ void shade() {
     // the only shader here that does. If cut edges ever show wrong mip levels or tone borders on
     // some driver, the fix is `demote` (GL_EXT_demote_to_helper_invocation, core in Vulkan 1.3),
     // or no kill at all: write gl_SampleMask[0] = 0 and shade on.
-    {
+    if (int(cam.params.x + 0.5) == 5) {
         // LASHES AND A BROW (pc.meta.z 3 / 4: Mesh::isLashZone / isBrowZone) are gathered much
         // further: a drawing's lash line is ONE stroke along the lid and a brow one shape — not
         // hairs. A brow is cut lower still, so it thickens; LASHES are cut where they are DENSE:
@@ -253,6 +339,36 @@ void shade() {
         }
         gl_SampleMask[0] = (1 << covered) - 1;
         alpha = 1.0;
+    } else {
+        int samples = clamp(int(cam.toonE.a + 0.5), 1, 8);
+        int keep = photorealCut(samples, alpha);
+        if (drawKind > 0.5) {
+            // THE FRINGE — the card's second draw, in the transparent pass (Scene::recordTransparent;
+            // ScenePipelines::cardFringe: blended, no depth write): WHAT THE CUT LEFT of the
+            // pixel's coverage. `alpha` is the mask over the whole pixel's footprint by now (the
+            // base color texel above), times the opacity; the cut has counted `cut` of it; the
+            // rest goes, blended, into the samples the cut left open — a strand thinner than the
+            // samples' spacing, which the cut misses or breaks into dots, comes out a faint,
+            // whole strand, as the path tracer's many samples give it; a lock whose strands cover
+            // two thirds of the pixel is two thirds there. The cut never counts more than `alpha`,
+            // so the pixel's coverage comes out at `alpha` — where the cut accounts for all of it,
+            // a strand's core, nothing is added. (The samples the
+            // cut kept are left out by the mask below and by the depth test: this draw's depth is
+            // the cut draw's, and the test is LESS.)
+            float cut = float(bitCount(keep)) / float(samples);
+            float rest = cut < 1.0 ? clamp((alpha - cut) / (1.0 - cut), 0.0, 1.0) : 0.0;
+            if (rest < 1.0 / 255.0) {
+                discard;
+            }
+            gl_SampleMask[0] = ~keep;
+            alpha = rest;
+        } else {
+            if (keep == 0) {
+                discard;
+            }
+            gl_SampleMask[0] = keep;
+            alpha = 1.0;
+        }
     }
 #endif
 
@@ -617,6 +733,18 @@ void shade() {
             ao *= mix(1.0, paramTexel.b, surf.extra.z);
         }
         float specAo = ao * ao;
+#ifdef MESH_CUTOUT
+        // A MASKED CARD (hair, lashes, a leaf) takes the environment's reflection as the plain split
+        // sum (2026-12-18): specAo = ao here, and below no grazing damping, no fade with roughness
+        // and no coat fade. Those measures were tuned on SKIN, against the wet look a broad lobe
+        // gave it; on cards of hair they took most of the reflection away, and a head of frizzy
+        // hair read 15 % (key-lit side) to 34 % (back) darker than a Cycles render of it, its curls
+        // with no sheen. With the plain split sum the same hair's radiance came within 0-7 % of the
+        // render's, and 10-14 % under it once the card shadow rule of key_shadow.glsl shades its
+        // inner layers too (measured on whole-coverage hair pixels: CLAUDE.md, THE HAIR IN THE
+        // VIEWPORT).
+        specAo = ao;
+#endif
 
         // Environment diffuse: per-normal irradiance from the SH bake (sampled through the environment
         // rotation), Fresnel-split so grazing angles hand energy to the specular.
@@ -672,6 +800,9 @@ void shade() {
         // smooth cornea keeps its grazing glint, rough skin dries out. specWeight already carries
         // the per-texel spec mask (≤ 1 by construction).
         float grazing = brdf.y * specWeight * (1.0 - rough);
+#ifdef MESH_CUTOUT
+        grazing = brdf.y * specWeight; // a card's: undamped (see specAo above)
+#endif
         // A rough lobe's gathered environment light is the same light the diffuse term already
         // integrates — the split-sum overshoots it, and what remains reads as a milky veil pinned
         // to the roughness map's brightest (roughest) blotches, worst on the environment-lit back
@@ -679,6 +810,9 @@ void shade() {
         // rises: gone by rough ≈ 0.95, at half strength ≈ 0.7 — broad-rough skin keeps only a
         // whisper of sheen, while the smooth cornea/lips (rough ≲ 0.45) are untouched.
         float envSpecFade = 1.0 - smoothstep(0.45, 0.95, rough);
+#ifdef MESH_CUTOUT
+        envSpecFade = 1.0; // a card's: no fade with roughness (see specAo above)
+#endif
         specSum +=
             prefiltered * (f0Env * brdf.x + grazing) * specScale * horizon * specAo * envSpecFade;
 
@@ -729,6 +863,10 @@ void shade() {
             // grazing energy alone re-glazed figures whose coat IS their main specular).
             float grazingC = brdfC.y * (1.0 - tcRough);
             float coatFade = 1.0 - 0.75 * smoothstep(0.6, 1.0, tcRough);
+#ifdef MESH_CUTOUT
+            grazingC = brdfC.y; // a card's coat: undamped and unfaded (see specAo above)
+            coatFade = 1.0;
+#endif
             specSum += preC * (f0c * brdfC.x + grazingC) * specScale * horizon * specAo *
                        coatFade * tcWeight;
         }
@@ -767,6 +905,7 @@ void shade() {
         if (mode == 14) {
             if (drawKind > 3.5) { // a transmissive zone: its reflection added over an untouched frame
                 outColor = drawKind > 4.5 ? vec4(specSum * exposure, 0.0) : vec4(1.0);
+                outSpec = drawKind > 4.5 ? vec4(0.0) : vec4(1.0); // (the multiply leaves the specular as it is)
                 gTransmitShaded = true;
                 return;
             }
@@ -778,6 +917,13 @@ void shade() {
         // back light — the portrait rim that lifts the dark side off the background (what a studio
         // photographer adds precisely because the unlit side of a subject otherwise goes flat/dark).
         float rimEdge = pow(1.0 - ndv, 3.0) * max(dot(n, normalize(cam.rimDir.xyz)), 0.0);
+#ifdef MESH_CUTOUT
+        // ... but NOT ON A MASKED CARD (2026-12-18): the rim is an edge where a surface grazes
+        // the view, and a hair card is a flat strip seen edge-on everywhere inside the hair, not
+        // at its silhouette — every strip lit up as a grey-blue streak, and the hair read as
+        // stringy and see-through where a render (which has no rim) has a dark, soft mass.
+        rimEdge = 0.0;
+#endif
         specSum += cam.rimColor.rgb * rimEdge * rimInt * ao; // no rim glow inside cavities
 
         // TRANSMISSION (transmission.x weight, .w the index, .z thin-walled, transmissionColor the
@@ -817,21 +963,35 @@ void shade() {
         // blur's kernel scale — skin ~0.9, cloth/props 0, eyes ~0, backdrop 0); the transparent
         // pass keeps real blend opacity (its pipeline doesn't write alpha, but the blend factors
         // read it). SPECULAR routing: the opaque pass writes it to attachment 1 so the SSS blur
-        // can't smear it (the blur's V pass adds it back); the transparent pass can't write
-        // attachment 1 (masked) — its specular stays in-line, fine because its pixels aren't
-        // blurred (SSS mask ≈ 0 under the clear shells).
+        // can't smear it (the blur's V pass adds it back), and so does the transparent pass, WITH
+        // ITS ALPHA: its pipelines blend attachment 1 as they blend the color, so a layer covers
+        // the specular of what lies beneath by the share it covers the pixel, and the
+        // transmission's multiply draw lets that specular through as it lets the color through
+        // (2026-12-18). Kept in-line, as the transparent pass's specular was, the specular of the
+        // skin or the strands under a half-covering hair card came back at full strength over the
+        // card — white sparkles all over a head of hair — and a layer's own glints were blurred by
+        // the SSS of the skin beneath it.
         if (drawKind > 4.5) { // the transmission's ADD draw: the zone's own light over the frame
-            outColor = vec4((color + specSum) * alpha, 0.0);
+            outColor = vec4(color * alpha, 0.0);
+            outSpec = vec4(specSum * alpha, 0.0);
             return;
         }
         if (drawKind > 3.5) { // … and its MULTIPLY draw: what it lets through
             outColor = vec4(transmittance, 1.0);
+            outSpec = vec4(transmittance, 1.0);
             return;
         }
         if (drawKind > 0.5) { // draw kind 1 = the transparent pass
-            outColor = vec4(color + specSum, alpha);
+            outColor = vec4(color, alpha);
+            outSpec = vec4(specSum, alpha);
         } else {
+#ifdef MESH_CUTOUT
+            // (A cut card is no skin: the screen-space subsurface blur would smear its strands
+            // into each other. Its translucency stays in its shading, the wrapped light above.)
+            outColor = vec4(color, 0.0);
+#else
             outColor = vec4(color, sssLocal);
+#endif
             outSpec = vec4(specSum, 0.0);
         }
         return;
@@ -852,6 +1012,9 @@ void shade() {
     // a thin edge on grazing angles facing the back light, separating the figure from the background.
     float fillNdl = max(dot(n, normalize(cam.fillDir.xyz)), 0.0);
     float rimEdge = pow(1.0 - ndv, 3.0) * max(dot(n, normalize(cam.rimDir.xyz)), 0.0);
+#ifdef MESH_CUTOUT
+    rimEdge = 0.0; // (a masked card has no silhouette of its own to rim: see the PBR branch)
+#endif
 
     vec3 lighting = cam.ambient.rgb + cam.lightColor.rgb * ndlWrap + cam.fillColor.rgb * fillNdl * 0.5;
     vec3 color = albedo * (lighting + cam.lightColor.rgb * sss) + specular

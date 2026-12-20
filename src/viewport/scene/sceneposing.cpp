@@ -92,7 +92,9 @@ Model* Scene::selectedStaticModel() {
         return nullptr;
     }
     Model* model = modelOrNull(selectedModelIndex());
-    return (model != nullptr && !model->hasSkeleton()) ? model : nullptr;
+    // (Not a model attached to a figure, though it may have no bones of its own to pose: her hair
+    // goes where she goes, and has no place, turn or scale of its own.)
+    return (model != nullptr && !model->hasSkeleton() && !model->isAttached()) ? model : nullptr;
 }
 
 const Model* Scene::selectedStaticModel() const {
@@ -288,7 +290,36 @@ void Scene::setIkGrabOnSegment(float share) {
 
 bool Scene::figureGroundGap(float& lowestY) const {
     const Model* fig = figureModel();
-    return fig != nullptr && fig->groundGap(lowestY);
+    if (fig == nullptr || !fig->groundGap(lowestY)) {
+        return false;
+    }
+    // (… and her attached hair's part that rides her: a cap, the held part of a lock — the hair
+    // that hangs is no part of where she stands.)
+    for (const Model* attached : fig->attachments()) {
+        float y = 0.0f;
+        if (attached->groundGap(y)) {
+            lowestY = std::min(lowestY, y);
+        }
+    }
+    return true;
+}
+
+bool Scene::figureHairLowest(float& lowestY) const {
+    // (The ACTIVE figure's — the posing target's, also while a hair of hers is the selection.)
+    const Model* fig = modelOrNull(activeFigureIndex());
+    if (fig == nullptr) {
+        return false;
+    }
+    // (Her own hair, and her attached hair's.)
+    bool any = fig->hairLowestY(lowestY);
+    for (const Model* attached : fig->attachments()) {
+        float y = 0.0f;
+        if (attached->hairLowestY(y)) {
+            lowestY = any ? std::min(lowestY, y) : y;
+            any = true;
+        }
+    }
+    return any;
 }
 
 void Scene::translateModelY(int index, float dy) {
@@ -299,7 +330,7 @@ void Scene::translateModelY(int index, float dy) {
 
 bool Scene::beginLandingBounce(int index, float impactSpeed) {
     Model* model = modelOrNull(index);
-    return model != nullptr && model->hasSkeleton() && model->beginLandingBounce(impactSpeed);
+    return model != nullptr && model->isFigure() && model->beginLandingBounce(impactSpeed);
 }
 
 bool Scene::landingBounceTick(int index, float seconds) {
@@ -309,7 +340,7 @@ bool Scene::landingBounceTick(int index, float seconds) {
 
 bool Scene::tickSoftBody(int index, float dt) {
     Model* model = modelOrNull(index);
-    return model != nullptr && model->hasSkeleton() && model->tickSoftBody(dt);
+    return model != nullptr && model->isFigure() && model->tickSoftBody(dt);
 }
 
 bool Scene::softBodyMoving(int index) const {
@@ -319,7 +350,7 @@ bool Scene::softBodyMoving(int index) const {
 
 void Scene::primeSoftBody(int index) {
     Model* model = modelOrNull(index);
-    if (model != nullptr && model->hasSkeleton()) {
+    if (model != nullptr && model->isFigure()) {
         model->primeSoftBody();
     }
 }
@@ -330,12 +361,15 @@ void Scene::settleSoftBody(int index) {
     }
 }
 
-void Scene::applySoftBodySettings() {
-    for (auto& model : m_models) {
-        if (model->hasSkeleton()) {
-            model->applySoftBodySettings();
+std::vector<int> Scene::applySoftBodySettings() {
+    std::vector<int> woken;
+    for (std::size_t i = 0; i < m_models.size(); ++i) {
+        // (A figure's attached hair is put under the new settings with her: Armature::applySoftBodySettings.)
+        if (m_models[i]->isFigure() && m_models[i]->applySoftBodySettings()) {
+            woken.push_back(static_cast<int>(i));
         }
     }
+    return woken;
 }
 
 float Scene::breastSwingDeg(int side) const {
@@ -387,7 +421,7 @@ void Scene::endLandingBounce(int index) {
 
 bool Scene::beginHangFeetLanding(int index) {
     Model* model = modelOrNull(index);
-    return model != nullptr && model->hasSkeleton() && model->beginHangFeetLanding();
+    return model != nullptr && model->isFigure() && model->beginHangFeetLanding();
 }
 
 void Scene::poseHangFeet(int index, float hang) {

@@ -16,12 +16,14 @@
 
 #include "camera.h"
 #include "cameraubo.h"
+#include "envlever.h" // envSet: POSESTUDIO_CARDS_BLENDED
 #include "iblmaps.h"
 #include "lineoverlay.h"
 #include "model.h"
 #include "modeldata.h"
 #include "outlinepass.h"
 #include "scenepipelines.h"
+#include "shadowmap.h" // the shadow map's render pass, which the card pipeline builds against
 #include "shadowpass.h"
 #include "splatcloud.h"
 #include "vulkancontext.h"
@@ -31,8 +33,10 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <vector>
 
@@ -121,11 +125,16 @@ bool Scene::showSkeleton() const { return m_lineOverlay->showSkeleton(); }
 
 void Scene::setVrPointerLines(std::vector<PointerLine> lines) { m_lineOverlay->setPointerLines(std::move(lines)); }
 
-bool Scene::addModel(const ModelData& data) {
+bool Scene::addModel(const ModelData& data, int attachTo) {
+    // (A model is attached to a FIGURE alone: one with a skeleton of its own that is attached to none.)
+    Model* figure = modelOrNull(attachTo);
+    if (figure != nullptr && !figure->isFigure()) {
+        figure = nullptr;
+    }
     std::unique_ptr<Model> model = std::make_unique<Model>(m_context, data, m_pipelines->materialSetLayout(),
                                                            m_pipelines->poseSetLayout(),
                                                            m_pipelines->fallbackDiffuse(),
-                                                           m_pipelines->fallbackNormal());
+                                                           m_pipelines->fallbackNormal(), figure);
     // A model with no mesh to draw (a file of points or lines alone: no mesh with a triangle) is
     // NOT kept. It has no bounds and no surface, so nothing could pick, select or delete it —
     // yet it counted as a model, was written into a project by its source path and came back
@@ -135,6 +144,19 @@ bool Scene::addModel(const ModelData& data) {
     }
     ++m_modelsRevision;
     m_models.push_back(std::move(model));
+    // THE SHADE OF WHAT IS FITTED ONTO HER (Model::refreshAttachmentOcclusion): her skin under the
+    // new arrival — new vertex buffers of hers, so the frames in flight are waited for first.
+    if (figure != nullptr && m_models.back()->isAttached()) {
+        vkDeviceWaitIdle(m_context.device());
+        // (The model is in the scene by now: a shade that cannot be made — new vertex buffers the
+        // device has no room for — leaves her skin as it was, and the hair attached all the same.
+        // Thrown on from here, the caller read "nothing was added" with a model added.)
+        try {
+            figure->refreshAttachmentOcclusion();
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "[hair] the shade of what is fitted onto her was not made: %s\n", e.what());
+        }
+    }
     // The new arrival is NOT selected (2026-11-06; the user: "when an object is brought into a
     // scene it should not be selected by default" — until then every import arrived outlined).
     // The selection stays as it was; a figure imported into an empty scene is the posing target
@@ -177,9 +199,19 @@ void Scene::buildSplatOccluderPipeline(VkRenderPass renderPass, const std::vecto
     m_pipelines->buildDepthCutout(m_context, renderPass, vertSpirv, fragSpirv);
 }
 
-void Scene::buildCartoonCutoutPipeline(VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+void Scene::buildCardCutoutPipeline(VkRenderPass renderPass, const std::vector<char>& vertSpirv,
+                                    const std::vector<char>& fragSpirv) {
+    m_pipelines->buildCardCutout(m_context, renderPass, vertSpirv, fragSpirv);
+}
+
+void Scene::buildShadowCutoutPipeline(const std::vector<char>& vertSpirv, const std::vector<char>& fragSpirv) {
+    m_pipelines->buildShadowCutout(m_context, m_shadowPass->shadowMap().renderPass(), vertSpirv, fragSpirv,
+                                   ShadowPass::kDepthBiasConstant, ShadowPass::kCardDepthBiasSlope);
+}
+
+void Scene::buildOutlineCutoutPipeline(VkRenderPass maskPass, const std::vector<char>& vertSpirv,
                                        const std::vector<char>& fragSpirv) {
-    m_pipelines->buildToonCutout(m_context, renderPass, vertSpirv, fragSpirv);
+    m_pipelines->buildOutlineCutout(m_context, maskPass, vertSpirv, fragSpirv);
 }
 
 void Scene::writeCameraUbo(const Camera& camera, uint32_t frameIndex) {
@@ -318,14 +350,16 @@ void Scene::setSelectedModel(int index) {
     }
     // The outgoing selection's joint selection goes away — a joint
     // selection on a model that isn't the selection would contradict the outline.
-    if (previous >= 0 && m_models[static_cast<std::size_t>(previous)]->hasSkeleton()) {
+    if (previous >= 0 && m_models[static_cast<std::size_t>(previous)]->isFigure()) {
         m_models[static_cast<std::size_t>(previous)]->setSelectedBone(-1);
     }
     m_selectedModel = index;
     m_selectedZone = -1; // another object: the Materials tab shows its first zone until a click or a pick
-    if (index >= 0 && m_models[static_cast<std::size_t>(index)]->hasSkeleton()) {
+    if (index >= 0 && m_models[static_cast<std::size_t>(index)]->isFigure()) {
         m_activeFigure = index; // the selected figure is the posing target
     }
+    // (A hair attached to a figure, selected, is an object of its own: the figure it is attached to
+    // stays the posing target, and nothing of hers is posed while it is the selection — figureModel.)
 }
 
 bool Scene::framingBounds(glm::vec3& outMin, glm::vec3& outMax) const {
@@ -339,7 +373,20 @@ bool Scene::framingBounds(glm::vec3& outMin, glm::vec3& outMax) const {
 void Scene::removeModel(std::size_t index) {
     if (index < m_models.size()) {
         ++m_modelsRevision;
+        // (An attached model leaves its figure's skin as the rest of what she wears shades it:
+        // Model::refreshAttachmentOcclusion, once it has gone. The device is idle — deleteModel.)
+        Model* figure = nullptr;
+        if (const Model* host = m_models[index]->attachedTo(); host != nullptr) {
+            for (const std::unique_ptr<Model>& candidate : m_models) {
+                if (candidate.get() == host) {
+                    figure = candidate.get();
+                }
+            }
+        }
         m_models.erase(m_models.begin() + static_cast<std::ptrdiff_t>(index));
+        if (figure != nullptr) {
+            figure->refreshAttachmentOcclusion();
+        }
         m_pinPointMark = PinPointRef{}; // (a lit joined-pin marker names its model by index: the next hover lights it again)
         // Keep the active figure pointing at the same model (indices above shift down); the
         // deleted figure itself falls back to the first remaining one. The selection likewise
@@ -356,6 +403,34 @@ void Scene::removeModel(std::size_t index) {
             --m_selectedModel;
         }
     }
+}
+
+std::vector<int> Scene::attachmentsOf(int index) const {
+    std::vector<int> out;
+    const Model*     model = modelOrNull(index);
+    if (model == nullptr) {
+        return out;
+    }
+    for (const Model* attached : model->attachments()) {
+        for (std::size_t i = 0; i < m_models.size(); ++i) {
+            if (m_models[i].get() == attached) {
+                out.push_back(static_cast<int>(i));
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+int Scene::attachedToIndex(int index) const {
+    const Model* model = modelOrNull(index);
+    const Model* figure = model != nullptr ? model->attachedTo() : nullptr;
+    for (std::size_t i = 0; figure != nullptr && i < m_models.size(); ++i) {
+        if (m_models[i].get() == figure) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
 }
 
 void Scene::clearModels() {
@@ -395,7 +470,15 @@ void Scene::recordShadowPass(VkCommandBuffer cmd, uint32_t frameIndex) {
     // since this pass always runs first).
     m_keyLightDir = keyLightDirection(m_lighting, isPbr());
     if (m_shadowPass->fit(m_models, m_keyLightDir, m_lighting.shadowsEnabled)) {
-        m_shadowPass->record(cmd, m_models, frameIndex);
+        // THE MASKED CARDS CAST (2026-12-18) where the photoreal modes cut them (record()): hair
+        // on the forehead, the face and the floor, hair over the hair beneath it. Not in the
+        // cartoon renderer, whose tones and floor shadow stay as they were drawn, nor while
+        // POSESTUDIO_CARDS_BLENDED=1 draws the cards blended as before;
+        // POSESTUDIO_CARDS_NO_SHADOW=1 leaves their shadow out alone (the A/B).
+        static const bool cardsBlended = envSet("POSESTUDIO_CARDS_BLENDED");
+        static const bool cardsNoShadow = envSet("POSESTUDIO_CARDS_NO_SHADOW");
+        const bool cardsCast = !cardsBlended && !cardsNoShadow && shadeModeSpec().fragMode != kFragModeToon;
+        m_shadowPass->record(cmd, m_models, frameIndex, cardsCast ? m_pipelines->shadowCutout() : nullptr);
     }
 }
 
@@ -408,7 +491,8 @@ bool Scene::recordOutlinePass(VkCommandBuffer cmd, const Camera& camera, uint32_
     // (A splat scene's order slot as recordSplats picks it: VR Mode's eyes share slot 0.)
     const uint32_t orderSlot = splatOrderSlot(frameIndex, asyncSort);
     return m_outlinePass->record(cmd, camera, frameIndex, mask, *m_models[static_cast<std::size_t>(selected)],
-                                 m_pipelines->cameraSet(frameIndex), orderSlot, asyncSort);
+                                 m_pipelines->cameraSet(frameIndex), orderSlot, asyncSort, m_pipelines->outlineCutout(),
+                                 m_pipelines->iblSet());
 }
 
 void Scene::recordOverlays(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex) {
@@ -433,8 +517,16 @@ void Scene::recordLineOverlay(VkCommandBuffer cmd, const Camera& camera, uint32_
                           selectedLight(), m_pinPointMark, frameIndex);
 }
 
-void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex) {
+void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex,
+                   const std::function<void()>& underSeeThrough) {
     const VulkanPipeline* wire = m_pipelines->wire();
+    bool                  underDrawn = false;
+    const auto            drawUnder = [&]() {
+        if (underSeeThrough && !underDrawn) {
+            underSeeThrough();
+            underDrawn = true;
+        }
+    };
 
     // The mode's row, with one substitution: on a device without fillModeNonSolid there is no
     // wire pipeline, and a row whose drawing IS the wires (Wireframe, Hidden Line) would leave
@@ -487,22 +579,42 @@ void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameInde
             for (const std::unique_ptr<Model>& model : m_models) {
                 model->recordOpaque(cmd, opaque.layout(), frameIndex, !m_cleanFrame);
             }
-            // THE CARTOON RENDERER draws the MASKED CARDS — hair, lashes, brows — as solid
-            // surfaces cut along their masks, here, with the opaque meshes: blended, a card
-            // writes no depth and records nothing for the line passes, so the lines drawn over
-            // a head of hair would be those of the scalp under it.
-            const VulkanPipeline* cutout = spec.fragMode == kFragModeToon ? m_pipelines->toonCutout() : nullptr;
+            // The MASKED CARDS — hair, its scalp cap, lashes, brows — are drawn as solid
+            // surfaces cut along their masks, here, with the opaque meshes (meshcutout.frag):
+            // they write depth, so a card is hidden by what lies in front of it and hides what
+            // lies behind, whatever order they come in. THE CARTOON RENDERER cuts every masked
+            // card (blended, a card writes no depth and records nothing for the line passes, so
+            // the lines drawn over a head of hair would be those of the scalp under it); THE
+            // PHOTOREAL MODES every one that does not transmit (2026-12-18: blended and sorted
+            // mesh by mesh, a hair's scalp cap — solid on top — was drawn over the cards lying on
+            // it, and the cards were a thin veil where a render has hair).
+            // POSESTUDIO_CARDS_BLENDED=1 blends them in the photoreal modes, as before.
+            static const bool     cardsBlended = envSet("POSESTUDIO_CARDS_BLENDED");
+            const bool            cartoon = spec.fragMode == kFragModeToon;
+            const CardCut         cutRule = cartoon ? CardCut::Cartoon : CardCut::Photoreal;
+            const VulkanPipeline* cutout = (cartoon || !cardsBlended) ? m_pipelines->cardCutout() : nullptr;
             // ... and leaves an eye's DRESSING out (Mesh::isEyeDressing: the lids' shadow shell,
             // the tear line) once the picture is a cartoon: a drawn eye's white is white.
             const bool noEyeDressing = spec.fragMode == kFragModeToon && m_toon.cartoon >= 0.3f;
             if (cutout != nullptr) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cutout->handle());
                 for (const std::unique_ptr<Model>& model : m_models) {
-                    model->recordCutoutCards(cmd, cutout->layout(), frameIndex, !m_cleanFrame, noEyeDressing);
+                    model->recordCutoutCards(cmd, cutout->layout(), frameIndex, cutRule, !m_cleanFrame, noEyeDressing);
                 }
             }
+            // THE FLOOR GRID between the solid and the see-through (the header says why), and the
+            // mesh pipelines' scene-wide sets bound again after it: its own pipeline bound the
+            // scene's set 3 at its index 0.
+            if (underSeeThrough) {
+                drawUnder();
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque.layout(), 0, 1,
+                                        &cameraSet, 0, nullptr);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque.layout(), 3, 1,
+                                        &iblSet, 0, nullptr);
+            }
             // ... then every model's see-through meshes, sorted together.
-            recordTransparent(cmd, camera, frameIndex, /*skipCutoutCards=*/cutout != nullptr, noEyeDressing);
+            recordTransparent(cmd, camera, frameIndex, cutout != nullptr ? std::optional<CardCut>(cutRule) : std::nullopt,
+                              noEyeDressing);
         } else if (spec.fill == FillKind::HiddenLine) {
             // Depth only (color writes masked): the surface hides what's behind it and shows the
             // viewport's clear color; the wire pass then draws only the edges facing the camera.
@@ -521,13 +633,15 @@ void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameInde
             }
         }
     }
+    // The floor grid in the other fills, and in an empty scene: last, where it always was.
+    drawUnder();
     // (The line overlays — skeleton, pins, light markers, the orthographic floor line — are NOT
-    // recorded here: the renderer draws the floor grid next and calls recordLineOverlay after
-    // it, so that the markers stand over the grid and its contact shadow.)
+    // recorded here: the renderer calls recordLineOverlay after this, so that the markers stand
+    // over the grid and its contact shadow.)
 }
 
-void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex, bool skipCutoutCards,
-                              bool skipEyeDressing) {
+void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex,
+                              std::optional<CardCut> cutCards, bool skipEyeDressing) {
     // Transparent pass: alpha-blended, depth-write off, drawn after all opaque geometry so
     // it blends over what's behind it (e.g. the eye's moisture/cornea over the iris).
     // EVERY model's transparent meshes are sorted back-to-front TOGETHER, by their posed
@@ -535,14 +649,19 @@ void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_
     // translucent object imported first before a figure's eye behind it, and a bind-pose
     // key mis-ordered the shells of a figure lying on its back.
     const glm::vec3 camPos = camera.position();
+    // A photoreal cut card is drawn here a second time, as its FRINGE (see the header).
+    static const bool     noFringe = envSet("POSESTUDIO_CARDS_NO_FRINGE");
+    const VulkanPipeline* fringePipeline =
+        (cutCards && *cutCards == CardCut::Photoreal && !noFringe) ? m_pipelines->cardFringe() : nullptr;
     m_transparentScratch.clear();
     for (const std::unique_ptr<Model>& model : m_models) {
         for (const Mesh* mesh : model->transparentMeshes()) {
-            if ((skipCutoutCards && mesh->isCutoutCard()) || (skipEyeDressing && mesh->isEyeDressing())) {
+            const bool cut = cutCards && mesh->isCutCard(*cutCards);
+            if ((cut && fringePipeline == nullptr) || (skipEyeDressing && mesh->isEyeDressing())) {
                 continue;
             }
             const glm::vec3 d = model->posedCentroid(*mesh) - camPos;
-            m_transparentScratch.push_back({glm::dot(d, d), model.get(), mesh});
+            m_transparentScratch.push_back({glm::dot(d, d), model.get(), mesh, cut});
         }
     }
     std::sort(m_transparentScratch.begin(), m_transparentScratch.end(),
@@ -569,6 +688,11 @@ void Scene::recordTransparent(VkCommandBuffer cmd, const Camera& camera, uint32_
         // (A clean frame — a picture, not the viewport — tints no selected joint.)
         const int highlight = m_cleanFrame ? -1 : draw.model->highlightBone();
         const int twin = m_cleanFrame ? -1 : draw.model->selectedHighlightTwin();
+        if (draw.fringe) {
+            bindPipeline(*fringePipeline);
+            draw.mesh->record(cmd, layout, draw.model->transform(), MeshDrawKind::Transparent, highlight, twin);
+            continue;
+        }
         if (draw.mesh->isTransmissive()) {
             // TRANSMISSION: two draws — the frame behind the zone multiplied by what it
             // lets through (a per-channel tint), then its own reflection and what is
@@ -602,11 +726,11 @@ Model* Scene::figureModel() {
 
 int Scene::activeFigureIndex() const {
     if (m_activeFigure >= 0 && static_cast<std::size_t>(m_activeFigure) < m_models.size() &&
-        m_models[static_cast<std::size_t>(m_activeFigure)]->hasSkeleton()) {
+        m_models[static_cast<std::size_t>(m_activeFigure)]->isFigure()) {
         return m_activeFigure;
     }
     for (std::size_t i = 0; i < m_models.size(); ++i) {
-        if (m_models[i]->hasSkeleton()) {
+        if (m_models[i]->isFigure()) {
             return static_cast<int>(i); // the first figure until one is clicked
         }
     }
@@ -615,7 +739,7 @@ int Scene::activeFigureIndex() const {
 
 void Scene::setActiveFigure(int index) {
     if (index >= 0 && static_cast<std::size_t>(index) < m_models.size() &&
-        m_models[static_cast<std::size_t>(index)]->hasSkeleton()) {
+        m_models[static_cast<std::size_t>(index)]->isFigure()) {
         m_activeFigure = index;
         setSelectedModel(index); // the posing target is the selection (and the outline)
     }

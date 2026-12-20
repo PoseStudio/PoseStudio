@@ -538,6 +538,7 @@ posestudio_check_tool(PoseStudioImportCheck import-check
         tools/importcheck/importdigest.h
         src/viewport/import/meshrepair.cpp
         src/viewport/import/aobaker.cpp
+        src/viewport/import/opacitymask.cpp
         src/viewport/import/texturefinder.cpp
         src/viewport/import/specgloss.cpp
         src/viewport/import/obj/objimporter.cpp
@@ -754,3 +755,15 @@ posestudio_check_tool(PoseStudioMonitorCheck monitor-check
         ${POSESTUDIO_MONITOR_LIBRARIES}
 )
 set_target_properties(PoseStudioMonitorCheck PROPERTIES AUTOMOC ON)
+
+# The guard of the hair (tools/hair): its cards bound where they lie along their locks, and long
+# hair that hangs, swings and lies on what it meets comes to rest and stays out of the head, the
+# body and the floor. It runs the application's own objects of scene/hair/ (std + GLM), linked
+# from posestudio_ik as the IK harness links the Armature's; --digest prints a hash of everything
+# it builds and moves (the proof that a change of the hair's code moved nothing).
+posestudio_check_tool(PoseStudioHairCheck hair-check
+    SOURCES
+        tools/hair/check_hair.cpp
+    LIBRARIES
+        posestudio_ik
+)
