@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 // skinning.glsl — the per-model joint buffer and the DUAL-QUATERNION skinning blend.
 //

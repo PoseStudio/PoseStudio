@@ -195,10 +195,10 @@ In short, you can use PoseStudio for anything, including commercial work, and se
 **[LICENSING.md](LICENSING.md)** explains this in plain terms.
 
 * **Commercial licenses:** to build PoseStudio, or part of it, into a closed-source product or service, ask for a commercial license. See **[LICENSING.md](LICENSING.md#commercial-licenses)**.
-* **Trademarks:** "PoseStudio" and its logo are trademarks of Ion Hatzithomas, and the open-source license doesn't cover them. See the **[trademark policy](TRADEMARKS.md)**.
+* **Trademarks:** "PoseStudio" and its logo are trademarks of PoseFoundation LLC, and the open-source license doesn't cover them. See the **[trademark policy](TRADEMARKS.md)**.
 * **Base figures:** PoseStudio's own base figures are under the **[PoseStudio Content License](CONTENT-LICENSE.md)**, not the AGPL. You can use them in your renders and sell what you make, and you can make and sell your own content for them. You can't redistribute the figures themselves, except as part of PoseStudio.
 
-Copyright © 2026 Ion Hatzithomas and the PoseStudio contributors.
+Copyright © 2026 PoseFoundation LLC and the PoseStudio contributors.
 
 The binary releases also ship the [Qt framework](https://www.qt.io) under the LGPL v3, together with a few other open-source runtime components; their license texts and notices are in the `licenses\` folder next to the app (sources in [`packaging/licenses/`](packaging/licenses/)), and Help → About Qt shows Qt's own notice.
 

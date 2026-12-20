@@ -4,7 +4,8 @@
   (file PoseStudio-Individual-CLA.md). This copy and the gist are the same text: change them
   together. A changed gist asks every contributor to sign again.
   v1.0 (gist revision aea49466b2ccf50c2361ec4a93f1570edc4fdbb7, 2026-11-07) said GPL-3.0 in
-  sections 2 and 6 and had no moral-rights waiver; v1.1 is this text.
+  sections 2 and 6 and had no moral-rights waiver. v1.1 (2026-12-20) added both. v1.2 makes
+  PoseFoundation LLC the other party, once Ion Hatzithomas has assigned the project to it.
 -->
 
 > **This is a copy for reading.** You sign the agreement through
@@ -14,11 +15,11 @@
 > your contributions, your employer. If you contribute for an employer, see the
 > [Corporate CLA](CORPORATE-CLA.md).
 
-# PoseStudio Individual Contributor License Agreement (v1.1)
+# PoseStudio Individual Contributor License Agreement (v1.2)
 
 Thank you for contributing to PoseStudio. This Contributor License Agreement ("Agreement") sets out the rights you grant when you submit a Contribution. It protects you as a contributor and lets the project keep both its open-source and commercial options open.
 
-This Agreement is between **you** and **Ion Hatzithomas**, together with his successors and assigns (the "Maintainer"). A successor or assign includes any company or organization formed to own or steward PoseStudio, such as the planned entity PoseFoundation.
+This Agreement is between **you** and **PoseFoundation LLC**, a [STATE OF FORMATION] limited liability company that owns and stewards PoseStudio, together with its successors and assigns (the "Maintainer"). Earlier versions of this Agreement were made with Ion Hatzithomas, PoseStudio's founder, who has assigned his rights under them to PoseFoundation LLC.
 
 ## 1. Definitions
 
@@ -69,7 +70,7 @@ Unless required by law or agreed in writing, You provide Your Contributions "AS 
 
 ## 8. Assignment
 
-The Maintainer may assign this Agreement, and the rights granted under it, to a successor or assign, including PoseFoundation. You may not assign Your obligations under this Agreement without the Maintainer's written consent.
+The Maintainer may assign this Agreement, and the rights granted under it, to a successor or assign. You may not assign Your obligations under this Agreement without the Maintainer's written consent.
 
 ## 9. Governing law
 

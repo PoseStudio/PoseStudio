@@ -14,7 +14,7 @@
     {
       "guid": "posestudio",
       "name": "PoseStudio",
-      "description": "Free, cross-platform, open-source (GPLv3) 3D character posing, rigging, and rendering application built with C++17, Qt 6, Vulkan, and SQLite, featuring open-licensed Reflex base rigs and OpenUSD/glTF interoperability.",
+      "description": "Free, cross-platform, open-source (AGPL v3) 3D character posing, rigging, and rendering application built with C++17, Qt 6, Vulkan, and SQLite, featuring open-licensed Reflex base rigs and OpenUSD/glTF interoperability.",
       "webpageUrl": {
         "url": "https://posestudio.org"
       },
@@ -22,7 +22,7 @@
         "url": "https://github.com/PoseStudio/PoseStudio"
       },
       "licenses": [
-        "spdx:GPL-3.0-only"
+        "spdx:AGPL-3.0-only"
       ],
       "tags": [
         "3d",

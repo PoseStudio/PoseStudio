@@ -1,7 +1,7 @@
 PoseStudio: license, additional permission and additional terms
 ================================================================
 
-Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 
 PoseStudio is free software: you can redistribute it and/or modify it under the terms of the
 GNU Affero General Public License, version 3, as published by the Free Software Foundation (the
@@ -46,7 +46,8 @@ B. Additional terms (section 7, paragraphs b, c, d, e and f)
     project. Their use is governed by the trademark policy in TRADEMARKS.md.
 
 4.  Names of the licensors and authors (section 7, paragraph d). You may not use the names
-    of PoseStudio's licensors and authors - Ion Hatzithomas and the PoseStudio contributors -
+    of PoseStudio's licensors and authors - PoseFoundation LLC, Ion Hatzithomas and the
+    PoseStudio contributors -
     for publicity, or to promote a product or service, including a modified version of
     PoseStudio, without their prior written permission. The attribution that term 1 requires,
     and a truthful statement that a modified version is based on PoseStudio, are not publicity

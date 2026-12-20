@@ -5,9 +5,9 @@ PoseStudio itself is free software under the GNU Affero General Public
 License v3, with the additional permission and terms in
 LICENSE-ADDITIONAL-TERMS.txt; their texts are LICENSE.txt and
 LICENSE-ADDITIONAL-TERMS.txt, one folder up, and its source code is at
-https://github.com/PoseStudio/PoseStudio. Copyright (C) 2026 Ion Hatzithomas
+https://github.com/PoseStudio/PoseStudio. Copyright (C) 2026 PoseFoundation LLC
 and the PoseStudio contributors. "PoseStudio" and its logo are trademarks of
-Ion Hatzithomas. This folder holds the licenses and notices of the other
+PoseFoundation LLC. This folder holds the licenses and notices of the other
 software that ships next to it in this package.
 
 

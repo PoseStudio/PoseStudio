@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file licensenotice.cpp
@@ -59,7 +59,7 @@ void LicenseNotice::show(QWidget* parent) {
     // based on PoseStudio to preserve; they are not translated (a notice is quoted, not paraphrased).
     box->setText(QStringLiteral("<p><b>PoseStudio %1</b><br>%2<br>%3</p>")
                      .arg(QString::fromLatin1(Constants::APP_VERSION),
-                          QStringLiteral("Copyright &copy; 2026 Ion Hatzithomas and the PoseStudio contributors."),
+                          QStringLiteral("Copyright &copy; 2026 PoseFoundation LLC and the PoseStudio contributors."),
                           QString::fromLatin1(LicenseNotice::kAttribution).toHtmlEscaped()));
 
     box->setInformativeText(
@@ -68,7 +68,7 @@ void LicenseNotice::show(QWidget* parent) {
                     "permission and terms in LICENSE-ADDITIONAL-TERMS.txt. Both files are in "
                     "PoseStudio's folder, and the source code is at %1.</p>"
                     "<p>PoseStudio comes with ABSOLUTELY NO WARRANTY, to the extent permitted by law.</p>"
-                    "<p>\"PoseStudio\" and its logo are trademarks of Ion Hatzithomas (%2). "
+                    "<p>\"PoseStudio\" and its logo are trademarks of PoseFoundation LLC (%2). "
                     "A commercial license for uses the open-source license does not allow is "
                     "available: see %3.</p>")
             .arg(link(source, QStringLiteral("github.com/PoseStudio/PoseStudio")),

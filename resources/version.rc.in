@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+// Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 // Windows VERSIONINFO resource for PoseStudio.exe - the numbers Explorer shows under
 // Properties -> Details, Task Manager's process name, and what AV/SmartScreen heuristics read.
@@ -25,12 +25,12 @@ BEGIN
         // 0409 = U.S. English, 04B0 = Unicode; must match the Translation value below.
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName",      "PoseStudio"
+            VALUE "CompanyName",      "PoseFoundation LLC"
             VALUE "FileDescription",  "PoseStudio"
             VALUE "FileVersion",      "@PROJECT_VERSION@"
             VALUE "InternalName",     "PoseStudio"
-            VALUE "LegalCopyright",   "Copyright (C) @POSESTUDIO_COPYRIGHT_YEARS@ Ion Hatzithomas and the PoseStudio contributors. Licensed under the GNU AGPL v3 with additional terms."
-            VALUE "LegalTrademarks",  "PoseStudio is a trademark of Ion Hatzithomas."
+            VALUE "LegalCopyright",   "Copyright (C) @POSESTUDIO_COPYRIGHT_YEARS@ PoseFoundation LLC and the PoseStudio contributors. Licensed under the GNU AGPL v3 with additional terms."
+            VALUE "LegalTrademarks",  "PoseStudio is a trademark of PoseFoundation LLC."
             VALUE "OriginalFilename", "PoseStudio.exe"
             VALUE "ProductName",      "PoseStudio"
             VALUE "ProductVersion",   "@PROJECT_VERSION@"

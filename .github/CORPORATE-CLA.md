@@ -1,4 +1,4 @@
-# PoseStudio Corporate Contributor License Agreement (v1.0)
+# PoseStudio Corporate Contributor License Agreement (v1.1)
 
 Thank you for letting your employees contribute to PoseStudio. This Corporate Contributor
 License Agreement ("Agreement") sets out the rights your organization grants when people who
@@ -6,9 +6,9 @@ work for it submit Contributions. It gives your organization's contributions the
 the [PoseStudio Individual Contributor License Agreement](CLA.md).
 
 This Agreement is between the organization named in the signature block below (the
-"Corporation") and **Ion Hatzithomas**, together with his successors and assigns (the
-"Maintainer"). A successor or assign includes any company or organization formed to own or
-steward PoseStudio, such as the planned entity PoseFoundation.
+"Corporation") and **PoseFoundation LLC**, a [STATE OF FORMATION] limited liability company
+that owns and stewards PoseStudio, together with its successors and assigns (the
+"Maintainer").
 
 Each employee who contributes also signs the Individual Contributor License Agreement with
 their GitHub account. That is how the project's tools recognize them. This Agreement confirms
@@ -119,7 +119,7 @@ provide support for its Contributions.
 ## 9. Assignment
 
 The Maintainer may assign this Agreement, and the rights granted under it, to a successor or
-assign, including PoseFoundation. The Corporation may not assign its obligations under this
+assign. The Corporation may not assign its obligations under this
 Agreement without the Maintainer's written consent.
 
 ## 10. Governing law

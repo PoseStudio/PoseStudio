@@ -2,7 +2,7 @@
 
 Version 1.0
 
-Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 
 SPDX identifier: `LicenseRef-PoseStudio-Content-1.0`
 
@@ -33,8 +33,8 @@ This summary is not the license. The sections below are the license.
 
 ## 1. Definitions
 
-- **"Licensor"** means Ion Hatzithomas, together with his successors and assigns. These
-  include any company or organization formed to own or steward PoseStudio.
+- **"Licensor"** means PoseFoundation LLC, the company that owns and stewards PoseStudio,
+  together with its successors and assigns.
 - **"You"** means the person or the legal entity using the Licensed Content under this license.
   If you use it for your employer, "you" also means your employer.
 - **"PoseStudio"** means the software published by the PoseStudio project at

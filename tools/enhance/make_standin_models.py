@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+# Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 # Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 """Writes STAND-IN AI Enhance models for the in-app scripts (tools/ikscripts/render/enhance.txt):
 a model description and its three files, a few bytes each, which the test helper

@@ -1,7 +1,7 @@
 # PoseStudio trademark policy
 
 "PoseStudio", the PoseStudio logo, and the names and logos of PoseStudio's base figures are
-trademarks of Ion Hatzithomas, PoseStudio's maintainer.
+trademarks of PoseFoundation LLC, the company that owns and stewards PoseStudio.
 
 PoseStudio's source code is free and open source under the GNU Affero General Public License
 version 3. That license covers copyright only: it grants no rights to the PoseStudio name or

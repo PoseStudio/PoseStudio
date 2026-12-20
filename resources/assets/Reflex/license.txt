@@ -16,5 +16,5 @@ In short:
 - You may not redistribute, sell or bundle the figures themselves, whether changed or not,
   except as part of PoseStudio.
 
-Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 SPDX-License-Identifier: LicenseRef-PoseStudio-Content-1.0

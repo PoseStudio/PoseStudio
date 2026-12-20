@@ -1,5 +1,5 @@
 ; SPDX-License-Identifier: AGPL-3.0-only
-; Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+; Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 ; Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 ; ==============================================================================
 ; PoseStudio Open Source Project
@@ -37,7 +37,7 @@ AppId={{48F1B66A-96FA-4C59-9603-E4C71AB121B4}
 AppName=PoseStudio
 AppVersion={#AppVersion}
 AppVerName=PoseStudio {#AppVersion}
-AppPublisher=The PoseStudio Open-Source Project
+AppPublisher=PoseFoundation LLC
 AppPublisherURL=https://posestudio.org/
 AppSupportURL=https://github.com/PoseStudio/PoseStudio/discussions
 AppUpdatesURL=https://github.com/PoseStudio/PoseStudio/releases

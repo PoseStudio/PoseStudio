@@ -86,8 +86,8 @@ code without them. You need one if you want to:
   with your own product;
 - get terms the open-source license doesn't include, such as a warranty or support.
 
-Commercial licenses are granted by PoseStudio's maintainer, Ion Hatzithomas, or an organization
-he forms to steward the project. To ask, email **community@posestudio.org** and say what you
+Commercial licenses are granted by PoseFoundation LLC, the company that owns and stewards
+PoseStudio. To ask, email **community@posestudio.org** and say what you
 plan to build. Terms are agreed case by case.
 
 A commercial license covers PoseStudio's own code. The third-party components it builds on

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Copyright (C) 2026 Ion Hatzithomas and the PoseStudio contributors.
+# Copyright (C) 2026 PoseFoundation LLC and the PoseStudio contributors.
 # Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 # Runs every in-app posing script in this folder as a TEST and reports what changed.
 #   POSESTUDIO_TEST_FIGURE=<figure preset> tools/ikscripts/run_all.sh <outdir> [--accept] [NAME=value ...]
