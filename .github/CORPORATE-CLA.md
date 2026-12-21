@@ -6,7 +6,7 @@ work for it submit Contributions. It gives your organization's contributions the
 the [PoseStudio Individual Contributor License Agreement](CLA.md).
 
 This Agreement is between the organization named in the signature block below (the
-"Corporation") and **PoseFoundation LLC**, a [STATE OF FORMATION] limited liability company
+"Corporation") and **PoseFoundation LLC**, a New York limited liability company
 that owns and stewards PoseStudio, together with its successors and assigns (the
 "Maintainer").
 

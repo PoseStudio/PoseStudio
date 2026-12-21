@@ -19,7 +19,7 @@
 
 Thank you for contributing to PoseStudio. This Contributor License Agreement ("Agreement") sets out the rights you grant when you submit a Contribution. It protects you as a contributor and lets the project keep both its open-source and commercial options open.
 
-This Agreement is between **you** and **PoseFoundation LLC**, a [STATE OF FORMATION] limited liability company that owns and stewards PoseStudio, together with its successors and assigns (the "Maintainer"). Earlier versions of this Agreement were made with Ion Hatzithomas, PoseStudio's founder, who has assigned his rights under them to PoseFoundation LLC.
+This Agreement is between **you** and **PoseFoundation LLC**, a New York limited liability company that owns and stewards PoseStudio, together with its successors and assigns (the "Maintainer"). Earlier versions of this Agreement were made with Ion Hatzithomas, PoseStudio's founder, who has assigned his rights under them to PoseFoundation LLC.
 
 ## 1. Definitions
 
