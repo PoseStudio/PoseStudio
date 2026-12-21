@@ -4,8 +4,9 @@
   (file PoseStudio-Individual-CLA.md). This copy and the gist are the same text: change them
   together. A changed gist asks every contributor to sign again.
   v1.0 (gist revision aea49466b2ccf50c2361ec4a93f1570edc4fdbb7, 2026-11-07) said GPL-3.0 in
-  sections 2 and 6 and had no moral-rights waiver. v1.1 (2026-12-20) added both. v1.2 makes
-  PoseFoundation LLC the other party, once Ion Hatzithomas has assigned the project to it.
+  sections 2 and 6 and had no moral-rights waiver. v1.1 (2026-12-20) added both. v1.2
+  (2026-12-20) makes PoseFoundation LLC the other party: Ion Hatzithomas assigned the project
+  to it that day.
 -->
 
 > **This is a copy for reading.** You sign the agreement through
