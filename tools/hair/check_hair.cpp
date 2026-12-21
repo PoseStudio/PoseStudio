@@ -84,6 +84,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1564,11 +1565,298 @@ SkinRun runFlicker(float hold, float flicker, int ticks, Digest* digest = nullpt
     return r;
 }
 
-constexpr const char* kUsage = "PoseStudioHairCheck [--trace <scenario> | --digest]\n"
+constexpr const char* kUsage = "PoseStudioHairCheck [--trace <scenario> | --digest | --bench]\n"
                                "  (no argument)       the checks\n"
                                "  --trace <scenario>  one scenario tick by tick (a part of its name will do)\n"
                                "  --digest            a hash of what the builder and every run made (a reorganisation of the\n"
-                               "                      hair's code must leave it as it was, to the bit)\n";
+                               "                      hair's code must leave it as it was, to the bit)\n"
+                               "  --bench             what a tick of the motion costs (120 locks under a head that never\n"
+                               "                      stops moving; the collision a floor and one ball, so the time is the Sim's)\n";
+
+/// A HEAD THAT CREEPS (hairsim_detail.h, kWakeMove's note): twelve locks hang at rest, asleep, from
+/// a head that then moves five microns a tick — under the mark a tick's travel is woken at — for
+/// ten seconds: three millimetres. The hair goes with it.
+void checkCreepingHead() {
+    section("a head that creeps: sleeping hair is not left behind by the head it hangs from");
+    std::vector<hair::Guide>        guides;
+    std::vector<std::vector<float>> marginHead, marginBody;
+    int                             joints = 0;
+    for (int i = 0; i < 12; ++i) {
+        hair::Guide g = makeGuide(-150.0f + 300.0f * static_cast<float>(i) / 11.0f, 0.30f, Cards::Flat);
+        g.firstJoint = joints;
+        joints += static_cast<int>(g.rest.size()) - 1;
+        marginHead.emplace_back(g.rest.size(), 0.01f);
+        marginBody.emplace_back(g.rest.size(), 0.0f);
+        guides.push_back(std::move(g));
+    }
+    hair::Sim sim;
+    sim.setup(guides, joints, marginHead, marginBody);
+    glm::mat4 head(1.0f);
+    sim.rigid(head);
+    const hair::Settings settings;
+    const hair::Collide  collide = [&](glm::vec3& p, float, float, float reach, float, float, glm::vec3& carried) -> int {
+        carried = glm::vec3(0.0f);
+        const float keep = kFloorMargin + std::max(0.0f, reach);
+        if (p.y < keep) {
+            p.y = keep;
+            return hair::kPushedByFloor;
+        }
+        return 0;
+    };
+    for (int tick = 0; tick < 900 && !(tick > 60 && sim.allAsleep()); ++tick) {
+        sim.step(head, kDown, kTick, collide, settings);
+    }
+    const bool  slept = sim.allAsleep();
+    const float step = 5.0e-6f;
+    for (int tick = 1; tick <= 600; ++tick) {
+        head = glm::translate(glm::mat4(1.0f), glm::vec3(step * static_cast<float>(tick), 0.0f, 0.0f));
+        sim.step(head, kDown, kTick, collide, settings);
+    }
+    float rootOff = 0.0f;
+    for (std::size_t g = 0; g < guides.size(); ++g) {
+        const glm::vec3 styled = glm::vec3(head * glm::vec4(guides[g].rest[0], 1.0f));
+        rootOff = std::max(rootOff, glm::length(sim.nodes()[g][0] - styled));
+    }
+    char detail[220];
+    std::snprintf(detail, sizeof detail, "the head went %.1f mm in 600 ticks of %.0f microns; a lock's root stands %.2f mm at most from where the head has it%s",
+                  static_cast<double>(step * 600.0f * 1000.0f), static_cast<double>(step * 1.0e6f), static_cast<double>(rootOff * 1000.0f),
+                  slept ? "" : " (the hair never slept before the creep)");
+    check(slept && rootOff < 0.0002f, "under a head creeping slower than a tick's wake mark, every lock's root stays on the head (within 0.2 mm)", detail);
+}
+
+/// HAIR FALLS STRAIGHT DOWN (hairsim_detail.h, kLeanKeptWithin's note): locks modelled LEANING —
+/// draped forward over a bust, 25 degrees from plumb — keep that lean while what they leaned on is
+/// where it was, hang plumb once it has gone from under them (a bow: the body no longer under the
+/// hair), and lean again when it is back; a lock modelled RISING (a flick) is never turned down;
+/// and at a Weight of 0 the lean is kept whatever the body does. The "body" here is one ball, read
+/// by the same function as modelled and as posed, as the application reads her skin.
+void checkLeanKept() {
+    section("hair falls straight down: a lock leans only while what it leaned on is still there");
+    const float     lean = radians(25.0f);
+    const glm::vec3 bustBind(0.0f, 1.30f, 0.02f);
+    const float     bustRadius = 0.15f;
+    auto            leaning = [&](float x) {
+        hair::Guide g;
+        g.spacing = 0.02f;
+        glm::vec3 p(x, 1.62f, 0.09f);
+        for (int n = 0; n <= 24; ++n) {
+            g.rest.push_back(p);
+            g.held.push_back(n < 2 ? 1.0f : 0.0f);
+            g.spread.push_back({glm::vec3(0.02f, 0.0f, 0.0f), glm::vec3(-0.02f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 0.003f), glm::vec3(0.0f, 0.0f, -0.003f)});
+            p += g.spacing * (n < 2 ? glm::vec3(0.0f, -1.0f, 0.0f) : glm::vec3(0.0f, -std::cos(lean), std::sin(lean)));
+        }
+        return g;
+    };
+    auto rising = [&](float x) {
+        hair::Guide g;
+        g.spacing = 0.02f;
+        glm::vec3 p(x, 1.70f, -0.09f);
+        for (int n = 0; n <= 9; ++n) {
+            g.rest.push_back(p);
+            g.held.push_back(n < 2 ? 1.0f : 0.0f);
+            g.spread.push_back({glm::vec3(0.02f, 0.0f, 0.0f), glm::vec3(-0.02f, 0.0f, 0.0f), glm::vec3(0.0f, 0.003f, 0.0f), glm::vec3(0.0f, -0.003f, 0.0f)});
+            p += g.spacing * glm::vec3(0.0f, std::sin(radians(35.0f)), -std::cos(radians(35.0f)));
+        }
+        return g;
+    };
+    std::vector<hair::Guide>        guides;
+    std::vector<std::vector<float>> marginHead, marginBody;
+    int                             joints = 0;
+    for (int i = 0; i < 7; ++i) {
+        hair::Guide g = i < 5 ? leaning(-0.08f + 0.04f * static_cast<float>(i)) : rising(i == 5 ? -0.03f : 0.03f);
+        g.firstJoint = joints;
+        joints += static_cast<int>(g.rest.size()) - 1;
+        marginHead.emplace_back(g.rest.size(), 0.0f);
+        marginBody.emplace_back(g.rest.size(), 0.0f);
+        guides.push_back(std::move(g));
+    }
+    glm::vec3  bust = bustBind;
+    hair::Skin nearest;
+    nearest.now = [&](const glm::vec3& p, float cap) { return std::min(glm::length(p - bust) - bustRadius, cap); };
+    nearest.modelled = [&](const glm::vec3& p, float cap) { return std::min(glm::length(p - bustBind) - bustRadius, cap); };
+    const hair::Collide collide = [&](glm::vec3& p, float, float, float reach, float, float, glm::vec3& carried) -> int {
+        carried = glm::vec3(0.0f);
+        const float keep = kFloorMargin + std::max(0.0f, reach);
+        if (p.y < keep) {
+            p.y = keep;
+            return hair::kPushedByFloor;
+        }
+        return 0;
+    };
+    glm::mat4 head(1.0f);
+    struct Reading {
+        float lean = 0.0f, leanMost = 0.0f, keptLeast = 1.0f, keptMost = 0.0f, keptRising = 1.0f;
+        bool  asleep = false;
+    };
+    auto run = [&](hair::Sim& sim, const hair::Settings& settings, const hair::Skin& with) {
+        sim.wake();
+        for (int tick = 0; tick < 900 && !(tick > 60 && sim.allAsleep()); ++tick) {
+            sim.step(head, kDown, kTick, collide, settings, with);
+        }
+        Reading r;
+        int     count = 0;
+        sim.leaning(kDown, r.lean, r.leanMost, count);
+        for (std::size_t g = 0; g < guides.size(); ++g) {
+            for (std::size_t n = 8; n < guides[g].rest.size(); ++n) {
+                const float kept = sim.leanKept()[g][n];
+                if (g < 5) {
+                    r.keptLeast = std::min(r.keptLeast, kept);
+                    r.keptMost = std::max(r.keptMost, kept);
+                } else {
+                    r.keptRising = std::min(r.keptRising, kept);
+                }
+            }
+        }
+        r.asleep = sim.allAsleep();
+        return r;
+    };
+    auto sameNodes = [&](const hair::Sim& a, const hair::Sim& b, std::size_t from, std::size_t to) {
+        for (std::size_t g = from; g < to; ++g) {
+            for (std::size_t n = 0; n < a.nodes()[g].size(); ++n) {
+                if (a.nodes()[g][n] != b.nodes()[g][n]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    hair::Settings settings;
+    // As modelled, with no reading of the body at all (the hair as it was before the rule) ...
+    hair::Sim plain;
+    plain.setup(guides, joints, marginHead, marginBody);
+    plain.rigid(head);
+    const Reading asWas = run(plain, settings, hair::Skin());
+    // ... and with the body where it was modelled, then gone from under the hair, then back.
+    hair::Sim sim;
+    sim.setup(guides, joints, marginHead, marginBody);
+    sim.rigid(head);
+    const Reading there = run(sim, settings, nearest);
+    const bool    sameAsWas = sameNodes(sim, plain, 0, guides.size());
+    bust = bustBind + glm::vec3(0.0f, -0.1f, -0.6f);
+    const Reading gone = run(sim, settings, nearest);
+    const bool    risingSame = sameNodes(sim, plain, 5, guides.size());
+    bust = bustBind;
+    const Reading back = run(sim, settings, nearest);
+    // At a Weight of 0 the style rides the head whatever the body does.
+    hair::Sim weightless;
+    weightless.setup(guides, joints, marginHead, marginBody);
+    weightless.rigid(head);
+    hair::Settings none = settings;
+    none.weight = 0.0f;
+    bust = bustBind + glm::vec3(0.0f, -0.1f, -0.6f);
+    const Reading light = run(weightless, none, nearest);
+    bust = bustBind;
+    // A TILTED HEAD HANGS ITS HAIR ANEW (kLeanTiltFrom's note): the head bowed 45 degrees about the
+    // locks' own roots, the body where it was — her skin stands about as near the locks as it
+    // did, and the tilt alone says the lean is no longer the style's.
+    const glm::vec3 roots(0.0f, 1.62f, 0.09f);
+    head = glm::translate(glm::mat4(1.0f), roots) * glm::rotate(glm::mat4(1.0f), radians(45.0f), glm::vec3(1.0f, 0.0f, 0.0f)) *
+           glm::translate(glm::mat4(1.0f), -roots);
+    const Reading bowed = run(sim, settings, nearest);
+    head = glm::mat4(1.0f);
+    char detail[480];
+    std::snprintf(detail, sizeof detail,
+                  "the locks' lean from plumb: as it was %.1f degrees; the body there %.1f (kept %.2f..%.2f), gone %.1f at most %.1f (kept "
+                  "%.2f..%.2f), back %.1f; at Weight 0 with the body gone %.1f; a rising lock keeps %.2f; the head bowed 45 degrees over "
+                  "the body where it was %.1f at most %.1f",
+                  static_cast<double>(asWas.lean), static_cast<double>(there.lean), static_cast<double>(there.keptLeast),
+                  static_cast<double>(there.keptMost), static_cast<double>(gone.lean), static_cast<double>(gone.leanMost),
+                  static_cast<double>(gone.keptLeast), static_cast<double>(gone.keptMost), static_cast<double>(back.lean),
+                  static_cast<double>(light.lean), static_cast<double>(gone.keptRising), static_cast<double>(bowed.lean),
+                  static_cast<double>(bowed.leanMost));
+    check(there.keptLeast == 1.0f && sameAsWas && there.lean > 15.0f,
+          "with what it leans on where it was modelled, the hair is as it always was, to the bit, and keeps its lean (over 15 degrees)", detail);
+    check(gone.asleep && gone.leanMost < 4.0f && gone.keptMost < 0.01f,
+          "with what it leaned on gone from under it, every lock hangs plumb (within 4 degrees) and lies still", detail);
+    check(back.lean > 15.0f && back.keptLeast == 1.0f, "with it back, the locks lean on it again (a function of the pose, not of what went before)", detail);
+    check(gone.keptRising == 1.0f && risingSame, "a lock modelled rising is never turned down: the same, to the bit, whatever the body does", detail);
+    check(light.lean > 15.0f, "at a Weight of 0 the style is kept whatever the pose: the locks keep their lean with the body gone", detail);
+    check(bowed.leanMost < 6.0f, "a head bowed 45 degrees hangs its hair anew: every lock plumb (within 6 degrees), whatever is as near as it was", detail);
+}
+
+/// `--bench`: the Sim's own cost. 120 locks of 30 to 60 cm hang from a head that nods and turns for
+/// as long as the run lasts (nothing sleeps), over a floor and one ball for a head — a collision
+/// that costs next to nothing, so what is timed is the motion's own arithmetic. One line a setting:
+/// the default, a Weight of 0 (no hang: the style rides the head), a Sway of 0.5 (the carry) and a
+/// head that stands still (everything asleep: what a tick costs when nothing moves).
+int runBench() {
+    std::vector<hair::Guide>        guides;
+    std::vector<std::vector<float>> marginHead, marginBody;
+    int                             joints = 0, nodes = 0;
+    const float                     lengths[] = {0.30f, 0.45f, 0.60f};
+    for (int i = 0; i < 120; ++i) {
+        hair::Guide g = makeGuide(-170.0f + 340.0f * static_cast<float>(i) / 119.0f, lengths[i % 3], Cards::Flat);
+        g.firstJoint = joints;
+        joints += static_cast<int>(g.rest.size()) - 1;
+        nodes += static_cast<int>(g.rest.size());
+        marginHead.emplace_back(g.rest.size(), 0.01f);
+        marginBody.emplace_back(g.rest.size(), 0.0f);
+        guides.push_back(std::move(g));
+    }
+    const glm::vec3 ballCentre(0.0f, 1.62f, 0.0f);
+    const float     ballRadius = 0.09f;
+    struct Case {
+        const char* name;
+        float       weight, sway;
+        bool        still;
+    };
+    const Case cases[] = {{"the default", 1.0f, 1.0f, false},
+                          {"weight 0 (no hang)", 0.0f, 1.0f, false},
+                          {"sway 0.5 (the carry)", 1.0f, 0.5f, false},
+                          {"the head still (asleep)", 1.0f, 1.0f, true}};
+    std::printf("%d locks, %d nodes, %d joints; 600 ticks of 1/60 s each\n", static_cast<int>(guides.size()), nodes, joints);
+    for (const Case& c : cases) {
+        double best = 1.0e30;
+        int    asleepEnd = 0;
+        for (int round = 0; round < 3; ++round) {
+            hair::Sim sim;
+            sim.setup(guides, joints, marginHead, marginBody);
+            glm::mat4 head(1.0f);
+            sim.rigid(head);
+            hair::Settings settings;
+            settings.weight = c.weight;
+            settings.sway = c.sway;
+            const hair::Collide collide = [&](glm::vec3& p, float mh, float, float reach, float, float, glm::vec3& carried) -> int {
+                int by = 0;
+                carried = glm::vec3(0.0f);
+                const float keep = kFloorMargin + std::max(0.0f, reach);
+                if (p.y < keep) {
+                    p.y = keep;
+                    by |= hair::kPushedByFloor;
+                }
+                const glm::vec3 from = p - glm::vec3(head * glm::vec4(ballCentre, 1.0f));
+                const float     d = glm::length(from);
+                if (d < ballRadius + mh && d > 1.0e-6f) {
+                    p += from * ((ballRadius + mh - d) / d);
+                    by |= hair::kPushedBySkin;
+                }
+                return by;
+            };
+            if (c.still) {
+                for (int tick = 0; tick < 900; ++tick) {
+                    sim.step(head, kDown, kTick, collide, settings); // (to rest, untimed)
+                }
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int tick = 1; tick <= 600; ++tick) {
+                if (!c.still) {
+                    const float t = static_cast<float>(tick) * kTick;
+                    head = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.62f, 0.0f)) *
+                           glm::rotate(glm::mat4(1.0f), 0.6f * std::sin(2.1f * t), glm::vec3(1.0f, 0.0f, 0.0f)) *
+                           glm::rotate(glm::mat4(1.0f), 0.5f * std::sin(1.3f * t), glm::vec3(0.0f, 1.0f, 0.0f)) *
+                           glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -1.62f, 0.0f));
+                }
+                sim.step(head, kDown, kTick, collide, settings);
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            best = std::min(best, ms);
+            asleepEnd = sim.asleep();
+        }
+        std::printf("  %-26s %7.1f us a tick (%d of %d locks asleep at the end)\n", c.name, best * 1000.0 / 600.0, asleepEnd,
+                    static_cast<int>(guides.size()));
+    }
+    return 0;
+}
 
 /// `--digest`: one line per part — the builder's guides and bindings, then every run's motion and
 /// where it ended — and one for the whole.
@@ -1872,6 +2160,20 @@ void checkRounding() {
                   oddRounded.added.size());
     check(straightRounded.grids == 1 && !straightRounded.changed(), "a straight card is left as it is", detail2);
     check(oddRounded.grids == 0 && !oddRounded.changed(), "a card that is no grid of rows is left as modelled", detail2);
+
+    // A CARD STAYS A CARD: a curl of 700 rows (1,400 vertices) would be cut to several times the
+    // most vertices a piece may have and still be read as a card; it is left as modelled.
+    RoundCard long_ = makeRoundCard(700, [&](int r) { return onHelix(static_cast<float>(r) / 8.0f); }, axisDir);
+    hair::MeshIn longMesh;
+    longMesh.positions = &long_.positions;
+    longMesh.uvs = &long_.uvs;
+    longMesh.indices = &long_.indices;
+    const hair::Rounded longRounded = hair::roundCards(longMesh);
+    char                detail3[200];
+    std::snprintf(detail3, sizeof detail3, "a curl of %zu vertices: %d grid(s), %d rounded, %zu added (a piece of over 4000 vertices is read as no card)",
+                  long_.positions.size(), longRounded.grids, longRounded.rounded, longRounded.added.size());
+    check(longRounded.grids == 1 && long_.positions.size() + longRounded.added.size() <= 4000,
+          "a card is not cut past the size at which it would stop being read as a card", detail3);
 }
 
 /// A strand hung on a lock that has bent (hair/hairbuild.cpp's bindingAt).
@@ -1963,8 +2265,11 @@ void checkLongLocks() {
 }
 
 int main(int argc, char** argv) {
-    if (const int code = checktool::argumentsExit(argc, argv, {{"--trace", 1}, {"--digest", 0}}, kUsage); code >= 0) {
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--trace", 1}, {"--digest", 0}, {"--bench", 0}}, kUsage); code >= 0) {
         return code;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--bench") == 0) {
+        return runBench();
     }
     if (argc >= 2 && std::strcmp(argv[1], "--digest") == 0) {
         return printDigest();
@@ -2013,6 +2318,23 @@ int main(int argc, char** argv) {
         mesh.uvs = &shell.uvs;
         mesh.indices = &shell.indices;
         check(!hair::isCardZone(mesh), "a solid hair shell is no card zone");
+    }
+    {
+        // A DAMAGED FILE: one texture coordinate that is no number. (Read as cards, its rows of
+        // equal v had no end: the import never came back.)
+        Zone damaged = makeHairZone();
+        damaged.uvs[damaged.uvs.size() / 2].y = std::numeric_limits<float>::quiet_NaN();
+        hair::MeshIn mesh;
+        mesh.positions = &damaged.positions;
+        mesh.uvs = &damaged.uvs;
+        mesh.indices = &damaged.indices;
+        const bool          cards = hair::isCardZone(mesh);
+        const hair::Rounded rounded = hair::roundCards(mesh);
+        std::size_t         bad = 0;
+        for (const std::uint32_t i : rounded.indices) {
+            bad += i >= damaged.positions.size() + rounded.added.size() ? 1 : 0;
+        }
+        check(!cards && bad == 0, "a zone with a texture coordinate that is no number is no card zone, and is read at once");
     }
 
     section("the builder: a card rides the part of its lock it lies beside, and its lock reaches as far as its cards");
@@ -2137,6 +2459,8 @@ int main(int argc, char** argv) {
     checkRounding();
     checkStrandsFlow();
     checkLongLocks();
+    checkCreepingHead();
+    checkLeanKept();
 
     section("the builder: a lock lying round the skull keeps to its cards' line, a centimetre off the skin (the flow is twiced)");
     {

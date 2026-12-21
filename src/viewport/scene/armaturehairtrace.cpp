@@ -196,6 +196,14 @@ void Armature::hairFloatDeg(float& mean, float& most, int* countOut) const {
     }
 }
 
+void Armature::hairLeanDeg(float& mean, float& most, int* countOut) const {
+    int count = 0;
+    m_hair.leaning(hairGravity(), mean, most, count);
+    if (countOut != nullptr) {
+        *countOut = count; // (the locks averaged)
+    }
+}
+
 void Armature::hairOffHangMm(float& mean, float& most, int* countOut) const {
     int count = 0;
     m_hair.fromHang(hairHeadSkin(), hairGravity(), softbody::hairWeight(), mean, most, count);

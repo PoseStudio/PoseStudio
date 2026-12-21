@@ -122,6 +122,19 @@ using Collide = std::function<int(glm::vec3& p, float marginHead, float marginBo
 constexpr int kPushedBySkin = 1;
 constexpr int kPushedByFloor = 2;
 
+/// How far the figure's skin is from @p p (m, model space; below nothing inside it), read no
+/// further than @p most — the caller's, like the collision.
+using Nearest = std::function<float(const glm::vec3& p, float most)>;
+
+/// HER SKIN, TWO WAYS, by one reading: as the pose has her @p now, and as she was MODELLED — the
+/// figure standing as imported, which is what the hair was styled on. What HAIR FALLS STRAIGHT
+/// DOWN compares (hairsim_detail.h's kLeanKeptWithin). Not given, every lean is kept as modelled.
+struct Skin {
+    Nearest now;
+    Nearest modelled;
+    explicit operator bool() const { return static_cast<bool>(now) && static_cast<bool>(modelled); }
+};
+
 /**
  * @class Sim
  * @brief The free chains as they move (hair.h's WHAT MOVES).
@@ -143,11 +156,14 @@ public:
 
     /// One tick of @p dt seconds with the head's skin transform @p head (model space) and the
     /// world's down @p gravityDir (model space, unit). True while anything still moves.
-    bool step(const glm::mat4& head, const glm::vec3& gravityDir, float dt, const Collide& collide, const Settings& settings);
+    /// @p skin: her skin's distance in the pose as it stands and as modelled (none: every lean kept).
+    bool step(const glm::mat4& head, const glm::vec3& gravityDir, float dt, const Collide& collide, const Settings& settings,
+              const Skin& skin = Skin());
     /// Puts the chains at rest under the head @p head: rigid with it, then steps until every free
     /// lock sleeps where it lies (kSettleMostTicks at most) — where the hair comes to rest by
     /// itself. For a pose that jumped (a pose file, undo, a reset). Returns how many ticks it took.
-    int settle(const glm::mat4& head, const glm::vec3& gravityDir, const Collide& collide, const Settings& settings);
+    int settle(const glm::mat4& head, const glm::vec3& gravityDir, const Collide& collide, const Settings& settings,
+               const Skin& skin = Skin());
     /// Every node rigid with the head @p head, nothing moving (the hair switched off).
     void rigid(const glm::mat4& head);
     /// The chains stop where they are: every velocity nothing (a tick sequence that ends at rest).
@@ -168,6 +184,8 @@ public:
     void wake();
     /// How many free guides sleep now.
     int asleep() const;
+    /// Whether every free guide sleeps: the hair lies at rest where it is (true with none free).
+    bool allAsleep() const;
     bool moving() const { return m_moving; }
     /// The most any node travelled over the whole last step, as a speed (m/s), and which (what
     /// moving() reads: a node flicking between two places on alternate substeps goes nowhere).
@@ -192,9 +210,20 @@ public:
     /// segments well past the held part (kFloatPast) that neither the body nor the floor pushed
     /// at the last substep, the angle between the segment as it stands and the direction it was
     /// modelled in against the world's down @p gravityDir, turned with the heading of @p head
-    /// alone (degrees: @p mean and @p most over @p count segments). Hair that has fallen into its
-    /// hang reads a few degrees; hair that keeps a tilted head's tilt reads the tilt.
+    /// alone — and to plumb by what of its lean the node no longer keeps (kLeanKeptWithin's note)
+    /// — degrees: @p mean and @p most over @p count segments. Hair that has fallen into its hang
+    /// reads a few degrees; hair that keeps a tilted head's tilt reads the tilt.
     void floating(const glm::mat4& head, const glm::vec3& gravityDir, float& mean, float& most, int& count) const;
+    /// THE LEAN: how far the free hair that nothing holds stands from PLUMB — per lock, the way
+    /// its segments well past the held part (kFloatPast) that neither the body nor the floor
+    /// pushed run on the whole (at least kLeanLeast of them), against the world's down
+    /// @p gravityDir: degrees, @p mean and @p most over @p count locks. Hair hanging free reads a
+    /// few degrees (its waves); hair held at the angle it was modelled at over a body that is no
+    /// longer under it reads that angle (kLeanKeptWithin's note).
+    void leaning(const glm::vec3& gravityDir, float& mean, float& most, int& count) const;
+    /// How much of its modelled lean each node keeps (1 whole .. 0 turned to plumb), per guide,
+    /// per node, as of the last step: the traces'.
+    const std::vector<std::vector<float>>& leanKept() const { return m_kept; }
     /// How far the free nodes stand from their STYLED PLACES RE-HUNG (THE HANG: hairsubstep.cpp's
     /// 1a) for @p head as it stands, at the Weight @p weight (m: @p mean and @p most over @p count
     /// nodes): what the hair still has to travel to be in its hang, or what the body keeps it
@@ -207,10 +236,23 @@ public:
 
 private:
     /// THE HANG: guide @p g's styled places re-hung for the head @p headM (its rotation @p hq, its
-    /// heading alone @p heading) by @p hangShare of each node's share, and the frame each stands in
-    /// (the head's turned over to the hung one): the step's, and fromHang's.
-    void hungPlaces(std::size_t g, const glm::mat4& headM, const glm::quat& hq, const glm::quat& heading, float hangShare, glm::vec3* placed,
-                    glm::quat* frame) const;
+    /// heading alone @p heading) under the world's down @p gravityDir by @p hangShare of each
+    /// node's share, and the frame each stands in (the head's turned over to the hung one, and
+    /// its trend to plumb by what of its lean the node no longer keeps): the step's, and the
+    /// measures'. @p lean says how much lean: as each node keeps it (m_kept), every lean kept (the
+    /// shape as modelled re-hung), or none (every falling trend plumb) — the two places support()
+    /// asks for her skin at.
+    enum class Lean { AsKept, Whole, None };
+    void hungPlaces(std::size_t g, const glm::mat4& headM, const glm::quat& hq, const glm::quat& heading, const glm::vec3& gravityDir,
+                    float hangShare, Lean lean, glm::vec3* placed, glm::quat* frame) const;
+    /// The frame @p q of guide @p g's node @p n with its TREND turned toward the world's down
+    /// @p gravityDir by @p share of the angle between them (kTrendLength's note).
+    glm::quat plumbed(std::size_t g, std::size_t n, const glm::quat& q, const glm::vec3& gravityDir, float share) const;
+    /// HAIR FALLS STRAIGHT DOWN (kLeanKeptWithin's note): how much of its modelled lean each free
+    /// node of the awake guides keeps this tick (m_kept), from her skin's distance at the two
+    /// places it may hang at for @p head — leaning as modelled, and plumb — against those
+    /// distances as she was modelled (m_restNear, m_restNearPlumb).
+    void support(const glm::mat4& head, const glm::vec3& gravityDir, const Settings& settings, const Skin& skin);
     /// A segment's CROSS-SECTION seen along it as modelled: how far its cards stand from the
     /// centreline in each direction square to it (the support function, at kSectionSteps angles
     /// from u toward v) — what the floor's roll reads (steerFrames).
@@ -281,6 +323,17 @@ private:
     std::vector<std::vector<float>>     m_k;          ///< Per guide, per node: its stiffness toward the styled shape (1/s^2).
     std::vector<std::vector<float>>     m_hang;       ///< Per guide, per node: how far its styled direction has gone over from the head's to the hung one at this hold (0 on the held part .. 1: THE HANG, kHangLength).
     float                               m_kHold = -1.0f; ///< The hold the stiffnesses were made for.
+    /// HAIR FALLS STRAIGHT DOWN (kLeanKeptWithin's note). Per guide, per node: the TREND of the
+    /// segment into it as modelled (unit; kTrendLength), how far that trend counts as falling
+    /// (0 a rising lock's .. 1: kFallsNone), her skin's distance AS MODELLED at its place and at
+    /// the place it would hang at plumb (read on first need; the plumb one again when the hold or
+    /// the hang's share changes, which move that place), and how much of its lean it keeps as of
+    /// the last step (1 whole .. 0 its trend turned to plumb).
+    std::vector<std::vector<glm::vec3>> m_trend;
+    std::vector<std::vector<float>>     m_falls;
+    std::vector<std::vector<float>>     m_restNear, m_restNearPlumb;
+    float                               m_restNearHold = -1.0f, m_restNearShare = -1.0f;
+    std::vector<std::vector<float>>     m_kept;
     float                               m_weightUsed = 1.0f; ///< The weight and the sway the last step ran at (a change wakes the hair).
     float                               m_swayUsed = 1.0f;
 
@@ -291,6 +344,10 @@ private:
     std::vector<std::vector<glm::vec3>> m_corr;   ///< ... the last follow-the-leader correction (the velocity's share).
     glm::mat4                           m_headPrev{1.0f}; ///< The head at the last step's end.
     glm::vec3                           m_gravityPrev{0.0f, -1.0f, 0.0f}; ///< The world's down at the last step.
+    /// The head and the world's down as they were when the hair last WOKE for them (kWakeMove's
+    /// note): what a step measures the head's travel from.
+    glm::mat4                           m_headWake{1.0f};
+    glm::vec3                           m_gravityWake{0.0f, -1.0f, 0.0f};
 
     // --- D. Contact: the floor and its line, lying flat, the squash and the pinch -----------------
     glm::vec4                           m_floor{0.0f, 1.0f, 0.0f, 0.0f}; ///< The floor (Settings::floor) at the last step, as a unit plane.
@@ -347,6 +404,10 @@ private:
     std::vector<glm::vec3>              m_styledWas; ///< ... where the styled place stood a substep ago, and how its frame has turned since (the carry's and the free air's: Substep::styledMove) ...
     std::vector<glm::quat>              m_styledTurned, m_styledFrame;
     std::vector<float>                  m_styledTurn; ///< ... and how far the re-hung shape turns at each node (the bend's, the fold limit's).
+    std::vector<glm::vec3>              m_supportPlaced; ///< ... support()'s: a guide's styled places with every lean kept (and with none: m_supportPlumb), their frames, and what each node keeps before it is smoothed along the lock.
+    std::vector<glm::vec3>              m_supportPlumb;
+    std::vector<glm::quat>              m_supportFrame;
+    std::vector<float>                  m_supportRaw;
     std::vector<glm::quat>              m_frames;   ///< ... each segment's frame as drawn (steerFrames).
     std::vector<float>                  m_reach;    ///< ... how far each node's cards reach below it (cardReach).
 };

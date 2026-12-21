@@ -371,8 +371,8 @@ bool VulkanWindow::runImport(const PendingImport& import, bool showProgress) {
         // it is fitted onto the figure being posed, as an object of its own attached to her
         // (vulkanwindow_hair.cpp), from every route that ends here (File → Import, a double-click
         // in a library, the command line). True when the scene changed.
-        if (isWearableFile(import.path)) {
-            ok = fitHairFile(import.path, showProgress);
+        if (WearableInfo wearable; isWearableFile(import.path, &wearable)) {
+            ok = fitHairFile(import.path, showProgress, &wearable);
             break;
         }
         // (By extension: a native figure file, or a rigged character in an interchange file —

@@ -63,6 +63,56 @@ constexpr float kHangLength = 0.02f;
 /// THE FLOAT (Sim::floating, the scripts' `hairfloat`): the segments counted lie at least this far
 /// past the held part (m of arc) — nearer the head a lock still leaves it as it was styled.
 constexpr float kFloatPast = 0.10f;
+/// THE LEAN (Sim::leaning, the scripts' `hairlean`): a lock is counted with at least this many
+/// such segments that nothing pushed.
+constexpr int kLeanLeast = 4;
+/// ... of a lock that HANGS as modelled: those segments within this cosine of the world's down in
+/// the shape it was styled in (a lock styled level or rising — gathered to a tie, a flick — is held
+/// by its styling, and how it stands says nothing of how the hair falls).
+constexpr float kLeanHangs = 0.5f;
+
+/// HAIR FALLS STRAIGHT DOWN (Sim::support, Sim::hungPlaces; 2026-12-21). THE HANG keeps each
+/// segment at the angle it was MODELLED at against the world's down — and a long lock is modelled
+/// leaning: forward over the bust, out over a shoulder, back over the shoulder blades, because the
+/// body it was styled on holds it there. Lean her forward and that body is gone from under the
+/// lock, which then hung in the air at the angle of a bust that was no longer there (a long curly
+/// hairstyle in a bow: its whole hanging mass 20 degrees forward of plumb). A LOCK LEANS ONLY
+/// WHILE WHAT IT LEANED ON IS STILL THERE: each free node compares her skin's distance at its
+/// styled place, as the pose has her, with that distance as modelled; while the two agree within
+/// kLeanKeptWithin the lean is the style's and is kept whole — a figure standing as imported
+/// holds her hair exactly as modelled — and as they part, by kLeanGoneFrom (both m, at a style
+/// hold of 1; they grow with the hold) the node's TREND is turned to plumb: the hair hangs straight
+/// down from where the head lets go of it, and lies on the body where the body is in the way.
+/// (Nearer counts as farther does: a lean whose surroundings changed is no longer the style's.)
+/// (POSESTUDIO_HAIR_LEAN_WITHIN / POSESTUDIO_HAIR_LEAN_GONE, metres, are the levers.)
+inline const float kLeanKeptWithin = pose::envOr("POSESTUDIO_HAIR_LEAN_WITHIN", 0.01f);
+inline const float kLeanGoneFrom = pose::envOr("POSESTUDIO_HAIR_LEAN_GONE", 0.06f);
+/// AND A TILTED HEAD HANGS ITS HAIR ANEW: near the head her skin is always about as near as it
+/// was (hair hanging before a bowed face stands as far from the face as it stood from the neck),
+/// so the distances alone left the first hand's width of a bowed head's locks a third of their
+/// lean. What a lock's lean was styled for is a head held UPRIGHT; as the head tilts from that —
+/// by kLeanTiltFrom degrees none of it, by kLeanTiltGone all (POSESTUDIO_HAIR_LEAN_TILT_FROM /
+/// _GONE) — the lean is given up, whatever is near. (A turn of the head is no tilt.)
+inline const float kLeanTiltFrom = pose::envOr("POSESTUDIO_HAIR_LEAN_TILT_FROM", 10.0f);
+inline const float kLeanTiltGone = pose::envOr("POSESTUDIO_HAIR_LEAN_TILT_GONE", 30.0f);
+/// The TREND a lock is turned to plumb by: its modelled direction smoothed over this much of its
+/// free length either way (m, a Gaussian's sigma) — so what goes plumb is the way the lock runs,
+/// and the waves it makes about that way stay in it as it hangs. (Each segment turned to plumb by
+/// itself, a wavy lock would hang as a straight line.)
+constexpr float kTrendLength = 0.06f;
+/// Only a trend that DESCENDS is turned to plumb, wholly from kFallsFull (the cosine of its angle
+/// to the world's down as modelled) and not at all at kFallsNone and beyond: a lock that RISES — a
+/// crest, an upswept fringe, a loop over a bun — is held up by its styling, not by her body.
+constexpr float kFallsNone = -0.5f;
+constexpr float kFallsFull = 0.1f;
+/// Her skin's distance is asked for no further than this (m): beyond it nothing is near.
+constexpr float kNearMost = 0.30f;
+/// The lean kept whatever became of what it leaned on, as before 2026-12-21
+/// (POSESTUDIO_HAIR_LEAN_KEPT; kLeanKeptWithin's note) — the step's arithmetic as it was, to the bit.
+inline const bool kLeanKept = pose::envSet("POSESTUDIO_HAIR_LEAN_KEPT");
+/// POSESTUDIO_HAIR_LEAN_ONE_PLACE=1: her skin asked at the leaning place alone (Sim::support's
+/// note: the A/B of the second, plumb place).
+inline const bool kLeanOnePlace = pose::envSet("POSESTUDIO_HAIR_LEAN_ONE_PLACE");
 
 /// The HEADING of the rotation @p q about the world's @p up (unit): its twist about it — what is
 /// left of the rotation once its tilt is taken out. (A head turned upside down has no heading:
@@ -190,6 +240,12 @@ constexpr int   kStillTicks = 30;
 constexpr float kRestFrom = 0.75f;
 constexpr float kRestFull = 2.0f;
 constexpr float kRestDamping = 25.0f;
+/// THE WAKE MARKS: the head gone a hundredth of a millimetre, or turned a ten-thousandth of a
+/// radian, FROM WHERE IT WAS WHEN THE HAIR LAST WOKE. (From where the last tick left it, as it was
+/// until 2026-12-21 — POSESTUDIO_HAIR_WAKE_BY_TICK — a head that crept by less than the mark a tick
+/// never woke the hair, however far it went in all: a sleeping lock stays where it lies in the
+/// room, so it was left behind by the head it hangs from — its roots off the scalp by three
+/// millimetres after ten seconds of a creep of five microns a tick, the hair check's.)
 constexpr float kWakeMove = 1.0e-5f;
 constexpr float kWakeTurn = 1.0e-4f;
 /// THE SETTLE (Sim::settle: a pose loaded, an undo, a reset): the hair stepped from rigid with the

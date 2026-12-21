@@ -373,10 +373,30 @@ glm::vec3 Sim::Substep::liftOf(std::size_t n) const {
 
 void Sim::Substep::styledFor(const glm::mat4& headM, const glm::quat& hq, const glm::quat& heading, glm::vec3* placed, glm::quat* frame,
                              glm::vec3* withLift) const {
-    sim.hungPlaces(g, headM, hq, heading, hangShare, placed, frame);
+    sim.hungPlaces(g, headM, hq, heading, gravityDir, hangShare, Sim::Lean::AsKept, placed, frame);
     if (withLift != nullptr) {
+        const float* kept = !kLeanKept && g < sim.m_kept.size() && sim.m_kept[g].size() == count ? sim.m_kept[g].data() : nullptr;
         for (std::size_t n = 0; n < count; ++n) {
             withLift[n] = placed[n] + frame[n] * liftOf(n);
+            if (kept == nullptr || !(kept[n] < 1.0f) || n == 0) {
+                continue;
+            }
+            // (A node whose trend has been turned toward plumb: its lift is what gravity sags it by
+            // ACROSS THE SEGMENT AS IT NOW HANGS — liftOf's rule, in the world — by the share of its
+            // lean it gave up. Turned with the frame, the lift of a segment modelled at a lean
+            // stood sideways of the plumb one and held it off plumb by a third of that lean.)
+            const float k = styleK[n];
+            if (!(k > 1.0e-3f) || guide.held[n] >= 0.999f) {
+                continue;
+            }
+            const glm::vec3 up = -gravityDir;
+            glm::vec3       lift = up * (liftG / k);
+            const glm::vec3 seg = placed[n] - placed[n - 1];
+            const float     len2 = glm::dot(seg, seg);
+            if (!kLiftWhole && len2 > 1.0e-12f && (kLiftAcrossOnly || glm::dot(seg, up) <= 0.0f)) {
+                lift -= seg * (glm::dot(lift, seg) / len2);
+            }
+            withLift[n] = placed[n] + glm::mix(frame[n] * liftOf(n), lift, 1.0f - kept[n]);
         }
     }
 }

@@ -134,13 +134,19 @@ struct Card {
 /// the number of one of the piece's vertices. haircards.cpp.
 std::vector<int> piecesOf(std::size_t vertexCount, const std::vector<std::uint32_t>& indices);
 
+/// The most vertices a piece may have and still be read as a card: beyond it a piece is a shell or
+/// a whole hairstyle in one piece, and a row scan of it is no centreline. The rounding (hairround.h)
+/// leaves a card as modelled where cutting it would take it past this.
+constexpr std::size_t kMostCardVertices = 4000;
+
 /// A zone's CARDS (hair.h's step 1; haircards.cpp): its connected pieces that are strips, each with
 /// its centerline from the root — the end nearer the head's skin @p head: the card's own where its
 /// two ends lie clearly apart from the head, else voted over the zone's pieces (@p rootAtMin; without
 /// a head: the low v, for the strip test alone). False, and no cards, for a zone that is no card
 /// zone: under eight strips, or strips holding under half its vertices (a solid hair shell).
 /// @p meshIndex is written into each card (Card::mesh); @p ownRoots, if given, counts the cards
-/// whose own ends chose the other root than the zone's vote.
+/// whose own ends chose the other root than the zone's vote. A zone with a texture coordinate that
+/// is no number is no card zone (its rows cannot be ordered).
 bool zoneCards(const MeshIn& mesh, int meshIndex, const PointGrid* head, std::vector<Card>& strips, bool& rootAtMin,
                int* ownRoots = nullptr);
 
@@ -225,7 +231,7 @@ Binding bindingOfTwo(const Guide& g, int seg, float f, int segments);
 /// each: its nodes along the chain's bones a node every @p spacing or a little less, its tip the
 /// file's or where the last bone's own vertices reach, held as a lock's is (holdOnCranium on the
 /// @p cranium); then every vertex of a chain zone (MeshIn::bones) that the chains' bones weigh most
-/// on placed along its chain where the bones it is weighted to lie, bound there (bindingAt), and how
+/// on placed along its chain where the bones it is weighted to lie, bound there (bindingOfTwo), and how
 /// far it stands across the chain gathered into @p spreadOf (one per guide, grown to Build::guides).
 /// A chain too short to make a guide binds nothing: its vertices keep their own skin.
 void guidesFromChains(const BuildInput& in, float spacing, float scale, const PointGrid& cranium,

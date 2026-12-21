@@ -738,6 +738,10 @@ public:
     /// How far the free hair stands from its styled place RE-HUNG for the head as it stands
     /// (hair::Sim::fromHang), mm, on average and at most: the scripts' `hairoff` / `hairoffmax`.
     void hairOffHangMm(float& mean, float& most, int* count = nullptr) const;
+    /// THE LEAN (hair::Sim::leaning): how far each free lock's hanging part, where nothing pushes
+    /// it, stands from PLUMB, in degrees, on average and at most over the locks: the scripts'
+    /// `hairlean` / `hairleanmax`.
+    void hairLeanDeg(float& mean, float& most, int* count = nullptr) const;
     /// How deep the hair's nodes stand inside the body's skin beyond what they did as modelled,
     /// at most (mm), and how far the lowest stands over the floor (mm): `hairdepth`, `hairfloor`.
     /// @p where (when given and the depth is over nothing) names the deepest node: its guide, its
@@ -757,7 +761,12 @@ public:
     /// armature that follows it (follow): rigid with the head with the hair switched off, else
     /// settled under it; its joints written. Every pose that ARRIVES rather than being dragged to
     /// (a pose file, undo, a reset) calls it — and a hair attached to a figure, once, as it comes.
+    /// HAIR THAT LIES AT REST AND THAT THE POSE DID NOT TOUCH IS LEFT WHERE IT LIES (hairRestsHere):
+    /// an undo of a finger's curl moves neither the head nor anything the hair lies on.
     void reposeHair();
+    /// Whether the last pose that arrived (reposeHair) left every hair where it lay — the scripts'
+    /// `hairkept` (false too where there is no hair).
+    bool hairKeptAtLastJump() const { return m_hairKeptAtJump; }
 
     // --- AN ATTACHED OBJECT'S SKELETON (2026-12-18): a hair fitted onto a figure is a model of its
     //     own, whose armature FOLLOWS hers ---
@@ -2221,6 +2230,8 @@ private:
     glm::mat4 m_hairDrawnHead{1.0f};        ///< The head as the last frame drew the hair (noteHairDrawn) ...
     bool      m_hairDrawnSinceStep = false; ///< ... and whether one was drawn since the hair's last step.
     bool      m_hairDynamic = false;        ///< A tick sequence of the hair runs (between ticks).
+    bool      m_hairAtRest = false;         ///< The hair lies where it CAME TO REST: settled, or its last sequence ended still (not stopped in mid-swing, nor as modelled).
+    bool      m_hairKeptAtJump = false;     ///< hairKeptAtLastJump.
     bool      m_hairSettingOn = false;      ///< The hair's switch, Style Hold and Weight as the hair was last put at rest under
     float     m_hairSettingHold = -1.0f;    ///< them (reposeHair) or woken to move to the rest they give it (applySoftBodySettings: a
     float     m_hairSettingWeight = -1.0f;  ///< dial of another part moves nothing of the hair's, nor does the Sway: where it rests).
@@ -2265,6 +2276,11 @@ private:
     /// moved at its place since @p phasePrev. Returns what pushed it (hair::kPushedBySkin / Floor).
     int       collideHair(glm::vec3& p, float marginHead, float marginBody, float floorReach, float phasePrev, float phase, glm::vec3& carried);
     hair::Collide hairCollide(); ///< collideHair, as the hair's step and settle are handed it.
+    /// How far @p p (the model's frame) stands from her NEAREST skin as the pose has it (m, capped
+    /// at @p most; negative inside it): over the hair's fields at the tick's end. What a lock's
+    /// lean is kept by (HAIR FALLS STRAIGHT DOWN: hair::Sim::support).
+    float         hairSkinNear(const glm::vec3& p, float most) const;
+    hair::Skin    hairSkin() const; ///< hairSkinNear and its twin at bind, as the hair's step and settle are handed them.
     /// The hair's part of the soft body's tick (armaturesoftbody.cpp): the hair carried to where the
     /// last frame drew it, the fields refreshed, one Sim step of @p dt; @p moving set while it moves.
     void      tickHair(float dt, bool& moving);
@@ -2272,6 +2288,22 @@ private:
     /// followers): rigid with the head with the hair switched off, else settled under it; then its
     /// joints written.
     void      reposeOwnHair();
+    /// Whether this armature's own hair LIES AT REST IN THE POSE AS IT STANDS: it came to rest
+    /// where it lies (a settle, or a tick sequence that ended still — not one a pose's arrival cut
+    /// short in mid-swing), under the settings it was last put at rest with, and neither the head
+    /// nor the bone of any skin it keeps out of moved since its last step or settle. Such hair a
+    /// pose that arrives leaves where it lies (reposeHair). False for hair still as modelled
+    /// (setHair), and with POSESTUDIO_HAIR_REPOSE_ALWAYS set (the A/B: every arriving pose re-poses it).
+    bool      hairRestsHere() const;
+    // HER HAIR AND WHAT SHE WEARS, AS ONE (armaturehair.cpp): what the soft body's entry points
+    // (armaturesoftbody.cpp) ask — each of this armature's own hair and of the hair of every
+    // armature that follows it (a hair attached to her, a model of its own).
+    bool      anyHairToTick() const;                ///< The hair's switch on, and a guide to move.
+    void      tickAllHair(float dt, bool& moving);  ///< tickHair: hers, then theirs (their bones are hers as of her last pose change).
+    void      stopAllHair();                        ///< A sequence ends: each stops where it lies (Sim::stop), and notes whether it had come to rest.
+    bool      anyHairRunning() const;               ///< A tick sequence of one of them runs.
+    bool      anyHairMoving() const;                ///< ... and one of them still moves.
+    bool      applyAllHairSettings();               ///< applyHairSettings: hers, then theirs. True when one was woken.
     /// The hair's switch, Style Hold and Weight as they now stand, applied to this armature's own
     /// hair (applySoftBodySettings, for a figure and every armature following her): re-posed at a
     /// switch, woken where it lies at a dial. True when it was woken (the soft tail ticks it on).

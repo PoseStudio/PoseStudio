@@ -39,6 +39,18 @@
  * under the hair it darkens (Model::refreshAttachmentOcclusion). Those rays start 0.2 mm off her
  * skin, and each point's are turned about its normal by a share of a turn of its own, so that
  * neighbours sample different directions and the caller's smoothing takes the error out.
+ *
+ * ITS COST, AND HOW A CHANGE TO IT IS PROVEN (2026-12-21): a head of hair is hundreds of
+ * thousands of card triangles lying on each other, and a ray through it meets dozens whose
+ * mask must be read. Three things keep that quick, each exact — the same answer to the bit:
+ * a card's mask is kept as ONE BIT A TEXEL (solid or not at the half level: what the walk
+ * asks), built once an image; the walk visits the NEARER child of a node first (by the sign
+ * of the ray along the node's split axis), so a blocking hit is found before the far side is
+ * opened; and the tree is PACKED — 32-byte nodes with the left child next in line, and the
+ * three numbers a ray test reads (a corner and two edges) apart from what only a hit reads
+ * (the mask, the UVs, which way is out). POSESTUDIO_AO_TRACE=1 prints a HASH of every bake's
+ * result beside its time; POSESTUDIO_AO_WALK_AS_BUILT=1 walks left child first over byte
+ * masks, as first built. A change to this file is neutral when the hashes do not move.
  */
 
 #ifndef AOBAKER_H

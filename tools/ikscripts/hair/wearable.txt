@@ -196,6 +196,10 @@ expect hairmoving == 0
 expect hairdepth < 3
 # (THE HANG, 2026-12-19: in a bow the long hair that nothing holds hangs — 6 degrees from it.)
 expect hairfloat < 12
+# (HAIR FALLS STRAIGHT DOWN, 2026-12-21: the locks that hang as modelled stand 8 degrees from
+# plumb in the bow, 24 at most; they stood 37 and 52, at the angle of a bust no longer under them.)
+expect hairlean < 14
+expect hairleanmax < 35
 closeup chest 0.9
 shot 07_bow_side
 view front

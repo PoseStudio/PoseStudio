@@ -510,8 +510,8 @@ void VulkanWindow::continueSoftBody(int index, int minTicks) {
     if (it == m_softTail.figures.end()) {
         m_softTail.figures.push_back(SoftTailEntry{index, 0, minTicks});
     } else {
+        it->minTicks = std::max(it->minTicks - it->ticks, minTicks); // (what was left of the least, or the new least)
         it->ticks = 0;
-        it->minTicks = std::max(it->minTicks - it->ticks, minTicks);
     }
     if (!m_softTail.timer->isActive()) {
         m_softTail.timer->start();

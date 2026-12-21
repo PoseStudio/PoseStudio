@@ -145,6 +145,11 @@ bool readGrid(const std::vector<glm::vec2>& uvs, const std::vector<std::uint32_t
     if (vertices.size() < 6 || triangles.size() < 4) {
         return false; // (under three rows of two)
     }
+    for (const std::uint32_t v : vertices) {
+        if (!std::isfinite(uvs[v].x) || !std::isfinite(uvs[v].y)) {
+            return false; // (a damaged texture coordinate: its rows and columns have no order)
+        }
+    }
     // The rows: the vertices in order of v, a new row where v steps.
     std::vector<std::uint32_t> byV = vertices;
     std::sort(byV.begin(), byV.end(), [&uvs](std::uint32_t a, std::uint32_t b) {
@@ -375,7 +380,18 @@ Rounded roundCards(const MeshIn& mesh, float scale) {
             continue;
         }
         ++out.grids;
-        out.sharpestBefore = std::max(out.sharpestBefore, planCuts(positions, shortest, grid));
+        const float sharpest = planCuts(positions, shortest, grid);
+        out.sharpestBefore = std::max(out.sharpestBefore, sharpest);
+        // A CARD STAYS A CARD: cut past the most vertices a piece may have and still be read as one
+        // (detail::kMostCardVertices), it would be drawn rounded and no longer hang — left as modelled.
+        std::size_t cut = verticesOf[p].size();
+        for (const int pieces : grid.pieces) {
+            cut += static_cast<std::size_t>(std::max(pieces - 1, 0)) * static_cast<std::size_t>(grid.columns);
+        }
+        if (verticesOf[p].size() <= detail::kMostCardVertices && cut > detail::kMostCardVertices) {
+            out.sharpestAfter = std::max(out.sharpestAfter, sharpest);
+            continue;
+        }
         const std::size_t before = out.added.size();
         addVertices(positions, grid, out.added);
         out.sharpestAfter = std::max(out.sharpestAfter, sharpestRounded(positions, grid, out.added));

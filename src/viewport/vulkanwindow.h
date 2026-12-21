@@ -1639,8 +1639,10 @@ private:
     /// flower, hair sticks, a scalp: WearableInfo::hairstyle) is fitted BESIDE it. One undo entry.
     /// Interactive (@p showProgress), a refusal says why in a box (no figure; a figure of another
     /// format; a wearable that is no hair; strand-based hair; a file that cannot be read); every
-    /// refusal is a line in the log. True when the scene changed.
-    bool fitHairFile(const QString& path, bool showProgress);
+    /// refusal is a line in the log. True when the scene changed. @p known: what isWearableFile
+    /// read of the file, where the caller has asked already (the file is not read again for it).
+    struct WearableInfo;
+    bool fitHairFile(const QString& path, bool showProgress, const WearableInfo* known = nullptr);
     /// Takes every piece attached to the figure at @p index off her (the context menu's "Remove
     /// Hair", the scripts' `removehair`; asked of a piece, its figure's). One undo entry. True when
     /// the scene changed.

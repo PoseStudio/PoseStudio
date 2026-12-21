@@ -51,7 +51,7 @@ struct SoftBodyField;
 /// file's chains are its hair. All 0 for a model with no bones, or under POSESTUDIO_NO_HAIR.
 std::vector<char> hairZonesOf(const ModelData& data);
 
-/// What roundHairCards did (the import's log line, and the scripts' metrics).
+/// What roundHairCards did (the import's log line).
 struct HairRoundReport {
     int         zones = 0;            ///< Card zones read.
     int         cards = 0;            ///< Their cards,

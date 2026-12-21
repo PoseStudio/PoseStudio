@@ -44,10 +44,6 @@ constexpr float kHairLeastSlope = 0.1f;
 /// POSESTUDIO_HAIR_NO_RIM_FADE=1: a push in full wherever a field is read (the A/B of the fade).
 const bool kHairNoRimFade = pose::envSet("POSESTUDIO_HAIR_NO_RIM_FADE");
 
-/// Whether a bone of role @p role is THE HEAD'S skin to the hair: the head, or its face rig (one
-/// skin with it) — the skin the hair lies on, which a node keeps its own margin from.
-bool isHeadSkin(RigRole role) { return role == RigRole::Head || role == RigRole::Face || role == RigRole::Jaw || role == RigRole::Eye; }
-
 } // namespace
 
 namespace hairdetail {
@@ -58,7 +54,7 @@ void pickHairFields(const SkinShell& shell, const RigRoles& roles, std::size_t b
             continue;
         }
         bones.push_back(static_cast<int>(b));
-        head.push_back(isHeadSkin(roles.tag(static_cast<int>(b)).role) ? 1 : 0);
+        head.push_back(rigRoleIsHeadSkin(roles.tag(static_cast<int>(b)).role) ? 1 : 0); // (the skin the hair lies on: a node keeps its own margin from it)
     }
 }
 
@@ -97,7 +93,66 @@ void measureRestDistances(const std::vector<hair::Guide>& guides, const SkinShel
     }
 }
 
+float skinDistanceIn(const SkinField& field, const glm::vec3& local) {
+    float d = 0.0f;
+    if (field.distanceAt(local, d)) {
+        return d;
+    }
+    const float     box = field.outsideBy(local) + 1.0e-4f;
+    const float     inset = 1.0e-3f * field.cell;
+    const glm::vec3 top = field.origin + field.cell * glm::vec3(static_cast<float>(field.nx - 1), static_cast<float>(field.ny - 1), static_cast<float>(field.nz - 1));
+    const glm::vec3 inside = glm::clamp(local, field.origin + glm::vec3(inset), top - glm::vec3(inset));
+    float           there = 0.0f;
+    if (!field.distanceAt(inside, there)) {
+        return box;
+    }
+    return there + glm::length(local - inside);
+}
+
+float skinNearAtBind(const glm::vec3& p, const SkinShell* shell, const std::vector<int>& fieldBones, const std::vector<glm::vec3>& bindPos,
+                     float most) {
+    float nearest = most;
+    for (std::size_t f = 0; shell != nullptr && f < fieldBones.size(); ++f) {
+        const int        b = fieldBones[f];
+        const SkinField& field = shell->field(b);
+        const glm::vec3  local = p - bindPos[static_cast<std::size_t>(b)];
+        if (field.empty() || glm::length(local - field.centre) - field.radius > nearest) {
+            continue; // (its skin lies within its sphere: no nearer than what is found)
+        }
+        nearest = std::min(nearest, skinDistanceIn(field, local));
+    }
+    return nearest;
+}
+
 } // namespace hairdetail
+
+float Armature::hairSkinNear(const glm::vec3& p, float most) const {
+    // Her nearest skin at @p p as the pose has it (the fields at the tick's end: refreshHairFields),
+    // by skinNearAtBind's own reading.
+    const IkRig*     rig = hairRig();
+    const SkinShell* shell = rig != nullptr ? rig->skin() : nullptr;
+    float            nearest = most;
+    for (std::size_t f = 0; shell != nullptr && f < m_hairFields.size(); ++f) {
+        const HairField& hf = m_hairFields[f];
+        const SkinField& field = shell->field(hf.bone);
+        const glm::vec3  local = glm::conjugate(hf.turnNow) * (p - hf.atNow);
+        if (field.empty() || glm::length(local - hf.centreLocal) - hf.radius > nearest) {
+            continue;
+        }
+        nearest = std::min(nearest, skinDistanceIn(field, local));
+    }
+    return nearest;
+}
+
+hair::Skin Armature::hairSkin() const {
+    hair::Skin skin;
+    skin.now = [this](const glm::vec3& p, float most) { return hairSkinNear(p, most); };
+    skin.modelled = [this](const glm::vec3& p, float most) {
+        const IkRig* rig = hairRig();
+        return skinNearAtBind(p, rig != nullptr ? rig->skin() : nullptr, m_hairFieldBones, m_ikBindPos, most);
+    };
+    return skin;
+}
 
 void Armature::refreshHairFields(bool fromLastStep) {
     // (Each field as the pose has it now, and as the last step left it — the substeps put it

@@ -244,6 +244,13 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
         while (shared < m_armature.boneCount() && shared < host.boneCount() && m_armature.boneName(shared) == host.boneName(shared)) {
             ++shared;
         }
+        // (Its skin is weighted to HER joints by her indices — FigureImporter::loadWearable builds
+        // it on her skeleton, her bones first and in her order. A model whose bones are not that is
+        // no wearable of hers: following her it would be skinned to other bones than it names.)
+        if (shared < host.boneCount()) {
+            throw std::runtime_error("the model's skeleton does not begin with the figure's own (" + std::to_string(shared) + " of her " +
+                                     std::to_string(host.boneCount()) + " bones)");
+        }
         m_attachedTo = attachTo;
         m_attached = true;
         attachTo->m_attachments.push_back(this);

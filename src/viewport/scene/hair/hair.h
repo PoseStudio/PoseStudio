@@ -43,8 +43,10 @@
  *   hairsim_detail.h    ... what the Sim's files share: every constant of the motion with its
  *                       reason, the small helpers.
  * Outside the folder: the Armature's side in three files over armaturehair_detail.h —
- * scene/armaturehair.cpp (the lifecycle: the guides taken in, the soft-body tick, the settle, the
- * joints after the bones'), scene/armaturehaircollide.cpp (the collision against the figure's own
+ * scene/armaturehair.cpp (the lifecycle: the guides taken in, the dials' settings, the soft-body
+ * tick, the settle, a pose that arrives, the joints after the bones', and the six calls that
+ * treat her own hair and what she wears AS ONE, which is all the soft body's common entry points
+ * know of hair), scene/armaturehaircollide.cpp (the collision against the figure's own
  * skin and the floor) and scene/armaturehairtrace.cpp (the traces, the scripted tests' measures);
  * scene/modelhair.{h,cpp} (the Model's: which zones are hair, the cards rounded and the build at
  * import, a zone's vertices bound to the hair); viewport/vulkanwindow_hair.cpp (fitting a hair
@@ -113,7 +115,14 @@
  * HEADING and not with its tilt, from where the head carries the held part — so hair on a head
  * bent back, forward or to the side falls until it hangs or the body holds it, and a figure
  * standing as imported, whose head has no tilt, holds it exactly as modelled; carried whole with
- * the head, as first built, long hair stood out from a tilted head in the air), by a stiffness
+ * the head, as first built, long hair stood out from a tilted head in the air) — and a lock
+ * modelled LEANING, draped over the bust or the shoulders, keeps that lean only while what it
+ * leaned on is still there: HAIR FALLS STRAIGHT DOWN (Sim::support, hairsim_detail.h's
+ * kLeanKeptWithin — her skin's distance, hair::Skin, at the place the lock leans at and at the
+ * place it would hang at plumb, each against that distance as she was modelled, and the head's
+ * tilt from upright; as those part the lock's TREND is turned to plumb, so in a lean or a bow the
+ * hair hangs straight down from the head and not at the angle of a body no longer under it) —
+ * by a stiffness
  * that is strong just past the held part and weak at the tips (the STYLE HOLD), the styled
  * shape's own sag taken out; inextensible (follow the
  * leader, with its velocity correction); drawn toward the bend it was modelled with at each node

@@ -213,13 +213,15 @@ int VulkanWindow::attachHairFile(int figure, const QString& path, bool showProgr
     return added;
 }
 
-bool VulkanWindow::fitHairFile(const QString& path, bool showProgress) {
+bool VulkanWindow::fitHairFile(const QString& path, bool showProgress, const WearableInfo* known) {
     if (!m_renderer) {
         return false;
     }
     const QString title = tr("Hair Not Fitted");
     WearableInfo  info;
-    if (!isWearableFile(path, &info)) {
+    if (known != nullptr) {
+        info = *known;
+    } else if (!isWearableFile(path, &info)) {
         qWarning().noquote() << "[hair] not fitted: the file is no wearable that can be read:" << path;
         reportImportFailure(showProgress, title, path, tr("The file could not be read as a wearable."));
         return false;

@@ -11,15 +11,21 @@
  *
  * BETWEEN STEPS THE HAIR RIDES THE HEAD: a hair joint's skin transform is the head's times the
  * joint's transform RELATIVE TO THE HEAD as the last step left it — so a pose change the soft body
- * is not ticked for (a dial, a pose file before its settle) carries the hair with the head, and
- * the next step goes on from what was DRAWN (noteHairDrawn): the hair is carried rigidly to where
- * the head stood when the last frame drew it, then swings from there. In a drag, where the pose
- * changes and the hair steps in one tick, nothing was drawn between: the hair lags the head and
- * swings after it, as hair does.
+ * is not ticked for (a pose set with nothing ticking: a scripted `fk`, a pose file before its
+ * settle) carries the hair with the head, and the next step goes on from what was DRAWN
+ * (noteHairDrawn): the hair is carried rigidly to where the head stood when the last frame drew
+ * it, then swings from there. WHILE A TICK SEQUENCE RUNS nothing is carried: a drag changes the
+ * pose and steps the hair in one tick, and a dial's change (a Transform dial, B / S / T, the
+ * Figure group: primed, then ticked by the window's soft tail) is followed by its tick — the hair
+ * lags the head and swings after it, as hair does, whether or not a frame was drawn between.
  *
  * OFF (softbody::hairMotion false) the hair is rigid with the head: the shape it was modelled in.
  *
- * THE FILES: this one is the LIFECYCLE (setHair, tickHair, reposeHair, the joints);
+ * HER HAIR AND WHAT SHE WEARS: a hair attached to a figure is an armature of its own that follows
+ * hers (Armature::follow). The soft body's entry points (armaturesoftbody.cpp) ask both as one,
+ * through the six functions at this file's end.
+ *
+ * THE FILES: this one is the LIFECYCLE (setHair, tickHair, reposeHair, the settings, the joints);
  * armaturehaircollide.cpp what the hair is kept out of (the skin's fields, the floor);
  * armaturehairtrace.cpp what is read of it (the traces, the scripts' measures);
  * armaturehair_detail.h what the three share.
@@ -57,6 +63,7 @@ namespace {
 /// front of a bowed figure's face flickered 1 to 3 mm a tick for over a second.
 const float     kHairHeadMarginMost = pose::envSet("POSESTUDIO_HAIR_HEAD_MARGIN_WIDE") ? 0.04f : 0.025f;
 constexpr float kHairBodyMarginMost = 0.01f;
+
 /// POSESTUDIO_HAIR_MARGIN_VALID_ONLY=1: a node's margin from the fields that read it where they
 /// name its bone's skin alone (the A/B of measureRestDistances' rim readings: a lock at the nape,
 /// past the head's skin as modelled, kept the cap (4 cm then) from it, was pushed 13 mm off its styled
@@ -65,6 +72,15 @@ const bool kHairMarginValidOnly = pose::envSet("POSESTUDIO_HAIR_MARGIN_VALID_ONL
 /// Any frame drawn since the last step counting as "the hair was carried", as before 2026-12-19
 /// (POSESTUDIO_HAIR_ANY_FRAME_CARRIES; tickHair's note).
 const bool kHairAnyFrameCarries = pose::envSet("POSESTUDIO_HAIR_ANY_FRAME_CARRIES");
+/// The hair carried to where a frame drew it also in the MIDDLE of a tick sequence, as before
+/// 2026-12-21 (POSESTUDIO_HAIR_CARRIED_MID_SEQUENCE; tickHair's note).
+const bool kHairCarriedMidSequence = pose::envSet("POSESTUDIO_HAIR_CARRIED_MID_SEQUENCE");
+/// Every pose that arrives re-poses the hair from rigid, as before 2026-12-21
+/// (POSESTUDIO_HAIR_REPOSE_ALWAYS; Armature::hairRestsHere).
+const bool kHairReposeAlways = pose::envSet("POSESTUDIO_HAIR_REPOSE_ALWAYS");
+/// POSESTUDIO_HAIR_DIALS_REPOSE=1: the A/B — a Style Hold or Weight turned re-poses the hair from
+/// scratch at once, as first built (applyHairSettings' note).
+const bool kHairDialsRepose = pose::envSet("POSESTUDIO_HAIR_DIALS_REPOSE");
 /// A skin's turn read off its quaternions' dot product, as before 2026-12-19
 /// (POSESTUDIO_HAIR_WAKE_BY_DOT; skinMoved's note): the hair woken at nearly every tick.
 const bool kHairWakeByDot = pose::envSet("POSESTUDIO_HAIR_WAKE_BY_DOT");
@@ -157,7 +173,7 @@ void Armature::setHair(const std::vector<hair::Guide>& guides, int jointCount) {
         m_hairHead = -1;
         return;
     }
-    // The fields the hair keeps out of: every bone's that has one; the head's apart (isHeadSkin),
+    // The fields the hair keeps out of: every bone's that has one; the head's apart (rigRoleIsHeadSkin),
     // since the hair lies on it.
     const SkinShell* shell = rig.skin();
     if (shell != nullptr) {
@@ -194,6 +210,7 @@ void Armature::setHair(const std::vector<hair::Guide>& guides, int jointCount) {
                      static_cast<double>(byRimMost * 1000.0f));
     }
     m_hair.setup(guides, jointCount, std::move(marginHead), std::move(marginBody));
+    m_hairAtRest = false;
     // The joints after the bones: two vec4s each, written by computeSkinMatrices.
     const std::uint32_t joints = this->jointCount();
     m_skinDualQuats.assign(std::size_t{2} * joints, glm::vec4(0.0f));
@@ -217,7 +234,13 @@ void Armature::tickHair(float dt, bool& moving) {
     // 2026-12-19, any frame at all counting — the skin's fields below started every tick where they
     // END it: never put between, a tick's motion ahead of the hair they pushed, still to the
     // friction, and nothing the body did woke a sleeping lock.)
-    const bool carried = !kHairAnyFrameCarries ? m_hairDrawnSinceStep && !sameHead(m_hairDrawnHead, m_hair.headPrev()) : m_hairDrawnSinceStep;
+    // AND NOT IN THE MIDDLE OF A SEQUENCE (2026-12-21): a dial's change is followed by the soft
+    // tail's tick, 16 ms later at most, and whether a frame was drawn in between is the event
+    // loop's affair — drawn, the hair rode the head to the new pose and the tick had nothing to
+    // lag; not drawn, it lagged and swung. The same scrub of a dial moved the hair one way or the
+    // other tick by tick. A sequence that runs steps the hair from where its last step left it.
+    const bool drawnElsewhere = m_hairDrawnSinceStep && !sameHead(m_hairDrawnHead, m_hair.headPrev());
+    const bool carried = kHairAnyFrameCarries ? m_hairDrawnSinceStep : drawnElsewhere && (!m_hairDynamic || kHairCarriedMidSequence);
     if (carried) {
         m_hair.transport(m_hairDrawnHead); // (what was drawn since the last step: the hair riding the head)
     }
@@ -236,25 +259,76 @@ void Armature::tickHair(float dt, bool& moving) {
     if (kHairTrace >= 2) {
         traceHeadMove(m_hair.headPrev(), hairHeadSkin());
     }
-    const auto stepStart = std::chrono::steady_clock::now();
-    const bool still = !m_hair.step(hairHeadSkin(), hairGravity(), dt, hairCollide(), hairSettings(m_transform));
-    const float stepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - stepStart).count();
+    const bool timed = kHairTrace >= 2; // (the clock is the trace's alone)
+    const auto stepStart = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    const bool still = !m_hair.step(hairHeadSkin(), hairGravity(), dt, hairCollide(), hairSettings(m_transform), hairSkin());
     if (!still) {
         moving = true;
     }
     m_hairDynamic = true;
-    if (kHairTrace >= 2) {
-        float mean = 0.0f, most = 0.0f;
+    if (timed) {
+        const float stepMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - stepStart).count();
+        float       mean = 0.0f, most = 0.0f;
         hairSwingMm(mean, most);
         traceHairTick(m_hair, dt, stepMs, mean, most, still);
     }
 }
 
 void Armature::reposeHair() {
-    reposeOwnHair();
+    // HER HAIR, AND A HAIR ATTACHED TO HER (at rest in her pose with hers) — each left where it lies
+    // if it rests there and the pose that came moved nothing it hangs from or lies on.
+    int kept = 0, reposed = 0;
+    const auto one = [&](Armature& a) {
+        if (a.m_hair.empty() || a.m_hairHead < 0) {
+            return;
+        }
+        if (a.hairRestsHere()) {
+            ++kept;
+        } else {
+            a.reposeOwnHair();
+            ++reposed;
+        }
+    };
+    one(*this);
     for (Armature* follower : m_follow.followers) {
-        follower->reposeOwnHair(); // (a hair attached to her: at rest in her pose with hers)
+        one(*follower);
     }
+    m_hairKeptAtJump = kept > 0 && reposed == 0;
+    if (kHairTrace && kept + reposed > 0) {
+        std::fprintf(stderr, "[hair] a pose arrived: %d hair left where it lies, %d put at rest anew\n", kept, reposed);
+    }
+}
+
+bool Armature::hairRestsHere() const {
+    // WHAT AN ARRIVING POSE LEAVES ALONE (2026-12-21). Until then every pose that arrived — an undo
+    // of a finger's curl, Reset Joint on a toe, a pose file that moves a hand — put the hair back
+    // rigid with the head and settled it from there: a settle's time for nothing, and a lock that
+    // had come to lie on a shoulder by the way it got there could come to rest on its other side.
+    // The hair as it lies IS at rest in this pose when it came to rest there (m_hairAtRest: a
+    // settle, or a sequence that ended still — an arriving pose ends a running sequence first,
+    // Armature::settleSoftBody, and hair stopped in mid-swing by that is put at rest anew), under
+    // the settings it was put at rest with, and the pose moved neither its head nor the bone of
+    // any skin it keeps out of since its last step.
+    if (kHairReposeAlways || !softbody::hairMotion() || !m_hairAtRest || m_hairDynamic) {
+        return false;
+    }
+    if (m_hairSettingOn != softbody::hairMotion() || m_hairSettingHold != softbody::hairHold() || m_hairSettingWeight != softbody::hairWeight()) {
+        return false;
+    }
+    if (!sameHead(hairHeadSkin(), m_hair.headPrev()) || m_hairFields.size() != m_hairFieldBones.size()) {
+        return false;
+    }
+    for (const HairField& f : m_hairFields) {
+        const std::size_t b = static_cast<std::size_t>(f.bone);
+        if (b >= m_poseGlobal.size()) {
+            return false;
+        }
+        const glm::quat turnNow = glm::normalize(glm::quat_cast(normalizedFrame(m_poseGlobal[b])));
+        if (skinMoved(f.atNow, glm::vec3(m_poseGlobal[b][3]), f.turnNow, turnNow)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void Armature::reposeOwnHair() {
@@ -273,7 +347,8 @@ void Armature::reposeOwnHair() {
     } else {
         refreshHairFields(false);
         const auto start = std::chrono::steady_clock::now();
-        const int  ticks = m_hair.settle(hairHeadSkin(), hairGravity(), hairCollide(), hairSettings(m_transform));
+        const int  ticks = m_hair.settle(hairHeadSkin(), hairGravity(), hairCollide(), hairSettings(m_transform), hairSkin());
+        m_hairAtRest = true; // (where the settle left it is where it rests)
         if (kHairTrace) {
             std::fprintf(stderr, "[hair] settled in %d ticks (%.1f ms)\n", ticks,
                          static_cast<double>(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count()));
@@ -329,11 +404,114 @@ void Armature::noteHairDrawn() {
     if (m_hair.empty()) {
         return;
     }
-    // (At rest too: a dial that turned the head since the last step drew the hair riding it, and
-    // the next step — the dial's own soft tail, or a drag — goes on from that, not from where the
-    // hair hung before the turn.)
+    // (At rest too: a pose set with nothing ticking that turned the head since the last step drew
+    // the hair riding it, and the next step goes on from that, not from where the hair hung before
+    // the turn. In a running sequence the note is taken and not used: tickHair.)
     m_hairDrawnHead = hairHeadSkin();
     m_hairDrawnSinceStep = true;
 }
+
+// --- The hair's settings ---------------------------------------------------------------------------
+
+bool Armature::applyHairSettings() {
+    bool hairWoken = false;
+    const bool hairSwitch = softbody::hairMotion() != m_hairSettingOn;
+    if (hairSwitch || softbody::hairHold() != m_hairSettingHold || softbody::hairWeight() != m_hairSettingWeight) {
+        // ITS OWN SETTINGS MOVED (a dial of the breasts must move nothing of the hair: re-posed
+        // from scratch, a lock resting on a shoulder may come to rest on the other side of it).
+        // The SWITCH re-poses it at once — hanging, or rigid with the head. A STYLE HOLD or a
+        // WEIGHT turned with the switch on wakes it where it lies and it moves into the rest it
+        // now has, ticked by the window's soft tail: a scrub of the dial is live, and costs a
+        // tick a frame. (Re-posed from scratch at every step of a scrub, as first built, each step
+        // waited for the hair to come to rest — 40 to 150 ms a step on a test figure lying down,
+        // the scrub at a handful of frames a second.) Where the drag ticks the soft body (the
+        // harness; POSESTUDIO_SOFTBODY_TAIL_IN_DRAG) nothing would tick it: re-posed. The Sway moves
+        // nothing of where the hair rests: it re-poses nothing.
+        m_hairSettingOn = softbody::hairMotion();
+        m_hairSettingHold = softbody::hairHold();
+        m_hairSettingWeight = softbody::hairWeight();
+        // (Whose tail ticks a follower is the figure's: her flag, the window's soft tail or the drag.)
+        const bool tailOutside = m_follow.parent != nullptr ? m_follow.parent->m_softBodyTailOutside : m_softBodyTailOutside;
+        if (hairSwitch || !tailOutside || !softbody::hairMotion() || kHairDialsRepose) {
+            reposeOwnHair();
+        } else {
+            hairWoken = wakeHair();
+        }
+    }
+    return hairWoken;
+}
+
+// --- Her hair and what she wears, as one (armaturesoftbody.cpp's entry points) ---------------------
+
+bool Armature::anyHairToTick() const {
+    if (!softbody::hairMotion()) {
+        return false;
+    }
+    if (!m_hair.empty()) {
+        return true;
+    }
+    for (const Armature* follower : m_follow.followers) {
+        if (!follower->m_hair.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Armature::tickAllHair(float dt, bool& moving) {
+    tickHair(dt, moving);
+    // (A follower's bones are hers as of her last pose change — the pose this tick is of: its hair
+    // steps from them, and the caller's skin matrices write its joints with hers.)
+    for (Armature* follower : m_follow.followers) {
+        follower->tickHair(dt, moving);
+    }
+}
+
+void Armature::stopAllHair() {
+    const auto one = [](Armature& a) {
+        if (a.m_hairDynamic) {
+            a.m_hairAtRest = !a.m_hair.moving(); // (a sequence that ends still leaves the hair at rest; one cut short does not)
+        }
+        a.m_hair.stop();
+        a.m_hairDynamic = false;
+    };
+    one(*this);
+    for (Armature* follower : m_follow.followers) {
+        one(*follower);
+    }
+}
+
+bool Armature::anyHairRunning() const {
+    if (m_hairDynamic) {
+        return true;
+    }
+    for (const Armature* follower : m_follow.followers) {
+        if (follower->m_hairDynamic) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Armature::anyHairMoving() const {
+    if (m_hairDynamic && m_hair.moving()) {
+        return true;
+    }
+    for (const Armature* follower : m_follow.followers) {
+        if (follower->m_hairDynamic && follower->m_hair.moving()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Armature::applyAllHairSettings() {
+    bool woken = applyHairSettings();
+    for (Armature* follower : m_follow.followers) {
+        woken = follower->applyHairSettings() || woken;
+    }
+    return woken;
+}
+
 
 } // namespace pose

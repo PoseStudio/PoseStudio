@@ -177,17 +177,17 @@ Locks groupLocks(const std::vector<Card>& cards, float scale) {
     for (const Card& card : cards) {
         longest = std::max(longest, card.length());
     }
-    int far = 0;
-    while (!kLocksNearOnly && far < kFeatureFarCount && kFeatureFarS[far] * scale <= longest) {
-        ++far;
+    int farCount = 0; // (`far` and `near` are a Windows header's words.)
+    while (!kLocksNearOnly && farCount < kFeatureFarCount && kFeatureFarS[farCount] * scale <= longest) {
+        ++farCount;
     }
-    const int          features = kFeatureCount + far;
+    const int          features = kFeatureCount + farCount;
     const std::size_t  dims = static_cast<std::size_t>(features) * 3;
     std::vector<float> feature(cards.size() * dims);
     for (std::size_t c = 0; c < cards.size(); ++c) {
         for (int f = 0; f < features; ++f) {
-            const bool      near = f < kFeatureCount;
-            const glm::vec3 p = placeAt(cards[c].line, cards[c].lineS, (near ? kFeatureS[f] : kFeatureFarS[f - kFeatureCount]) * scale, near);
+            const bool      isNear = f < kFeatureCount;
+            const glm::vec3 p = placeAt(cards[c].line, cards[c].lineS, (isNear ? kFeatureS[f] : kFeatureFarS[f - kFeatureCount]) * scale, isNear);
             feature[c * dims + static_cast<std::size_t>(f) * 3 + 0] = p.x;
             feature[c * dims + static_cast<std::size_t>(f) * 3 + 1] = p.y;
             feature[c * dims + static_cast<std::size_t>(f) * 3 + 2] = p.z;
@@ -238,10 +238,16 @@ Locks groupLocks(const std::vector<Card>& cards, float scale) {
             }
         }
     }
-    // Twenty rounds of Lloyd's: each card to its nearest centre, then each centre to the mean of
-    // its cards (a centre left with no card keeps its place, and its lock stays empty).
+    // Up to twenty rounds of Lloyd's: each card to its nearest centre, then each centre to the mean
+    // of its cards (a centre left with no card keeps its place, and its lock stays empty). A round
+    // that moves no card ends them: the centres are that grouping's means already, and every round
+    // after it would find the same.
     locks.of.assign(cards.size(), 0);
+    std::vector<int>   before;
+    std::vector<float> sum(locks.count * dims);
+    std::vector<int>   count(locks.count);
     for (int iteration = 0; iteration < 20; ++iteration) {
+        before = locks.of;
         for (std::size_t c = 0; c < cards.size(); ++c) {
             float best = std::numeric_limits<float>::max();
             for (std::size_t l = 0; l < locks.count; ++l) {
@@ -252,8 +258,11 @@ Locks groupLocks(const std::vector<Card>& cards, float scale) {
                 }
             }
         }
-        std::vector<float> sum(locks.count * dims, 0.0f);
-        std::vector<int>   count(locks.count, 0);
+        if (iteration > 0 && locks.of == before) {
+            break;
+        }
+        std::fill(sum.begin(), sum.end(), 0.0f);
+        std::fill(count.begin(), count.end(), 0);
         for (std::size_t c = 0; c < cards.size(); ++c) {
             const std::size_t l = static_cast<std::size_t>(locks.of[c]);
             ++count[l];

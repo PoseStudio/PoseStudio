@@ -333,7 +333,7 @@ bool centerline(const std::vector<glm::vec3>& positions, const std::vector<glm::
         return false; // (no long axis to read)
     }
     std::sort(byV.begin(), byV.end());
-    // The rows: each run of vertices that share a v (to 1e-4), or the twenty bands of v.
+    // The rows: each run of vertices that share a v (to 1e-4), or kRowBands bands of v.
     std::vector<std::pair<float, glm::vec3>> rows; // (v, mean place)
     {
         std::vector<std::pair<float, glm::vec3>> exact;
@@ -347,6 +347,9 @@ bool centerline(const std::vector<glm::vec3>& positions, const std::vector<glm::
                 sum += positions[static_cast<std::size_t>(byV[end].second)];
                 vSum += byV[end].first;
                 ++end;
+            }
+            if (end == start) {
+                return false; // (a v that equals nothing, itself included: zoneCards refuses such a zone)
             }
             const float count = static_cast<float>(end - start);
             exact.emplace_back(vSum / count, sum / count);
@@ -450,6 +453,14 @@ bool detail::zoneCards(const MeshIn& mesh, int meshIndex, const PointGrid* head,
     }
     const std::vector<glm::vec3>& positions = *mesh.positions;
     const std::vector<glm::vec2>& uvs = *mesh.uvs;
+    // A DAMAGED TEXTURE COORDINATE (a v or a u that is no number: the import's mesh repair looks at
+    // positions alone) leaves the rows no order — sorted by it they are in none, and a row "of
+    // vertices sharing that v" never ends. Such a zone is no card zone.
+    for (const glm::vec2& uv : uvs) {
+        if (!std::isfinite(uv.x) || !std::isfinite(uv.y)) {
+            return false;
+        }
+    }
     const std::vector<int>        piece = detail::piecesOf(positions.size(), *mesh.indices);
     std::unordered_map<int, std::size_t> slot;
     std::vector<Card>                    pieces;
@@ -470,7 +481,7 @@ bool detail::zoneCards(const MeshIn& mesh, int meshIndex, const PointGrid* head,
         int votes[2] = {0, 0};
         for (std::size_t p = 0; p < pieces.size(); ++p) {
             const Card& c = pieces[p];
-            if (c.vertices.size() < 4 || c.vertices.size() > 4000) {
+            if (c.vertices.size() < 4 || c.vertices.size() > detail::kMostCardVertices) {
                 continue;
             }
             std::vector<std::pair<float, int>> byV;
@@ -504,7 +515,7 @@ bool detail::zoneCards(const MeshIn& mesh, int meshIndex, const PointGrid* head,
     int         against = 0;
     for (std::size_t p = 0; p < pieces.size(); ++p) {
         Card& c = pieces[p];
-        if (c.vertices.size() < 3 || c.vertices.size() > 4000) {
+        if (c.vertices.size() < 3 || c.vertices.size() > detail::kMostCardVertices) {
             continue;
         }
         const bool atMin = own[p] < 0 ? rootAtMin : own[p] == 1;

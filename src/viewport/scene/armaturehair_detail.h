@@ -81,6 +81,21 @@ void measureRestDistances(const std::vector<hair::Guide>& guides, const SkinShel
                           std::vector<std::vector<float>>& restBody, std::vector<std::vector<float>>& readHead,
                           std::vector<std::vector<float>>& readBody);
 
+/// HOW FAR A POINT STANDS FROM ONE BONE'S SKIN (m; negative inside it), @p local in the bone's
+/// frame — the field's own value inside its grid, and outside it the field at the nearest place
+/// inside plus the way there (a distance changes by no more than the way, and at the grid's face
+/// the two agree: one continuous reading however far the point stands). What "HAIR FALLS STRAIGHT
+/// DOWN" asks (hair::Sim::support): the same function at bind and posed, so a lock whose skin has
+/// not moved under it reads the same number.
+float skinDistanceIn(const SkinField& field, const glm::vec3& local);
+
+/// How far @p p stands from her NEAREST skin AS MODELLED (m, capped at @p most; negative inside
+/// it) — over every field of @p fieldBones at bind (every bind frame is the model's: a point's
+/// place in a field is its offset from the joint, @p bindPos), by skinDistanceIn: what a lock
+/// leaned on, or hung clear of, as it was styled (hair::Skin::modelled).
+float skinNearAtBind(const glm::vec3& p, const SkinShell* shell, const std::vector<int>& fieldBones, const std::vector<glm::vec3>& bindPos,
+                     float most);
+
 // --- The traces (armaturehairtrace.cpp) -----------------------------------------------------------
 
 /// POSESTUDIO_HAIR_TRACE: what setHair took in — the guides and their joints, how many free nodes

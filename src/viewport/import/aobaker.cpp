@@ -21,6 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <deque>
 #include <vector>
 
 namespace pose {
@@ -44,11 +46,55 @@ constexpr float kShadeRayEpsilon = 0.0002f;
 constexpr std::size_t kMaxOccluderTriangles = 600000; // beyond this, skip the bake (import time)
 constexpr int   kBvhLeafSize = 4;
 
+/// THE BAKE'S COST (2026-12-20): a ray through a head of hair crosses dozens of cards before it
+/// meets a solid texel of one, and each crossing asked the card's MASK — one byte of a decoded
+/// image of 64 MB, at a place no cache holds — while the tree was walked in the order it was
+/// built in, the far half of the hair as often before the near one: fitting a long hairstyle
+/// spent ten seconds here, of fourteen. Two changes, neither of which changes what is baked (the
+/// trace's hash, POSESTUDIO_AO_TRACE, is the proof): the mask is read from a copy of one BIT a
+/// texel (SolidMask: 2 MB for a 4096 x 4096 image), and the tree is walked NEARER CHILD FIRST, so
+/// the nearest blocker is found early and what lies beyond it is never looked into.
+/// POSESTUDIO_AO_WALK_AS_BUILT=1 is the walk as it was: the image's own bytes, the built order.
+const bool kWalkAsBuilt = envSet("POSESTUDIO_AO_WALK_AS_BUILT");
+
+/// A card's mask as the rays read it: one bit a texel, set where the mask is SOLID (half or more).
+struct SolidMask {
+    uint32_t              width = 0, height = 0;
+    std::vector<uint64_t> bits; ///< Row by row, 64 texels a word.
+
+    explicit SolidMask(const DecodedImage& image) : width(image.width), height(image.height) {
+        const std::size_t texels = static_cast<std::size_t>(width) * height;
+        bits.assign((texels + 63u) / 64u, 0u);
+        const std::size_t words = bits.size();
+        constexpr std::size_t kWordsABlock = 4096;
+        parallelFor(static_cast<int>((words + kWordsABlock - 1) / kWordsABlock), [&](int block) {
+            const std::size_t first = static_cast<std::size_t>(block) * kWordsABlock;
+            const std::size_t last = std::min(first + kWordsABlock, words);
+            for (std::size_t w = first; w < last; ++w) {
+                uint64_t          word = 0u;
+                const std::size_t base = w * 64u;
+                const std::size_t count = std::min<std::size_t>(64u, texels - base);
+                for (std::size_t i = 0; i < count; ++i) {
+                    word |= static_cast<uint64_t>(image.pixels[(base + i) * 4u + 3u] >= 128u ? 1u : 0u) << i;
+                }
+                bits[w] = word;
+            }
+        });
+    }
+
+    bool at(uint32_t x, uint32_t y) const {
+        const std::size_t texel = static_cast<std::size_t>(y) * width + x;
+        return ((bits[texel >> 6] >> (texel & 63u)) & 1u) != 0u;
+    }
+};
+
 struct Triangle {
     glm::vec3 a, b, c;
-    /// A CARD's triangle: its mask (the decoded base color, the mask in its alpha) and its corners'
-    /// UVs as the shader reads them; null for an opaque triangle, which blocks every ray it meets.
+    /// A CARD's triangle: its mask (the decoded base color, the mask in its alpha; the same as one
+    /// bit a texel in @p solid) and its corners' UVs as the shader reads them; null for an opaque
+    /// triangle, which blocks every ray it meets.
     const DecodedImage* mask = nullptr;
+    const SolidMask*    solid = nullptr;
     glm::vec2           ta{0.0f}, tb{0.0f}, tc{0.0f};
     /// Which way is OUT of the body this triangle is skin of (zero: it does not say — a model's
     /// own triangles, whose winding is not to be trusted). A ray that leaves it from inside
@@ -60,15 +106,57 @@ struct Triangle {
 /// every hit was before 2026-12-18 (the A/B of the rule).
 const bool kInsideReadByDistance = envSet("POSESTUDIO_AO_INSIDE_OPEN");
 
-/// Whether a card's mask is solid (half or more) at @p uv — the texel under it, the image tiled
-/// as the sampler tiles it (REPEAT).
-bool solidAt(const DecodedImage& mask, glm::vec2 uv) {
+/// Whether the card @p tri is of is solid (half or more) at @p uv — the texel under it, the image
+/// tiled as the sampler tiles it (REPEAT).
+bool solidAt(const Triangle& tri, glm::vec2 uv) {
+    const DecodedImage& mask = *tri.mask;
     const float u = uv.x - std::floor(uv.x);
     const float v = uv.y - std::floor(uv.y);
     const uint32_t x = std::min(static_cast<uint32_t>(u * static_cast<float>(mask.width)), mask.width - 1u);
     const uint32_t y = std::min(static_cast<uint32_t>(v * static_cast<float>(mask.height)), mask.height - 1u);
+    if (tri.solid != nullptr) {
+        return tri.solid->at(x, y);
+    }
     return mask.pixels[(static_cast<std::size_t>(y) * mask.width + x) * 4u + 3u] >= 128u;
 }
+
+/// The masks of a bake as the rays read them (SolidMask), one per image, made as its first card
+/// is met and kept where they are for as long as the triangles point at them.
+class SolidMasks {
+public:
+    /// @p image's, or null with POSESTUDIO_AO_WALK_AS_BUILT (the rays then read the image itself).
+    const SolidMask* of(const DecodedImage* image) {
+        if (kWalkAsBuilt || image == nullptr) {
+            return nullptr;
+        }
+        for (std::size_t i = 0; i < m_images.size(); ++i) {
+            if (m_images[i] == image) {
+                return &m_masks[i];
+            }
+        }
+        m_images.push_back(image);
+        m_masks.emplace_back(*image);
+        return &m_masks.back();
+    }
+
+private:
+    std::vector<const DecodedImage*> m_images;
+    std::deque<SolidMask>            m_masks; // (a deque: a mask stays where it is as more are made)
+};
+
+/// FNV-1a over the bytes of @p values: what the trace prints of a bake, so that a change to how
+/// the rays are cast can be seen to change nothing of what they find.
+uint64_t hashOf(uint64_t hash, const float* values, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+        unsigned char bytes[sizeof(float)];
+        std::memcpy(bytes, &values[i], sizeof(float));
+        for (unsigned char byte : bytes) {
+            hash = (hash ^ byte) * 1099511628211ull;
+        }
+    }
+    return hash;
+}
+constexpr uint64_t kHashSeed = 14695981039346656037ull;
 
 // Flat median-split BVH over triangle centroids; stack traversal, closest-hit within tMax.
 struct BvhNode {
@@ -78,6 +166,26 @@ struct BvhNode {
     int32_t   right = -1;
     uint32_t  firstTri = 0; // leaf: range into the (reordered) triangle list
     uint32_t  triCount = 0;
+    int32_t   axis = 0;     // internal: the axis it was split along (left: the lower centroids)
+};
+
+/// THE TREE AS THE RAYS WALK IT (2026-12-21): a node in 32 bytes — two to a cache line — and of a
+/// triangle the 36 bytes the intersection reads (a corner and the two edges from it: the very
+/// differences the test computed per ray), apart from what only a HIT reads (the mask, the UVs,
+/// the way out). The walk is bound by memory, not arithmetic: half a million triangles of a hair
+/// and the figure under it do not fit a cache. The numbers are the same, so the answers are (the
+/// trace's hashes). A node's left child is the node after it (the build is depth first).
+struct PackedNode {
+    glm::vec3 boundsMin{0.0f};
+    uint32_t  rightOrFirst = 0; ///< Internal: the right child. Leaf: its first triangle.
+    glm::vec3 boundsMax{0.0f};
+    uint16_t  triCount = 0;     ///< 0: an internal node.
+    uint16_t  axis = 0;         ///< Internal: the axis it was split along.
+};
+static_assert(sizeof(PackedNode) == 32, "two nodes to a cache line");
+
+struct HotTriangle {
+    glm::vec3 a{0.0f}, e1{0.0f}, e2{0.0f};
 };
 
 class Bvh {
@@ -86,8 +194,23 @@ public:
         if (m_tris.empty()) {
             return;
         }
-        m_nodes.reserve(m_tris.size() * 2);
-        build(0, static_cast<uint32_t>(m_tris.size()));
+        std::vector<BvhNode> nodes;
+        nodes.reserve(m_tris.size() * 2);
+        build(nodes, 0, static_cast<uint32_t>(m_tris.size()));
+        m_nodes.resize(nodes.size());
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            const BvhNode& from = nodes[i];
+            PackedNode&    to = m_nodes[i];
+            to.boundsMin = from.boundsMin;
+            to.boundsMax = from.boundsMax;
+            to.triCount = static_cast<uint16_t>(from.left < 0 ? from.triCount : 0u);
+            to.rightOrFirst = from.left < 0 ? from.firstTri : static_cast<uint32_t>(from.right);
+            to.axis = static_cast<uint16_t>(from.axis);
+        }
+        m_hot.resize(m_tris.size());
+        for (std::size_t i = 0; i < m_tris.size(); ++i) {
+            m_hot[i] = {m_tris[i].a, m_tris[i].b - m_tris[i].a, m_tris[i].c - m_tris[i].a};
+        }
     }
 
     bool empty() const { return m_tris.empty(); }
@@ -112,19 +235,22 @@ public:
         int top = 0;
         stack[top++] = 0;
         while (top > 0) {
-            const BvhNode& node = m_nodes[static_cast<std::size_t>(stack[--top])];
+            const int         index = stack[--top];
+            const PackedNode& node = m_nodes[static_cast<std::size_t>(index)];
             if (!slabTest(node, origin, invDir, best)) {
                 continue;
             }
-            if (node.left < 0) { // leaf
+            if (node.triCount != 0u) { // leaf
                 for (uint32_t i = 0; i < node.triCount; ++i) {
-                    const Triangle& tri = m_tris[node.firstTri + i];
-                    float           u = 0.0f;
-                    float           v = 0.0f;
-                    const float     t = intersect(tri, origin, dir, best, u, v);
+                    float       u = 0.0f;
+                    float       v = 0.0f;
+                    const float t = intersect(m_hot[node.rightOrFirst + i], origin, dir, best, u, v);
+                    if (t <= 0.0f) {
+                        continue;
+                    }
+                    const Triangle& tri = m_tris[node.rightOrFirst + i];
                     // (A card stops the ray only where its mask is solid at the point met.)
-                    if (t > 0.0f &&
-                        (tri.mask == nullptr || solidAt(*tri.mask, tri.ta * (1.0f - u - v) + tri.tb * u + tri.tc * v))) {
+                    if (tri.mask == nullptr || solidAt(tri, tri.ta * (1.0f - u - v) + tri.tb * u + tri.tc * v)) {
                         best = t;
                         hit = true;
                         inside = glm::dot(tri.outward, dir) > 0.0f;
@@ -135,8 +261,15 @@ public:
                 // construction: the median split halves a range exactly, so the tree is
                 // ⌈log2(cap/leafSize)⌉ ≈ 18 levels deep at the 600k-triangle cap and the
                 // traversal holds one pending sibling per level — about 19 entries of the 64.
-                stack[top++] = node.left;
-                stack[top++] = node.right;
+                // THE NEARER CHILD FIRST (the one the ray comes to first along the split's axis is
+                // put on the stack last): its hit shortens the ray before the further one is
+                // asked, which is then mostly passed over whole. The nearest hit is the same in
+                // either order. (kWalkAsBuilt: the right child first, always.)
+                const bool leftNearer = !kWalkAsBuilt && dir[node.axis] > 0.0f;
+                const int left = index + 1;
+                const int right = static_cast<int>(node.rightOrFirst);
+                stack[top++] = leftNearer ? right : left;
+                stack[top++] = leftNearer ? left : right;
             }
         }
         if (hit) {
@@ -148,9 +281,9 @@ public:
 
 private:
     // Builds the node for triangle range [first, first+count) and returns its index.
-    int32_t build(uint32_t first, uint32_t count) {
-        const int32_t nodeIndex = static_cast<int32_t>(m_nodes.size());
-        m_nodes.emplace_back();
+    int32_t build(std::vector<BvhNode>& nodes, uint32_t first, uint32_t count) {
+        const int32_t nodeIndex = static_cast<int32_t>(nodes.size());
+        nodes.emplace_back();
         glm::vec3 mn(1e30f);
         glm::vec3 mx(-1e30f);
         for (uint32_t i = 0; i < count; ++i) {
@@ -158,11 +291,11 @@ private:
             mn = glm::min(mn, glm::min(t.a, glm::min(t.b, t.c)));
             mx = glm::max(mx, glm::max(t.a, glm::max(t.b, t.c)));
         }
-        m_nodes[static_cast<std::size_t>(nodeIndex)].boundsMin = mn;
-        m_nodes[static_cast<std::size_t>(nodeIndex)].boundsMax = mx;
+        nodes[static_cast<std::size_t>(nodeIndex)].boundsMin = mn;
+        nodes[static_cast<std::size_t>(nodeIndex)].boundsMax = mx;
         if (count <= static_cast<uint32_t>(kBvhLeafSize)) {
-            m_nodes[static_cast<std::size_t>(nodeIndex)].firstTri = first;
-            m_nodes[static_cast<std::size_t>(nodeIndex)].triCount = count;
+            nodes[static_cast<std::size_t>(nodeIndex)].firstTri = first;
+            nodes[static_cast<std::size_t>(nodeIndex)].triCount = count;
             return nodeIndex;
         }
         // Split at the median centroid along the widest axis.
@@ -176,14 +309,15 @@ private:
                              return (x.a[axis] + x.b[axis] + x.c[axis]) <
                                     (y.a[axis] + y.b[axis] + y.c[axis]);
                          });
-        const int32_t left = build(first, mid);
-        const int32_t right = build(first + mid, count - mid);
-        m_nodes[static_cast<std::size_t>(nodeIndex)].left = left;
-        m_nodes[static_cast<std::size_t>(nodeIndex)].right = right;
+        const int32_t left = build(nodes, first, mid);
+        const int32_t right = build(nodes, first + mid, count - mid);
+        nodes[static_cast<std::size_t>(nodeIndex)].left = left;
+        nodes[static_cast<std::size_t>(nodeIndex)].right = right;
+        nodes[static_cast<std::size_t>(nodeIndex)].axis = axis;
         return nodeIndex;
     }
 
-    static bool slabTest(const BvhNode& node, const glm::vec3& origin, const glm::vec3& invDir,
+    static bool slabTest(const PackedNode& node, const glm::vec3& origin, const glm::vec3& invDir,
                          float tMax) {
         const glm::vec3 t0 = (node.boundsMin - origin) * invDir;
         const glm::vec3 t1 = (node.boundsMax - origin) * invDir;
@@ -196,10 +330,10 @@ private:
 
     // Möller–Trumbore, two-sided (imported winding is inconsistent). Returns t in (0, tMax) or -1,
     // with the hit's barycentric coordinates (of corners b and c) in @p u and @p v.
-    static float intersect(const Triangle& tri, const glm::vec3& origin, const glm::vec3& dir,
+    static float intersect(const HotTriangle& tri, const glm::vec3& origin, const glm::vec3& dir,
                            float tMax, float& u, float& v) {
-        const glm::vec3 e1 = tri.b - tri.a;
-        const glm::vec3 e2 = tri.c - tri.a;
+        const glm::vec3& e1 = tri.e1;
+        const glm::vec3& e2 = tri.e2;
         const glm::vec3 p = glm::cross(dir, e2);
         const float det = glm::dot(e1, p);
         if (std::abs(det) < 1e-9f) {
@@ -220,8 +354,9 @@ private:
         return (t > 0.0f && t < tMax) ? t : -1.0f;
     }
 
-    std::vector<Triangle> m_tris;
-    std::vector<BvhNode>  m_nodes;
+    std::vector<Triangle>    m_tris;  ///< In the tree's order: what a hit reads.
+    std::vector<HotTriangle> m_hot;   ///< The same triangles, as the intersection reads them.
+    std::vector<PackedNode>  m_nodes;
 };
 
 // Deterministic cosine-weighted hemisphere directions about +Z (Fibonacci spiral): sampling with
@@ -310,13 +445,14 @@ std::size_t castingTriangleCount(const ModelData& data) {
 }
 
 /// Appends every triangle of @p data that blocks light — its opaque meshes', its cards' with their
-/// masks — to @p tris.
-void collectCasting(const ModelData& data, std::vector<Triangle>& tris) {
+/// masks (each also as @p masks keeps it for the rays) — to @p tris.
+void collectCasting(const ModelData& data, std::vector<Triangle>& tris, SolidMasks& masks) {
     for (const MeshData& mesh : data.meshes) {
         const DecodedImage* mask = cardMask(mesh);
         if (!castsOcclusion(mesh) && mask == nullptr) {
             continue;
         }
+        const SolidMask* solid = masks.of(mask);
         // (A triangle that names a vertex the mesh has not got, or has a corner at a position
         // that is not a number, is no occluder: every reader hands over sound meshes — see
         // meshrepair.h — but the bake is also run on models that came another way, and one NaN
@@ -336,6 +472,7 @@ void collectCasting(const ModelData& data, std::vector<Triangle>& tris) {
             Triangle tri{a, b, c};
             if (mask != nullptr) {
                 tri.mask = mask;
+                tri.solid = solid;
                 tri.ta = shaderUv(mesh, mesh.vertices[i0].uv);
                 tri.tb = shaderUv(mesh, mesh.vertices[i1].uv);
                 tri.tc = shaderUv(mesh, mesh.vertices[i2].uv);
@@ -375,14 +512,16 @@ float opennessAbout(const Bvh& bvh, const std::vector<glm::vec3>& hemisphere, co
 
 } // namespace
 
-/// See aobaker.h. (Its tree is the bake's own; the images its masks point into are held here.)
+/// See aobaker.h. (Its tree is the bake's own; the images its triangles' masks point into, and
+/// those masks as the rays read them, are held here.)
 class AoCaster {
 public:
-    AoCaster(std::vector<Triangle> tris, std::vector<DecodedImagePtr> images)
-        : bvh(std::move(tris)), images(std::move(images)) {}
+    AoCaster(std::vector<Triangle> tris, std::vector<DecodedImagePtr> images, std::unique_ptr<SolidMasks> masks)
+        : bvh(std::move(tris)), images(std::move(images)), masks(std::move(masks)) {}
 
-    Bvh                         bvh;
+    Bvh                          bvh;
     std::vector<DecodedImagePtr> images;
+    std::unique_ptr<SolidMasks>  masks;
 };
 
 std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data) {
@@ -390,9 +529,10 @@ std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data) {
     if (count == 0 || count > kMaxOccluderTriangles) {
         return nullptr;
     }
-    std::vector<Triangle> tris;
+    std::vector<Triangle>       tris;
+    std::unique_ptr<SolidMasks> masks = std::make_unique<SolidMasks>();
     tris.reserve(count);
-    collectCasting(data, tris);
+    collectCasting(data, tris, *masks);
     if (tris.empty()) {
         return nullptr;
     }
@@ -402,7 +542,7 @@ std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data) {
             images.push_back(mesh.diffuseImage);
         }
     }
-    std::shared_ptr<const AoCaster> caster = std::make_shared<AoCaster>(std::move(tris), std::move(images));
+    std::shared_ptr<const AoCaster> caster = std::make_shared<AoCaster>(std::move(tris), std::move(images), std::move(masks));
     return caster;
 }
 
@@ -431,6 +571,11 @@ std::vector<float> aoOpenness(const AoCaster& caster, const std::vector<glm::vec
             open[i] = opennessAbout(caster.bvh, hemisphere, positions[i], normals[i] / length, kShadeRayEpsilon, spin);
         }
     });
+    static const bool trace = envSet("POSESTUDIO_AO_TRACE");
+    if (trace) {
+        std::fprintf(stderr, "[ao] the openness of %zu points: hash %016llx\n", open.size(),
+                     static_cast<unsigned long long>(hashOf(kHashSeed, open.data(), open.size())));
+    }
     return open;
 }
 
@@ -459,7 +604,8 @@ void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders,
             tris.push_back(tri);
         }
     }
-    collectCasting(data, tris);
+    SolidMasks masks; // (the cards' masks as the rays read them: for as long as the tree is)
+    collectCasting(data, tris, masks);
     const Bvh bvh(std::move(tris));
     const std::vector<glm::vec3> hemisphere = cosineHemisphere(kSamples);
 
@@ -516,7 +662,14 @@ void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders,
     // through its mask (a card) or only receives, and its occlusion's mean, tenth and middle.
     static const bool trace = envSet("POSESTUDIO_AO_TRACE");
     if (trace) {
-        std::fprintf(stderr, "[ao] %zu occluder triangles (%zu extra)\n", occluderTriangles, extraOccluders.size() / 3);
+        uint64_t hash = kHashSeed;
+        for (const MeshData& mesh : data.meshes) {
+            for (const Vertex& v : mesh.vertices) {
+                hash = hashOf(hash, &v.ao, 1);
+            }
+        }
+        std::fprintf(stderr, "[ao] %zu occluder triangles (%zu extra); what was baked: hash %016llx\n", occluderTriangles,
+                     extraOccluders.size() / 3, static_cast<unsigned long long>(hash));
         for (const MeshData& mesh : data.meshes) {
             std::vector<float> values;
             values.reserve(mesh.vertices.size());

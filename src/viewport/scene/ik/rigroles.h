@@ -92,6 +92,12 @@ enum class RigRole : unsigned char {
 /// Which side of the body a bone is on. The figure faces +z; her LEFT is +x at bind.
 enum class RigSide : unsigned char { Centre = 0, Left = 1, Right = 2 };
 
+/// Whether a bone of role @p role carries THE HEAD'S SKIN: the head, or its face rig (the jaw, the
+/// eyes, the face: one skin with it). What hair grows from and lies on (hair.h).
+constexpr bool rigRoleIsHeadSkin(RigRole role) {
+    return role == RigRole::Head || role == RigRole::Face || role == RigRole::Jaw || role == RigRole::Eye;
+}
+
 /// One bone's role, with its side and, for the chains and the digits, its place in them.
 struct RigRoleTag {
     RigRole       role = RigRole::None;

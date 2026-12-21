@@ -67,10 +67,7 @@ std::vector<char> hairChainBonesOf(const ModelData& data) {
 
 std::vector<glm::vec3> headSkinOf(const ModelData& data, const std::vector<char>& hairZone, const IkRig& rig) {
     std::vector<glm::vec3> skin;
-    const auto             isHeadPart = [&rig](int bone) {
-        const RigRole role = rig.roles().tag(bone).role;
-        return role == RigRole::Head || role == RigRole::Face || role == RigRole::Jaw || role == RigRole::Eye;
-    };
+    const auto             isHeadPart = [&rig](int bone) { return rigRoleIsHeadSkin(rig.roles().tag(bone).role); };
     for (std::size_t m = 0; m < data.meshes.size(); ++m) {
         const MeshData& md = data.meshes[m];
         if (md.indices.empty() || hairZone[m] != 0 || md.opacity < 0.999f || md.hasOpacityMask) {

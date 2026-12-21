@@ -187,8 +187,10 @@ release
 # (Until the hang, 2026-12-19: hairswing < 14, read 6.7 — at 200 the hair kept the bow's tilt,
 # standing out behind her head in the air. It reads 23 now, hanging: 3.9 degrees from it, 8.8 mm
 # from its style re-hung, where the shoulders keep some of it.)
+# (HAIR FALLS STRAIGHT DOWN, 2026-12-21: hairoff reads 15.3 — the style re-hung is plumb now where
+# the bow took her body from under it, which lays more of it against the shoulders.)
 expect hairfloat < 10
-expect hairoff < 14
+expect hairoff < 19
 expect hairswing > 15
 closeup head 0.35
 shot 16_hold_200_bow
@@ -284,6 +286,43 @@ reset
 softtail drain
 expect hairswing < 12
 expect hairmoving == 0
+
+# --- 8b. A pose that arrives, and a dial turned with a frame drawn before its tick (2026-12-21) --
+# (a) A POSE THAT ARRIVES AND MOVES NOTHING THE HAIR TOUCHES LEAVES IT WHERE IT LIES. The head is
+# tilted and the hair comes to rest; a finger is curled and that is undone: the undo is a pose
+# that arrives, and until now it put the hair back rigid with the head and settled it anew — a
+# settle's time, and a lock that could come to rest somewhere else. `hairkept` is whether the last
+# arriving pose left the hair alone. The tilt's own undo moves the head: the hair is settled anew.
+# (POSESTUDIO_HAIR_REPOSE_ALWAYS=1, the A/B, fails the first.)
+softtail drain
+fk head 0 0 0
+dial side 60
+wait 40
+expect hairmoving == 0
+fk lIndex1 0 0 0
+dial forward 60
+wait 2
+undo
+expect hairkept == 1
+expect hairdepth < 2
+undo
+expect hairkept == 0
+expect hairswing < 12
+# (b) A DIAL'S CHANGE IS FELT WHETHER OR NOT A FRAME WAS DRAWN BEFORE ITS TICK. The soft tail ticks
+# a dial's change 16 ms later at most; a frame drawn in between showed the hair riding the head to
+# the new pose, and the tick then took that for where the hair was — nothing lagged, nothing swung.
+# Here the frame is the `shot`; one tick after it the hair still lags the head's turn.
+# (POSESTUDIO_HAIR_CARRIED_MID_SEQUENCE=1, the A/B, fails it.)
+softtail live
+fk head 0 0 0
+dial side 60
+shot 21_dial_frame_before_its_tick
+wait 1
+report
+expect hairswing > 6
+softtail drain
+reset
+expect hairswing < 12
 
 # --- 9. The tab ---------------------------------------------------------------------------------
 ui pick sidepanel 0 4

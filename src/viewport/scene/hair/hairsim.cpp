@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 
 namespace pose::hair {
 
@@ -56,6 +57,12 @@ const bool kRestDampsAir = pose::envSet("POSESTUDIO_HAIR_REST_DAMPS_AIR");
 const bool kAirLinear = pose::envSet("POSESTUDIO_HAIR_AIR_LINEAR");
 /// The weight below 1 carrying nothing (POSESTUDIO_HAIR_WEIGHT_NO_CARRY; Settings::weight's note).
 const bool kWeightNoCarry = pose::envSet("POSESTUDIO_HAIR_WEIGHT_NO_CARRY");
+/// The head's travel measured from the last tick, not from where the hair last woke (kWakeMove's note).
+const bool kWakeByTick = pose::envSet("POSESTUDIO_HAIR_WAKE_BY_TICK");
+/// POSESTUDIO_HAIR_LEAN_TRACE=1: each lock THE LEAN reads (Sim::leaning), as it is read — its lean
+/// from plumb, how many of its segments nothing pushed, and how much of its modelled lean its
+/// nodes keep and how far their trend falls (on average over those segments).
+const bool kLeanTrace = pose::envSet("POSESTUDIO_HAIR_LEAN_TRACE");
 /// The free nodes' drag without the damping coming to rest (POSESTUDIO_HAIR_DRAG_NO_REST;
 /// kRestFrom's note): a lock laid on the floor on its cards' edges never comes to rest.
 const bool kDragNoRest = pose::envSet("POSESTUDIO_HAIR_DRAG_NO_REST");
@@ -109,6 +116,48 @@ std::vector<float> restTurnsOf(const Guide& guide) {
     return turns;
 }
 
+/// The TREND of each segment of @p guide as modelled (kTrendLength's note) — the directions of
+/// its segments past the part the head holds whole, averaged about the segment by a Gaussian of
+/// their distance along the lock — per node (the segment into it; the root's is the first's), and
+/// how far each counts as FALLING (kFallsNone's note). The rest frame is the model's: its down is -y.
+void trendOf(const Guide& guide, std::vector<glm::vec3>& trend, std::vector<float>& falls) {
+    const std::size_t count = guide.rest.size();
+    const glm::vec3   down(0.0f, -1.0f, 0.0f);
+    trend.assign(count, down);
+    falls.assign(count, 0.0f);
+    std::vector<float> arc(count, 0.0f); // (how far along the lock each segment's middle lies)
+    float              along = 0.0f;
+    for (std::size_t n = 1; n < count; ++n) {
+        const float len = glm::length(guide.rest[n] - guide.rest[n - 1]);
+        arc[n] = along + 0.5f * len;
+        along += len;
+    }
+    for (std::size_t n = 1; n < count; ++n) {
+        glm::vec3 sum(0.0f);
+        for (std::size_t m = 1; m < count; ++m) {
+            if (guide.held[m] >= 0.999f) {
+                continue; // (held whole: the scalp's way, not the lock's)
+            }
+            const glm::vec3 seg = guide.rest[m] - guide.rest[m - 1];
+            const float     len = glm::length(seg);
+            if (len < 1.0e-9f) {
+                continue;
+            }
+            const float d = (arc[m] - arc[n]) / kTrendLength;
+            sum += seg * std::exp(-0.5f * d * d); // (by its length too: a longer segment is more of the lock)
+        }
+        const float     sumLen = glm::length(sum);
+        const glm::vec3 own = guide.rest[n] - guide.rest[n - 1];
+        const float     ownLen = glm::length(own);
+        trend[n] = sumLen > 1.0e-9f ? sum / sumLen : ownLen > 1.0e-9f ? own / ownLen : down;
+        falls[n] = glm::smoothstep(kFallsNone, kFallsFull, glm::dot(trend[n], down));
+    }
+    if (count > 1) {
+        trend[0] = trend[1];
+        falls[0] = falls[1];
+    }
+}
+
 } // namespace
 
 // --- The guides taken in ----------------------------------------------------------------------------
@@ -152,6 +201,12 @@ void Sim::setup(const std::vector<Guide>& guides, int jointCount, std::vector<st
     m_hang.assign(m_guides.size(), {});
     m_len.assign(m_guides.size(), {});
     m_restTurn.assign(m_guides.size(), {});
+    m_trend.assign(m_guides.size(), {});
+    m_falls.assign(m_guides.size(), {});
+    m_kept.assign(m_guides.size(), {});
+    m_restNear.clear();
+    m_restNearPlumb.clear();
+    m_restNearHold = m_restNearShare = -1.0f;
     m_reachUsed.assign(m_guides.size(), {});
     m_squash.assign(m_guides.size(), {});
     m_skinPush.assign(m_guides.size(), {});
@@ -175,6 +230,8 @@ void Sim::setup(const std::vector<Guide>& guides, int jointCount, std::vector<st
             m_len[g].push_back(glm::length(guide.rest[n + 1] - guide.rest[n]));
         }
         m_restTurn[g] = restTurnsOf(guide);
+        trendOf(guide, m_trend[g], m_falls[g]);
+        m_kept[g].assign(guide.rest.size(), 1.0f);
         if (m_marginHead.size() <= g) {
             m_marginHead.resize(g + 1);
         }
@@ -262,7 +319,10 @@ void Sim::floating(const glm::mat4& head, const glm::vec3& gravityDir, float& me
             if (past < kFloatPast || pushed) {
                 continue;
             }
-            const glm::vec3 hung = heading * (guide.rest[n] - guide.rest[n - 1]);
+            // (As THE HANG has the segment: the heading's, its trend to plumb by what of its lean
+            // the node no longer keeps.)
+            const float     turned = !kLeanKept && g < m_kept.size() && n < m_kept[g].size() ? (1.0f - m_kept[g][n]) * m_falls[g][n] : 0.0f;
+            const glm::vec3 hung = (turned > 0.0f ? plumbed(g, n, heading, gravityDir, turned) : heading) * (guide.rest[n] - guide.rest[n - 1]);
             const glm::vec3 now = m_x[g][n] - m_x[g][n - 1];
             const float     lh = glm::length(hung), ln = glm::length(now);
             if (lh < 1.0e-9f || ln < 1.0e-9f) {
@@ -279,23 +339,178 @@ void Sim::floating(const glm::mat4& head, const glm::vec3& gravityDir, float& me
     }
 }
 
-void Sim::hungPlaces(std::size_t g, const glm::mat4& headM, const glm::quat& hq, const glm::quat& heading, float hangShare, glm::vec3* placed,
-                     glm::quat* frame) const {
+glm::quat Sim::plumbed(std::size_t g, std::size_t n, const glm::quat& q, const glm::vec3& gravityDir, float share) const {
+    const glm::vec3 way = q * m_trend[g][n];
+    const glm::vec3 axis = glm::cross(way, gravityDir);
+    const float     s = glm::length(axis);
+    if (s < 1.0e-6f) {
+        return q; // (plumb already — or straight up, which no way round is the short one for)
+    }
+    const float angle = std::atan2(s, glm::dot(way, gravityDir));
+    return glm::normalize(glm::angleAxis(share * angle, axis / s) * q);
+}
+
+void Sim::hungPlaces(std::size_t g, const glm::mat4& headM, const glm::quat& hq, const glm::quat& heading, const glm::vec3& gravityDir,
+                     float hangShare, Lean lean, glm::vec3* placed, glm::quat* frame) const {
     const Guide&              guide = m_guides[g];
     const std::vector<float>& hangOf = m_hang[g];
-    glm::vec3                 at(0.0f);
+    // (HAIR FALLS STRAIGHT DOWN, kLeanKeptWithin's note: what of its lean each node keeps.)
+    const float* kept = lean == Lean::AsKept && !kLeanKept && g < m_kept.size() && m_kept[g].size() == guide.rest.size() ? m_kept[g].data() : nullptr;
+    glm::vec3    at(0.0f);
     for (std::size_t n = 0; n < guide.rest.size(); ++n) {
         // (The node's segment into it in the head's frame turned over to the hung one by the
         // node's share — the short way round, which a heading is never far from.)
-        const float     over = hangShare * hangOf[n];
-        const glm::quat q = over <= 0.0f ? hq : over >= 0.9995f ? heading : glm::normalize(glm::slerp(hq, heading, over));
+        const float over = hangShare * hangOf[n];
+        glm::quat   q = over <= 0.0f ? hq : over >= 0.9995f ? heading : glm::normalize(glm::slerp(hq, heading, over));
         if (n == 0 || over <= 0.0f) {
             at = apply(headM, guide.rest[n]); // (the held part: where the head carries it)
         } else {
+            // ... and its trend to plumb by what of its lean it no longer keeps (a node that keeps
+            // it whole: the arithmetic as it was).
+            const float turned = kept != nullptr ? over * (1.0f - kept[n]) * m_falls[g][n] : lean == Lean::None ? over * m_falls[g][n] : 0.0f;
+            if (turned > 0.0f) {
+                q = plumbed(g, n, q, gravityDir, turned);
+            }
             at += q * (guide.rest[n] - guide.rest[n - 1]);
         }
         placed[n] = at;
         frame[n] = q;
+    }
+}
+
+void Sim::support(const glm::mat4& head, const glm::vec3& gravityDir, const Settings& settings, const Skin& skin) {
+    // HAIR FALLS STRAIGHT DOWN (kLeanKeptWithin's note). Asked once a tick, for the pose the tick
+    // ends in, at the TWO places a node may hang at — its styled place with every lean kept, and
+    // the place it would hang at plumb — each against her skin's distance at that place as she
+    // was modelled: a function of the pose alone, so what a node keeps does not depend on where
+    // the hair is or was. The greater of the two differences decides, smoothed along the lock (a
+    // node and its two neighbours), so the hung shape has no kink where her skin's distance does.
+    // (One place alone, the leaning one, read the same distance by chance often enough — hair
+    // hanging before a bowed face stands as far from the face as it stood from the neck — that a
+    // fifth of a long hairstyle's locks kept a third of their lean in a deep bow.)
+    const bool  asked = !kLeanKept && !kStyleRidesHead && static_cast<bool>(skin);
+    const float hangShare = std::clamp(settings.weight, 0.0f, 1.0f);
+    const float hold = std::max(settings.hold, 0.25f);
+    const float within = kLeanKeptWithin * hold, gone = kLeanGoneFrom * hold;
+    const glm::quat hq = glm::normalize(glm::quat_cast(glm::mat3(head)));
+    const glm::quat heading = headingOf(hq, -gravityDir);
+    // (How far the head is tilted from upright: the turn between its rotation and its heading.)
+    const float tiltDeg = glm::degrees(2.0f * std::acos(std::clamp(std::abs(glm::dot(hq, heading)), 0.0f, 1.0f)));
+    const float upright = kLeanTiltGone > kLeanTiltFrom ? 1.0f - glm::smoothstep(kLeanTiltFrom, kLeanTiltGone, tiltDeg) : 1.0f;
+    if (asked) {
+        // As modelled: at the nodes' own places, once; at the places they would hang at plumb on
+        // the figure standing as imported, for the hold and the share those places are made by.
+        std::size_t most = 0;
+        for (const Guide& guide : m_guides) {
+            most = std::max(most, guide.rest.size());
+        }
+        if (m_supportPlaced.size() < most) {
+            m_supportPlaced.resize(most);
+            m_supportPlumb.resize(most);
+            m_supportFrame.resize(most);
+            m_supportRaw.resize(most);
+        }
+        if (m_restNear.size() != m_guides.size()) {
+            m_restNear.assign(m_guides.size(), {});
+            for (std::size_t g = 0; g < m_guides.size(); ++g) {
+                for (const glm::vec3& p : m_guides[g].rest) {
+                    m_restNear[g].push_back(std::min(skin.modelled(p, kNearMost), kNearMost));
+                }
+            }
+            m_restNearHold = -1.0f;
+        }
+        if (m_restNearPlumb.size() != m_guides.size() || m_restNearHold != m_kHold || m_restNearShare != hangShare) {
+            const glm::quat none(1.0f, 0.0f, 0.0f, 0.0f);
+            m_restNearPlumb.assign(m_guides.size(), {});
+            for (std::size_t g = 0; g < m_guides.size(); ++g) {
+                const std::size_t count = m_guides[g].rest.size();
+                if (!m_guides[g].free()) {
+                    continue;
+                }
+                hungPlaces(g, glm::mat4(1.0f), none, none, glm::vec3(0.0f, -1.0f, 0.0f), hangShare, Lean::None, m_supportPlumb.data(), m_supportFrame.data());
+                for (std::size_t n = 0; n < count; ++n) {
+                    m_restNearPlumb[g].push_back(std::min(skin.modelled(m_supportPlumb[n], kNearMost), kNearMost));
+                }
+            }
+            m_restNearHold = m_kHold;
+            m_restNearShare = hangShare;
+        }
+    }
+    for (std::size_t g = 0; g < m_guides.size() && g < m_kept.size(); ++g) {
+        const Guide&      guide = m_guides[g];
+        const std::size_t count = guide.rest.size();
+        if (!guide.free() || (g < m_asleep.size() && m_asleep[g] != 0)) {
+            continue;
+        }
+        std::vector<float>& kept = m_kept[g];
+        if (!asked || m_restNear[g].size() != count || m_restNearPlumb[g].size() != count || kept.size() != count) {
+            std::fill(kept.begin(), kept.end(), 1.0f);
+            continue;
+        }
+        hungPlaces(g, head, hq, heading, gravityDir, hangShare, Lean::Whole, m_supportPlaced.data(), m_supportFrame.data());
+        hungPlaces(g, head, hq, heading, gravityDir, hangShare, Lean::None, m_supportPlumb.data(), m_supportFrame.data());
+        for (std::size_t n = 0; n < count; ++n) {
+            m_supportRaw[n] = 1.0f;
+            if (guide.held[n] >= 0.999f || !(m_falls[g][n] > 0.0f)) {
+                continue;
+            }
+            const float leaning = std::abs(std::min(skin.now(m_supportPlaced[n], kNearMost), kNearMost) - m_restNear[g][n]);
+            const float plumb = kLeanOnePlace ? 0.0f : std::abs(std::min(skin.now(m_supportPlumb[n], kNearMost), kNearMost) - m_restNearPlumb[g][n]);
+            m_supportRaw[n] = upright * (1.0f - glm::smoothstep(within, gone, std::max(leaning, plumb)));
+        }
+        for (std::size_t n = 0; n < count; ++n) {
+            const float before = m_supportRaw[n > 0 ? n - 1 : n], after = m_supportRaw[n + 1 < count ? n + 1 : n];
+            kept[n] = 0.25f * before + 0.5f * m_supportRaw[n] + 0.25f * after;
+        }
+    }
+}
+
+void Sim::leaning(const glm::vec3& gravityDir, float& mean, float& most, int& count) const {
+    mean = most = 0.0f;
+    count = 0;
+    for (std::size_t g = 0; g < m_guides.size() && g < m_x.size(); ++g) {
+        const Guide& guide = m_guides[g];
+        if (!guide.free()) {
+            continue;
+        }
+        int lastHeld = 0;
+        for (std::size_t n = 0; n < guide.rest.size(); ++n) {
+            if (guide.held[n] >= 0.999f) {
+                lastHeld = static_cast<int>(n);
+            }
+        }
+        glm::vec3 way(0.0f), styled(0.0f);
+        int       segments = 0, pushedSegments = 0;
+        float     kept = 0.0f, falls = 0.0f;
+        for (std::size_t n = 1; n < guide.rest.size() && n < m_x[g].size(); ++n) {
+            const float past = static_cast<float>(static_cast<int>(n) - 1 - lastHeld) * guide.spacing;
+            const bool  pushed = g < m_touched.size() && n < m_touched[g].size() && (m_touched[g][n] != 0 || m_touched[g][n - 1] != 0);
+            if (past < kFloatPast || pushed) {
+                pushedSegments += past >= kFloatPast ? 1 : 0;
+                continue;
+            }
+            way += m_x[g][n] - m_x[g][n - 1];
+            styled += guide.rest[n] - guide.rest[n - 1];
+            kept += m_kept[g][n];
+            falls += m_falls[g][n];
+            ++segments;
+        }
+        const float len = glm::length(way), styledLen = glm::length(styled);
+        if (segments < kLeanLeast || len < 1.0e-9f || styledLen < 1.0e-9f || -styled.y / styledLen < kLeanHangs) {
+            continue; // (too little of it free, or styled level or rising: kLeanHangs)
+        }
+        const float deg = glm::degrees(std::acos(std::clamp(glm::dot(way, gravityDir) / len, -1.0f, 1.0f)));
+        if (kLeanTrace) {
+            std::fprintf(stderr, "[hair-lean] lock %zu: %.1f deg from plumb over %d segments (%d more pushed), %zu nodes, kept %.2f, falls %.2f, asleep %d\n", g,
+                         static_cast<double>(deg), segments, pushedSegments, guide.rest.size(), static_cast<double>(kept / static_cast<float>(segments)),
+                         static_cast<double>(falls / static_cast<float>(segments)), g < m_asleep.size() ? static_cast<int>(m_asleep[g]) : -1);
+        }
+        mean += deg;
+        most = std::max(most, deg);
+        ++count;
+    }
+    if (count > 0) {
+        mean /= static_cast<float>(count);
     }
 }
 
@@ -314,7 +529,7 @@ void Sim::fromHang(const glm::mat4& head, const glm::vec3& gravityDir, float wei
         }
         placed.resize(guide.rest.size());
         frame.resize(guide.rest.size());
-        hungPlaces(g, head, hq, heading, hangShare, placed.data(), frame.data());
+        hungPlaces(g, head, hq, heading, gravityDir, hangShare, Lean::AsKept, placed.data(), frame.data());
         for (std::size_t n = 0; n < guide.rest.size(); ++n) {
             if (guide.held[n] >= 0.999f) {
                 continue;
@@ -347,11 +562,24 @@ int Sim::asleep() const {
     return count;
 }
 
+bool Sim::allAsleep() const {
+    for (std::size_t g = 0; g < m_guides.size(); ++g) {
+        if (m_guides[g].free() && (g >= m_asleep.size() || m_asleep[g] == 0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void Sim::transport(const glm::mat4& headNow) {
-    if (headMoved(m_headPrev, headNow)) {
+    const bool      woken = headMoved(m_headPrev, headNow);
+    const glm::mat4 move = headNow * glm::inverse(m_headPrev);
+    if (woken) {
         wake();
     }
-    const glm::mat4 move = headNow * glm::inverse(m_headPrev);
+    // (Carried whole, the hair is where it was to the head: the place its travel is measured from
+    // goes along — or is this one, where it woke.)
+    m_headWake = woken ? headNow : move * m_headWake;
     const glm::mat3 turn(move);
     for (std::size_t g = 0; g < m_guides.size(); ++g) {
         for (std::size_t n = 0; n < m_x[g].size(); ++n) {
@@ -441,7 +669,8 @@ void Sim::measureTick(float dt) {
     m_moving = went > (kMovingSpeed * dt) * (kMovingSpeed * dt);
 }
 
-bool Sim::step(const glm::mat4& head, const glm::vec3& gravityDir, float dt, const Collide& collide, const Settings& settings) {
+bool Sim::step(const glm::mat4& head, const glm::vec3& gravityDir, float dt, const Collide& collide, const Settings& settings,
+               const Skin& skin) {
     if (m_jointCount == 0) {
         return false;
     }
@@ -456,11 +685,18 @@ bool Sim::step(const glm::mat4& head, const glm::vec3& gravityDir, float dt, con
         m_swayUsed = settings.sway;
         wake();
     }
-    // (The head moved or turned since the last step, or the world's down turned: nothing sleeps.)
-    if (headMoved(m_headPrev, head) || glm::length(gravityDir - m_gravityPrev) > kWakeTurn) {
+    // (The head moved or turned, or the world's down turned, since the hair last woke for them:
+    // nothing sleeps. kWakeMove's note.)
+    if (headMoved(kWakeByTick ? m_headPrev : m_headWake, head) ||
+        glm::length(gravityDir - (kWakeByTick ? m_gravityPrev : m_gravityWake)) > kWakeTurn) {
         wake();
+        m_headWake = head;
+        m_gravityWake = gravityDir;
     }
     m_gravityPrev = gravityDir;
+    // HAIR FALLS STRAIGHT DOWN: what of its modelled lean each node keeps in the pose this tick
+    // ends in (kLeanKeptWithin's note).
+    support(head, gravityDir, settings, skin);
     // (An even count, so that a flick between two places on alternate substeps is no travel:
     // measureTick.)
     int substeps = std::max(1, static_cast<int>(std::ceil(dt / kSubstep - 1.0e-4f)));
@@ -490,12 +726,15 @@ bool Sim::step(const glm::mat4& head, const glm::vec3& gravityDir, float dt, con
     // (The air's drag grows with the speed against the head's motion: Settings::airDrag.)
     const float airDrag = kAirAsContact || kAirLinear ? 0.0f : settings.airDrag / std::max(sway, 1.0f);
     const float drag = settings.damping / std::max(sway, 1.0f) + (kDragNoRest ? 0.0f : rest);
+    // (The head at a substep's start is the head at the end of the one before: worked out once.)
+    glm::mat4 headBefore = between(m_headPrev, head, 0.0f);
     for (int i = 1; i <= substeps; ++i) {
         const float     phase = static_cast<float>(i) / static_cast<float>(substeps);
         const float     phasePrev = static_cast<float>(i - 1) / static_cast<float>(substeps);
         const glm::mat4 headNow = between(m_headPrev, head, phase);
-        substep(between(m_headPrev, head, phasePrev), headNow, gravityDir, h, damping, airDamping, airDrag, drag,
-                std::max(0.0f, settings.hold), weight, carry, phasePrev, phase, collide);
+        substep(headBefore, headNow, gravityDir, h, damping, airDamping, airDrag, drag, std::max(0.0f, settings.hold), weight, carry,
+                phasePrev, phase, collide);
+        headBefore = headNow;
     }
     m_headPrev = head;
     writeJoints(head, true);
@@ -527,8 +766,12 @@ void Sim::rigid(const glm::mat4& head) {
         if (g < m_flatSide.size()) {
             std::fill(m_flatSide[g].begin(), m_flatSide[g].end(), -1);
         }
+        if (g < m_kept.size()) {
+            std::fill(m_kept[g].begin(), m_kept[g].end(), 1.0f); // (as modelled: every lean kept)
+        }
     }
     m_headPrev = head;
+    m_headWake = head;
     writeJoints(head, false);
     m_moving = false;
 }
@@ -541,7 +784,8 @@ void Sim::stop() {
     m_moving = false;
 }
 
-int Sim::settle(const glm::mat4& head, const glm::vec3& gravityDir, const Collide& collide, const Settings& settings) {
+int Sim::settle(const glm::mat4& head, const glm::vec3& gravityDir, const Collide& collide, const Settings& settings,
+                const Skin& skin) {
     if (m_jointCount == 0) {
         return 0;
     }
@@ -570,7 +814,7 @@ int Sim::settle(const glm::mat4& head, const glm::vec3& gravityDir, const Collid
     int       ticks = 0;
     const int most = kSettleFirstSlow ? 90 : kSettleMostTicks;
     for (int tick = 0; tick < most; ++tick) {
-        const bool moving = step(head, gravityDir, 1.0f / 60.0f, collide, heavy);
+        const bool moving = step(head, gravityDir, 1.0f / 60.0f, collide, heavy, skin);
         ticks = tick + 1;
         if (kSettleFirstSlow ? (!moving && tick >= 20) : asleep() >= freeGuides) {
             break;

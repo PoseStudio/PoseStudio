@@ -287,6 +287,21 @@ bool VulkanWindow::scriptHairMetric(const QString& name, double& value, bool& mi
             most = std::max(most, armMost);
         }
         value = key == QLatin1String("hairfloat") ? (segments > 0 ? sum / segments : 0.0) : static_cast<double>(most);
+    } else if (key == QLatin1String("hairlean") || key == QLatin1String("hairleanmax")) {
+        // ... how far each free lock's hanging part, where nothing pushes it, stands from PLUMB,
+        // degrees, on average and at most over the locks (hair::Sim::leaning) ...
+        double sum = 0.0;
+        float  most = 0.0f;
+        int    locks = 0;
+        for (const Armature* arm : arms) {
+            float mean = 0.0f, armMost = 0.0f;
+            int   count = 0;
+            arm->hairLeanDeg(mean, armMost, &count);
+            sum += static_cast<double>(mean) * count;
+            locks += count;
+            most = std::max(most, armMost);
+        }
+        value = key == QLatin1String("hairlean") ? (locks > 0 ? sum / locks : 0.0) : static_cast<double>(most);
     } else if (key == QLatin1String("hairoff") || key == QLatin1String("hairoffmax")) {
         // ... how far its free hair stands from its styled place re-hung for the head as it
         // stands, mm, on average and at most (hair::Sim::fromHang: what it still has to travel
@@ -303,6 +318,10 @@ bool VulkanWindow::scriptHairMetric(const QString& name, double& value, bool& mi
             most = std::max(most, armMost);
         }
         value = key == QLatin1String("hairoff") ? (nodes > 0 ? sum / nodes : 0.0) : static_cast<double>(most);
+    } else if (key == QLatin1String("hairkept")) {
+        // ... whether the last pose that ARRIVED (an undo, a pose file, a reset) left the hair where
+        // it lay (1) or put it at rest anew (0): Armature::reposeHair ...
+        value = arms.front()->hairKeptAtLastJump() ? 1.0 : 0.0;
     } else if (key == QLatin1String("hairdepth")) {
         // ... how much deeper than as modelled any of its nodes stands inside the body's skin, mm
         // (and, when it is a millimetre or more, which node it is: said in the log) ...

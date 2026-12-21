@@ -385,7 +385,14 @@ void Scene::removeModel(std::size_t index) {
         }
         m_models.erase(m_models.begin() + static_cast<std::ptrdiff_t>(index));
         if (figure != nullptr) {
-            figure->refreshAttachmentOcclusion();
+            // (As in addModel: the model is gone by now, and a shade that cannot be re-made — new
+            // vertex buffers the device has no room for — leaves her skin as it was. Thrown on
+            // from here it left a Qt event handler: the delete's.)
+            try {
+                figure->refreshAttachmentOcclusion();
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "[hair] the shade of what is fitted onto her was not re-made: %s\n", e.what());
+            }
         }
         m_pinPointMark = PinPointRef{}; // (a lit joined-pin marker names its model by index: the next hover lights it again)
         // Keep the active figure pointing at the same model (indices above shift down); the
