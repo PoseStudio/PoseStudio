@@ -535,24 +535,33 @@ public:
     /// row); false for a figure or with nothing static selected.
     bool setFigureScalePct(float pct);
 
-    // --- THE MATERIALS TAB (materialparams.h; scenematerials.cpp): the selected object's zones ---
-    /// What the tab shows: the selected model's zones and the selected zone's values, as they
-    /// stand and as imported. Invalid without a selected model that has meshes.
+    // --- THE MATERIALS TAB (materialparams.h; scenematerials.cpp): the selected object's materials.
+    // (A "zone" in code is one Mesh: one material of its object. The user reads "material".)
+    /// What the tab shows: the selected model's materials, which are selected, and the active
+    /// one's values as they stand and as imported. Invalid without a selected model with meshes.
     MaterialView materialView() const;
     /// Whether materialView() would differ from an earlier one, as a key to compare — the frame
     /// notify's test, made every rendered frame without building the view (MaterialViewKey).
     MaterialViewKey materialViewKey() const;
-    /// Selects zone @p index of the selected model (the tab's picker). A click on a model's
-    /// surface selects the zone it lands on (selectZoneAt, and the joint pick). Out of range or
-    /// -1 = the first zone.
+    /// Selects material @p index of the selected model, and it alone (a plain click in the tab's
+    /// list). A click on a model's surface selects the material it lands on (selectZoneAt, and the
+    /// joint pick). Out of range or -1 = the first.
     void setSelectedZone(int index);
-    /// Casts @p ray against the SELECTED model's surface and selects the zone it hits (a plain
-    /// click on a model: the joint pick does the same for a figure's skin). False on a miss.
+    /// Selects materials @p zones of the selected model with @p active the one the tab shows (the
+    /// list's Shift / Ctrl click): out-of-range indices are left out, @p active is added if it is
+    /// not among them, and an empty list selects @p active alone (the first, out of range).
+    void setSelectedZones(const std::vector<int>& zones, int active);
+    /// The selected materials of the selected model, ascending, the active one (selectedZoneIndex)
+    /// always among them; empty with no model selected.
+    std::vector<int> selectedZones() const;
+    /// Casts @p ray against the SELECTED model's surface and selects the material it hits, it
+    /// alone (a plain click on a model: the joint pick does the same for a figure's skin). False
+    /// on a miss.
     bool selectZoneAt(const Ray& ray);
-    /// Sets the selected zone's material — and, @p linked, every other zone of the model whose
-    /// IMPORTED material equals its (the tab's linked zones: a figure's skin zones together).
-    /// True if anything changed.
-    bool setSelectedZoneMaterial(const MaterialParams& params, bool linked);
+    /// Sets the materials @p zones of the selected model to @p params, each its own (the tab's
+    /// edit, made by the window on every selected material). Out-of-range indices are skipped;
+    /// the smoothing is brought in line once at the end. True if anything changed.
+    bool setZoneMaterials(const std::vector<int>& zones, const std::vector<MaterialParams>& params);
     /// THE SMOOTHING: brings model @p model's geometry in line with what its zones' materials
     /// ask (Model::applySmoothing, after the device has gone idle). Every call here that sets
     /// material values ends with it; a caller that sets them on the Model itself — a project's
@@ -562,9 +571,10 @@ public:
     /// re-application. Empty / no-op for a bad index.
     std::vector<MaterialParams> captureMaterials(int model) const;
     void applyMaterials(int model, const std::vector<MaterialParams>& materials);
-    /// The selected zone's material back to its imported values — its linked zones' too,
-    /// @p linked — or, @p allZones, every zone of the selected model's. True if anything changed.
-    bool resetZoneMaterials(bool allZones, bool linked);
+    /// The materials @p zones of the selected model back to their imported values, each its own —
+    /// keeping whether each is shown (the eye is no value a reset puts back). True if anything
+    /// changed.
+    bool resetZoneMaterials(const std::vector<int>& zones);
     /// THE TEXTURE SLOTS (the tab's Textures group; the Qt layer decodes and derives, this applies):
     /// the plain image mesh @p mesh of model @p model carries in slot @p map now or as @p imported
     /// (null = none; @p channel its packed channel), and the replacement — @p plain + @p channel +
@@ -665,7 +675,8 @@ private:
     int m_activeFigure = -1;  ///< See activeFigureIndex(): the posing target among the figures.
     bool m_pick2D = false;    ///< See setPick2D().
     int m_selectedModel = -1; ///< See selectedModelIndex(): the outlined model (-1 = none).
-    int m_selectedZone = -1;  ///< See selectedZoneIndex(): the selected model's zone the Materials tab shows (-1 = the first).
+    int m_selectedZone = -1;  ///< See selectedZoneIndex(): the selected model's ACTIVE material, the one the Materials tab shows (-1 = the first).
+    std::vector<int> m_selectedZones; ///< See selectedZones(): the others selected with it (empty = the active one alone).
     int m_pickedZone = -1;    ///< The zone the last skin cast of pickBoneAt landed on (selectBoneAt reads it).
 
     int m_shadeMode = kDefaultShadeMode; // picker-table index (shademode.h)

@@ -2,36 +2,36 @@
 
 The **Materials** tab on the side panel edits the surfaces of the selected object: a figure's skin, eyes, mouth and nails, an imported prop's materials. Every object imports with the materials its file describes, and this tab lets you change them with sliders, color swatches and texture slots — glossier skin, a metallic prop, a color tint, a see-through surface, a different map — without writing a shader. It is also where images are layered over the skin: [tattoos, marks and makeup](#overlays-tattoos-marks-and-makeup).
 
-The **Import** button at the top of the tab puts a material from a file on the zone you are looking at — a MaterialX material (`.mtlx`), a content library's shader preset (`.duf`) or a saved material (`.psm`); a content library's **material preset** (`.duf`, an object's named surfaces) picked there puts each of its surfaces on its own zone — and **Save** beside it saves the material you are looking at to a file. The tab below it, **Materials Library**, lists the stock materials that ship with PoseStudio and the ones you have saved — see [Saving and reusing a material](#saving-and-reusing-a-material).
+The **Import** button at the top of the tab puts a material from a file on the materials you have selected — a MaterialX material (`.mtlx`), a content library's shader preset (`.duf`) or a saved material (`.psm`); a content library's **material preset** (`.duf`, an object's named surfaces) picked there puts each of its surfaces on the material of its name — and **Save** beside it saves the material you are looking at to a file. The tab below it, **Materials Library**, lists the stock materials that ship with PoseStudio and the ones you have saved — see [Saving and reusing a material](#saving-and-reusing-a-material).
 
 PoseStudio has **one material model**: a physically based surface in the metallic / roughness convention, the parameter set the industry's renderers share (the base layer, a coat, transmission, subsurface, sheen, emission, a thin film, and the maps that paint them). The viewport's PBR shading draws nearly all of it — the base layer, the coat, sheen, the thin film, transmission, emission, the detail layer and the maps that paint them; what it cannot (the subsurface's scattering color and distance) is kept with the material for a render, and the tab says which is which; displacement — a map that really moves the surface — shows in the Rendered mode and in a render. There is no node editor and no second workflow to choose: files authored in the older specular / glossiness convention are converted when they are imported (see [Importing Content](importing.md#materials-and-the-specular--glossiness-conversion)).
 
-## Selecting an object and a zone
+## The material list
 
-Click an object in the viewport to select it — the blue outline shows which — and the tab shows its name and its **zones**. A zone is one material group of the object: a figure has a dozen or more (Torso, Face, Lips, Legs, Irises, Cornea, Teeth …), a prop has one per material in its file. The **Zone** picker lists them; pick one and the sections below show its material.
+Click an object in the viewport to select it — the blue outline shows which — and the tab shows its name and the **list of its materials**: a figure has a dozen or more (Torso, Face, Lips, Legs, Irises, Cornea, Teeth …), a prop one per material in its file. Each row shows a small **ball** in the material's color, its **name** and an **eye**. Click a row and the sections below show that material.
 
-Clicking a surface selects its zone. Click the figure's cheek and the tab shows **Face**; click her thigh and it shows **Legs**; click the eye and it shows the sclera or the iris (the cornea is clear, so the click lands on what is behind it). The same click selects the joint under the cursor for posing, so the two tabs follow one gesture. A prop works the same way: click one of its surfaces and the tab shows the zone that surface belongs to.
+Clicking a surface in the viewport selects its material too. Click the figure's cheek and the list shows **Face**; click her thigh and it shows **Legs**; click the eye and it shows the sclera or the iris (the cornea is clear, so the click lands on what is behind it). The same click selects the joint under the cursor for posing, so the two tabs follow one gesture. A prop works the same way: click one of its surfaces and the list shows the material that surface belongs to.
+
+- **Several at once.** **Ctrl + click** a row to add it to the selection, or to take it out again. **Shift + click** a row to select every row from the one you last clicked to this one, both included — **Ctrl + Shift + click** adds that run to what is already selected; the run always starts from the row you last clicked alone or with Ctrl (or from the material you clicked in the viewport), so a second Shift + click makes the run longer or shorter from the same row. Drag across rows to select them all, and **Ctrl + A** selects every material. With several selected, the sections show the one you clicked last — a note under the list says which — and **every change you make on the tab is made on each selected material**: set the Roughness and each of them has that Roughness, choose a map and each of them gets it, press a row's restore arrow and each goes back to *its own* imported value. It is one undo step however many materials it reached. Select the torso, the face, the arms and the legs to make the whole skin glossier in one go; select one alone to make a tattooed arm glossier than the rest. (The **Overlays** and **Save** are the shown material's alone.)
+- **The eye** hides a material: it is not drawn, not rendered, and a click goes through it to what is behind. Click the eye again to show it. The eye of a selected row hides or shows every selected material. A hidden material's row is dimmed. Hiding is one undo step, is saved with the project, and stays through **Reset Material** — it is the object's, not the material's, so a saved material file never carries it.
+- **Right-click** the list for **Select All**, **Show All**, **Hide Selected** and **Show Only Selected** (every material but the selected ones hidden: how a single part is looked at alone).
+- **The filter.** The small triangle under the list opens a field: type part of a name and only the materials whose names hold it are listed; **A-Z** lists them by name instead of in the object's own order.
+- **The grip** (the dots in the middle under the list) is dragged up or down to show fewer or more rows at once; the list remembers its height.
 
 Nothing on the tab applies to a Gaussian splat scene: a capture carries its own color and light and has no material to edit.
 
-## Editing matching zones together
-
-A figure's skin is several zones that import with one and the same material — the preset applies its skin shader to the torso, the face, the arms, the legs, the ears and the lips alike. **Edit matching zones together** (on by default) applies every value change to all the zones that were imported with the same material as the one you are editing, so lowering the skin's roughness on the torso lowers it on the face and the limbs too. The note under the box says how many other zones follow. The eyes, the mouth and the nails have materials of their own and are not touched. Texture slots are always the zone's own: a map chosen for the torso goes on the torso.
-
-Turn the box off to edit one zone alone — a tattooed arm glossier than the rest, say. The zones that match are decided by the material the file **imported** with, so a zone you edited apart earlier still follows the group when the group is edited again.
-
 ## Overlays: tattoos, marks and makeup
 
-The **Overlays** section, under Base — folded while the zone has no overlay, open once it has one; folded, its heading shows a **+** while the zone has none, or how many it has; click the heading to open it — layers color and pictures over the skin: a tattoo, freckles, a birthmark, a bruise, veins, stretch marks, a scar — and makeup: lipstick, eye shadow, blush. An overlay is one of two things, or both:
+The **Overlays** section, under Base — folded while the material has no overlay, open once it has one; folded, its heading shows a **+** while the material has none, or how many it has; click the heading to open it — layers color and pictures over the skin: a tattoo, freckles, a birthmark, a bruise, veins, stretch marks, a scar — and makeup: lipstick, eye shadow, blush. An overlay is one of two things, or both:
 
-- a **picture** painted on the zone's **UV layout** — the same square the zone's own texture maps are painted on, so an image made for a figure's torso map lands where it was painted on that figure's torso — with **transparency where the skin shows**. A PNG with an alpha channel is the usual file;
+- a **picture** painted on the material's **UV layout** — the same square the material's own texture maps are painted on, so an image made for a figure's torso map lands where it was painted on that figure's torso — with **transparency where the skin shows**. A PNG with an alpha channel is the usual file;
 - a **color and a mask**: a flat color, and an image on the Opacity row that says where it goes. A lipstick or an eye shadow needs no picture at all.
 
-PoseStudio composites the overlays into the zone's maps as you work. The zone's own maps are never changed: switch an overlay off or remove it and the skin is back exactly as it was.
+PoseStudio composites the overlays into the material's maps as you work. The material's own maps are never changed: switch an overlay off or remove it and the skin is back exactly as it was.
 
 ### Adding an overlay
 
-1. Click the surface the overlay is for — the thigh, the cheek — so the tab shows its zone.
+1. Click the surface the overlay is for — the thigh, the cheek — so the tab shows its material.
 2. Click **+ Add Overlay**. An empty overlay named *Overlay 1* appears as a **card** under the button. It asks for no file, and it changes nothing yet.
 3. On the card, give the overlay what it is made of.
 
@@ -43,13 +43,13 @@ What to give it:
 
 The overlay shows on the figure as soon as it has something to show. A large image takes a moment to read the first time.
 
-An overlay belongs to the **texture map**, not to the one zone. A figure's face, lips and ears are separate zones painted on one map, so a makeup overlay added with the face selected reaches the lips too, and shows in the Overlays section of each of those zones. The note under the cards lists the zones that share the map.
+An overlay belongs to the **texture map**, not to the one material, and is added to the material the tab shows (with several selected, the one clicked last). A figure's face, lips and ears are separate materials painted on one map, so a makeup overlay added with the face selected reaches the lips too, and shows in the Overlays section of each of those materials. The note under the cards lists the materials that share the map.
 
 ### An overlay's card
 
 The card's top line has the overlay's **name** — click it to fold or unfold the card — a **switch** that turns the overlay off and on with every value kept, arrows that move it up and down among the other overlays, and **×** to remove it.
 
-Overlays are named by their place as they are added — the third overlay of a zone is *Overlay 3*, whatever the first two have been renamed to — and keep their names when they are moved. To give one a name of your own, right-click its name and choose **Rename…**: the name becomes a text field. Press Enter, or click elsewhere, to keep what you typed; press Esc to leave the name as it was.
+Overlays are named by their place as they are added — the third overlay of a material is *Overlay 3*, whatever the first two have been renamed to — and keep their names when they are moved. To give one a name of your own, right-click its name and choose **Rename…**: the name becomes a text field. Press Enter, or click elsewhere, to keep what you typed; press Esc to leave the name as it was.
 
 Below the top line are the overlay's controls; each is one undo step and has a button that returns it to its default. A **small square** on a row is that row's image. Click it to choose an image file, right-click it to remove the image or open its folder, rest the pointer on it for a larger view.
 
@@ -63,11 +63,11 @@ Below the top line are the overlay's controls; each is one undo step and has a b
 | **Hue** | −180 – 180° | Turns the colors around the color wheel — a red rose to a blue one. Grey has no hue to turn; use Base Color for it. |
 | **Saturation** | −100 – 100 | −100 is grey, 0 the overlay's own colors, 100 twice as vivid. |
 | **Gloss** | −100 – 100 | Makes the surface glossier (above 0) or more matte (below 0) where the overlay is: lip gloss, a wet wound, powder. It follows the overlay's shape — the picture and the Opacity's map — but not the Opacity value, so a sheer lipstick is as glossy as an opaque one. |
-| **Metallic** | −100 – 100 | Makes the surface more metallic (above 0) or less (below 0) where the overlay is: metallic ink, gold leaf, glitter — or, below 0, paint over a metal surface. The small square is an image that limits it *within* the overlay: gold accents on part of a tattoo. Like the gloss it follows the overlay's shape, not the Opacity value, and it leaves the zone's own Metallic value as it is. |
+| **Metallic** | −100 – 100 | Makes the surface more metallic (above 0) or less (below 0) where the overlay is: metallic ink, gold leaf, glitter — or, below 0, paint over a metal surface. The small square is an image that limits it *within* the overlay: gold accents on part of a tattoo. Like the gloss it follows the overlay's shape, not the Opacity value, and it leaves the material's own Metallic value as it is. |
 | **Opacity** | 0 – 100 | How much of the overlay's **color** shows. The small square is its map — the overlay's **mask**: see *Masks: the Opacity's map* below. The relief — Bump, Normal, Displacement — follows neither the value nor the map: it has its own images and strengths. |
 | **Bump** | −400 – 400 | An image of its own, grayscale, for relief: a scar's ridge, raised ink, a groove. Mid grey is no change, lighter rises, darker sinks; where the image is transparent it does nothing. The number is its strength; a negative strength turns the relief inside out. |
-| **Normal** | 0 – 400 | A tangent-space normal image for the same purpose, blended over the zone's normal map, with its strength. |
-| **Displacement** | −400 – 400 | A grayscale height image that really moves the surface — a scar that stands out of the skin's outline — in a render and in the Rendered viewport mode. It is added to the zone's own displacement map (mid grey is no change), and the zone's **Displacement** section says how far and how finely: its Strength must be more than 0 for anything to move. The other viewport modes do not displace. |
+| **Normal** | 0 – 400 | A tangent-space normal image for the same purpose, blended over the material's normal map, with its strength. |
+| **Displacement** | −400 – 400 | A grayscale height image that really moves the surface — a scar that stands out of the skin's outline — in a render and in the Rendered viewport mode. It is added to the material's own displacement map (mid grey is no change), and the material's **Displacement** section says how far and how finely: its Strength must be more than 0 for anything to move. The other viewport modes do not displace. |
 | **Offset X** | −100 – 100 | Moves the whole overlay sideways across the texture map, in percent of the map's width: positive to the right. See *Placing an overlay* below. |
 | **Offset Y** | −100 – 100 | Moves it up (positive) or down the map, in percent of the map's height. |
 | **Rotation** | −180 – 180° | Turns the whole overlay about its own centre: positive is clockwise. |
@@ -79,15 +79,15 @@ An overlay does not need every part:
 
 - **A picture alone** is the usual tattoo or bruise.
 - **A Base Color and an Opacity map, with no picture**, is a flat color in the map's shape: makeup.
-- **A Base Color alone**, other than white, tints the whole zone: a tan, body paint. White with no picture and no map is nothing — which is what a newly added overlay is.
+- **A Base Color alone**, other than white, tints the whole material: a tan, body paint. White with no picture and no map is nothing — which is what a newly added overlay is.
 - **A Bump or a Normal image alone** is relief with no color of its own: a scar you can feel. To keep an overlay's relief and drop its color, set **Opacity** to 0.
-- **A Metallic value alone** — with its map for a shape, or with none for the whole zone — turns the skin that is there to metal.
+- **A Metallic value alone** — with its map for a shape, or with none for the whole material — turns the skin that is there to metal.
 
 **Metallic ink and gold leaf.** A metal takes its color from the color under it, so give a metallic overlay the metal's color: for gold leaf from a black tattoo, set **Blend** to Normal, pick a gold **Base Color**, raise **Brightness** to 100 so the black ink takes the color, set **Metallic** to 100, and add **Gloss** for a polished leaf or leave it at 0 for a brushed one. The Metallic row's image limits the metal to part of the picture — the highlights of a design in gold, the rest in ink. Like a mask it is a grayscale image (white is metallic) or an image with transparency (its opaque part is), and it moves, turns and scales with the overlay.
 
 ### Masks: the Opacity's map
 
-The small square on the **Opacity** row takes a **mask**: a picture of where the overlay shows, painted on the zone's UV layout like any overlay image. The Opacity value scales it, as the material's own Opacity scales its cutout map. Either kind of file works:
+The small square on the **Opacity** row takes a **mask**: a picture of where the overlay shows, painted on the material's UV layout like any overlay image. The Opacity value scales it, as the material's own Opacity scales its cutout map. Either kind of file works:
 
 - a **grayscale image**: white where the overlay shows, black where it does not, grey in between;
 - an **image with transparency**: its opaque part is the mask, whatever its color — so a tattoo's own PNG serves as a mask of its shape.
@@ -143,17 +143,17 @@ For makeup, an overlay with no picture is the most flexible: the **Opacity** row
 
 ### Several overlays
 
-A zone carries as many overlays as you like. The cards are listed in the order they are painted: the first card first, and a new overlay at the bottom of the list, painted over the ones above it. The arrows on a card move it up and down the list; the order matters wherever overlays overlap and one of them covers (Normal) rather than darkens.
+A material carries as many overlays as you like. The cards are listed in the order they are painted: the first card first, and a new overlay at the bottom of the list, painted over the ones above it. The arrows on a card move it up and down the list; the order matters wherever overlays overlap and one of them covers (Normal) rather than darkens.
 
 ### What overlays do not do
 
 - An overlay is moved, turned and scaled **on the texture map**, not on the body: it cannot cross from one piece of the body to another in one piece, and where the map is laid out tighter or looser on the skin it shrinks or stretches with it. An image is still made for one figure's UV layout; a figure of another generation has another layout and needs images made for it.
-- An overlay's Bump and Normal images are drawn in the viewport through the zone's normal map, so **Normal Strength** under Geometry scales them along with the zone's own normal map.
-- An overlay's Displacement image moves the surface only in a render and in the Rendered viewport mode, like the material's own displacement map, and by the zone's Displacement Strength.
+- An overlay's Bump and Normal images are drawn in the viewport through the material's normal map, so **Normal Strength** under Geometry scales them along with the material's own normal map.
+- An overlay's Displacement image moves the surface only in a render and in the Rendered viewport mode, like the material's own displacement map, and by the material's Displacement Strength.
 
 ## The sections
 
-The material is laid out in collapsible sections; click a heading to fold or unfold it. Every section carries a **switch** at the right of its heading: untick it and that part of the material is off while every value in it is kept, so you can compare with and without a coat, a sheen or a glow and have your numbers back when you tick it again. For the layers — Top Coat, Sheen, Thin Film, Transmission, Subsurface, Emission, Displacement, Detail — off means the layer contributes nothing. For the surface's own sections it means: **Base** off, no diffuse color and no metal, a black dielectric (glass, or a coat alone); **Specular** off, no dielectric reflection, a matte surface (the top coat still reflects); **Geometry** off, the normal, bump and occlusion maps at rest, a smooth surface (opacity and Double Sided are the shape and stay); **Tiling** off, the maps as painted. The switch is part of the material: saved with the project, one undo step, and applied to the matching zones when they are edited together. A `.duf` preset's Top Coat Enable arrives as this switch. **Base**, **Specular** and **Geometry** are open; the others open by themselves when the zone you pick uses them (a coat on skin, a glow on a lamp) and otherwise stay as you left them.
+The material is laid out in collapsible sections; click a heading to fold or unfold it. Every section carries a **switch** at the right of its heading: untick it and that part of the material is off while every value in it is kept, so you can compare with and without a coat, a sheen or a glow and have your numbers back when you tick it again. For the layers — Top Coat, Sheen, Thin Film, Transmission, Subsurface, Emission, Displacement, Detail — off means the layer contributes nothing. For the surface's own sections it means: **Base** off, no diffuse color and no metal, a black dielectric (glass, or a coat alone); **Specular** off, no dielectric reflection, a matte surface (the top coat still reflects); **Geometry** off, the normal, bump and occlusion maps at rest, a smooth surface (opacity and Double Sided are the shape and stay); **Tiling** off, the maps as painted. The switch is part of the material: saved with the project, one undo step, and set on every selected material at once. A `.duf` preset's Top Coat Enable arrives as this switch. **Base**, **Specular** and **Geometry** are open; the others open by themselves when the material you pick uses them (a coat on skin, a glow on a lamp) and otherwise stay as you left them.
 
 Every value is a **scrub field** like the Environment tab's dials: drag left or right across it to change it — with **Shift** held, in steps a tenth the size — or click it once to type a number (`Enter` confirms, `Esc` cancels). A color is a **swatch**: click it for a color picker, and the color changes on the figure as you choose (`Cancel` puts it back exactly, and leaves no undo step). The small button beside each row returns that one value to what the file imported with — never to a generic default. The figure changes as you scrub.
 
@@ -215,7 +215,7 @@ Iridescence — soap bubbles, oil on water, a beetle's shell: a thin film's inte
 
 ### Transmission
 
-Light passing *through* the material — glass, water, gems. The viewport shows what is behind the surface through it, tinted by the transmission color (deeper toward the edges of a solid, even across a thin-walled sheet), under the surface's own reflection; a transmissive zone casts no shadow. The view is not bent by refraction, and a rough glass does not blur what is behind it; a render does both. **Opacity** under Geometry is the other way to see through a surface: a plain fade, with no reflection kept.
+Light passing *through* the material — glass, water, gems. The viewport shows what is behind the surface through it, tinted by the transmission color (deeper toward the edges of a solid, even across a thin-walled sheet), under the surface's own reflection; a transmissive material casts no shadow. The view is not bent by refraction, and a rough glass does not blur what is behind it; a render does both. **Opacity** under Geometry is the other way to see through a surface: a plain fade, with no reflection kept.
 
 | Row | Range | What it does |
 | --- | --- | --- |
@@ -229,7 +229,7 @@ Light passing *through* the material — glass, water, gems. The viewport shows 
 
 | Row | Range | What it does |
 | --- | --- | --- |
-| **Translucency Weight** | 0 – 200 | How much light passes under the surface and comes back softened and reddened: skin's translucency, the warm light through ears and nostrils. 100 is the shader's full amount, 0 an opaque material. Scaled by the translucency color map's brightness where the zone has one; its Translucency Weight map (the per-region thickness: ears, nostrils, fingertips) is stored for rendering engines. |
+| **Translucency Weight** | 0 – 200 | How much light passes under the surface and comes back softened and reddened: skin's translucency, the warm light through ears and nostrils. 100 is the shader's full amount, 0 an opaque material. Scaled by the translucency color map's brightness where the material has one; its Translucency Weight map (the per-region thickness: ears, nostrils, fingertips) is stored for rendering engines. |
 | **Translucency Color** | a color | The color light takes on under the surface: reddish for skin, warm for wax, green for jade. With a translucency color map it tints the map. Stored for rendering engines; the viewport's skin profile is fixed. |
 | **Scattering Color** | a color | How far each color of light scatters relative to the others — red deepest in skin, so its scattering color is reddish; white scatters all colors alike (a `.duf` material's SSS Color). Stored for rendering engines. |
 | **Scattering Distance** | 0 – 100 cm | How far light travels under the surface before it comes back (a `.duf` material's Scattering Measurement Distance; skin about 0.1 – 0.3, wax a few centimetres). Stored for rendering engines. |
@@ -246,8 +246,8 @@ Light passing *through* the material — glass, water, gems. The viewport shows 
 
 | Row | Range | What it does |
 | --- | --- | --- |
-| **Opacity** | 0 – 100 | 100 is solid. Anything less is drawn see-through, blended over what is behind it — the eyes' cornea and moisture import this way. A cutout mask in the zone's Cutout slot still applies. |
-| **Normal Strength** | 0 – 400 | How strongly the zone's normal map perturbs the surface: 100 is the map as painted, 0 flattens it, more exaggerates it. Greyed when the zone has no normal map and no overlay with a Bump or Normal image (the viewport draws an overlay's relief through the normal map). |
+| **Opacity** | 0 – 100 | 100 is solid. Anything less is drawn see-through, blended over what is behind it — the eyes' cornea and moisture import this way. A cutout mask in the material's Cutout slot still applies. |
+| **Normal Strength** | 0 – 400 | How strongly the material's normal map perturbs the surface: 100 is the map as painted, 0 flattens it, more exaggerates it. Greyed when the material has no normal map and no overlay with a Bump or Normal image (the viewport draws an overlay's relief through the normal map). |
 | **Flip Normal** | on / off | Tick it for a normal map made the **DirectX** way — see [Normal maps: OpenGL and DirectX](#normal-maps-opengl-and-directx) below. Greyed without a normal map. |
 | **Bump Strength** | 0 – 400 | The same for a bump (height) map. Greyed without one. |
 | **Ambient Occlusion** | 0 – 100 | How much a baked ambient-occlusion map (the Ambient Occlusion slot: grayscale, white is open) darkens the crevices. Greyed without one. The viewport applies it, over the occlusion it bakes per vertex at import, to the environment's light — a prop's authored occlusion where the vertex bake is coarse. |
@@ -261,13 +261,13 @@ A surface is shaded by the direction each point of it faces — its *normals* �
 
 PoseStudio therefore **smooths a model as it imports it when the file carries no smoothing of its own** — one normal per face, or no normals at all — and leaves a file with normals of its own exactly as it is. The import's line in the log says when it did.
 
-**Smooth by Angle** is that switch, for each zone. On, PoseStudio works the normals out itself: faces that meet at less than the **Smoothing Angle** blend into one another, and an edge at that angle or sharper stays crisp. At the default of 60 degrees a ball is round, a can has a round side and flat ends, and a box keeps its edges. Lower the angle to keep gentler edges crisp (0 is fully faceted); raise it to round off sharper ones (past 90 a box turns into a pillow). Off, the zone is shaded as its file says — faceted if the file is, smooth if its author made it so.
+**Smooth by Angle** is that switch, for each material. On, PoseStudio works the normals out itself: faces that meet at less than the **Smoothing Angle** blend into one another, and an edge at that angle or sharper stays crisp. At the default of 60 degrees a ball is round, a can has a round side and flat ends, and a box keeps its edges. Lower the angle to keep gentler edges crisp (0 is fully faceted); raise it to round off sharper ones (past 90 a box turns into a pillow). Off, the material is shaded as its file says — faceted if the file is, smooth if its author made it so.
 
 - It shows in every shading mode (Flat Texture Shaded is faceted on purpose), in the Rendered mode and in a render: they all use the same normals.
-- A surface is smoothed **across its zones**: two smoothed zones of one object meet without a seam.
-- With **Edit matching zones together** on, a change of the smoothing reaches every zone of the object that was smoothed the same way — usually all of them, whatever their materials — and Reset Zone brings them back together. With it off, only the zone shown changes.
+- A surface is smoothed **across its materials**: two smoothed materials of one object meet without a seam.
+- Like every value, it changes on the **selected** materials. Where a smoothed material meets one that is not, the edge between them stays crisp — select every material of the object (**Ctrl + A** in the list) to smooth or unsmooth them all alike.
 - It belongs to the **object**, not to the material: a material saved to the library does not carry it, and applying one does not change it. A project keeps it, and Undo steps over it like any other edit.
-- Figures import with smooth normals of their own and are left as they are; a zone of one can still be switched to Smooth by Angle.
+- Figures import with smooth normals of their own and are left as they are; a material of one can still be switched to Smooth by Angle.
 - Smoothing changes how light falls on a surface, not its shape: the **outline** of a coarse model stays polygonal.
 
 ### Normal maps: OpenGL and DirectX
@@ -278,13 +278,13 @@ PoseStudio reads a normal map as **OpenGL-style** — what glTF, USD and Materia
 
 - If you cannot tell which kind a file is: light the surface from above and look at a feature you know stands out (a brick, a rivet). Bright on top, dark underneath is right; the reverse wants the box ticked.
 - Flip Normal belongs to the material: it is saved with it, in the library and in a project, and Undo steps over it.
-- It turns the zone's own normal map only. The overlays on the zone and the Detail Normal Map are always read as OpenGL-style.
+- It turns the material's own normal map only. The overlays on the material and the Detail Normal Map are always read as OpenGL-style.
 
 ### Displacement
 
 A displacement map is a height: where it is lighter than the **Mid Level** the surface stands out, where it is darker it sinks in. Unlike a bump or a normal map, which only change how light falls on the surface, displacement **really moves it** — the outline changes, and the relief throws shadows of its own.
 
-It is shown **in a render and in the Rendered viewport mode**; the other viewport modes do not displace, so switch to Rendered to see what a setting does. The section opens by itself for a zone with a displacement map, and its switch turns the displacement off without losing the values.
+It is shown **in a render and in the Rendered viewport mode**; the other viewport modes do not displace, so switch to Rendered to see what a setting does. The section opens by itself for a material with a displacement map, and its switch turns the displacement off without losing the values.
 
 | Row | Range | What it does |
 | --- | --- | --- |
@@ -294,31 +294,31 @@ It is shown **in a render and in the Rendered viewport mode**; the other viewpor
 
 - Subdivision adds points for the displacement to move; it does not round the shape. A coarse ball keeps its polygonal outline under the relief.
 - The map follows the material's **Tiling**: tile a brick map four times across and the bricks, and their relief, are a quarter the size.
-- Where a displaced zone meets **another zone** of the same object, the shared edge stays where it is, so nothing tears between them; a free edge (the rim of a plane) moves with the rest.
+- Where a displaced material meets **another material** of the same object, the shared edge stays where it is, so nothing tears between them; a free edge (the rim of a plane) moves with the rest.
 - A seam in the UV layout does not open: the two sides of it move together.
 - Displacement is prepared again whenever the scene is sent to the renderer — in the Rendered mode after every change of pose or material — so a high Subdivision on a large object makes each update slower.
 - The icon of a saved material shows the material without its displacement.
 
 ### Detail
 
-A small tiling normal map layered over the surface — a skin's pores, a cloth's weave, leather grain — repeated many times across the zone. Opens by itself for a zone that carries one.
+A small tiling normal map layered over the surface — a skin's pores, a cloth's weave, leather grain — repeated many times across the material. Opens by itself for a material that carries one.
 
 | Row | Range | What it does |
 | --- | --- | --- |
 | **Weight** | 0 – 99 | The strength of the Detail Normal Map. Greyed without one. A `.duf` material's Detail Weight map is kept as the Detail Weight Mask slot, stored for rendering engines. |
 | **Roughness** | 0 – 400 | A roughness multiplier by the layer's weight, so the pores read a little rougher than the skin between them; 100 is none. Its map is stored for rendering engines. |
-| **Horizontal Tiles** / **Vertical Tiles** | 1 – 512 | How many times the detail map repeats across the zone, each way. |
-| **Horizontal Offset** / **Vertical Offset** | −1000 – 1000 | Shifts the detail map across the zone, in repeats. |
+| **Horizontal Tiles** / **Vertical Tiles** | 1 – 512 | How many times the detail map repeats across the material, each way. |
+| **Horizontal Offset** / **Vertical Offset** | −1000 – 1000 | Shifts the detail map across the material, in repeats. |
 
 ### Tiling
 
-The zone's UV repeat and shift, applied to every one of its maps together. Opens by itself for a zone whose material tiles.
+The material's UV repeat and shift, applied to every one of its maps together. Opens by itself for a material whose material tiles.
 
 | Row | Range | What it does |
 | --- | --- | --- |
-| **Horizontal Tiles** / **Vertical Tiles** | 0.01 – 1000 | How many times the zone's textures repeat across it — a tiled floor, a fabric print. 1 is the maps as painted. |
-| **Horizontal Offset** / **Vertical Offset** | −1000 – 1000 | Shifts the textures across the zone, in repeats. |
-| **Rotation** | −360 – 360° | Turns the textures across the zone, about the texture's origin after the tiling (a glTF texture transform's order). |
+| **Horizontal Tiles** / **Vertical Tiles** | 0.01 – 1000 | How many times the material's textures repeat across it — a tiled floor, a fabric print. 1 is the maps as painted. |
+| **Horizontal Offset** / **Vertical Offset** | −1000 – 1000 | Shifts the textures across the material, in repeats. |
+| **Rotation** | −360 – 360° | Turns the textures across the material, about the texture's origin after the tiling (a glTF texture transform's order). |
 
 The ranges are wide so that any value can be typed; a drag covers the useful part of them — a full sweep of a Tiles field is 10 repeats and of an Offset field 2 (in the Detail section, 128 tiles and 2 repeats).
 
@@ -330,20 +330,20 @@ Every thumbnail works the same way:
 
 - **Click** it to replace the slot with an image file. The dialog — titled for the slot, *Choose an Image for Roughness* — lists the image formats this copy of PoseStudio can read: PNG, JPEG, BMP and GIF always, and TIFF, TGA and WebP where Qt's image-format plugins are installed, as they are in the release packages. The file is read the way an import reads its maps (a large image — an 8K map and beyond — is scaled down to 4096 pixels on a side) and the figure shows it at once. The dialog opens where you last chose a texture.
 - **Rest the pointer** on it for a moment to see the map at a larger size, with the file's name under it.
-- **Right-click** it for a menu: **Choose Image…**, **Remove** (the zone renders without that map, on its values alone), **Restore Imported Map**, and **Open File Location** (the map's folder in your system's file browser; an image packed inside the model's file has none).
+- **Right-click** it for a menu: **Choose Image…**, **Remove** (the material renders without that map, on its values alone), **Restore Imported Map**, and **Open File Location** (the map's folder in your system's file browser; an image packed inside the model's file has none).
 - The **restore arrow** on the line puts the map back along with the value.
 
 The slots, by section: Base Color, Roughness, Metalness and Diffuse Roughness in Base; Specular Mask, Specular Color, Anisotropy, Anisotropy Rotation, Lobe 2 Roughness and Lobe Ratio in Specular (Lobe 1's map is the Roughness slot); the Top Coat's Weight, Color, Roughness, Reflectivity, Bump, Anisotropy and Anisotropy Rotation; Transmission and Transmission Color; Translucency Weight and Translucency Color in Subsurface; Sheen, Sheen Color and Sheen Roughness; Emission; Thin Film and Thin Film Thickness; Cutout, Normal, Bump, Displacement and Ambient Occlusion in Geometry; the Detail Normal Map, Detail Weight Mask and Detail Roughness in Detail.
 
-A base color, emission or tint map is read as a color image (sRGB); a normal map as data, in the OpenGL convention unless the zone's **Flip Normal** is ticked; a roughness, metalness, diffuse roughness, specular mask or cutout file as a grayscale map — a color file's red channel is used. The viewport samples the Base Color, Normal, Bump, Roughness, Metalness, Specular Mask, Translucency Color, Emission, Detail Normal Map and Cutout slots, and the Ambient Occlusion, Transmission, Top Coat Weight, Top Coat Roughness, Sheen, Sheen Color and Thin Film Thickness maps (several of them packed into one texture behind the scenes, so a 4K map of each costs little). The Diffuse Roughness, Specular Color, Anisotropy, Anisotropy Rotation, Lobe 2 Roughness, Lobe Ratio, Translucency Weight, Detail Weight Mask, Detail Roughness, Displacement, Transmission Color, Sheen Roughness, Thin Film weight and the Top Coat's Color, Reflectivity, Bump and Anisotropy maps are stored for rendering engines: the tab shows them and the project keeps them, the viewport does not sample them. A cutout mask is black where the surface is cut away and white where it is kept; a zone with a cutout is drawn in the see-through pass, as the eyelashes are.
+A base color, emission or tint map is read as a color image (sRGB); a normal map as data, in the OpenGL convention unless the material's **Flip Normal** is ticked; a roughness, metalness, diffuse roughness, specular mask or cutout file as a grayscale map — a color file's red channel is used. The viewport samples the Base Color, Normal, Bump, Roughness, Metalness, Specular Mask, Translucency Color, Emission, Detail Normal Map and Cutout slots, and the Ambient Occlusion, Transmission, Top Coat Weight, Top Coat Roughness, Sheen, Sheen Color and Thin Film Thickness maps (several of them packed into one texture behind the scenes, so a 4K map of each costs little). The Diffuse Roughness, Specular Color, Anisotropy, Anisotropy Rotation, Lobe 2 Roughness, Lobe Ratio, Translucency Weight, Detail Weight Mask, Detail Roughness, Displacement, Transmission Color, Sheen Roughness, Thin Film weight and the Top Coat's Color, Reflectivity, Bump and Anisotropy maps are stored for rendering engines: the tab shows them and the project keeps them, the viewport does not sample them. A cutout mask is black where the surface is cut away and white where it is kept; a material with a cutout is drawn in the see-through pass, as the eyelashes are.
 
 The sliders scale the maps — Roughness multiplies a roughness map, Metallic a metalness map, the Base Color swatch tints the base color map — so the map's own variation is kept.
 
 ## Resetting
 
 - The button beside a row returns that value to what the file imported with.
-- **Reset Zone** returns the whole zone — its values and its texture maps — to the material its file imported with, and its matching zones too when you are editing them together. It is one undo step. A material put on the zone from the library, a MaterialX file or a shader preset is gone with it, and the zone's own skin is back. The overlays stay: they are removed with their own **×**.
-- **Reset All Zones** does the same for every zone of the object.
+- **Reset Material** returns the selected materials — their values and their texture maps — to what their file imported them with, each to its own. It is one undo step. A material put on them from the library, a MaterialX file or a shader preset is gone with it, and each one's own skin is back. The overlays stay (they are removed with their own **×**), and so does a hidden material's eye.
+- **Reset All Materials** does the same for every material of the object.
 
 ## Saving and reusing a material
 
@@ -351,9 +351,9 @@ A material you have made — a brushed gold, a car paint, a skin you tuned — c
 
 ### Saving
 
-Select the object and the zone, then click **Save**, at the top right of the tab across from the object's name. A file dialog opens in your Materials library — the **Materials** folder of *My PoseStudio Library*, or the folder inside it you saved into last. (Save into your own library, not into the *Built-In* library that holds the stock materials: that folder is replaced when PoseStudio is updated, and an installed copy refuses a save into it with a message.) Choose a category folder if you keep them (*Metal*, *Glass*, *Skin* …), give the material a name, and save. One name is refused: the name of a picture in that folder which is one of the material's own texture maps — the icon is written as `name.png`, and it would be written over the texture. Two files are written side by side:
+Select the object and the material, then click **Save**, at the top right of the tab across from the object's name. A file dialog opens in your Materials library — the **Materials** folder of *My PoseStudio Library*, or the folder inside it you saved into last. (Save into your own library, not into the *Built-In* library that holds the stock materials: that folder is replaced when PoseStudio is updated, and an installed copy refuses a save into it with a message.) Choose a category folder if you keep them (*Metal*, *Glass*, *Skin* …), give the material a name, and save. One name is refused: the name of a picture in that folder which is one of the material's own texture maps — the icon is written as `name.png`, and it would be written over the texture. Two files are written side by side:
 
-- **The material**, `name.psm`: every value of the zone as the tab shows it, and for every texture slot that holds a map, the map's file — which is saved *with* the material: see [Where the textures go](#where-the-textures-go), below.
+- **The material**, `name.psm`: every value of the material as the tab shows it, and for every texture slot that holds a map, the map's file — which is saved *with* the material: see [Where the textures go](#where-the-textures-go), below.
 - **Its icon**, `name.png`: a picture of the material on a ball, 255 pixels square on a transparent background, with a little margin round the ball. The ball is **rendered by the render engine** — path traced, like a picture from [Render → Render Image](rendering.md) — so glass refracts, skin scatters and a coat lies over its base as they would in a render. It is lit by a small studio of its own that is built into PoseStudio — dark walls, a pale floor that falls away into dimness behind the ball, a large softbox above and to the left and a thin strip light to the right, all neutral grey — never by your scene's lighting or by a panorama from your HDRI folder. A polished ball is a mirror of the room it stands in, so the room is made for what a ball should show: chrome comes out black beside white with crisp reflections, a matte material shows its form, and a material's own color is the only color in its icon. The edge of a ball mirrors whatever is behind it, and the library shows icons on a dark background, so what is behind the ball is dim, and straight behind it dark: an icon's edge falls away into the background, never a pale or grey ring round it — whatever the material's color. Every icon is lit alike, on any computer, so two materials can be compared by their icons. Rendering it takes a moment — a second or two, longer the first time a graphics card is used in a session.
 
 Saving over a material that already has an icon asks first: **Recreate Icon** renders it again from the material as it is now, **Keep Existing Icon** saves the material and leaves the picture — your own, perhaps — as it is, and **Cancel** saves nothing.
@@ -394,17 +394,17 @@ A copy of PoseStudio without a render engine still writes an icon, drawn by a pl
 
 ### Applying a saved material
 
-Select an object, click the surface you want — the Materials tab shows which zone that is — and **double-click the material** in the Materials Library tab (or in the Asset Manager, which reaches the same folders). The tab lists the stock materials that ship with PoseStudio, under *Built-In*, and your own, under *My PoseStudio Library*; a stock material is applied the same way. The zone takes the saved material: its values, and its maps in their slots. A slot the saved material has no map for is emptied — the file is the whole surface, so nothing of the old one shows through. The zone's overlays stay where they are.
+Select an object, click the surface you want — the Materials tab shows which material that is — and **double-click the material** in the Materials Library tab (or in the Asset Manager, which reaches the same folders). The tab lists the stock materials that ship with PoseStudio, under *Built-In*, and your own, under *My PoseStudio Library*; a stock material is applied the same way. Every selected material takes the saved material: its values, and its maps in their slots. A slot the saved material has no map for is emptied — the file is the whole surface, so nothing of the old one shows through. The overlays stay where they are, and so does each material's smoothing and eye.
 
-- It is **one undo step**: `Ctrl+Z` gives the zone back exactly as it was.
-- Only the zone shown is changed, whatever *Edit matching zones together* says: a material is put on one surface at a time.
+- It is **one undo step**: `Ctrl+Z` gives the materials back exactly as they were.
+- Only the **selected** materials change. Select several in the list first to put the saved material on all of them at once.
 - With nothing selected, a message says so and nothing happens.
 - A map that is not where the material says is **looked for**: beside the material, in its `.textures` folder, and then by its file name anywhere in the library the material lies in (the nearest one, if there are several). Only a map that is found nowhere — or that is found but cannot be read, such as a damaged file or an image format PoseStudio does not decode — leaves its slot empty, and a message says how many were missing.
-- **Reset Zone** still returns the zone to what its own file imported with — its values and its maps.
+- **Reset Material** still returns the material to what its own file imported with — its values and its maps.
 
 **MaterialX materials** (`.mtlx`, the format material libraries are published in) are applied the same way — double-click one in a library, or click **Import** at the top of the tab: see [MaterialX materials](importing.md#materialx-materials-mtlx). Save one after applying it and it becomes a material of your own library, with its images copied in beside it.
 
-**Shader presets** (`.duf`, the one-surface presets content libraries in the native figure format ship) are applied the same way: see [Shader presets](importing.md#shader-presets-duf). A preset that changes only part of a surface — a tiling, one map — changes just that and keeps the rest of the zone's material. **Material presets** — a character's skin, eyes and makeup, a figure's or an object's named surfaces in one file — put every surface on its own zone at once: see [Material presets](importing.md#material-presets-duf).
+**Shader presets** (`.duf`, the one-surface presets content libraries in the native figure format ship) are applied the same way: see [Shader presets](importing.md#shader-presets-duf). A preset that changes only part of a surface — a tiling, one map — changes just that and keeps the rest of each selected material. **Material presets** — a character's skin, eyes and makeup, a figure's or an object's named surfaces in one file — put every surface on its own material at once: see [Material presets](importing.md#material-presets-duf).
 
 A material file is plain text (JSON) and can be read, compared or kept under version control. If you edit one by hand, a value outside the range its setting can take is held to that range when the material is applied; a file with a value that cannot be read — text where a number belongs, a number too large to be one — is refused, and the message names the value at fault.
 
@@ -412,7 +412,7 @@ A material file is plain text (JSON) and can be read, compared or kept under ver
 
 Each scrub, each typed value, each color pick, each texture choice or clear and each reset is one undo step (`Ctrl+Z`), on the same history as pose and lighting edits — and so is each overlay added, removed, moved or adjusted. Undoing a material edit selects the object so you can see what changed.
 
-A [project file](project-files.md) saves the zones whose material differs from the import — every value, every texture slot that was replaced (by its file's path) or cleared, and the zone's overlays with their images' paths and every control — and restores them when the project is opened, on the zone of that name, so a figure re-imported from its file gets its edited skin, its chosen maps and its tattoos back. A chosen texture whose file has since moved leaves the imported map in place, and an overlay whose image has moved is left unpainted (its card stays, so you can point it at the file again), each with a note in the log. A pose file does not carry materials.
+A [project file](project-files.md) saves the materials whose values differ from the import — every value, every texture slot that was replaced (by its file's path) or cleared, and the material's overlays with their images' paths and every control — and restores them when the project is opened, on the material of that name, so a figure re-imported from its file gets its edited skin, its chosen maps and its tattoos back. A chosen texture whose file has since moved leaves the imported map in place, and an overlay whose image has moved is left unpainted (its card stays, so you can point it at the file again), each with a note in the log. A pose file does not carry materials.
 
 ## What the tab does not do
 

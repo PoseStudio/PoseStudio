@@ -187,8 +187,10 @@ wait 5
 shot 08_ball_box_can
 select 3
 
-# The zones smoothed alike move together, whatever their materials (matlink is on).
-zone Ball
+# The materials SELECTED TOGETHER (the list's Shift + click) are smoothed together, whatever their
+# materials: the smoothing set on each.
+zones Ball Box Can
+expect matselected == 3
 material smooth 0
 expect matfaceted == 100
 zone Box
@@ -202,11 +204,10 @@ expect mat.smooth == 1
 zone Ball
 expect mat.smooth == 1
 expect matfaceted == 0
-# … and Reset Zone brings them back together too, each to its own imported smoothing.
+# … and Reset Material brings every selected one back, each to its own imported smoothing.
+zones Ball Box Can
 material smooth 0
-zone Can
 expect mat.smooth == 0
-zone Ball
 matreset
 expect mat.smooth == 1
 zone Box
@@ -214,8 +215,8 @@ expect mat.smooth == 1
 zone Can
 expect mat.smooth == 1
 expect matfaceted > 48
-zone Ball
 # The angle likewise: past 90 the box is a pillow (8 vertices) and the can's caps round off.
+zones Ball Box Can
 material smoothangle 100
 zone Box
 expect mat.smoothangle == 100
@@ -230,8 +231,7 @@ undo
 zone Box
 expect mat.smoothangle == 60
 expect matvertices == 24
-# With the link off, one zone alone.
-matlink off
+# One material selected: it alone (no material follows another behind the selection's back).
 zone Box
 material smooth 0
 expect mat.smooth == 0
@@ -239,10 +239,9 @@ zone Ball
 expect mat.smooth == 1
 zone Can
 expect mat.smooth == 1
-matlink on
-# An edit that is NOT the smoothing reaches the linked zone (Box and Can share one material's
-# values) and leaves its smoothing alone.
-expect matlinked == 1
+# An edit that is NOT the smoothing reaches every selected material and leaves each one's
+# smoothing as it is.
+zones Can Box
 material roughness 30
 expect mat.smooth == 1
 zone Box

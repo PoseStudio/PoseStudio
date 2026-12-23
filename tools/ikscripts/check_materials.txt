@@ -1,36 +1,45 @@
-# THE MATERIALS TAB (2026-11-09): the selected object's material zones as sliders, on PoseStudio's one
-# material model — metallic / roughness with a specular weight. `zone <index|name>` picks the zone the
-# tab shows, `material <field> <value>` sets one field the way the tab does (one bracketed, undoable
-# edit; the fields and their display units are the tab's: roughness, metallic, specular, normal, pore,
-# tiles, opacity, subsurface, topcoat, topcoatrough in percent — tiles a count — and `material color
-# r g b` the linear base color), `matlink on|off` whether an edit reaches the zones that share the
-# imported material (the tab's "Edit matching zones together", on by default), `matreset [all]` the
-# tab's Reset Zone / Reset All Zones. Metrics: `mat.<field>` and `mat.color.<r|g|b>` read the selected
-# zone, `matimported.<field>` what it imported with, `zone` the selected zone's index, `zones` the
-# count, `zonename.<name>` 1 when that zone is selected, `matlinked` how many other zones share the
-# material. `uishot` pictures the tab (run with POSESTUDIO_TAB=Materials).
+# THE MATERIALS TAB (2026-11-09; its list since 2026-12-23): the selected object's materials as a list
+# and the selected ones as sliders, on PoseStudio's one material model — metallic / roughness with a
+# specular weight. (The scripts keep the code's word for a material of an object: a ZONE.)
+# `zone <index|name>` selects one material — the one the tab shows —, `zones <a> <b> …` several (as
+# the list's Ctrl + click selects them; the first is the one shown), `material <field> <value>` sets one field the way
+# the tab does, on EVERY selected material (one bracketed, undoable edit; the fields and their display
+# units are the tab's: roughness, metallic, specular, normal, pore, tiles, opacity, subsurface,
+# topcoat, topcoatrough in percent — tiles a count —, `hidden` 0 / 1 the list's eye, and `material
+# color r g b` the linear base color), `matreset [all]` the tab's Reset Material / Reset All
+# Materials. Metrics: `mat.<field>` and `mat.color.<r|g|b>` read the shown material,
+# `matimported.<field>` what it imported with, `zone` its index, `zones` the count, `zonename.<name>`
+# 1 when that one is shown, `matselected` how many are selected, `mathidden` how many are hidden.
+# The list itself is driven through `ui call materials.list 0 <clickMaterial|ctrlClickMaterial|
+# shiftClickMaterial|toggleMaterialEye> <index>`, and by real clicks on its rows, `ui row
+# materials.list 0 <row> [shift] [ctrl]`. `uishot` pictures the tab (run with POSESTUDIO_TAB=Materials).
+# (On the base figure: the Torso is material 0, the Face 1, the Legs 5, the Arms 8, the Irises 13.)
 view front
 uishot 00_nothing_selected
 # Nothing selected: no zones, no values.
 expect zones == 0
 expect zone == -1
 
-# A click on the figure's chest selects her, and the zone under the cursor — the torso's skin — is
-# what the tab shows. The reference figure's skin zones share one material: the torso's imported
-# values are the face's, the arms' and the legs'.
+# A click on the figure's chest selects her, and the material under the cursor — the torso's skin —
+# is the one the tab shows, alone.
 click chest
 expect zones > 10
 expect zonename.Torso == 1
-expect matlinked >= 3
+expect matselected == 1
 expect mat.roughness == matimported.roughness
 uishot 01_torso_as_imported
 shot 01_torso_as_imported
 
-# Roughness to 10 %: the torso and, linked, every skin zone go glossy; the eyes and the mouth keep
-# their own materials. One undo step takes it back.
+# SEVERAL MATERIALS: the skin's four selected (the list's Ctrl + click), Roughness to 10 % — on each
+# of them; the irises keep theirs. One undo step takes it back from all four.
+zones Torso Face Arms Legs
+expect matselected == 4
+expect zonename.Torso == 1
 material roughness 10
 expect mat.roughness == 10
 zone Face
+expect mat.roughness == 10
+zone Legs
 expect mat.roughness == 10
 zone Irises
 expect mat.roughness == matimported.roughness
@@ -42,8 +51,8 @@ zone Face
 expect mat.roughness == matimported.roughness
 zone Torso
 
-# Unlinked, an edit stays with its zone.
-matlink off
+# ONE material selected: an edit stays with it (no material follows another behind the user's back:
+# "Edit matching zones together" is gone).
 material metallic 100
 expect mat.metallic == 100
 zone Face
@@ -51,10 +60,93 @@ expect mat.metallic == matimported.metallic
 zone Torso
 shot 03_torso_metal_alone
 uishot 03_torso_metal_alone
-# Reset Zone: back to the imported values (and nothing else moves).
+# Reset Material: back to the imported values (and nothing else moves).
 matreset
 expect mat.metallic == matimported.metallic
-matlink on
+
+# THE LIST, through its own slots: a click selects one material, a Ctrl + click adds another (the
+# list's testValue counts them), and the tab's own Roughness field then sets both — each from its own
+# value, in one undo step. A Ctrl + click on a selected one takes it out again.
+ui call materials.list 0 clickMaterial 0
+ui call materials.list 0 ctrlClickMaterial 1
+expect matselected == 2
+expect uivalue.materials.list.0 == 2
+expect zonename.Face == 1
+ui set materials.field.roughness 0 20
+expect mat.roughness == 20
+zone Torso
+expect mat.roughness == 20
+undo
+expect mat.roughness == matimported.roughness
+ui call materials.list 0 clickMaterial 0
+ui call materials.list 0 ctrlClickMaterial 8
+ui call materials.list 0 ctrlClickMaterial 8
+expect matselected == 1
+uishot 03b_list_one
+
+# THE RUN: a Shift + click selects every row from the ANCHOR — the row last clicked alone or with
+# Ctrl, or the material selected alone by a click in the viewport — to the one clicked, and leaves
+# the anchor where it was, so a second Shift + click runs from the same row; with Ctrl held too it
+# adds the run to the selection. Through the list's own mouse handlers: `ui row` is a real click
+# on a row (the rows are in the object's own order: the A-Z switch is off).
+ui row materials.list 0 0
+expect matselected == 1
+ui row materials.list 0 5 shift
+expect matselected == 6
+expect zonename.Legs == 1
+ui row materials.list 0 2 shift
+expect matselected == 3
+ui row materials.list 0 8 ctrl
+expect matselected == 4
+expect zonename.Arms == 1
+ui row materials.list 0 8 ctrl
+expect matselected == 3
+# (the Ctrl + click moved the anchor to the Arms' row)
+ui row materials.list 0 6 shift
+expect matselected == 3
+ui row materials.list 0 10 shift ctrl
+expect matselected == 5
+uishot 03d_list_run
+# A click in the viewport selects one material and is the anchor for the next run.
+click lThigh@0.5
+expect zonename.Legs == 1
+expect matselected == 1
+ui call materials.list 0 shiftClickMaterial 8
+expect matselected == 4
+expect zonename.Arms == 1
+
+# THE EYE: a material hidden is drawn in no pass and under no click; on a selected row it hides every
+# selected material — one undo step — and Reset leaves it hidden (it is the object's, not the
+# material's).
+ui call materials.list 0 clickMaterial 0
+ui call materials.list 0 ctrlClickMaterial 1
+ui call materials.list 0 toggleMaterialEye 1
+expect mathidden == 2
+expect mat.hidden == 1
+shot 03c_torso_face_hidden
+uishot 03c_torso_face_hidden
+matreset
+expect mathidden == 2
+# (the Reset changed nothing — the two were as imported — and so registered no step: one undo
+# takes the eye back)
+undo
+expect mathidden == 0
+# (the eye of a row that is NOT selected hides that one alone)
+ui call materials.list 0 clickMaterial 0
+ui call materials.list 0 toggleMaterialEye 5
+expect mathidden == 1
+expect matselected == 1
+expect mat.hidden == 0
+# A hidden material is under no click: the legs hidden, a click on the thigh does not select them.
+click lThigh@0.5
+expect zonename.Legs == 0
+material hidden 0
+zone Legs
+material hidden 0
+expect mathidden == 0
+click lThigh@0.5
+expect zonename.Legs == 1
+zone Torso
 
 # Specular: 100 is the standard dielectric; the value reads what the file gave — the reference
 # figure's skin carries a specular MASK, so its undiscounted weight imports above 100 (the mask's
@@ -72,7 +164,7 @@ shot 04_torso_red_tint
 material opacity 40
 expect mat.opacity == 40
 shot 05_torso_translucent
-# Reset All Zones: every zone back to the import, every value.
+# Reset All Materials: every material back to the import, every value.
 matreset all
 expect mat.opacity == matimported.opacity
 expect mat.specular == matimported.specular
@@ -80,8 +172,12 @@ expect mat.color.r == 1
 expect dirty == 1
 
 # The edits are part of the project: saved, the scene emptied, opened again — the roughness edit
-# is back on the skin zones and nowhere else.
+# is back on the skin's materials and nowhere else, and a hidden material is hidden again.
+zones Torso Face
 material roughness 15
+zone Ears
+material hidden 1
+zone Torso
 saveproject materials.pss
 new
 expect figures == 0
@@ -94,12 +190,16 @@ zone Face
 expect mat.roughness == 15
 zone Irises
 expect mat.roughness == matimported.roughness
+expect mathidden == 1
+zone Ears
+expect mat.hidden == 1
+material hidden 0
 zone Torso
 shot 06_reopened_glossy_skin
 matreset all
 expect mat.roughness == matimported.roughness
 
-# A click on the eye selects its zone (the cornea is clear, so the click lands on the sclera or the
+# A click on the eye selects its material (the cornea is clear, so the click lands on the sclera or the
 # iris behind it); a click on the thigh the legs' skin.
 view front
 click lEye

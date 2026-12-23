@@ -354,7 +354,8 @@ void Scene::setSelectedModel(int index) {
         m_models[static_cast<std::size_t>(previous)]->setSelectedBone(-1);
     }
     m_selectedModel = index;
-    m_selectedZone = -1; // another object: the Materials tab shows its first zone until a click or a pick
+    m_selectedZone = -1; // another object: the Materials tab shows its first material until a click or a pick
+    m_selectedZones.clear();
     if (index >= 0 && m_models[static_cast<std::size_t>(index)]->isFigure()) {
         m_activeFigure = index; // the selected figure is the posing target
     }
@@ -406,6 +407,7 @@ void Scene::removeModel(std::size_t index) {
         if (m_selectedModel == static_cast<int>(index)) {
             m_selectedModel = -1;
             m_selectedZone = -1;
+            m_selectedZones.clear();
         } else if (m_selectedModel > static_cast<int>(index)) {
             --m_selectedModel;
         }
@@ -445,6 +447,7 @@ void Scene::clearModels() {
     m_models.clear();     // destructors free buffers/descriptors, as the last removeModel would
     m_pinPointMark = PinPointRef{};
     m_selectedZone = -1;
+    m_selectedZones.clear();
     m_selectedModel = -1; // the selection with them — DIRECTLY: setSelectedModel(-1) reads the
                           // selection through the bounds check, which an empty list already fails,
                           // and returned early with the old index kept; the next model imported

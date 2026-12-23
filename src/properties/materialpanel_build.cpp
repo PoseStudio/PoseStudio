@@ -11,6 +11,7 @@
 
 #include "colorswatch.h"
 #include "dragnumberbox.h"
+#include "materiallist.h"
 #include "materialthumbbutton.h"
 #include "menupickerbutton.h"
 #include "overlaystack.h"
@@ -95,16 +96,16 @@ void MaterialPanel::buildHeading(QVBoxLayout* col) {
     m_import = new QPushButton(tr("Import"));
     m_import->setObjectName(QStringLiteral("PropertyResetButton")); // (Save's look)
     m_import->setCursor(Qt::ArrowCursor);
-    m_import->setToolTip(tr("Puts a material from a file on this zone: a MaterialX material (.mtlx), the format material "
-                            "libraries are published in, a content library's shader preset (.duf), or a material saved by "
-                            "PoseStudio (.psm). One undo step."));
+    m_import->setToolTip(tr("Puts a material from a file on the selected materials: a MaterialX material (.mtlx), the format "
+                            "material libraries are published in, a content library's shader or material preset (.duf), or a "
+                            "material saved by PoseStudio (.psm). One undo step."));
     m_import->setProperty("testId", QStringLiteral("materials.import"));
     connect(m_import, &QPushButton::clicked, this, &MaterialPanel::importMaterial);
     heading->addWidget(m_import, 0, Qt::AlignTop);
     m_save = new QPushButton(tr("Save"));
     m_save->setObjectName(QStringLiteral("PropertyResetButton")); // (the side panel's one plain-button look)
     m_save->setCursor(Qt::ArrowCursor);
-    m_save->setToolTip(tr("Saves this zone's material — its values and its maps — to a file in your Materials library, "
+    m_save->setToolTip(tr("Saves the shown material — its values and its maps — to a file in your Materials library, "
                           "with a picture of it on a ball as its icon. A saved material is applied to another object "
                           "by double-clicking it in the Materials Library tab."));
     m_save->setProperty("testId", QStringLiteral("materials.save"));
@@ -114,30 +115,28 @@ void MaterialPanel::buildHeading(QVBoxLayout* col) {
 }
 
 void MaterialPanel::buildZoneGroup(QVBoxLayout* col) {
-    // --- Zone: which material group of the object the rows show ---
-    QFormLayout* zone = propertyrows::addGroup(col, tr("Zone"));
-    m_zonePicker = new MenuPickerButton;
-    // (One field style for every picker on the side panel — here without the caption's inset.)
-    propertyrows::stylePickerField(m_zonePicker, false);
-    m_zonePicker->setToolTip(tr("The material zone shown below. Clicking a surface in the viewport selects the zone under the cursor."));
-    m_zonePicker->setProperty("testId", QStringLiteral("materials.zone")); // (the scripted `ui pick`)
-    connect(m_zonePicker, &MenuPickerButton::currentChanged, this, [this](int index) {
-        if (m_viewport) {
-            m_viewport->setMaterialZone(index);
-            refresh();
+    // --- The object's materials, as a list (materiallist.h): one row each, its ball, its name and
+    // its eye. A click shows one; Ctrl + click and a Shift + click's run select several, and an
+    // edit then reaches all.
+    m_list = new MaterialList;
+    connect(m_list, &MaterialList::selectionRequested, this, [this](const QList<int>& zones, int active) {
+        if (!m_viewport) {
+            return;
         }
+        if (zones.size() <= 1) {
+            m_viewport->setMaterialZone(active);
+        } else {
+            m_viewport->setMaterialZones(std::vector<int>(zones.begin(), zones.end()), active);
+        }
+        refresh();
     });
-    zone->addRow(QString(), m_zonePicker);
-    m_linked = new QCheckBox(tr("Edit matching zones together"));
-    m_linked->setChecked(true);
-    m_linked->setToolTip(tr("Applies every value change to the other zones that were imported with the same material — a figure's skin zones in one go. "
-                            "The eyes, the mouth and the nails have materials of their own and stay as they are. Texture slots are always the zone's own."));
-    m_linked->setProperty("testId", QStringLiteral("materials.linked"));
-    connect(m_linked, &QCheckBox::toggled, this, [this](bool) { refresh(); });
-    zone->addRow(QString(), m_linked);
-    m_linkedNote = new QLabel;
-    propertyrows::styleHint(m_linkedNote);
-    zone->addRow(QString(), m_linkedNote);
+    connect(m_list, &MaterialList::visibilityRequested, this, &MaterialPanel::setMaterialsHidden);
+    col->addWidget(m_list);
+    m_selectionNote = new QLabel;
+    propertyrows::styleHint(m_selectionNote);
+    m_selectionNote->setWordWrap(true);
+    m_selectionNote->setVisible(false);
+    col->addWidget(m_selectionNote);
 }
 
 void MaterialPanel::buildSurfaceSections(QVBoxLayout* col) {
@@ -155,14 +154,15 @@ void MaterialPanel::buildSurfaceSections(QVBoxLayout* col) {
            tr("How rough the diffuse surface is at the micro scale (cloth, chalk, the moon): 0 is a smooth Lambertian surface, 100 flattens the shading toward the light."),
            0.0, 100.0, 1.0, 0);
 
-    // --- Overlays: images layered over the zone's skin (tattoos, bruises, freckles, makeup) —
-    // first under the zone, where the thing most often reached for is not twelve sections down.
+    // --- Overlays: images layered over the material's skin (tattoos, bruises, freckles, makeup) —
+    // first under Base, where the thing most often reached for is not twelve sections down.
+    // (The overlays are the SHOWN material's — the active one's — whatever else is selected.)
     // The section is OverlayStack's (overlaystack.h); it edits through the viewport and says so.
     QFormLayout* overlays = addSection(col, tr("Overlays"), /*expanded=*/false, [](const MaterialView& v) { return !v.params.overlays.empty(); });
     m_overlays = new OverlayStack(m_viewport);
     connect(m_overlays, &OverlayStack::edited, this, &MaterialPanel::refresh);
     overlays->addRow(m_overlays);
-    // Folded, the header says what is inside: a "+" while the zone has no overlay, else how many
+    // Folded, the header says what is inside: a "+" while the material has no overlay, else how many
     // it has. MARKS, not controls: they are children of the header button itself and let the
     // mouse through, so the header's hover runs under them and a click there folds or unfolds
     // the section like a click anywhere else on it. Both sit in the restore buttons' column
@@ -315,7 +315,7 @@ QFormLayout* MaterialPanel::buildGeometrySections(QVBoxLayout* col) {
               "still applies."),
            0.0, 100.0, 1.0, 0);
     addRow(geometry, MaterialField::NormalStrength, tr("Normal Strength"),
-           tr("How strongly the zone's normal map perturbs the surface: 100 is the map as painted, 0 flat, more exaggerates it. Greyed without one."), 0.0,
+           tr("How strongly the material's normal map perturbs the surface: 100 is the map as painted, 0 flat, more exaggerates it. Greyed without one."), 0.0,
            400.0, 5.0, 0, 100.0);
     addFlagRow(geometry, &MaterialParams::flipNormal, tr("Flip Normal"),
                tr("Reads the normal map the other way up: tick it for a map made for DirectX (often named \"DX\"), whose green channel "
@@ -323,7 +323,7 @@ QFormLayout* MaterialPanel::buildGeometrySections(QVBoxLayout* col) {
                   "should stand out, as if lit from below. Greyed without a normal map."),
                "materials.flipnormal", /*needsNormalMap=*/true);
     addRow(geometry, MaterialField::BumpStrength, tr("Bump Strength"),
-           tr("How strongly the zone's bump (height) map perturbs the surface: 100 is the map as painted. Greyed without one."), 0.0, 400.0, 5.0, 0,
+           tr("How strongly the material's bump (height) map perturbs the surface: 100 is the map as painted. Greyed without one."), 0.0, 400.0, 5.0, 0,
            100.0);
     addRow(geometry, MaterialField::AmbientOcclusion, tr("Ambient Occlusion"),
            tr("How much a baked ambient-occlusion map darkens the crevices: 100 is the map as painted. Greyed without one. The viewport "
@@ -333,12 +333,13 @@ QFormLayout* MaterialPanel::buildGeometrySections(QVBoxLayout* col) {
                tr("Render the back faces of the surface too — a leaf, a cloth card, an open shell. Stored for rendering engines; the viewport "
                   "always lights both sides."),
                "materials.doublesided");
-    // THE SMOOTHING (import/smoothnormals.h): the zone's shading normals computed here, by angle.
+    // THE SMOOTHING (import/smoothnormals.h): the material's shading normals computed here, by angle.
     addFlagRow(geometry, &MaterialParams::smoothByAngle, tr("Smooth by Angle"),
                tr("Shade the surface smoothly: PoseStudio works out its normals from its faces instead of using the file's. Faces that "
                   "meet at less than the Smoothing Angle blend into one another; sharper edges stay crisp. Off, the surface is shaded "
                   "as its file says — which may already be smooth, or faceted. On by default for a file that brings no smoothing of "
-                  "its own. With matching zones edited together, the zones smoothed the same way follow."),
+                  "its own. It changes on the selected materials: select all of an object's (Ctrl + A in the list) to smooth them "
+                  "alike, since where a smoothed material meets one shaded as its file says the edge between them stays crisp."),
                "materials.smooth");
     addRow(geometry, MaterialField::SmoothAngle, tr("Smoothing Angle"),
            tr("How sharp an edge may be and still be smoothed over, in degrees: faces that meet at less than this blend, sharper edges stay crisp. "
@@ -376,14 +377,14 @@ QFormLayout* MaterialPanel::buildGeometrySections(QVBoxLayout* col) {
            tr("A roughness multiplier by the detail layer's weight, so the pores read a little rougher than the skin between them: 100 is none. "
               "Its map is stored for rendering engines."),
            0.0, 400.0, 5.0, 0, 100.0);
-    addRow(detail, MaterialField::PoreTiles, tr("Horizontal Tiles"), tr("How many times the detail map repeats across the zone horizontally."), 1.0,
+    addRow(detail, MaterialField::PoreTiles, tr("Horizontal Tiles"), tr("How many times the detail map repeats across the material horizontally."), 1.0,
            512.0, 1.0, 0, 1.0);
-    addRow(detail, MaterialField::DetailOffsetU, tr("Horizontal Offset"), tr("Shifts the detail map across the zone horizontally, in repeats."),
+    addRow(detail, MaterialField::DetailOffsetU, tr("Horizontal Offset"), tr("Shifts the detail map across the material horizontally, in repeats."),
            -1000.0, 1000.0, 0.01, 2);
     addRow(detail, MaterialField::DetailTilesV, tr("Vertical Tiles"),
            tr("… and vertically (the detail map stretches when the two differ)."), 1.0,
            512.0, 1.0, 0, 1.0);
-    addRow(detail, MaterialField::DetailOffsetV, tr("Vertical Offset"), tr("Shifts the detail map across the zone vertically, in repeats."),
+    addRow(detail, MaterialField::DetailOffsetV, tr("Vertical Offset"), tr("Shifts the detail map across the material vertically, in repeats."),
            -1000.0, 1000.0, 0.01, 2);
     // (The detail layer repeats a whole number of times: the viewport floors the count.)
     m_rows[at(MaterialField::PoreTiles)].box->setFineStep(0.0);
@@ -405,16 +406,16 @@ QFormLayout* MaterialPanel::buildGeometrySections(QVBoxLayout* col) {
     QFormLayout* tiling = addSection(col, tr("Tiling"), /*expanded=*/false, [](const MaterialView& v) {
         return v.params.uvTiling != glm::vec2(1.0f) || v.params.uvOffset != glm::vec2(0.0f) || v.params.uvRotation != 0.0f;
     }, MaterialLayer::Tiling);
-    addRow(tiling, MaterialField::TilingX, tr("Horizontal Tiles"), tr("How many times the textures repeat across the zone horizontally (a tiled floor)."),
+    addRow(tiling, MaterialField::TilingX, tr("Horizontal Tiles"), tr("How many times the textures repeat across the material horizontally (a tiled floor)."),
            0.01, 1000.0, 0.1, 2, 1.0);
-    addRow(tiling, MaterialField::OffsetX, tr("Horizontal Offset"), tr("Shifts the textures across the zone horizontally, in repeats."), -1000.0, 1000.0,
+    addRow(tiling, MaterialField::OffsetX, tr("Horizontal Offset"), tr("Shifts the textures across the material horizontally, in repeats."), -1000.0, 1000.0,
            0.01, 2);
-    addRow(tiling, MaterialField::TilingY, tr("Vertical Tiles"), tr("How many times the textures repeat across the zone vertically."), 0.01, 1000.0, 0.1, 2,
+    addRow(tiling, MaterialField::TilingY, tr("Vertical Tiles"), tr("How many times the textures repeat across the material vertically."), 0.01, 1000.0, 0.1, 2,
            1.0);
-    addRow(tiling, MaterialField::OffsetY, tr("Vertical Offset"), tr("Shifts the textures across the zone vertically, in repeats."), -1000.0, 1000.0, 0.01,
+    addRow(tiling, MaterialField::OffsetY, tr("Vertical Offset"), tr("Shifts the textures across the material vertically, in repeats."), -1000.0, 1000.0, 0.01,
            2);
     addRow(tiling, MaterialField::TilingRotation, tr("Rotation"),
-           tr("Turns the textures across the zone, in degrees, about the texture's origin after the tiling."), -360.0, 360.0,
+           tr("Turns the textures across the material, in degrees, about the texture's origin after the tiling."), -360.0, 360.0,
            1.0, 0);
     // (The scrub spans: see the Detail rows above.)
     for (const MaterialField field : {MaterialField::TilingX, MaterialField::TilingY}) {
@@ -532,7 +533,7 @@ void MaterialPanel::attachSlots() {
 }
 
 void MaterialPanel::buildFooter(QVBoxLayout* col) {
-    m_hint = new QLabel(tr("Click an object in the viewport to edit its materials. Click a surface to pick the zone under the cursor."));
+    m_hint = new QLabel(tr("Click an object in the viewport to edit its materials. Click a surface to pick the material under the cursor."));
     propertyrows::styleHint(m_hint);
     m_hint->setWordWrap(true);
     col->addWidget(m_hint);
@@ -542,24 +543,26 @@ void MaterialPanel::buildFooter(QVBoxLayout* col) {
     auto* buttonRow = new QHBoxLayout(buttons);
     buttonRow->setContentsMargins(0, 0, 0, 0);
     buttonRow->setSpacing(8);
-    m_resetZone = new QPushButton(tr("Reset Zone"));
+    m_resetZone = new QPushButton(tr("Reset Material"));
     m_resetZone->setObjectName(QStringLiteral("PropertyResetButton"));
-    m_resetZone->setToolTip(tr("Returns this zone (and its matching zones, when editing them together) to the material the file imported with: "
-                               "its values and its texture maps, in one step. The overlays stay: they are removed with their own buttons."));
+    m_resetZone->setToolTip(tr("Returns the selected materials to what the file imported them with: their values and their "
+                               "texture maps, in one step. The overlays stay (they are removed with their own buttons), and so does "
+                               "whether a material is hidden."));
     m_resetZone->setProperty("testId", QStringLiteral("materials.resetzone"));
     connect(m_resetZone, &QPushButton::clicked, this, [this]() {
         if (m_viewport) {
-            m_viewport->resetSelectedMaterial(linked(), /*allZones=*/false);
+            m_viewport->resetSelectedMaterial(/*allZones=*/false);
             refresh();
         }
     });
-    m_resetAll = new QPushButton(tr("Reset All Zones"));
+    m_resetAll = new QPushButton(tr("Reset All Materials"));
     m_resetAll->setObjectName(QStringLiteral("PropertyResetButton"));
-    m_resetAll->setToolTip(tr("Returns every zone of the object to the material the file imported with: its values and its texture maps"));
+    m_resetAll->setToolTip(tr("Returns every material of the object to what the file imported it with: its values and its "
+                              "texture maps, in one step."));
     m_resetAll->setProperty("testId", QStringLiteral("materials.resetall"));
     connect(m_resetAll, &QPushButton::clicked, this, [this]() {
         if (m_viewport) {
-            m_viewport->resetSelectedMaterial(/*linked=*/true, /*allZones=*/true);
+            m_viewport->resetSelectedMaterial(/*allZones=*/true);
             refresh();
         }
     });
@@ -632,18 +635,12 @@ void MaterialPanel::addRow(QFormLayout* form, MaterialField field, const QString
     row.restore->setProperty("testId", QStringLiteral("materials.restore.") + QString::fromLatin1(materialFieldName(field)));
     // One undo entry per completed gesture (a scrub or a type-in), not one per value it passes
     // through: the box brackets the user's changes with these two signals.
-    // (… and the material as the gesture found it is kept for its length: m_scrubStart.)
+    // (… and the bracket keeps every material as the gesture found it for its length: m_scrubbing.)
     connect(row.box, &DragNumberBox::editingStarted, this, [this]() {
-        m_scrubStart.reset();
-        if (m_viewport && m_viewport->beginMaterialEdit()) {
-            const MaterialView view = m_viewport->materialView();
-            if (view.valid) {
-                m_scrubStart = view.params;
-            }
-        }
+        m_scrubbing = m_viewport && m_viewport->beginMaterialEdit();
     });
     connect(row.box, &DragNumberBox::editingFinished, this, [this]() {
-        m_scrubStart.reset();
+        m_scrubbing = false;
         if (m_viewport) {
             m_viewport->endMaterialEdit();
         }

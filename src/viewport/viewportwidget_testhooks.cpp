@@ -22,6 +22,7 @@
 #include "vulkanwindow.h"
 
 #include <QAbstractButton>
+#include <QAbstractItemView>
 #include <QHelpEvent>
 #include <QAction>
 #include <QApplication>
@@ -312,6 +313,40 @@ void ViewportWidget::scriptUiAction(const QString& verb, const QString& id, int 
                 }
             }
             send(QEvent::MouseButtonRelease, at + QPointF(back ? 0.0 : dx, 0.0), Qt::LeftButton, Qt::NoButton);
+        }
+    } else if (verb == QLatin1String("row")) {
+        // A CLICK ON A ROW of a list — the widget's own, or the list inside it (the Materials
+        // tab's material list): "<row> [shift] [ctrl]", the row as listed, a left press and a
+        // release with those keys held, sent to the list's viewport through its own mouse
+        // handlers (Qt's Ctrl toggle, the list's own Shift run). On the row's left part, away
+        // from an eye at its right end.
+        auto* view = qobject_cast<QAbstractItemView*>(target);
+        if (view == nullptr) {
+            view = target->findChild<QAbstractItemView*>();
+        }
+        if (view == nullptr || view->model() == nullptr) {
+            wrongKind("list");
+        } else if (usable()) {
+            const QModelIndex row = view->model()->index(static_cast<int>(value), 0, view->rootIndex());
+            if (!row.isValid()) {
+                failed(QStringLiteral("%1 has no row %2").arg(which).arg(static_cast<int>(value)));
+            } else {
+                view->scrollTo(row);
+                const QRect           rect = view->visualRect(row);
+                const QPointF         at(rect.left() + std::min(24, rect.width() / 3), rect.center().y());
+                Qt::KeyboardModifiers mods = Qt::NoModifier;
+                if (text.contains(QLatin1String("shift"), Qt::CaseInsensitive)) {
+                    mods |= Qt::ShiftModifier;
+                }
+                if (text.contains(QLatin1String("ctrl"), Qt::CaseInsensitive)) {
+                    mods |= Qt::ControlModifier;
+                }
+                QWidget* port = view->viewport();
+                QMouseEvent press(QEvent::MouseButtonPress, at, port->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, mods);
+                QCoreApplication::sendEvent(port, &press);
+                QMouseEvent release(QEvent::MouseButtonRelease, at, port->mapToGlobal(at), Qt::LeftButton, Qt::NoButton, mods);
+                QCoreApplication::sendEvent(port, &release);
+            }
         }
     } else if (verb == QLatin1String("pick")) {
         if (auto* tabs = qobject_cast<QTabWidget*>(target)) {

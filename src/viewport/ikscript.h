@@ -60,7 +60,6 @@ struct IkScript {
     int         next = 0;   ///< The next line to run.
     QString     outDir;     ///< Where shots and the report go (POSESTUDIO_IK_SCRIPT_OUT, else the script's folder).
     int         retries = 0;
-    bool        materialLinked = true; ///< The Materials tab's "Edit matching zones together" for `material` (matlink on|off).
     int         waitTicks = 0;         ///< The ticks a `wait` has left (scriptWaitTick: each one also advances a fall in flight).
     bool        waitForTraced = false; ///< `tracedwait`: the wait also ends once the Rendered mode's picture is finished.
     /// `softtail live`: THE SOFT TAIL (the window's: a soft body still moving after a drag, a fall

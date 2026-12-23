@@ -171,17 +171,14 @@ expect mat.baseenabled == 1
 # its maps: a map replaced, a map added and a value moved go back in ONE edit, and Undo returns
 # them together. (Until then Reset Zone reset the values alone: a zone whose maps a library
 # material had emptied got its sliders back and stayed untextured.)
-# (First everything the sections above set goes back — on the torso and, through the linked
-# edits, on the other skin zones: a tiling turned 45 degrees, a coat. The shots below are then
-# of this section alone.)
-matlink on
+# (First everything the sections above set goes back, on every zone: a tiling turned 45 degrees, a
+# coat. The shots below are then of this section alone.)
 matreset all
 expect mat.tilingrotation == 0
 expect mat.topcoat == matimported.topcoat
 shot 06_as_imported
 shotref
 # The zone alone.
-matlink off
 texture basecolor tex_red.png
 texture emission tex_red.png
 material roughness 20
@@ -219,17 +216,26 @@ expect mattex.basecolor == 0
 expect mat.transmission == 100
 undo
 expect mattex.basecolor == 1
-# With the matching zones edited together, the reset reaches THEIR maps too: a map replaced on
-# the arms goes back when the torso is reset.
-matlink on
+# With several materials selected, Reset Material reaches every selected one's maps: a map replaced
+# on the arms goes back when the torso and the arms are reset together.
 zone Arms
 texture basecolor tex_red.png
 expect mattex.basecolor == 2
-zone Torso
+zones Torso Arms
 matreset
 zone Arms
 expect mattex.basecolor == 1
 zone Torso
+# … and a map CHOSEN with several selected is put on each of them (one undo step).
+zones Torso Arms
+texture basecolor tex_red.png
+expect mattex.basecolor == 2
+zone Arms
+expect mattex.basecolor == 2
+undo
+expect mattex.basecolor == 1
+zone Torso
+expect mattex.basecolor == 1
 # Reset All Zones: every zone's maps.
 zone Arms
 texture basecolor none

@@ -103,6 +103,10 @@ namespace Constants {
     inline constexpr const char* PREF_RECENT_PROJECTS = "RecentProjects";
     /// Where the Materials tab's Choose-a-texture dialog opened last (2026-11-09).
     inline constexpr const char* PREF_LAST_TEXTURE_DIR = "LastTextureDir";
+    /// How many rows the Materials tab's material list shows at once (2026-12-23; the grip under
+    /// it: dragged, the list grows or shrinks by whole rows), and whether its filter row is open.
+    inline constexpr const char* PREF_MATERIAL_LIST_ROWS = "MaterialListRows";
+    inline constexpr const char* PREF_MATERIAL_LIST_FILTER = "MaterialListFilter";
     /// The folder of the Materials library the Materials tab's Save last wrote into (2026-11-13):
     /// the save dialog starts there next time — a category folder is saved into again and again
     /// — while it is still inside the library's Materials folder, where the dialog starts

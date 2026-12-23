@@ -58,6 +58,7 @@ bool Model::setMeshMaterial(std::size_t i, const MaterialParams& params) {
     if (mesh.isTransparent() != wasTransparent) {
         repartitionMeshes(); // (the pointers are unchanged; only the lists' membership moves)
     }
+    m_ground.setMeshHidden(static_cast<int>(i), mesh.material().hidden); // (a hidden material is under no click)
     ++m_materialRevision;
     return true;
 }

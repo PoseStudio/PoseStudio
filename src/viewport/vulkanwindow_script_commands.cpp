@@ -807,7 +807,7 @@ ScriptFlow VulkanWindow::scriptOverlay(const QStringList& w) {
     return understood ? ScriptFlow::Next : ScriptFlow::Malformed;
 }
 
-// --- The Materials tab: select, zone, material, matlink, matreset, texture, overlay
+// --- The Materials tab: select, zone, zones, material, matreset, texture, overlay
 //     (scriptOverlay), savematerial, applymaterial ----------------------------------------------
 ScriptFlow VulkanWindow::scriptMaterialCommand(const QString& cmd, const QStringList& w, const QString& /*line*/) {
     CommandWord      command(cmd, w);
@@ -818,59 +818,72 @@ ScriptFlow VulkanWindow::scriptMaterialCommand(const QString& cmd, const QString
         // script reaches a STATIC model's materials (it has no joint to click).
         scene().setSelectedModel(static_cast<int>(num(1)));
         requestUpdate();
-    } else if (command.is("zone", 2)) {
-        // zone <index|name>: the Materials tab's zone picker.
-        bool ok = false;
-        int  index = w[1].toInt(&ok);
-        if (!ok) {
-            const MaterialView view = materialView();
-            index = -1;
+    } else if (command.is("zone", 2) || command.is("zones", 2)) {
+        // zone <index|name>: a click on one material in the Materials tab's list (it alone
+        // selected); zones <index|name> <index|name> …: several selected, the first the one the
+        // tab shows (the list's Shift / Ctrl clicks) — an edit then reaches every one of them.
+        const MaterialView view = materialView();
+        const auto         indexOf = [&](const QString& word) {
+            bool ok = false;
+            int  index = word.toInt(&ok);
+            if (ok) {
+                return index;
+            }
             for (std::size_t i = 0; i < view.zones.size(); ++i) {
-                if (QString::fromStdString(view.zones[i]).compare(w[1], Qt::CaseInsensitive) == 0) {
-                    index = static_cast<int>(i);
-                    break;
+                if (QString::fromStdString(view.zones[i]).compare(word, Qt::CaseInsensitive) == 0) {
+                    return static_cast<int>(i);
                 }
             }
-            if (index < 0) {
-                say("[ikscript]   zone '%s' unknown\n", qPrintable(w[1]));
+            say("[ikscript]   material '%s' unknown\n", qPrintable(word));
+            return -1;
+        };
+        std::vector<int> zones;
+        for (int i = 1; i < w.size(); ++i) {
+            if (const int index = indexOf(w[i]); index >= 0) {
+                zones.push_back(index);
             }
         }
-        if (index >= 0) {
-            setMaterialZone(index);
+        if (zones.empty()) {
+            return ScriptFlow::Malformed;
+        }
+        if (cmd.compare(QLatin1String("zone"), Qt::CaseInsensitive) == 0) {
+            setMaterialZone(zones.front());
+        } else {
+            setMaterialZones(zones, zones.front());
         }
     } else if (command.is("material", 3)) {
         // material <field> <value> | material <color> <r> <g> <b> (linear; `color` the base
         // color, else a materialColorName — specularcolor, coatcolor, sheencolor,
-        // transmissioncolor, emissioncolor, subsurfacecolor, scattercolor): the selected zone's
+        // transmissioncolor, emissioncolor, subsurfacecolor, scattercolor): every SELECTED
         // material set the way the Materials tab does it (one bracketed, undoable edit; the
-        // fields and their display units are the tab's — materialparams.h), reaching the zones
-        // that share the imported material while `matlink` is on.
-        MaterialParams p = materialView().params;
-        bool           known = true;
-        MaterialColor  which = MaterialColor::Base;
+        // fields and their display units are the tab's — materialparams.h). `material hidden 1`
+        // is the list's eye on the selected materials.
+        bool          known = true;
+        bool          isColor = false;
+        MaterialColor which = MaterialColor::Base;
+        MaterialField field = MaterialField::Roughness;
         if (w.size() > 4 && (w[1].compare(QLatin1String("color"), Qt::CaseInsensitive) == 0 ||
                              materialColorByName(w[1].toLower().toStdString(), which))) {
-            materialColorRef(p, which) =
-                glm::vec3(static_cast<float>(num(2)), static_cast<float>(num(3)), static_cast<float>(num(4)));
-        } else {
-            MaterialField field = MaterialField::Roughness;
-            if (materialFieldByName(w[1].toLower().toStdString(), field)) {
-                setMaterialField(p, field, static_cast<float>(num(2)));
-            } else {
-                known = false;
-                say("[ikscript]   material field '%s' unknown\n", qPrintable(w[1]));
-            }
+            isColor = true;
+        } else if (!materialFieldByName(w[1].toLower().toStdString(), field)) {
+            known = false;
+            say("[ikscript]   material field '%s' unknown\n", qPrintable(w[1]));
         }
         if (known && beginMaterialEdit()) {
-            setSelectedMaterial(p, s.materialLinked);
+            const glm::vec3 color(static_cast<float>(num(2)), static_cast<float>(num(3)), static_cast<float>(w.size() > 4 ? num(4) : 0.0));
+            const float     value = static_cast<float>(num(2));
+            editSelectedMaterials([isColor, which, field, color, value](MaterialParams& p, const MaterialParams&, const MaterialParams&) {
+                if (isColor) {
+                    materialColorRef(p, which) = color;
+                } else {
+                    setMaterialField(p, field, value);
+                }
+            });
             endMaterialEdit();
         }
-    } else if (command.is("matlink", 2)) {
-        // matlink on|off: the tab's "Edit matching zones together".
-        s.materialLinked = w[1].compare(QLatin1String("off"), Qt::CaseInsensitive) != 0;
     } else if (command.is("matreset")) {
-        // matreset [all]: the tab's Reset Zone / Reset All Zones.
-        resetSelectedMaterial(s.materialLinked, w.size() > 1 && w[1].compare(QLatin1String("all"), Qt::CaseInsensitive) == 0);
+        // matreset [all]: the tab's Reset Material (the selected materials) / Reset All Materials.
+        resetSelectedMaterial(w.size() > 1 && w[1].compare(QLatin1String("all"), Qt::CaseInsensitive) == 0);
     } else if (command.is("texture", 3)) {
         // texture <slot> <path|none|imported>: the tab's Textures group — the selected zone's
         // slot replaced by an image file (no spaces in the path: the line is split on them),
@@ -1021,7 +1034,8 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
         // And: ui scrub <id> <n> <% of its width> [shift] — a press, a drag that far and a
         // release on a scrub field, through its own mouse handlers; `shift` holds Shift (the
         // fine scrub). And: ui tooltip <id> [n] — the pointer resting on it: the tooltip it
-        // shows, kept up for `uishot`; read by `uitipwidth.` / `uitiplines.`.)
+        // shows, kept up for `uishot`; read by `uitipwidth.` / `uitiplines.`. And: ui row <id>
+        // <n> <row> [shift] [ctrl] — a click on that row of a list, with those keys held.)
         // (WHAT WENT WRONG comes back through scriptUiProblem, which ViewportWidget calls while it
         // handles the request: a widget that is not there, of another kind than the verb drives,
         // or a verb there is none of FAILS the run — the script believed it had made a step —

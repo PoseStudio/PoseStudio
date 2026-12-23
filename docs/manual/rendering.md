@@ -158,7 +158,7 @@ PoseStudio starts on the fastest device it finds. If a render on the graphics ca
 - **The camera**: the viewport's own view, perspective or one of the orthographic views.
 - **Every figure and model, as posed**, with the shapes the pose brings — the corrective shapes at bent joints, the Soft Body Physics tab's soft tissue, the flesh pressed together at a folded knee or elbow, the hair where it hangs and lies.
 - **The materials** as the [Materials](materials.md) tab shows them, with their texture maps and their [overlays](materials.md#overlays-tattoos-marks-and-makeup) — color, roughness, metal, the specular reflection, a top coat, sheen, thin film, glass and its tint, emission, cutouts, normal and bump maps, the texture tiling.
-- **Skin** scatters light under its surface, by the zone's Translucency Weight and the Environment tab's **Subsurface** dial.
+- **Skin** scatters light under its surface, by the material's Translucency Weight and the Environment tab's **Subsurface** dial.
 - **The lighting**: the environment's panorama at its rotation and strength, the ambient fill, and the key light with its direction and intensity. **Exposure** and the **Tonemap** switch apply to the picture as they do to the viewport.
 - **Your lights**: every [light](lights.md) that is switched on — point, spot, area and sun — at its place, color and intensity, each casting shadows unless its **Casts shadows in a render** switch is off. The size of a source (a point or spot light's Radius, an area light's Width and Height, a sun's Size) is what makes its shadows soft.
 - **The backdrop**: the viewport's grey when the backdrop is off, the panorama when it is on, at the backdrop's brightness — or, in the **Image** mode, the picture, as the viewport frames it: see [A picture behind the figure](#a-picture-behind-the-figure) below.
@@ -174,7 +174,7 @@ A path tracer has no shortcuts to turn up or down, so a few of the viewport's di
 - The **Rim** light is not rendered.
 - The backdrop is drawn sharp — the **Blur** dial does not apply — and **Dome** mode renders as **Environment**.
 - **Glass** refracts and reflects for real, where the viewport only tints what is behind it. The **eyes' clear surfaces** are thin films: a render shows the eye through them, unbent, with their reflections on top.
-- **Displacement** is rendered: a zone with a displacement map is subdivided and really moved by it ([the Displacement section](materials.md#displacement) says how far and how finely). The viewport's other modes do not displace, so a displaced surface's outline differs between PBR Shaded and a render; the Rendered mode shows it.
+- **Displacement** is rendered: a material with a displacement map is subdivided and really moved by it ([the Displacement section](materials.md#displacement) says how far and how finely). The viewport's other modes do not displace, so a displaced surface's outline differs between PBR Shaded and a render; the Rendered mode shows it.
 - The **Detail** layer of a material is not rendered yet.
 - **Gaussian splat scenes** are not path traced — a capture is a recorded picture, not surfaces a ray can be traced against — but they are *in* the render: see [Gaussian splat scenes in a render](#gaussian-splat-scenes-in-a-render) below.
 - The selection outline, the joint highlight, pins, the skeleton, the light markers and the grid are the viewport's own and never appear in a render.

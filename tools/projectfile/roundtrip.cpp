@@ -184,6 +184,8 @@ ProjectDocument makeDoc() {
     // THE SMOOTHING: the zone's faces shaded by angle (the Materials tab's Smooth by Angle).
     torso.params.smoothByAngle = true;
     torso.params.smoothAngle = 42.5f;
+    // THE EYE (the Materials tab's list): the material hidden — object state a project carries.
+    torso.params.hidden = true;
     torso.textures.push_back({"basecolor", "C:/textures/skin.png"});
     torso.textures.push_back({"cutout", ""});
     // Two overlays: a tattoo moved from where it was painted, with every color control off its
@@ -418,6 +420,8 @@ void checkRoundTrip() {
           "f1 smoothing (by angle, 42.5 degrees — and the file SAYS so)");
     check(b.materials.size() == 1 && b.materials[0].params.flipNormal && b.materials[0].names("flipNormal"),
           "f1 Flip Normal rides the round trip (and the file SAYS so)");
+    check(b.materials.size() == 1 && b.materials[0].params.hidden && b.materials[0].names("hidden"),
+          "f1 a hidden material rides the round trip (the list's eye, and the file SAYS so)");
 
     const ProjectFigure& c = out.figures[1];
     check(c.source == kModelSource && c.pose.empty() && c.pins.empty() && c.joinedPins.empty() && c.attachments.empty() && c.materials.empty() &&
@@ -774,6 +778,9 @@ void checkForwardCompatibility() {
     check(d.figures.size() == 1 && d.figures[0].materials.size() == 1 && !d.figures[0].materials[0].names("smoothByAngle") &&
               !d.figures[0].materials[0].params.smoothByAngle,
           "a zone without a smoothing is read as not saying");
+    check(d.figures.size() == 1 && d.figures[0].materials.size() == 1 && !d.figures[0].materials[0].names("hidden") &&
+              !d.figures[0].materials[0].params.hidden,
+          "a material a project says nothing of the eye of is shown (every project saved before the list had one)");
     check(d.figures[0].materials.size() == 1 && d.figures[0].materials[0].zone == "Torso" &&
               d.figures[0].materials[0].params.roughness == 0.4f &&
               d.figures[0].materials[0].params.metalness == 0.0f && // absent: the default

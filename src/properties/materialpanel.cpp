@@ -3,7 +3,8 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file materialpanel.cpp
- * @brief MaterialPanel's core: the mirror (refresh) and the edits of a zone's values. See
+ * @brief MaterialPanel's core: the mirror (refresh) and the edits of the selected materials'
+ *        values. See
  *        materialpanel.h, which also maps the class's four translation units.
  */
 
@@ -11,7 +12,7 @@
 
 #include "colorswatch.h"
 #include "dragnumberbox.h"
-#include "menupickerbutton.h"
+#include "materiallist.h"
 #include "overlaystack.h"
 #include "propertyrows.h"
 #include "viewportwidget.h"
@@ -48,8 +49,8 @@ MaterialPanel::MaterialPanel(ViewportWidget* viewport, QWidget* parent)
     setObjectName(QStringLiteral("MaterialPanel"));
     buildUi();
     if (m_viewport) {
-        // The selection, the zone or a material changed — by a click, undo, a project opened, one
-        // of these rows: the panel follows.
+        // The selection, the material shown or a material changed — by a click, undo, a project
+        // opened, one of these rows: the panel follows.
         connect(m_viewport, &ViewportWidget::materialViewChanged, this, &MaterialPanel::onViewChanged);
     }
     refresh();
@@ -59,8 +60,8 @@ void MaterialPanel::onViewChanged() {
     // An edit made on this tab ends in refresh(), so by the time the next frame announces it the
     // rows already show it: the announcement is then an echo, and mirroring the whole tab a
     // second time per step of a scrub would double the scrub's cost. The test is the viewport's
-    // own for "has what the tab shows changed" (MaterialView::sameView: the selection, the zone
-    // and the model's material revision).
+    // own for "has what the tab shows changed" (MaterialView::sameView: the selection, the
+    // materials selected and the model's material revision).
     if (m_viewport && m_view.valid && m_viewport->materialView().sameView(m_view)) {
         applyScrollLever(); // (a refresh would have run it)
         return;
@@ -68,17 +69,14 @@ void MaterialPanel::onViewChanged() {
     refresh();
 }
 
-bool MaterialPanel::linked() const {
-    return m_linked != nullptr && m_linked->isChecked();
-}
-
 void MaterialPanel::refresh() {
     m_view = m_viewport ? m_viewport->materialView() : MaterialView{};
-    // A color being picked belongs to the zone its dialog was opened for. With another zone or
-    // object shown under it (the dialog is window-modal, so not by the mouse: a script's
-    // selection, a VR controller's click) the pick is ABANDONED — the dialog closes and the first
-    // zone keeps the color as picked. Left open, every further color would be painted on the zone
-    // shown now, and Cancel would write the first zone's color-at-open onto it.
+    // A color being picked belongs to the materials its dialog was opened for. With another
+    // material or object shown under it (the dialog is window-modal, so not by the mouse: a
+    // script's selection, a VR controller's click) the pick is ABANDONED — the dialog closes and
+    // the first materials keep the color as picked. Left open, every further color would be
+    // painted on the materials shown now, and Cancel would write the first ones' colors-at-open
+    // onto them.
     if (m_colorPick.isOpen() && shownZoneKey(m_view) != m_shownZone) {
         m_colorPick.abandon();
         if (!m_colorPick.isOpen()) {
@@ -107,36 +105,20 @@ void MaterialPanel::refreshHeading() {
     m_save->setEnabled(view.valid && view.zone >= 0);
     m_import->setEnabled(view.valid && view.zone >= 0);
     m_hint->setVisible(!view.valid);
+    m_list->setView(view);
+    m_list->setEnabled(view.valid && !view.zones.empty());
 
-    // The zone picker: rebuilt only when the zone list changed (a rebuild closes an open menu).
-    QStringList names;
-    for (const std::string& zone : view.zones) {
-        names.push_back(QString::fromStdString(zone));
+    // SEVERAL MATERIALS SELECTED: the rows show the active one, and say whose they are.
+    const int count = view.valid ? static_cast<int>(view.selected.size()) : 0;
+    if (count > 1 && view.zone >= 0 && static_cast<std::size_t>(view.zone) < view.zones.size()) {
+        m_selectionNote->setText(tr("%1 materials selected. A change made here is made on each of them; the rows "
+                                    "show %2's values.")
+                                     .arg(count)
+                                     .arg(QString::fromStdString(view.zones[static_cast<std::size_t>(view.zone)])));
+        m_selectionNote->setVisible(true);
+    } else {
+        m_selectionNote->setVisible(false);
     }
-    if (names != m_zoneNames) {
-        m_zoneNames = names;
-        QList<MenuPickerButton::Item> items;
-        for (const QString& name : names) {
-            items.push_back({name, false, QString()});
-        }
-        const QSignalBlocker blocker(m_zonePicker);
-        m_zonePicker->setItems(items);
-    }
-    {
-        const QSignalBlocker blocker(m_zonePicker);
-        if (view.valid && view.zone >= 0) {
-            m_zonePicker->setCurrentIndex(view.zone);
-        } else {
-            m_zonePicker->setDetachedCaption(tr("No zones"));
-        }
-    }
-    m_zonePicker->setEnabled(view.valid && !view.zones.empty());
-    m_linked->setEnabled(view.valid);
-    m_linkedNote->setText(!view.valid               ? QString()
-                          : view.linkedZones == 0   ? tr("No other zone shares this zone's material.")
-                          : view.linkedZones == 1   ? (linked() ? tr("1 other zone follows this zone's edits.") : tr("1 other zone shares this material."))
-                          : linked()                ? tr("%1 other zones follow this zone's edits.").arg(view.linkedZones)
-                                                    : tr("%1 other zones share this material.").arg(view.linkedZones));
 }
 
 void MaterialPanel::refreshColors() {
@@ -266,13 +248,22 @@ void MaterialPanel::refreshSections() {
     }
 }
 
+void MaterialPanel::setMaterialsHidden(const QList<int>& zones, bool hidden) {
+    if (!m_viewport || !m_view.valid || zones.isEmpty() || !m_viewport->beginMaterialEdit()) {
+        return;
+    }
+    m_viewport->editMaterials(std::vector<int>(zones.begin(), zones.end()),
+                              [hidden](MaterialParams& p, const MaterialParams&, const MaterialParams&) { p.hidden = hidden; });
+    m_viewport->endMaterialEdit();
+    refresh();
+}
+
 void MaterialPanel::setLayerEnabled(MaterialLayer layer, bool on) {
     if (!m_viewport || !m_view.valid || !m_viewport->beginMaterialEdit()) {
         return;
     }
-    MaterialParams p = m_viewport->materialView().params;
-    materialLayerEnabled(p, layer) = on;
-    m_viewport->setSelectedMaterial(p, linked());
+    m_viewport->editSelectedMaterials(
+        [layer, on](MaterialParams& p, const MaterialParams&, const MaterialParams&) { materialLayerEnabled(p, layer) = on; });
     m_viewport->endMaterialEdit();
     refresh();
 }
@@ -281,23 +272,27 @@ void MaterialPanel::setField(MaterialField field, double value) {
     if (!m_viewport || !m_view.valid) {
         return;
     }
-    // From the values as they stand (re-read: another row may have moved them since the last
-    // refresh), the one field changed.
-    MaterialParams p = m_viewport->materialView().params;
+    // On every selected material, from the values each holds (the viewport re-reads them: another
+    // row may have moved them since the last refresh), the one field changed.
+    //
     // THE ROUGHNESS ROW SCALES THE TWO LOBES FROM WHERE THE GESTURE BEGAN, not from the step
     // before: the row stands for a dual-lobe material's lobes too (setRoughness scales them in
     // proportion, each held to 0..1), and scaled step by step a lobe that met a limit on the way
     // — scrubbed up until the rougher lobe stood at 1, or down to the floor — came back with
     // the proportion it had there, so one scrub out and home again left a skin with other lobes
     // than it began with (and an undo entry for a value that had not changed). From the gesture's
-    // start every value the box lands on is the same function of the box's value alone.
-    // (POSESTUDIO_MATERIAL_SCRUB_STEPWISE=1 is the A/B: each step scaled from the step before.)
+    // start every value the box lands on is the same function of the box's value alone — for
+    // each selected material, from ITS start. (POSESTUDIO_MATERIAL_SCRUB_STEPWISE=1 is the A/B:
+    // each step scaled from the step before.)
     static const bool stepwise = qEnvironmentVariableIsSet("POSESTUDIO_MATERIAL_SCRUB_STEPWISE");
-    if (field == MaterialField::Roughness && m_scrubStart && !stepwise) {
-        copyMaterialField(p, *m_scrubStart, MaterialField::Roughness);
-    }
-    setMaterialField(p, field, static_cast<float>(value));
-    m_viewport->setSelectedMaterial(p, linked());
+    const bool        fromStart = field == MaterialField::Roughness && m_scrubbing && !stepwise;
+    const float       v = static_cast<float>(value);
+    m_viewport->editSelectedMaterials([field, v, fromStart](MaterialParams& p, const MaterialParams& start, const MaterialParams&) {
+        if (fromStart) {
+            copyMaterialField(p, start, MaterialField::Roughness);
+        }
+        setMaterialField(p, field, v);
+    });
     refresh();
 }
 
@@ -305,14 +300,14 @@ void MaterialPanel::restoreField(MaterialField field) {
     if (!m_viewport || !m_view.valid || !m_viewport->beginMaterialEdit()) {
         return;
     }
-    // A line item with a map puts the map back with its value (textures first — the rule).
-    if (const MaterialMap map = m_rowSlot[at(field)]; map != MaterialMap::Count && m_view.params.maps[at(map)] != m_view.imported.maps[at(map)]) {
+    // A line item with a map puts the map back with its value (textures first — the rule), on
+    // every selected material whose map is not its import's (setMaterialTexture leaves the rest).
+    if (const MaterialMap map = m_rowSlot[at(field)]; map != MaterialMap::Count) {
         m_viewport->setMaterialTexture(map, QString::fromLatin1(kImportedTexture));
     }
-    MaterialParams p = m_viewport->materialView().params;
-    copyMaterialField(p, m_view.imported, field);
-    m_viewport->setSelectedMaterial(p, linked());
-    m_viewport->endMaterialEdit(); // registers no entry if the value was the imported one already
+    m_viewport->editSelectedMaterials(
+        [field](MaterialParams& p, const MaterialParams&, const MaterialParams& imported) { copyMaterialField(p, imported, field); });
+    m_viewport->endMaterialEdit(); // registers no entry if every value was its import's already
     refresh();
 }
 
@@ -328,14 +323,15 @@ void MaterialPanel::pickColor(MaterialColor which) {
         return;
     }
     m_colorPicking = which;
-    // (Cancel puts back the zone's own linear color, exactly: through the dialog's display color
-    // it comes back changed in its last digits — an undo entry and a changed project for a pick
-    // that changed nothing, and with matching zones edited together the rounded color on them too.)
+    // (Cancel puts back each selected material's own linear color as the pick found it, exactly:
+    // through the dialog's display color it would come back changed in its last digits — an undo
+    // entry and a changed project for a pick that changed nothing.)
     const glm::vec3 linearAtOpen = materialColorValue(m_view.params, which);
     const QColor    atOpen = displayColor(linearAtOpen);
     // The color is judged on the figure, behind the dialog, while it changes (colorswatch.h).
-    // (Both writes ask the viewport which zone it shows NOW: the selection may have moved since
-    // the tab last mirrored it, and a color of this pick is the zone's the dialog was opened for.)
+    // (Both writes ask the viewport which material it shows NOW: the selection may have moved
+    // since the tab last mirrored it, and a color of this pick is the materials' the dialog was
+    // opened for.)
     const auto stillShown = [this]() { return m_viewport && shownZoneKey(m_viewport->materialView()) == m_shownZone; };
     m_colorPick.open(
         this, m_colors[at(which)].title.isEmpty() ? tr("Color") : m_colors[at(which)].title, atOpen,
@@ -346,9 +342,13 @@ void MaterialPanel::pickColor(MaterialColor which) {
                 refresh(); // (abandons the pick)
             }
         },
-        [this, linearAtOpen, stillShown](colorswatch::ColorPick::Outcome outcome) {
-            if (outcome == colorswatch::ColorPick::Outcome::Cancelled && stillShown()) {
-                setColorLinear(m_colorPicking, linearAtOpen); // Cancel: the color as it was when the dialog opened
+        [this, stillShown](colorswatch::ColorPick::Outcome outcome) {
+            if (outcome == colorswatch::ColorPick::Outcome::Cancelled && stillShown() && m_viewport) {
+                // Cancel: each material's color as it was when the dialog opened (the bracket's).
+                const MaterialColor which = m_colorPicking;
+                m_viewport->editSelectedMaterials([which](MaterialParams& p, const MaterialParams& start, const MaterialParams&) {
+                    materialColorRef(p, which) = materialColorValue(start, which);
+                });
             }
             if (m_viewport) {
                 m_viewport->endMaterialEdit(); // one undo entry for the whole pick
@@ -367,12 +367,10 @@ void MaterialPanel::setColorLinear(MaterialColor which, const glm::vec3& linear)
     if (!m_viewport || !m_view.valid) {
         return;
     }
-    MaterialParams p = m_viewport->materialView().params;
-    if (materialColorValue(p, which) == linear) {
-        return; // (that color already: nothing to write — a Cancel after no change, the same color picked again)
-    }
-    materialColorRef(p, which) = linear;
-    m_viewport->setSelectedMaterial(p, linked());
+    // (A material that holds the color already is left as it is: the viewport writes only what
+    // changed, and a pick that changes nothing registers no undo entry.)
+    m_viewport->editSelectedMaterials(
+        [which, linear](MaterialParams& p, const MaterialParams&, const MaterialParams&) { materialColorRef(p, which) = linear; });
     refresh();
 }
 
@@ -380,12 +378,12 @@ void MaterialPanel::restoreColor(MaterialColor which) {
     if (!m_viewport || !m_view.valid || !m_viewport->beginMaterialEdit()) {
         return;
     }
-    if (const MaterialMap map = m_colorSlot[at(which)]; map != MaterialMap::Count && m_view.params.maps[at(map)] != m_view.imported.maps[at(map)]) {
+    if (const MaterialMap map = m_colorSlot[at(which)]; map != MaterialMap::Count) {
         m_viewport->setMaterialTexture(map, QString::fromLatin1(kImportedTexture));
     }
-    MaterialParams p = m_viewport->materialView().params;
-    materialColorRef(p, which) = materialColorValue(m_view.imported, which);
-    m_viewport->setSelectedMaterial(p, linked());
+    m_viewport->editSelectedMaterials([which](MaterialParams& p, const MaterialParams&, const MaterialParams& imported) {
+        materialColorRef(p, which) = materialColorValue(imported, which);
+    });
     m_viewport->endMaterialEdit();
     refresh();
 }
@@ -394,9 +392,7 @@ void MaterialPanel::setFlag(bool MaterialParams::* member, bool on) {
     if (!m_viewport || !m_view.valid || !m_viewport->beginMaterialEdit()) {
         return;
     }
-    MaterialParams p = m_viewport->materialView().params;
-    p.*member = on;
-    m_viewport->setSelectedMaterial(p, linked());
+    m_viewport->editSelectedMaterials([member, on](MaterialParams& p, const MaterialParams&, const MaterialParams&) { p.*member = on; });
     m_viewport->endMaterialEdit();
     refresh();
 }

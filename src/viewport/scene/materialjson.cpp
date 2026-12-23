@@ -157,8 +157,10 @@ bool readMaterialValues(const json& entry, MaterialParams& params, std::vector<P
         !color("coatColor", params.coatColor) || !color("emissionColor", params.emissionColor)) {
         return false;
     }
-    // (THE SMOOTHING: an object's state. A project's zone carries it; a material file never does.)
-    if (!flag("smoothByAngle", params.smoothByAngle) || !number("smoothAngle", params.smoothAngle)) {
+    // (THE SMOOTHING and THE EYE: an object's state. A project's material carries them; a
+    // material file never does.)
+    if (!flag("smoothByAngle", params.smoothByAngle) || !number("smoothAngle", params.smoothAngle) ||
+        !flag("hidden", params.hidden)) {
         return false;
     }
     if (!flag("thinWalled", params.thinWalled) || !flag("doubleSided", params.doubleSided) || !flag("flipNormal", params.flipNormal) ||
@@ -334,6 +336,7 @@ json materialToJson(const MaterialParams& p, const std::vector<ProjectTexture>& 
         {"flipNormal", p.flipNormal},
         {"smoothByAngle", p.smoothByAngle},
         {"smoothAngle", p.smoothAngle},
+        {"hidden", p.hidden},
         {"topCoatEnabled", p.topCoatEnabled},
         {"sheenEnabled", p.sheenEnabled},
         {"thinFilmEnabled", p.thinFilmEnabled},

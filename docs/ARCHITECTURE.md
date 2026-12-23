@@ -278,7 +278,8 @@ read as the link it is, never run), and the tree and grid's delegates, drag cont
 thumbnail loader. `assetpaths.h` and `assetnodeids.h` hold the module's shared vocabulary.
 
 **`src/properties/` — the six property tabs**, one class each: `TransformPanel`, `MaterialPanel`
-(several `.cpp` files, with `OverlayStack` for its overlays), `SoftBodyPanel`, `EnvironmentPanel`
+(several `.cpp` files, with `MaterialList` for its list of the object's materials — their selection and
+eyes — and `OverlayStack` for its overlays), `SoftBodyPanel`, `EnvironmentPanel`
 (with `HdriSelector`), `LightsPanel`, `ToonPanel` (the Cartoon tab). They are built from shared
 parts — `propertyrows.{h,cpp}` (the scroll column, groups, scrub rows, restore buttons, the label
 column), `colorswatch.{h,cpp}` (the color row and its dialog), `editbracket.h` (one undo entry a
@@ -486,7 +487,7 @@ in the file whose concern it is, with its declaration under that file's banner.*
 | `Model` | `model.cpp`, `modelmaterials.cpp`, `modelbake.cpp`, `foldcontactfields.cpp`; its constructor's helpers are free functions in `zoneclass`, `softbodyfields`, `foldcontactfields` | `model.h` | New posing behaviour belongs in `Armature`, never in `Model` (see section 5). |
 | `VulkanRenderer` | `vulkanrenderer.cpp` (the frame and the frame graph), `vulkanrenderer_vr.cpp`, `vulkanrenderer_offscreen.cpp`, over `vulkanrenderer_detail.h` | `vulkanrenderer.h` | A new pass is a step of `recordScenePasses`, so that VR Mode and the offscreen renders get it too. |
 | `AssetManagerWidget` | `assetmanagerwidget.cpp`, `assetmanagerwidget_tree.cpp`, `assetmanagerwidget_menus.cpp`, `assetmanagerwidget_files.cpp` | `assetmanagerwidget.h` | The class is built twice (both library tabs): anything added is added to both. What differs between them is read from its `AssetManagerScope`, in the few places `assetmanagerwidget.cpp`'s file comment lists. |
-| `MaterialPanel` | `materialpanel.cpp` (the mirror and the edits), `materialpanel_build.cpp`, `materialpanel_slots.cpp`, `materialpanel_files.cpp` | `materialpanel.h` | |
+| `MaterialPanel` | `materialpanel.cpp` (the mirror and the edits), `materialpanel_build.cpp`, `materialpanel_slots.cpp`, `materialpanel_files.cpp` | `materialpanel.h` | the list is `MaterialList` (`materiallist.{h,cpp}`) |
 | The script runner (part of `VulkanWindow`) | `vulkanwindow_script.cpp` (the step driver), `vulkanwindow_script_commands.cpp`, `vulkanwindow_script_metrics.cpp`, over `vulkanwindow_script_detail.h` and `ikscript.h` | the three files' comments | A command is one branch of its family; a metric one branch of its family; both get a row in `tools/ikscripts/README.md`. |
 | The IK harness (a tool, `namespace ikharness`) | `ikharness.cpp` (main), `report`, `simulator` with `scenariorun` (class `ScenarioRun`), `unitphases`, `realphases.cpp` with `realphases_basic.cpp`, `realphases_arm.cpp`, `realphases_floor.cpp`, `realphases_legs.cpp`, `realphases_skin.cpp`, `realphases_tied.cpp`, `realphases_touch.cpp`, `realphases_matrix.cpp`, `realphases_trunk.cpp` (class `RealPhases`) | `tools/ikharness/README.md`, "The files" | "Adding a phase" in that README. |
 

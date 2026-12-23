@@ -148,7 +148,7 @@ bool longestChildDirection(const Armature& arm, int bone, glm::vec3& direction) 
 ///   light.*                           the Environment tab's dials, by their keys (lightingsettings.h's tables)
 ///   figures, dirty, shademode, selection, exists.*, count.*   the document and the run's folder
 ///   shot.*, render.*, matfile.*, matpreset.*, maticon.*       pictures read as numbers
-///   zones, zone, zonename.*, matlinked, mat.*, matimported.*, matmap.*, mattex.*, matstore.*,
+///   zones, zone, zonename.*, matselected, mathidden, mat.*, matimported.*, matmap.*, mattex.*, matstore.*,
 ///   matfaceted …, overlays, overlayzones, overlay.*, metalbaked         the Materials tab
 ///   selstyle.*, uicount.*, uivalue.*, uienabled.*, uivisible.*,         the widgets
 ///   uitipwidth.*, uitiplines.*
@@ -713,15 +713,16 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
     return false;
 }
 
-/// The Materials tab: zones, zone, matlinked, the smoothing's readings, matmap. / mattex. /
-/// matstore., the overlays', zonename., mat. / matimported.
+/// The Materials tab: zones, zone, matselected, mathidden, the smoothing's readings, matmap. /
+/// mattex. / matstore., the overlays', zonename., mat. / matimported.
 bool VulkanWindow::scriptMaterialMetric(const QString& name, double& value, bool& mine) {
     IkScript&       s = *m_script;
     mine = true;
-    // THE MATERIALS TAB's metrics (materialparams.h): `zones` (the selected object's zone count),
-    // `zone` (the selected zone's index, -1 with nothing selected), `zonename.<name>` (1 when that
-    // zone is selected), `matlinked` (the other zones sharing the imported material),
-    // `mat.<field>` / `matimported.<field>` (the selected zone's values in the tab's display units,
+    // THE MATERIALS TAB's metrics (materialparams.h): `zones` (the selected object's material
+    // count), `zone` (the active material's index, -1 with nothing selected), `zonename.<name>` (1
+    // when that material is the active one), `matselected` (how many are selected), `mathidden`
+    // (how many have their eye shut),
+    // `mat.<field>` / `matimported.<field>` (the active material's values in the tab's display units,
     // as they stand / as imported; `mat.color.<r|g|b>` the linear base color).
     if (name.compare(QLatin1String("zones"), Qt::CaseInsensitive) == 0) {
         const MaterialView view = materialView();
@@ -733,8 +734,15 @@ bool VulkanWindow::scriptMaterialMetric(const QString& name, double& value, bool
         value = view.valid ? static_cast<double>(view.zone) : -1.0;
         return true;
     }
-    if (name.compare(QLatin1String("matlinked"), Qt::CaseInsensitive) == 0) {
-        value = static_cast<double>(materialView().linkedZones);
+    if (name.compare(QLatin1String("matselected"), Qt::CaseInsensitive) == 0) {
+        // How many materials of the selected object are selected (the list: an edit reaches them all).
+        value = static_cast<double>(materialView().selected.size());
+        return true;
+    }
+    if (name.compare(QLatin1String("mathidden"), Qt::CaseInsensitive) == 0) {
+        // How many materials of the selected object have their eye shut.
+        const MaterialView view = materialView();
+        value = static_cast<double>(std::count_if(view.looks.begin(), view.looks.end(), [](const MaterialListLook& l) { return l.hidden; }));
         return true;
     }
     // THE SMOOTHING, read off the geometry the zone is drawn with: `matfaceted` (the share of its

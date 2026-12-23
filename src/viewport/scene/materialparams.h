@@ -28,7 +28,7 @@
  * (the codec), overlayAffects and overlaySignature in materialoverlay.cpp (the overlay's own).
  *
  * A VALUE ADDED TO MaterialParams is written by hand in several places — the codec's reader and
- * writer (materialjson.cpp), sameValues, nearlyEqual and clampMaterialParams (materialparams.cpp)
+ * writer (materialjson.cpp), sameValues and clampMaterialParams (materialparams.cpp)
  * — and, where the tab or a script is to reach it, a MaterialField or MaterialColor. The check
  * tool PoseStudioMaterialFileCheck walks those tables and fails on a value one of the lists
  * forgot; its static_assert trips on a member added here and nowhere else.
@@ -45,6 +45,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -273,11 +274,18 @@ struct MaterialParams {
     float     displacementSubdiv = 0.0f;   ///< Subdivision levels applied before displacing (0..5).
     float     aoWeight = 1.0f;             ///< How much a baked ambient-occlusion map darkens the environment's light (rendered; nothing without the map).
     bool      doubleSided = false;         ///< Render the back faces too (a leaf, a cloth card); the viewport always does (stored).
+    // --- THE EYE (2026-12-23, the Materials tab's list): the material NOT DRAWN — in no pass of
+    // the viewport (Mesh::record / recordDepth return at once: no shadow, no outline, no line),
+    // in no render (the capture leaves it out) and under no click (the surface casts pass its
+    // triangles: Model::pickSurface). An OBJECT's state shown with its material, as the smoothing
+    // is: a value for undo and a project — sameValues counts it — but no part of a surface: a
+    // saved material file neither carries nor changes it, a material put on from a file or a
+    // preset keeps the material's own, and Reset leaves it as it is.
+    bool      hidden = false;
     // --- THE SMOOTHING (import/smoothnormals.h): the zone's shading normals computed here, by
     // angle, instead of taken from its file. Off = as imported (which may already be smooth). An
-    // OBJECT's state shown with its material: a value for undo, linked zones, Reset and a
-    // project — sameValues counts it — but not part of a surface: nearlyEqual (the linked zones'
-    // "same material") does not, and a saved material file neither carries nor changes it.
+    // OBJECT's state shown with its material: a value for undo, Reset and a project — sameValues
+    // counts it — but not part of a surface: a saved material file neither carries nor changes it.
     bool      smoothByAngle = false;
     float     smoothAngle = 60.0f;         ///< Degrees: edges sharper than this stay crisp (0 faceted, 180 smooth everywhere).
     glm::vec2 uvTiling{1.0f};       ///< The material's UV repeat (a tiled floor).
@@ -311,8 +319,8 @@ struct MaterialParams {
     // --- Textures ---
     std::array<MaterialTextureRef, kMaterialMapCount> maps{};
     // --- Overlays (materialoverlay.h): images layered over the zone's own maps, lowest first.
-    // Like the maps they are the MESH's own — a value edit (a linked zone's, an undo snapshot's,
-    // Reset Zone) never moves them; they change through the overlay calls alone.
+    // Like the maps they are the MESH's own — a value edit (an undo snapshot's, Reset) never moves
+    // them; they change through the overlay calls alone.
     std::vector<MaterialOverlay> overlays;
 
     /// Sets the roughness the way the tab's slider does: the two lobes of a dual-lobe material
@@ -332,12 +340,14 @@ struct MaterialParams {
     bool sameValues(const MaterialParams& o) const;
     bool operator==(const MaterialParams& o) const { return sameValues(o) && maps == o.maps && overlays == o.overlays; }
     bool operator!=(const MaterialParams& o) const { return !(*this == o); }
-
-    /// Equal to within @p eps on every VALUE — "the same material" for the tab's linked zones (a
-    /// figure's skin zones carry one preset's values with different maps per zone, its eyes and
-    /// mouth other values). The maps are not compared.
-    bool nearlyEqual(const MaterialParams& o, float eps = 1.0e-4f) const;
 };
+
+/// AN EDIT OF A MATERIAL, as the Materials tab makes one: applied to EVERY SELECTED MATERIAL of
+/// the object, each its own (VulkanWindow::editSelectedMaterials). @p params is the material as
+/// it stands, to change; @p atGestureStart the same material as the edit's bracket found it (the
+/// Roughness row scales a dual lobe from there); @p imported the material as the file had it (a
+/// row's restore puts each selected material back to ITS OWN imported value).
+using MaterialEdit = std::function<void(MaterialParams& params, const MaterialParams& atGestureStart, const MaterialParams& imported)>;
 
 /// Holds every value of @p p to the range it can take. For a material that comes from a FILE,
 /// whose numbers no row of the tab has clamped: each value is held to what its row allows
@@ -380,7 +390,7 @@ constexpr std::array<MaterialMap, 4> kOverlaySlots = {MaterialMap::BaseColor, Ma
 std::string overlaySignature(const std::vector<MaterialOverlay>& overlays, MaterialMap map, bool bumpAsNormal = false);
 
 /// The layered sections a header switch turns on or off (the switch is a material value: saved,
-/// undoable, linked across matching zones, restorable to the imported state).
+/// undoable, set on every selected material at once, restorable to the imported state).
 enum class MaterialLayer { TopCoat, Sheen, ThinFilm, Transmission, Subsurface, Emission, Displacement, Detail, Base, Specular, Geometry, Tiling, Count };
 
 inline bool& materialLayerEnabled(MaterialParams& p, MaterialLayer layer) {
@@ -476,6 +486,7 @@ enum class MaterialField {
     SmoothByAngle, ///< 0 / 1: the Geometry section's Smooth by Angle box (THE SMOOTHING)
     SmoothAngle,   ///< … and its angle, degrees
     DoubleSided,   ///< 0 / 1: the Geometry section's Double Sided box (stored: the viewport always draws both faces)
+    Hidden,        ///< 0 / 1: the list's eye — the material not drawn, rendered or clicked (MaterialParams::hidden)
     Count
 };
 
@@ -542,49 +553,69 @@ struct MaterialSaveReport {
     int leftOut = 0;   ///< Maps the saved material does not include (an image without a file, when nothing may be written).
 };
 
-/// What the Materials tab shows for the SELECTED object: its zones, the selected zone's values —
-/// as they stand and as imported — and its maps. Invalid with no object selected (a splat scene
-/// has no materials).
+/// How one material of the object looks in the Materials tab's LIST: whether its eye is shut,
+/// and the colour its ball is drawn in — the base color times the mean of its base-color map
+/// (LINEAR), so a skin reads as a skin and a white surface under a wood map as wood — with what
+/// shades the ball (a metal's is drawn with more contrast, a rough one's highlight broader).
+struct MaterialListLook {
+    bool      hidden = false;
+    glm::vec3 color{0.8f};
+    float     metalness = 0.0f;
+    float     roughness = 0.5f;
+    bool operator==(const MaterialListLook& o) const {
+        return hidden == o.hidden && color == o.color && metalness == o.metalness && roughness == o.roughness;
+    }
+};
+
+/// What the Materials tab shows for the SELECTED object: its materials, the shown one's values —
+/// as they stand and as imported — and its maps, and which materials are selected (an edit on
+/// the tab reaches every one of them). Invalid with no object selected (a splat scene has no
+/// materials).
 struct MaterialView {
     bool                     valid = false;
     int                      model = -1;      ///< The selected model's index (Scene::selectedModelIndex).
     std::string              modelName;       ///< The source file's name (for the heading).
-    std::vector<std::string> zones;           ///< Every zone's name, in mesh order ("Zone N" where unnamed).
-    int                      zone = -1;       ///< The selected zone (the one under the last click, else the first).
-    MaterialParams           params;          ///< The selected zone's values as they stand.
+    std::vector<std::string> zones;           ///< Every material's name, in mesh order ("Material N" where unnamed).
+    std::vector<MaterialListLook> looks;      ///< … and how each looks in the list (its eye, its ball), in the same order.
+    int                      zone = -1;       ///< The ACTIVE material: the one the rows show (the one under the last click, else the first).
+    std::vector<int>         selected;        ///< Every selected material, ascending, the active one included (one, unless several are).
+    MaterialParams           params;          ///< The active material's values as they stand.
     MaterialParams           imported;        ///< … and as the file had them (the restore target).
     MaterialMaps             maps;            ///< The maps bound now.
     std::array<std::string, kMaterialMapCount> mapNames{}; ///< What each bound map is: a file name, or "embedded".
     std::array<std::string, kMaterialMapCount> mapPaths{}; ///< … and its file on disk ("" for an embedded image).
-    int                      linkedZones = 0; ///< The OTHER zones whose imported material equals this one's (edited together when linked).
-    /// The zones an OVERLAY on the selected zone is painted on: the zone itself and every other
-    /// zone that was imported with the same base-color map (a face map serves the face, the lips
-    /// and the ears: a makeup image reaches all of them). In mesh order; the zone alone when it
-    /// shares its map with none, or has none.
+    /// The materials an OVERLAY on the active material is painted on: the material itself and
+    /// every other one that was imported with the same base-color map (a face map serves the face,
+    /// the lips and the ears: a makeup image reaches all of them). In mesh order; the material
+    /// alone when it shares its map with none, or has none.
     std::vector<int>         overlayZones;
     std::uint64_t            revision = 0;    ///< Bumped by every material edit of the model (the frame notify's cheap key).
 
     /// The cheap "has what the tab shows changed" test the frame notify runs: not the values
-    /// (the revision stands for them) but the selection and the zone list.
+    /// (the revision stands for them) but the selection and the material list.
     bool sameView(const MaterialView& o) const {
-        return valid == o.valid && model == o.model && zone == o.zone && revision == o.revision && zones.size() == o.zones.size();
+        return valid == o.valid && model == o.model && zone == o.zone && revision == o.revision && zones.size() == o.zones.size() &&
+               selected == o.selected;
     }
 };
 
-/// What decides whether a MaterialView has CHANGED — the selection, the zone, the zone count and
-/// the object's material revision (which stands for every value) — without the view itself
-/// (Scene::materialViewKey). The window asks at every rendered frame whether to tell the Materials
-/// tab; a view is two whole materials, thirty-five map names and paths and a comparison across
-/// every zone, and is built only when the tab re-reads.
+/// What decides whether a MaterialView has CHANGED — the selection (the object, the active
+/// material and the selected ones), the material count and the object's material revision (which
+/// stands for every value, the eyes included) — without the view itself (Scene::materialViewKey).
+/// The window asks at every rendered frame whether to tell the Materials tab; a view is two whole
+/// materials, thirty-five map names and paths and a look per material, and is built only when
+/// the tab re-reads.
 struct MaterialViewKey {
-    bool          valid = false;
-    int           model = -1;
-    int           zone = -1;
-    std::size_t   zoneCount = 0;
-    std::uint64_t revision = 0;
+    bool             valid = false;
+    int              model = -1;
+    int              zone = -1;
+    std::size_t      zoneCount = 0;
+    std::uint64_t    revision = 0;
+    std::vector<int> selected;
 
     bool operator==(const MaterialViewKey& o) const {
-        return valid == o.valid && model == o.model && zone == o.zone && zoneCount == o.zoneCount && revision == o.revision;
+        return valid == o.valid && model == o.model && zone == o.zone && zoneCount == o.zoneCount && revision == o.revision &&
+               selected == o.selected;
     }
     bool operator!=(const MaterialViewKey& o) const { return !(*this == o); }
 };

@@ -25,10 +25,12 @@ std::string materialFileText(const MaterialDocument& doc) {
     MaterialParams params = doc.params;
     params.overlays.clear(); // an overlay is an object's, not a surface's: never in a material file
     // … and so is its smoothing (the Materials tab's Smooth by Angle): how an object's faces are
-    // shaded is the object's — a chrome applied from the library must not facet a sphere.
+    // shaded is the object's — a chrome applied from the library must not facet a sphere — and
+    // whether it is shown at all (the list's eye).
     json material = materialToJson(params, doc.textures);
     material.erase("smoothByAngle");
     material.erase("smoothAngle");
+    material.erase("hidden");
     json root = {
         {"format", kFormatMarker},
         {"version", kVersion},
@@ -78,6 +80,7 @@ bool readMaterialFileText(const std::string& text, MaterialDocument& doc, std::s
     read.params.overlays.clear();
     read.params.smoothByAngle = MaterialParams().smoothByAngle; // (never a material file's to say: the zone keeps its own)
     read.params.smoothAngle = MaterialParams().smoothAngle;
+    read.params.hidden = false; // (… nor whether it is shown)
     if (const auto name = root.find("name"); name != root.end() && name->is_string()) {
         read.name = name->get<std::string>();
     }

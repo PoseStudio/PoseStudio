@@ -303,6 +303,10 @@ public:
     /// What is bound in slot @p map, for the tab: the file's name (an import's path or a chosen
     /// file's), "embedded" for an imported image without a path, "" for none.
     std::string slotLabel(MaterialMap map) const;
+    /// The mean color of the base-color map bound now, LINEAR, weighted by its alpha (1, 1, 1
+    /// without one): what the Materials tab's list draws a material's ball in, times the base
+    /// color. Read off a strided sample of the image and kept until another image is bound.
+    glm::vec3 baseMapMean() const;
     /// The slot's file on disk: a chosen file's path, the imported map's, or "" (no map, or an
     /// embedded image). What the tab's "Open File Location" opens.
     std::string slotPath(MaterialMap map) const;
@@ -504,6 +508,8 @@ private:
     // Textures are shared_ptr: at import meshes sampling the same DecodedImage share one upload
     // (see the TextureUploadCache note on the constructor).
     std::array<std::shared_ptr<const DecodedImage>, kMaterialMapCount> m_slotPlain{};
+    mutable std::weak_ptr<const DecodedImage> m_baseMeanOf; ///< The image baseMapMean() was read off …
+    mutable glm::vec3                         m_baseMean{1.0f}; ///< … and what it read.
     std::array<std::shared_ptr<const DecodedImage>, kMaterialMapCount> m_importedSlotPlain{};
     std::array<int, kMaterialMapCount>                                 m_slotChannel{};
     std::array<int, kMaterialMapCount>                                 m_importedSlotChannel{};

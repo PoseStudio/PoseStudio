@@ -182,7 +182,7 @@ bool MaterialParams::sameValues(const MaterialParams& o) const {
            coatColor == o.coatColor && coatIor == o.coatIor && coatBumpStrength == o.coatBumpStrength && thinFilm == o.thinFilm &&
            coatAnisotropy == o.coatAnisotropy && coatAnisotropyRotation == o.coatAnisotropyRotation && uvRotation == o.uvRotation &&
            doubleSided == o.doubleSided && flipNormal == o.flipNormal && topCoatEnabled == o.topCoatEnabled && sheenEnabled == o.sheenEnabled && thinFilmEnabled == o.thinFilmEnabled && transmissionEnabled == o.transmissionEnabled && subsurfaceEnabled == o.subsurfaceEnabled && emissionEnabled == o.emissionEnabled && displacementEnabled == o.displacementEnabled && detailEnabled == o.detailEnabled && baseEnabled == o.baseEnabled && specularEnabled == o.specularEnabled && geometryEnabled == o.geometryEnabled && tilingEnabled == o.tilingEnabled &&
-           smoothByAngle == o.smoothByAngle && smoothAngle == o.smoothAngle &&
+           smoothByAngle == o.smoothByAngle && smoothAngle == o.smoothAngle && hidden == o.hidden &&
            thinFilmThickness == o.thinFilmThickness && thinFilmIor == o.thinFilmIor && emissionColor == o.emissionColor &&
            emission == o.emission && opacity == o.opacity && normalStrength == o.normalStrength &&
            bumpStrength == o.bumpStrength && detailWeight == o.detailWeight && detailTiles == o.detailTiles &&
@@ -192,38 +192,6 @@ bool MaterialParams::sameValues(const MaterialParams& o) const {
            uvTiling == o.uvTiling && uvOffset == o.uvOffset && lobe1Roughness == o.lobe1Roughness &&
            lobe2Roughness == o.lobe2Roughness && lobeRatio == o.lobeRatio;
 }
-
-bool MaterialParams::nearlyEqual(const MaterialParams& o, float eps) const {
-    const auto close = [eps](float a, float b) { return std::abs(a - b) <= eps; };
-    const auto close3 = [&](const glm::vec3& a, const glm::vec3& b) {
-        return close(a.x, b.x) && close(a.y, b.y) && close(a.z, b.z);
-    };
-    return close3(baseColor, o.baseColor) && close(metalness, o.metalness) && close(diffuseRoughness, o.diffuseRoughness) &&
-           close(specular, o.specular) && close3(specularColor, o.specularColor) && close(roughness, o.roughness) &&
-           close(ior, o.ior) && close(anisotropy, o.anisotropy) && close(anisotropyRotation, o.anisotropyRotation) &&
-           close(transmission, o.transmission) && close3(transmissionColor, o.transmissionColor) &&
-           close(transmissionDepth, o.transmissionDepth) && close(dispersion, o.dispersion) &&
-           close(transmissionRoughness, o.transmissionRoughness) && thinWalled == o.thinWalled &&
-           close(translucency, o.translucency) && close3(subsurfaceColor, o.subsurfaceColor) &&
-           close(subsurfaceRadius, o.subsurfaceRadius) && close3(subsurfaceRadiusColor, o.subsurfaceRadiusColor) &&
-           close(subsurfaceAnisotropy, o.subsurfaceAnisotropy) && close(sheen, o.sheen) && close3(sheenColor, o.sheenColor) &&
-           close(sheenRoughness, o.sheenRoughness) && close(topCoat, o.topCoat) && close(topCoatRoughness, o.topCoatRoughness) &&
-           close3(coatColor, o.coatColor) && close(coatIor, o.coatIor) && close(coatBumpStrength, o.coatBumpStrength) &&
-           close(coatAnisotropy, o.coatAnisotropy) && close(coatAnisotropyRotation, o.coatAnisotropyRotation) &&
-           close(uvRotation, o.uvRotation) && doubleSided == o.doubleSided && flipNormal == o.flipNormal && topCoatEnabled == o.topCoatEnabled && sheenEnabled == o.sheenEnabled && thinFilmEnabled == o.thinFilmEnabled && transmissionEnabled == o.transmissionEnabled && subsurfaceEnabled == o.subsurfaceEnabled && emissionEnabled == o.emissionEnabled && displacementEnabled == o.displacementEnabled && detailEnabled == o.detailEnabled && baseEnabled == o.baseEnabled && specularEnabled == o.specularEnabled && geometryEnabled == o.geometryEnabled && tilingEnabled == o.tilingEnabled &&
-           close(thinFilm, o.thinFilm) &&
-           close(thinFilmThickness, o.thinFilmThickness) && close(thinFilmIor, o.thinFilmIor) &&
-           close3(emissionColor, o.emissionColor) && close(emission, o.emission) && close(opacity, o.opacity) &&
-           close(normalStrength, o.normalStrength) && close(bumpStrength, o.bumpStrength) && close(detailWeight, o.detailWeight) &&
-           close(detailTiles, o.detailTiles) && close(detailTilesV, o.detailTilesV) && close(detailOffset.x, o.detailOffset.x) &&
-           close(detailOffset.y, o.detailOffset.y) && close(detailRoughness, o.detailRoughness) &&
-           close(displacementStrength, o.displacementStrength) && close(displacementMidLevel, o.displacementMidLevel) &&
-           close(displacementSubdiv, o.displacementSubdiv) && close(aoWeight, o.aoWeight) &&
-           close(uvTiling.x, o.uvTiling.x) && close(uvTiling.y, o.uvTiling.y) &&
-           close(uvOffset.x, o.uvOffset.x) && close(uvOffset.y, o.uvOffset.y) && close(lobe1Roughness, o.lobe1Roughness) &&
-           close(lobe2Roughness, o.lobe2Roughness) && close(lobeRatio, o.lobeRatio);
-}
-
 
 void clampMaterialParams(MaterialParams& p) {
     const auto share = [](float& v) { hold(v, 0.0f, 1.0f); };                    // a 0 .. 1 weight
@@ -410,6 +378,7 @@ constexpr FieldRow kFields[] = {
     {MaterialField::SmoothByAngle, "smooth", FieldKind::Switch, POSE_FIELD_FLAG(smoothByAngle)},
     {MaterialField::SmoothAngle, "smoothangle", FieldKind::Value, POSE_FIELD_VALUE(smoothAngle), 1.0f, 0.0f, 180.0f},
     {MaterialField::DoubleSided, "doublesided", FieldKind::Switch, POSE_FIELD_FLAG(doubleSided)},
+    {MaterialField::Hidden, "hidden", FieldKind::Switch, POSE_FIELD_FLAG(hidden)},
 };
 
 #undef POSE_FIELD_VALUE

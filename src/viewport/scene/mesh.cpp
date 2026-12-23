@@ -8,6 +8,7 @@
 
 #include "mesh.h"
 
+#include "colorcurves.h" // the base map's mean in linear light (baseMapMean)
 #include "descriptorutil.h"
 #include "importedmaterial.h" // a zone's material as the import hands it over (shared with material presets)
 #include "modeldata.h"
@@ -313,7 +314,7 @@ void Mesh::packGpu() {
 
 bool Mesh::setMaterial(const MaterialParams& params) {
     // The VALUES: the texture slots are setSlotImage's alone, so the mesh keeps its own map
-    // sources whatever the params carry (a linked zone's, a project's, an undo snapshot's whose
+    // sources whatever the params carry (another material's values, a project's, an undo snapshot's whose
     // slots applyMaterialTextures has already put right).
     MaterialParams next = params;
     next.maps = m_material.maps;
@@ -430,6 +431,38 @@ std::shared_ptr<const DecodedImage> Mesh::slotImage(MaterialMap map, bool import
 
 int Mesh::slotChannel(MaterialMap map, bool imported) const {
     return imported ? m_importedSlotChannel[idx(map)] : m_slotChannel[idx(map)];
+}
+
+glm::vec3 Mesh::baseMapMean() const {
+    const std::shared_ptr<const DecodedImage>& image = m_slotPlain[idx(MaterialMap::BaseColor)];
+    if (!image || image->width == 0 || image->height == 0 || image->pixels.size() < static_cast<std::size_t>(image->width) * image->height * 4) {
+        m_baseMeanOf.reset();
+        return glm::vec3(1.0f);
+    }
+    const bool same = !m_baseMeanOf.expired() && !m_baseMeanOf.owner_before(image) && !image.owner_before(m_baseMeanOf);
+    if (same) {
+        return m_baseMean;
+    }
+    // A strided sample of at most 32 x 32 texels: a ball's color, not the map's detail.
+    constexpr int kSamples = 32;
+    const int     width = static_cast<int>(image->width);
+    const int     height = static_cast<int>(image->height);
+    const int     stepX = std::max(1, width / kSamples);
+    const int     stepY = std::max(1, height / kSamples);
+    glm::dvec3    sum(0.0);
+    double        weight = 0.0;
+    for (int y = stepY / 2; y < height; y += stepY) {
+        for (int x = stepX / 2; x < width; x += stepX) {
+            const std::uint8_t* px = image->pixels.data() + (static_cast<std::size_t>(y) * image->width + x) * 4;
+            const double        a = px[3] / 255.0;
+            sum += a * glm::dvec3(colorcurves::srgbToLinear(px[0] / 255.0f), colorcurves::srgbToLinear(px[1] / 255.0f),
+                                  colorcurves::srgbToLinear(px[2] / 255.0f));
+            weight += a;
+        }
+    }
+    m_baseMean = weight > 1.0e-6 ? glm::vec3(sum / weight) : glm::vec3(1.0f);
+    m_baseMeanOf = image;
+    return m_baseMean;
 }
 
 std::string Mesh::slotLabel(MaterialMap map) const {
@@ -609,6 +642,9 @@ void Mesh::setToonMap(const std::shared_ptr<const DecodedImage>& source, const s
 
 void Mesh::record(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4& model,
                   MeshDrawKind kind, int highlightJoint, int highlightTwin) const {
+    if (m_material.hidden) {
+        return; // THE EYE (the Materials tab's list): a hidden material is drawn in no pass at all
+    }
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &m_materialSet, 0,
                             nullptr); // set 1 = this mesh's textures
 
@@ -636,6 +672,9 @@ void Mesh::record(VkCommandBuffer cmd, VkPipelineLayout layout, const glm::mat4&
 }
 
 void Mesh::recordDepth(VkCommandBuffer cmd) const {
+    if (m_material.hidden) {
+        return; // (no shadow, no outline, no depth of a hidden material either)
+    }
     const VkBuffer vertexBuffer = m_vertexBuffer.handle();
     const VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuffer, &offset);

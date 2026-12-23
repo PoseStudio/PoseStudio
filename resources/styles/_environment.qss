@@ -239,6 +239,55 @@ QWidget[propertyTab="true"] #PropertyHint { color: #8b9096; }
 #HdriList QScrollBar::add-page:vertical,
 #HdriList QScrollBar::sub-page:vertical { background: transparent; }
 
+/* THE MATERIALS TAB's LIST (properties/materiallist.h): the object's materials, one row each. The
+ * rows themselves — the ball, the name, the eye, the selection and the hover — are painted by
+ * MaterialListDelegate in code (QSS cannot address a row's parts); here the box, its scroll bar
+ * and the filter row under it. */
+#MaterialListBox {
+    background-color: #1f2022;
+    color: #e0e0e0;
+    border: 1px solid #3a3b3d;
+    border-radius: 4px;
+    outline: none; /* no dotted focus ring */
+}
+#MaterialListBox:disabled { color: #6f7073; }
+#MaterialListBox QScrollBar:vertical {
+    background: #1f2022;
+    width: 10px;
+    margin: 0;
+}
+#MaterialListBox QScrollBar::handle:vertical {
+    background: #4a4b4d;
+    border-radius: 5px;
+    min-height: 24px;
+}
+#MaterialListBox QScrollBar::handle:vertical:hover { background: #5b87cc; }
+#MaterialListBox QScrollBar::add-line:vertical,
+#MaterialListBox QScrollBar::sub-line:vertical { height: 0; }
+#MaterialListBox QScrollBar::add-page:vertical,
+#MaterialListBox QScrollBar::sub-page:vertical { background: transparent; }
+#MaterialListFilter {
+    background-color: #2a2b2d;
+    color: #e0e0e0;
+    border: 1px solid #4a4b4d;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 12px;
+}
+#MaterialListFilter:focus { border-color: #5b87cc; }
+#MaterialListSort {
+    background-color: #2a2b2d;
+    color: #c7c8cb;
+    border: 1px solid #4a4b4d;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+}
+#MaterialListSort:hover   { border-color: #5b87cc; }
+#MaterialListSort:checked { background-color: #314D7A; color: #ffffff; border-color: #5b87cc; }
+#MaterialListFilterToggle { background: transparent; border: none; color: #b8bcc2; }
+#MaterialListFilterToggle:hover { color: #5b87cc; }
+
 /* Footer link under the list: left-justified, quiet, menu-item hover. */
 #HdriFolderLink {
     background: transparent;

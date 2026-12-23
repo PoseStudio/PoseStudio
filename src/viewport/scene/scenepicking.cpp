@@ -484,7 +484,8 @@ int Scene::selectPickedBone(int model, int bone, const glm::vec3& grab, int zone
     figure.setSelectedBone(bone); // (a bone of the face rig selects the HEAD: Armature::posingBone)
     figure.setIkGrabPoint(bone, grab);
     if (zone >= 0) {
-        m_selectedZone = zone; // the zone the click landed on: what the Materials tab shows
+        m_selectedZone = zone; // the material the click landed on: what the Materials tab shows, alone
+        m_selectedZones.clear();
     }
     return figure.selectedBone();
 }

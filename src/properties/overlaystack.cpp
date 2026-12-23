@@ -163,7 +163,7 @@ OverlayStack::OverlayStack(ViewportWidget* viewport, QWidget* parent) : QWidget(
     m_add->setObjectName(QStringLiteral("PropertyResetButton"));
     tagged(m_add, "overlay.add");
     m_add->setCursor(Qt::PointingHandCursor);
-    m_add->setToolTip(tr("Adds an empty overlay on top of this zone's stack. Its card is where it gets a picture (Base Color), or a "
+    m_add->setToolTip(tr("Adds an empty overlay on top of this material's stack. Its card is where it gets a picture (Base Color), or a "
                          "color and an opacity map (a mask), and relief of its own."));
     connect(m_add, &QPushButton::clicked, this, [this]() { addOverlay(); });
     addRow->addWidget(m_add);
@@ -232,7 +232,7 @@ void OverlayStack::setView(const MaterialView& view) {
             line += (line.isEmpty() ? QString() : QStringLiteral(", ")) + name;
         }
         names += line;
-        note = tr("Painted on every zone that shares this color map:\n%1").arg(names);
+        note = tr("Painted on every material that shares this color map:\n%1").arg(names);
     }
     m_zonesNote->setText(note);
     m_zonesNote->setVisible(!note.isEmpty());
@@ -454,7 +454,7 @@ void OverlayStack::buildCardColorRows(Card& card, QFormLayout* form, int index) 
     tagged(card.tint, "overlay.basecolor");
     const QString tintTip = tr("The overlay's color, and — the small square — its picture. With a picture the color multiplies it: white "
                                "leaves it as painted, and a white or grey picture takes the color whole. With no picture the overlay is "
-                               "this color itself, where the Opacity's map lets it (or, with no map, over the whole zone). Click the "
+                               "this color itself, where the Opacity's map lets it (or, with no map, over the whole material). Click the "
                                "square to choose the picture; right-click it to remove it.");
     card.tint->setToolTip(tintTip);
     card.tintLabel->setToolTip(tintTip);
@@ -513,12 +513,12 @@ void OverlayStack::buildCardReliefRows(Card& card, QFormLayout* form, int index)
                    "The number is its strength (negative turns it inside out). Click the picture to choose the image."),
                 -400.0, 400.0, 5.0, 0, 100.0, OverlayElement::Bump);
     addFieldRow(card, form, index, OverlayField::NormalStrength, tr("Normal"),
-                tr("A tangent-space normal image blended over the zone's normal map. The number is its strength. "
+                tr("A tangent-space normal image blended over the material's normal map. The number is its strength. "
                    "Click the picture to choose the image."),
                 0.0, 400.0, 5.0, 0, 100.0, OverlayElement::Normal);
     addFieldRow(card, form, index, OverlayField::DisplacementStrength, tr("Displacement"),
                 tr("A grayscale height image that really moves the surface in a render and in the Rendered viewport mode: "
-                   "it is added, by this strength, to the zone's own displacement map, and the zone's Displacement "
+                   "it is added, by this strength, to the material's own displacement map, and the material's Displacement "
                    "section says how far the surface moves and how finely (its Strength must not be 0, its switch on). "
                    "The other viewport modes do not displace. Click the picture to choose the image."),
                 -400.0, 400.0, 5.0, 0, 100.0, OverlayElement::Displacement);
@@ -529,7 +529,7 @@ void OverlayStack::buildCardPlaceRows(Card& card, QFormLayout* form, int index) 
     // and these place every image of the group together.
     addFieldRow(card, form, index, OverlayField::OffsetX, tr("Offset X"),
                 tr("Moves the whole overlay — its color, gloss and relief together — sideways across the map it is painted for, "
-                   "in percent of the map's width: positive to the right. On the figure it travels across the surface as the zone is "
+                   "in percent of the map's width: positive to the right. On the figure it travels across the surface as the material is "
                    "unwrapped; what runs off its part of the map leaves the surface."),
                 -kOffsetRangePct, kOffsetRangePct, kOffsetStepPct, 2, 0.0);
     addFieldRow(card, form, index, OverlayField::OffsetY, tr("Offset Y"),

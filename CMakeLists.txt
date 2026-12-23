@@ -462,11 +462,13 @@ add_executable(
     src/properties/hdriselector.h
     src/properties/transformpanel.cpp    # the Transform tab: the selected joint's three rotation dials
     src/properties/transformpanel.h
-    src/properties/materialpanel.cpp     # the Materials tab: the selected object's material zones as sliders (the core: mirror + edits)
+    src/properties/materialpanel.cpp     # the Materials tab: the selected object's materials as sliders (the core: mirror + edits)
     src/properties/materialpanel.h
     src/properties/materialpanel_build.cpp   # ... its construction: sections, rows, the texture slots' names and places
     src/properties/materialpanel_slots.cpp   # ... its texture slots: thumbnails, their menu and file dialog
     src/properties/materialpanel_files.cpp   # ... its material files: Save (with the icon), Import, apply
+    src/properties/materiallist.cpp      # ... its list of the object's materials: balls, names, eyes, multi-select
+    src/properties/materiallist.h
     src/properties/materialthumbbutton.h # the tab's map thumbnail button (image + frame + hover preview)
     src/properties/overlaystack.cpp      # the tab's Overlays section: the zone's overlay stack as cards
     src/properties/overlaystack.h

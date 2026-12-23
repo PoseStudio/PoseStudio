@@ -293,33 +293,40 @@ public:
     void setFigureScale(double pct);
 
     /// THE MATERIALS TAB (materialparams.h; scenematerials.cpp): what it shows for the SELECTED
-    /// object — its zones and the selected zone's material values, as they stand and as
-    /// imported. Invalid without a renderer or a selected object with meshes.
-    /// materialViewChanged says when to re-read.
+    /// object — its materials, which of them are selected, and the active one's values as they
+    /// stand and as imported. Invalid without a renderer or a selected object with meshes.
+    /// materialViewChanged says when to re-read. (A "zone" in code is one material of its object.)
     MaterialView materialView() const;
-    /// Selects the zone the tab shows (its picker) — a selection, not an edit; an open material
-    /// edit is closed first (it belongs to the zone it began on).
+    /// Selects the material the tab shows, it alone (a plain click in its list) — a selection,
+    /// not an edit; an open material edit is closed first (it belongs to the materials it began on).
     void setMaterialZone(int zone);
+    /// Selects materials @p zones with @p active the one the tab shows (the list's Shift and Ctrl
+    /// clicks, a sweep): an edit on the tab then reaches every one of them. As setMaterialZone.
+    void setMaterialZones(const std::vector<int>& zones, int active);
     /// A material edit, as ONE undoable edit however many values it passes through (a scrub):
-    /// begin (refused without a renderer or a selected object; the object's zone materials are
-    /// snapshotted), then any number of setSelectedMaterial — the selected zone's values and,
-    /// @p linked, every other zone that shares its imported material — then end (the undo entry
-    /// and the dirty flag; a no-op when nothing changed). A set without a begin opens the
-    /// bracket itself; every other edit closes an open one (closeSettlingEdits), after which
-    /// the panel's own end is a no-op. A material edit touches no pose.
+    /// begin (refused without a renderer or a selected object; the object's materials are
+    /// snapshotted), then any number of editSelectedMaterials — @p edit applied to EVERY SELECTED
+    /// material, each its own (MaterialEdit: the material as it stands, as the bracket found it,
+    /// as imported) — or editMaterials, the same on materials @p zones (the list's eye on a row
+    /// that is not selected), then end (the undo entry and the dirty flag; a no-op when nothing
+    /// changed). An edit without a begin opens the bracket itself; every other edit closes an
+    /// open one (closeSettlingEdits), after which the panel's own end is a no-op. A material
+    /// edit touches no pose.
     bool beginMaterialEdit();
-    void setSelectedMaterial(const MaterialParams& params, bool linked);
+    void editSelectedMaterials(const MaterialEdit& edit);
+    void editMaterials(const std::vector<int>& zones, const MaterialEdit& edit);
     void endMaterialEdit();
-    /// The selected zone's material back AS IMPORTED — its values and its texture slots (a map
-    /// replaced, cleared or emptied by an applied material is the imported one again) — its
-    /// linked zones' too, @p linked, or, @p allZones, every zone of the selected object's: one
-    /// undoable edit. The zones' overlays stay (they are the object's, not the material's).
-    void resetSelectedMaterial(bool linked, bool allZones);
-    /// THE TEXTURE SLOTS (vulkanwindow_materials.cpp; the tab's Textures group): the selected
-    /// zone's slot @p map replaced by the image file at @p source (decoded as an import's would
-    /// be), cleared (""), or put back to the imported map (kImportedTexture) — one undo entry
-    /// (its own bracket, or the open edit's). False when the file cannot be read: the slot is
-    /// left as it was.
+    /// The selected materials back AS IMPORTED — their values and their texture slots (a map
+    /// replaced, cleared or emptied by an applied material is the imported one again) — or,
+    /// @p allZones, every material of the selected object: one undoable edit. The overlays stay
+    /// (they are the object's), and so does each material's eye.
+    void resetSelectedMaterial(bool allZones);
+    /// THE TEXTURE SLOTS (vulkanwindow_materials.cpp; the tab's map thumbnails): slot @p map of
+    /// every selected material replaced by the image file at @p source (decoded once, as an
+    /// import's would be, and gutter-filled against every selected material that reads it),
+    /// cleared (""), or put back to each material's imported map (kImportedTexture) — one undo
+    /// entry (its own bracket, or the open edit's). False when the file cannot be read: the
+    /// slots are left as they were.
     bool setMaterialTexture(MaterialMap map, const QString& source);
     /// The selected zone's PLAIN image in slot @p map as it stands (the decoded file, uncapped by
     /// nothing but the import's size cap; a roughness or metalness map with @p channel the one it
@@ -1409,6 +1416,14 @@ private:
     /// zones whose slot reads it gutter-filled (decodeSlotSource's rule).
     FillUnion fillUnionOf(int model, const std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>>& changes,
                           const std::vector<MaterialParams>& materials) const;
+    /// THE BATCH over several zones of model @p model: @p zoneSlots (per zone, its slot changes)
+    /// with the files read ahead across the cores (decodeAhead), each decoded once and
+    /// gutter-filled against every zone of the batch that reads it (fillUnionOf), each zone to
+    /// carry its material in @p materials (mesh order: its Tiling decides the fill). Returns, per
+    /// entry of @p zoneSlots, the slots whose file could not be read (left as they were).
+    std::vector<std::vector<MaterialMap>> applyZoneSlots(
+        int model, const std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>>& zoneSlots,
+        const std::vector<MaterialParams>& materials, OverlayBake& bake);
     /// Binds slot @p map of the mesh to @p plain (+ @p channel, @p source recorded): derives the
     /// image the binding samples from the slot, its partner slots (as @p pending says they will
     /// be, else as they stand) and the zone's OVERLAYS, and applies it through the Scene.

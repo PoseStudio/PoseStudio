@@ -22,6 +22,7 @@
 #define VIEWPORTWIDGET_H
 
 #include "scene/camera.h" // AxisView (the View menu's camera entries)
+#include "scene/materialparams.h" // MaterialEdit (the Materials tab's edits of the selected materials)
 #include "scene/scenelight.h" // SceneLight, LightKind (the Lights tab)
 
 #include <QImage>
@@ -150,18 +151,22 @@ public:
     void setFigurePosition(int axis, double cm); ///< The Figure group: see VulkanWindow::setFigurePosition.
     void setFigureRotation(int axis, double degrees);
     void setFigureScale(double pct); ///< A static model's Scale row (percent).
-    /// THE MATERIALS TAB's side of the selected object (VulkanWindow::materialView): its zones and
-    /// the selected zone's values, the zone pick, and the material edit — one undo entry per
-    /// begin..end however many values are set between. Invalid / no-ops if the viewport degraded.
+    /// THE MATERIALS TAB's side of the selected object (VulkanWindow::materialView): its
+    /// materials, which are selected, and the active one's values; the selection (one, or
+    /// several with the active one first); and the material edit, made on EVERY selected
+    /// material (MaterialEdit) or on materials @p zones — one undo entry per begin..end however
+    /// many values are set between. Invalid / no-ops if the viewport degraded.
     MaterialView materialView() const;
     void setMaterialZone(int zone);
+    void setMaterialZones(const std::vector<int>& zones, int active);
     bool beginMaterialEdit();
-    void setSelectedMaterial(const MaterialParams& params, bool linked);
+    void editSelectedMaterials(const MaterialEdit& edit);
+    void editMaterials(const std::vector<int>& zones, const MaterialEdit& edit);
     void endMaterialEdit();
-    void resetSelectedMaterial(bool linked, bool allZones);
-    /// The selected zone's texture slot @p map: an image file's path, "" to clear it, or
-    /// kImportedTexture for the imported map back (VulkanWindow::setMaterialTexture; one undo
-    /// entry). False when the file could not be read.
+    void resetSelectedMaterial(bool allZones);
+    /// Texture slot @p map of every selected material: an image file's path, "" to clear it, or
+    /// kImportedTexture for each one's imported map back (VulkanWindow::setMaterialTexture; one
+    /// undo entry). False when the file could not be read.
     bool setMaterialTexture(MaterialMap map, const QString& source);
     /// The selected zone's image in slot @p map (VulkanWindow::materialSlotImage), for the tab's
     /// thumbnails; null without one.

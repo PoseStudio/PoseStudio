@@ -51,6 +51,10 @@ public:
     /// @p mesh is the model's mesh index the triangles belong to — what a click's zone is
     /// (pickSurface's meshOut; the Materials tab shows the zone under the last click).
     void add(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, bool pickable, int mesh = 0);
+    /// Whether mesh @p mesh (the index add() was given) is HIDDEN (the Materials tab's eye): its
+    /// triangles are in no cast — a click passes through a hidden material to what lies behind
+    /// it. The samples stay (the Ground button's lowestY still counts its vertices).
+    void setMeshHidden(int mesh, bool hidden);
 
     /// The FIRST point of the CURRENT pose's skin along @p ray (world space) — what a click is ON.
     /// CPU-skins every sample as lowestY() does (once per pose: posedSamples), tests the pickable
@@ -118,6 +122,13 @@ private:
     };
     std::vector<PickTriangle> m_triangles; ///< The pickable surface (pickSurface).
     std::vector<PickTriangle> m_softTriangles; ///< The see-through meshes' triangles (pickAnySurface alone).
+    std::vector<char>         m_hidden;        ///< Per mesh: 1 = hidden, left out of every cast (setMeshHidden).
+    bool                      m_anyHidden = false;
+    /// Whether @p tri's mesh is hidden (setMeshHidden).
+    bool hiddenTriangle(const PickTriangle& tri) const {
+        return m_anyHidden && tri.mesh >= 0 && static_cast<std::size_t>(tri.mesh) < m_hidden.size() &&
+               m_hidden[static_cast<std::size_t>(tri.mesh)] != 0;
+    }
 
     /// THE SURFACE AS POSED, the one definition of it: fills m_world (every sample as the current
     /// pose — or, for a static model, the transform alone — has it, in world space) and its box
@@ -156,18 +167,18 @@ private:
     /// pickSurface's walk: the nearest triangle of @p triangles along the ray, nearer than
     /// @p best on entry: @p best, @p bestTri (an index into @p triangles) and the hit's
     /// barycentric @p bestU / @p bestV are updated on a nearer hit, else left as they were.
-    static void nearestTriangle(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
-                                const glm::vec3& origin, const glm::vec3& dir, float& best, int& bestTri,
-                                float& bestU, float& bestV);
+    void nearestTriangle(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
+                         const glm::vec3& origin, const glm::vec3& dir, float& best, int& bestTri,
+                         float& bestU, float& bestV) const;
     /// pickAnySurface's walk, one pass over @p triangles: the nearest hit among the triangles of
     /// OPAQUE meshes into @p opaque and among those of SEE-THROUGH meshes into @p soft (each
     /// updated only by a nearer hit). @p seeThrough says which mesh is which as its material
     /// stands; @p listIsSoft is what a mesh beyond the flags' end counts as (the list it was
     /// imported into). @p opaqueMesh / @p softMesh: the mesh of each nearest triangle, written
     /// with its distance.
-    static void nearestOfEachKind(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
-                                  const glm::vec3& origin, const glm::vec3& dir, const std::vector<char>& seeThrough,
-                                  bool listIsSoft, float& opaque, float& soft, int& opaqueMesh, int& softMesh);
+    void nearestOfEachKind(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
+                           const glm::vec3& origin, const glm::vec3& dir, const std::vector<char>& seeThrough,
+                           bool listIsSoft, float& opaque, float& soft, int& opaqueMesh, int& softMesh) const;
 };
 
 } // namespace pose

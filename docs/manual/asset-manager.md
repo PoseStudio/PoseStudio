@@ -48,7 +48,7 @@ Dot names are the convention macOS and Linux use for hidden files, so their file
 - **Folder icons** in the tree say whether a folder holds assets of its own, holds them only in subfolders, or holds none.
 - **Double-click** an asset and PoseStudio opens it as what it is:
   - a model (`.obj`), a figure (`.duf`, `.dsf`, `.fbx`, `.glb` / `.gltf`, `.vrm`, `.usd` / `.usda` / `.usdc` / `.usdz`) or a Gaussian splat scene (`.ply`, `.splat`, `.spz`) imports into the viewport;
-  - a saved material (`.psm`), a MaterialX material (`.mtlx`) or a shader preset is put on the selected object's zone — see [Saving and reusing a material](materials.md#saving-and-reusing-a-material) — and a material preset's surfaces each on the zone of its name of the object it is for — see [Material presets](importing.md#material-presets-duf);
+  - a saved material (`.psm`), a MaterialX material (`.mtlx`) or a shader preset is put on the selected object's material — see [Saving and reusing a material](materials.md#saving-and-reusing-a-material) — and a material preset's surfaces each on the material of its name of the object it is for — see [Material presets](importing.md#material-presets-duf);
   - a pose (`.pose`) is applied to the figure you are posing, as **File → Load Pose…** does;
   - a project (`.pss`) is opened, as **File → Open** does — it asks about unsaved changes first;
   - a lighting panorama (`.hdr`, `.exr`) becomes the scene's environment;
@@ -109,9 +109,9 @@ The **Materials Library** tab, right under **Materials** on the side panel, is t
 
 Both Materials folders are part of libraries the Asset Manager browses too — *Built-In* and *My PoseStudio Library* — so the same files can also be reached there; the tab is the short way in.
 
-**Double-clicking a MaterialX material** (`.mtlx`) does the same with one of that file's materials — see [MaterialX materials](importing.md#materialx-materials-mtlx). **Double-clicking a shader preset** (a `.duf` file of one surface, in a content library you have added as an asset folder) puts that surface on the selected zone — see [Shader presets](importing.md#shader-presets-duf). **Double-clicking a material preset** (a `.duf` file of a figure's or an object's named surfaces — a character's skin, eyes, makeup) puts each surface on its zone, on whichever object in the scene it is for — see [Material presets](importing.md#material-presets-duf).
+**Double-clicking a MaterialX material** (`.mtlx`) does the same with one of that file's materials — see [MaterialX materials](importing.md#materialx-materials-mtlx). **Double-clicking a shader preset** (a `.duf` file of one surface, in a content library you have added as an asset folder) puts that surface on the selected material — see [Shader presets](importing.md#shader-presets-duf). **Double-clicking a material preset** (a `.duf` file of a figure's or an object's named surfaces — a character's skin, eyes, makeup) puts each surface on its material, on whichever object in the scene it is for — see [Material presets](importing.md#material-presets-duf).
 
-**Double-clicking a saved material** (`.psm`) puts it on the selected object: on the zone the Materials tab shows, as one undo step. Materials get here from the Materials tab's **Save** button, which writes the material and the picture of it on a ball that is its thumbnail — see [Saving and reusing a material](materials.md#saving-and-reusing-a-material). Any other file opens exactly as it does in the Asset Manager.
+**Double-clicking a saved material** (`.psm`) puts it on the selected object: on the materials the Materials tab has selected, as one undo step. Materials get here from the Materials tab's **Save** button, which writes the material and the picture of it on a ball that is its thumbnail — see [Saving and reusing a material](materials.md#saving-and-reusing-a-material). Any other file opens exactly as it does in the Asset Manager.
 
 ## Working with saved materials
 

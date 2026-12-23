@@ -157,6 +157,18 @@ void checkFile() {
               unsmoothed.params.smoothAngle == pose::MaterialParams().smoothAngle && unsmoothed.params.sameValues(doc.params),
           "a smoothing found in a file is not taken, the material read all the same");
 
+    // THE EYE (the Materials tab's list) likewise: whether an object's material is drawn at all
+    // is the object's — a saved material must never come out of the library invisible.
+    MaterialDocument hiddenDoc = doc;
+    hiddenDoc.params.hidden = true;
+    const std::string hiddenText = materialFileText(hiddenDoc);
+    check(hiddenText == text && hiddenText.find("hidden") == std::string::npos, "a hidden material is written as a shown one");
+    std::string withHidden = text;
+    withHidden.insert(withHidden.find(anchor) + anchor.size(), "\n    \"hidden\": true,");
+    MaterialDocument shown;
+    check(readMaterialFileText(withHidden, shown, error) && !shown.params.hidden && shown.params.sameValues(doc.params),
+          "a material file that says hidden is read as shown");
+
     // What is not a material.
     std::string why;
     check(rejects("this is not json", &why), "text that is not JSON is rejected, with a reason");
@@ -214,7 +226,7 @@ void checkFile() {
 // THE TRIPWIRE. A value of a material has to be written in several places by hand (see above),
 // and nothing but this line notices one that was added to the struct alone. The values are the
 // members before `maps`: when this fails to compile, a value was added, removed or resized —
-// put it into materialjson.cpp (read AND write), MaterialParams::sameValues and nearlyEqual,
+// put it into materialjson.cpp (read AND write), MaterialParams::sameValues,
 // clampMaterialParams, and — if no MaterialField or MaterialColor stands for it — into
 // everyValueSet() and sameAsWritten() (tools/common/materialvalues.h); THEN change the number. (One compiler and one
 // word size are enough to trip on: the layout of plain floats and flags is the same in every
@@ -265,18 +277,17 @@ void checkEveryValue() {
     }
     check(everyColorMoved, "every color of the table is set, no two alike, each under a name of its own");
     check(everyLayerOff, "every layer switch is flipped (each has a field that sets it)");
-    check(!all.sameValues(fresh) && !all.nearlyEqual(fresh) && all != fresh, "the comparisons see such a material as another than the default");
+    check(!all.sameValues(fresh) && all != fresh, "the comparisons see such a material as another than the default");
 
     // What the comparisons count: each value on its own. (A value sameValues forgot is an edit
-    // that registers no undo entry; one nearlyEqual forgot joins zones that are not alike.)
+    // that registers no undo entry.)
     bool comparedEach = true;
     for (int i = 0; i < static_cast<int>(MaterialField::Count); ++i) {
         const auto     field = static_cast<MaterialField>(i);
         MaterialParams one;
         setMaterialField(one, field, materialFieldValue(all, field));
         // (A lobe moves the blended roughness with it, the roughness its lobes: still one edit.)
-        const bool surface = field != MaterialField::SmoothByAngle && field != MaterialField::SmoothAngle;
-        if (one.sameValues(fresh) || one == fresh || (surface && one.nearlyEqual(fresh, 1.0e-6f)) || (!surface && !one.nearlyEqual(fresh))) {
+        if (one.sameValues(fresh) || one == fresh) {
             checktool::note("%s is not compared as it should be", materialFieldName(field));
             comparedEach = false;
         }
@@ -284,14 +295,14 @@ void checkEveryValue() {
     for (int i = 0; i < static_cast<int>(MaterialColor::Count); ++i) {
         MaterialParams one;
         materialColorRef(one, static_cast<MaterialColor>(i)) = materialColorValue(all, static_cast<MaterialColor>(i));
-        comparedEach = comparedEach && !one.sameValues(fresh) && !one.nearlyEqual(fresh);
+        comparedEach = comparedEach && !one.sameValues(fresh);
     }
     {
         MaterialParams one;
         one.transmissionRoughness = all.transmissionRoughness;
-        comparedEach = comparedEach && !one.sameValues(fresh) && !one.nearlyEqual(fresh);
+        comparedEach = comparedEach && !one.sameValues(fresh);
     }
-    check(comparedEach, "each value on its own makes a material another one — to sameValues and to nearlyEqual (the smoothing to the first alone)");
+    check(comparedEach, "each value on its own makes a material another one (the smoothing and the eye included)");
 
     // The clamp leaves every one of those values as it is: each was set through its row, and a
     // value inside its range is left bit for bit.

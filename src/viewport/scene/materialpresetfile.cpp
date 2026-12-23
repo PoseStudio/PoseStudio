@@ -47,9 +47,9 @@ namespace {
 using nlohmann::json;
 
 /// A value of the codec a material preset never names: the object's own (the smoothing, the
-/// overlays) or not a value at all.
+/// eye, the overlays) or not a value at all.
 bool neverNamed(const std::string& key) {
-    return key == "smoothByAngle" || key == "smoothAngle" || key == "overlays" || key == "textures";
+    return key == "smoothByAngle" || key == "smoothAngle" || key == "hidden" || key == "overlays" || key == "textures";
 }
 
 // --- 1. THE SETTINGS --------------------------------------------------------------------------

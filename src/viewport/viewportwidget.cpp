@@ -360,16 +360,24 @@ bool ViewportWidget::beginMaterialEdit() {
     return m_window && m_window->beginMaterialEdit();
 }
 
-void ViewportWidget::setSelectedMaterial(const MaterialParams& params, bool linked) {
-    withWindow([&params, linked](VulkanWindow& w) { w.setSelectedMaterial(params, linked); });
+void ViewportWidget::setMaterialZones(const std::vector<int>& zones, int active) {
+    withWindow([&zones, active](VulkanWindow& w) { w.setMaterialZones(zones, active); });
+}
+
+void ViewportWidget::editSelectedMaterials(const MaterialEdit& edit) {
+    withWindow([&edit](VulkanWindow& w) { w.editSelectedMaterials(edit); });
+}
+
+void ViewportWidget::editMaterials(const std::vector<int>& zones, const MaterialEdit& edit) {
+    withWindow([&zones, &edit](VulkanWindow& w) { w.editMaterials(zones, edit); });
 }
 
 void ViewportWidget::endMaterialEdit() {
     withWindow([](VulkanWindow& w) { w.endMaterialEdit(); });
 }
 
-void ViewportWidget::resetSelectedMaterial(bool linked, bool allZones) {
-    withWindow([linked, allZones](VulkanWindow& w) { w.resetSelectedMaterial(linked, allZones); });
+void ViewportWidget::resetSelectedMaterial(bool allZones) {
+    withWindow([allZones](VulkanWindow& w) { w.resetSelectedMaterial(allZones); });
 }
 
 bool ViewportWidget::setMaterialTexture(MaterialMap map, const QString& source) {

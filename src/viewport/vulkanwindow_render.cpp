@@ -700,13 +700,16 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
         for (std::size_t k = 0; k < model->meshCount(); ++k) {
             const Mesh& mesh = model->mesh(k);
             const int   meshIndex = static_cast<int>(k);
+            if (mesh.material().hidden) {
+                continue; // THE EYE (the Materials tab's list): a hidden material is in no render
+            }
             snapshot->geometry.emplace_back();
             if (!model->bakePosedMesh(k, snapshot->geometry.back())) {
                 snapshot->geometry.pop_back();
                 continue;
             }
             captured.emplace_back(snapshot->geometry.size() - 1, meshIndex);
-            snapshot->names.push_back(mesh.name().empty() ? ("Zone " + std::to_string(k + 1)) : mesh.name());
+            snapshot->names.push_back(mesh.name().empty() ? ("Material " + std::to_string(k + 1)) : mesh.name());
             const char* name = snapshot->names.back().c_str();
 
             const renderapi::Material material =

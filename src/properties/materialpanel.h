@@ -3,26 +3,29 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file materialpanel.h
- * @brief The "Materials" properties tab: the selected object's material zones as sliders, color
- *        swatches and texture slots on PoseStudio's one canonical material.
+ * @brief The "Materials" properties tab: the selected object's materials as a list, and the
+ *        selected ones as sliders, color swatches and texture slots on PoseStudio's one canonical
+ *        material.
  *
  * A self-contained docker panel (its own module, like TransformPanel), built from the shared
  * builders (propertyrows.h, colorswatch.h). With an object selected in the viewport — a figure,
  * an OBJ, any imported model with meshes — it shows, top to bottom:
  *
  *   the heading   the object's name, and across from it Import (a material from a file put on
- *                 the shown zone: a MaterialX `.mtlx`, a saved `.psm`, or a content library's
- *                 shader preset `.duf`) and Save (the shown zone's material as a `.psm` file
- *                 with its ball icon, into the Materials library)
- *   Zone          a picker of the object's material ZONES (one per material group: a figure's
- *                 Torso, Face, Irises …; an OBJ's MTL materials) and "Edit matching zones together"
+ *                 the selected materials: a MaterialX `.mtlx`, a saved `.psm`, or a content
+ *                 library's shader or material preset `.duf`) and Save (the shown material as a
+ *                 `.psm` file with its ball icon, into the Materials library)
+ *   the list      the object's MATERIALS (MaterialList, materiallist.h; one per material group: a
+ *                 figure's Torso, Face, Irises …; an OBJ's MTL materials), each with its ball, its
+ *                 name and an EYE that hides it; a click selects one, Ctrl + click adds or takes
+ *                 out one, Shift + click selects a run of rows
  *
- * and then the selected zone's material (materialparams.h — the OpenPBR-style parameter set
+ * and then the shown (ACTIVE) material (materialparams.h — the OpenPBR-style parameter set
  * every importer fills and every renderer reads) in COLLAPSIBLE sections, the surface and what
  * lies on it first, then the volume, then the shape:
  *
  *   Base          Base Color, Roughness, Metallic, Diffuse Roughness
- *   Overlays      images layered over the zone's maps — tattoos, bruises, freckles, makeup — one
+ *   Overlays      images layered over the material's maps — tattoos, bruises, freckles, makeup — one
  *                 card each (OverlayStack, overlaystack.h)
  *   Specular      Specular (0-100 %, 100 = the standard dielectric), Specular Color, IOR,
  *                 Anisotropy + Rotation, and for a dual-lobe material (skin) the two lobes' rows
@@ -38,10 +41,10 @@
  *   Detail        the tiled micro-detail normal: Weight, Roughness, tiling and offset, a weight mask
  *   Tiling        the material's UV repeat, offset and rotation
  *
- * above Reset Zone / Reset All Zones. Every section but Overlays carries a LAYER SWITCH in its
+ * above Reset Material / Reset All Materials. Every section but Overlays carries a LAYER SWITCH in its
  * header: off, the layer contributes nothing and its rows keep their values (the body dims).
- * Base, Specular and Geometry start open; the others open by themselves as a zone COMES TO USE
- * them (a coat on skin, an emission on a lamp, a map chosen into them) and are never closed by
+ * Base, Specular and Geometry start open; the others open by themselves as a material COMES TO
+ * USE them (a coat on skin, an emission on a lamp, a map chosen into them) and are never closed by
  * the panel. A value or map the viewport does not draw is edited and saved all the same — its
  * tooltip says "stored for rendering engines".
  *
@@ -51,27 +54,32 @@
  * file, a right-click offers remove / restore the imported map / open its folder, and the pointer
  * at rest shows a larger preview; a row's restore arrow puts its map back with its value.
  *
- * Clicking a surface in the viewport selects the zone under the cursor (the joint pick and the
- * object click both report it), so the tab follows what the user touches. "Edit matching zones
- * together" (on by default) applies a VALUE edit to every zone that was imported with the same
- * material — a figure's skin zones in one go — while the eyes, mouth and nails stay their own;
- * a texture slot is always the zone's own.
+ * Clicking a surface in the viewport selects the material under the cursor (the joint pick and
+ * the object click both report it), so the tab follows what the user touches. SEVERAL MATERIALS
+ * (2026-12-23; Ctrl + click or a Shift + click's run in the list, Ctrl + A for all): the rows show the
+ * ACTIVE one — the one clicked last — and every edit is made on EVERY selected material, each
+ * from its own values (ViewportWidget::editSelectedMaterials: a value set is set on each, a
+ * restore puts each back to its own import, a scrubbed Roughness scales each one's own lobes); a
+ * texture slot set or cleared is set or cleared on each; the overlays and Save stay the active
+ * material's. (It replaced "Edit matching zones together", which linked the materials imported
+ * alike behind the user's back.) THE EYE hides a material — not drawn, not rendered, not clicked
+ * — as object state that undo and a project carry and a saved material file never does.
  *
- * Live both ways: a scrub repacks the zone's material entry (no GPU upload) and the next frame
- * shows it; a texture choice decodes the file and rebinds the zone; the rows follow the
- * viewport whenever the selection, the zone or a material changes by other means — a click,
- * undo, a project opened (ViewportWidget::materialViewChanged).
+ * Live both ways: a scrub repacks the materials' entries (no GPU upload) and the next frame
+ * shows them; a texture choice decodes the file and rebinds the materials; the rows follow the
+ * viewport whenever the selection, the material shown or a material changes by other means — a
+ * click, undo, a project opened (ViewportWidget::materialViewChanged).
  *
  * Undo: every completed gesture (a scrub, a type-in, a color pick, a checkbox, a layer switch,
- * a texture choice or clear, a row's restore button, a material applied from a file, Reset Zone,
- * Reset All Zones) is ONE entry on the viewport's unified undo stack, bracketed
- * begin/endMaterialEdit. The restore buttons return a value or a slot to what the file
- * imported, never to a generic default. A project file carries the zones that differ from the
- * import, their texture slots included.
+ * a texture choice or clear, a row's restore button, a material applied from a file, an eye,
+ * Reset Material, Reset All Materials) is ONE entry on the viewport's unified undo stack,
+ * bracketed begin/endMaterialEdit, however many materials it reached. The restore buttons return
+ * a value or a slot to what the file imported, never to a generic default. A project file carries
+ * the materials that differ from the import, their texture slots and their eyes included.
  *
  * ONE CLASS OVER FOUR TRANSLATION UNITS, each touching the others only through the viewport,
  * the mirrored view (m_view) and refresh():
- *   materialpanel.cpp        the core — the mirror (refresh) and the edits of a zone's values
+ *   materialpanel.cpp        the core — the mirror (refresh) and the edits of the selected materials' values
  *   materialpanel_build.cpp  the construction — sections, rows, the slots' names and places
  *   materialpanel_slots.cpp  the texture slots — thumbnail pictures and their cache, the
  *                            thumbnails' menu and file dialog, the slots' part of the mirror
@@ -112,6 +120,7 @@ class QVBoxLayout;
 namespace pose {
 
 class DragNumberBox;
+class MaterialList;
 class MaterialThumbButton;
 class MenuPickerButton;
 class OverlayStack;
@@ -126,7 +135,7 @@ public:
     explicit MaterialPanel(ViewportWidget* viewport, QWidget* parent = nullptr);
 
 public slots:
-    /// THE SAVE BUTTON (the heading's right end): the shown zone's material saved as a `.psm`
+    /// THE SAVE BUTTON (the heading's right end): the shown material saved as a `.psm`
     /// file — the dialog opens in the Materials library ("My PoseStudio Library/Materials", or
     /// the folder of it saved into last) — with its ICON beside it under the same name: the
     /// material on a ball, Constants::MATERIAL_ICON_SIZE pixels square on a transparent
@@ -134,12 +143,12 @@ public slots:
     /// an icon asks first whether to render it again. See scene/materialfile.h.
     void saveMaterial();
     /// The heading's Import button: a file dialog for a MaterialX document (`.mtlx`), a saved
-    /// material (`.psm`) from anywhere on disk, or a content library's shader preset (`.duf`) —
-    /// whose material is put on the zone this tab shows, through applyMaterialFile. (It was
+    /// material (`.psm`) from anywhere on disk, or a content library's shader or material preset (`.duf`) —
+    /// whose material is put on the materials this tab has selected, through applyMaterialFile. (It was
     /// File > Import > .MTLX until 2026-11-14: a material is not a model, and the tab that shows
-    /// the zone is where it is put on one.)
+    /// the materials is where it is put on one.)
     void importMaterial();
-    /// A saved material (`.psm`) put on the zone this tab shows — one undoable edit — with a
+    /// A saved material (`.psm`) put on the materials this tab has selected — one undoable edit — with a
     /// message where it cannot be (nothing selected, not a material file) or where some of its
     /// maps are no longer on disk. What a double-click on one in a library tab runs.
     void applyMaterialFile(const QString& path);
@@ -180,7 +189,7 @@ private:
         QCheckBox*             box = nullptr;
         QToolButton*           restore = nullptr;
         bool MaterialParams::* member = nullptr;
-        bool                   needsNormalMap = false; ///< greyed for a zone without a normal map (Flip Normal)
+        bool                   needsNormalMap = false; ///< greyed for a material without a normal map (Flip Normal)
     };
     /// What a texture slot IS to the tab: its label (the file dialog's title, the menus) and its
     /// tooltip. Its thumbnail lives on the line of the value it scales (attachSlot) or, scaling
@@ -210,7 +219,7 @@ private:
     /// (-1: its color). One packed image serves several slots, each through its own channel.
     using ThumbKey = std::pair<const DecodedImage*, int>;
     using ThumbCache = std::map<ThumbKey, Thumb>;
-    /// A collapsible section and the test that says a zone USES it (opened for such a zone).
+    /// A collapsible section and the test that says a material USES it (opened for such a material).
     struct Section {
         QToolButton*                                  header = nullptr;
         std::function<bool(const MaterialView& view)> inUse;
@@ -242,7 +251,7 @@ private:
     void attachSlots();
     /// The no-selection hint and the Reset buttons.
     void buildFooter(QVBoxLayout* col);
-    /// A collapsible section appended to @p col; @p inUse opens it for a zone that uses it (null:
+    /// A collapsible section appended to @p col; @p inUse opens it for a material that uses it (null:
     /// never by itself). Returns the body's form.
     QFormLayout* addSection(QVBoxLayout* col, const QString& title, bool expanded,
                             std::function<bool(const MaterialView&)> inUse, MaterialLayer layer = MaterialLayer::Count);
@@ -271,22 +280,24 @@ private:
     /// ViewportWidget::materialViewChanged: refresh(), unless the rows already show this state
     /// of the viewport (the frame's echo of an edit made here).
     void onViewChanged();
-    /// Mirrors the viewport's selected object into the heading, the picker and every row (signals
-    /// blocked: nothing here edits a material); opens the sections a newly shown zone uses. It
+    /// Mirrors the viewport's selected object into the heading, the list and every row (signals
+    /// blocked: nothing here edits a material); opens the sections a newly shown material uses. It
     /// re-reads the view into m_view and runs the parts below, each of which mirrors m_view.
     void refresh();
-    void refreshHeading();  ///< the object's name, Import / Save, the zone picker, the linked note
+    void refreshHeading();  ///< the object's name, Import / Save, the material list, the selection note
     void refreshColors();   ///< the color swatches
     void refreshRows();     ///< the scrub fields: values, ranges, what is greyed or hidden
     void refreshFlags();    ///< the checkbox rows
-    void refreshSections(); ///< the layer switches, the dimming, and the sections a zone brings into use
-    bool linked() const;
-    /// The header switch: layer @p layer on or off, every value kept (one undo entry; linked zones follow).
+    void refreshSections(); ///< the layer switches, the dimming, and the sections a material brings into use
+    /// The list's eyes: materials @p zones hidden or shown (one undo entry).
+    void setMaterialsHidden(const QList<int>& zones, bool hidden);
+    /// The header switch: layer @p layer on or off on every selected material, every value kept
+    /// (one undo entry).
     void setLayerEnabled(MaterialLayer layer, bool on);
-    /// Live: the field set to @p value on the selected zone (and its linked zones).
+    /// Live: the field set to @p value on every selected material.
     void setField(MaterialField field, double value);
-    /// One bracket: the field back to the imported value (copyMaterialField: the member itself,
-    /// the Roughness row's dual lobe with it).
+    /// One bracket: the field back to each selected material's imported value (copyMaterialField:
+    /// the member itself, the Roughness row's dual lobe with it).
     void restoreField(MaterialField field);
     /// A color swatch: opens the color dialog (one bracket for the whole pick).
     void pickColor(MaterialColor which);
@@ -294,9 +305,9 @@ private:
     void setColor(MaterialColor which, const QColor& srgb);
     /// … and from the LINEAR color itself (a pick's Cancel puts the exact color back).
     void setColorLinear(MaterialColor which, const glm::vec3& linear);
-    /// One bracket: a color back to the imported one.
+    /// One bracket: a color back to each selected material's imported one.
     void restoreColor(MaterialColor which);
-    /// A checkbox row: the flag @p member set (one bracket).
+    /// A checkbox row: the flag @p member set on every selected material (one bracket).
     void setFlag(bool MaterialParams::* member, bool on);
     /// The Overlays header's folded summary: which mark shows, and where (the restore buttons' column).
     void syncOverlaySummary();
@@ -322,7 +333,7 @@ private:
     /// sample of the decoded image at four times the picture's size, smooth-scaled down, so a 4K
     /// map costs tens of thousands of pixel reads, not sixteen million; cached per image and channel.
     QPixmap slotThumbnail(MaterialMap map, const std::shared_ptr<const DecodedImage>& image, int channel);
-    /// The same at the hover preview's size (kPreviewPx) for the selected zone's map in slot
+    /// The same at the hover preview's size (kPreviewPx) for the shown material's map in slot
     /// @p map, cached apart (a null pixmap without a map).
     QPixmap slotPreview(MaterialMap map);
     /// The sampler behind both: @p image at @p px logical pixels, through @p cache.
@@ -340,14 +351,13 @@ private:
     ViewportWidget*   m_viewport = nullptr;
     QScrollArea*      m_scroll = nullptr;     // the tab's scroll area
     QLabel*           m_objectName = nullptr; // the selected object's file name, or "No object selected"
-    QPushButton*      m_import = nullptr;     // left of Save: puts a material from a file (.mtlx / .psm) on the shown zone
-    QPushButton*      m_save = nullptr;       // across from the name: saves the shown zone's material to a file
+    QPushButton*      m_import = nullptr;     // left of Save: puts a material from a file on the selected materials
+    QPushButton*      m_save = nullptr;       // across from the name: saves the shown material to a file
     QLabel*           m_hint = nullptr;       // how to get an object selected (shown while none is)
-    MenuPickerButton* m_zonePicker = nullptr; // the object's zones
-    QCheckBox*        m_linked = nullptr;     // "Edit matching zones together"
-    QLabel*           m_linkedNote = nullptr; // how many other zones share the imported material
-    QPushButton*      m_resetZone = nullptr;
-    QPushButton*      m_resetAll = nullptr;
+    MaterialList*     m_list = nullptr;       // the object's materials: balls, names, eyes (materiallist.h)
+    QLabel*           m_selectionNote = nullptr; // "N materials selected" while several are
+    QPushButton*      m_resetZone = nullptr;  // "Reset Material": the selected materials back to their import
+    QPushButton*      m_resetAll = nullptr;   // "Reset All Materials": every material of the object
     /// Every row label of the tab — the scrub rows', the color rows', the slot rows' — given one
     /// width at the first show, so the fields line up down every section.
     propertyrows::LabelColumn m_labelColumn;
@@ -370,8 +380,8 @@ private:
     ThumbCache m_thumbs;   // the thumbnails' pictures (sampled at kThumbPx)
     ThumbCache m_previews; // the hover previews' (kPreviewPx)
 
-    OverlayStack* m_overlays = nullptr; // the Overlays section: the zone's overlay stack (overlaystack.h)
-    // The Overlays header's summary while it is FOLDED: a "+" while the zone has no overlay, else
+    OverlayStack* m_overlays = nullptr; // the Overlays section: the shown material's overlay stack (overlaystack.h)
+    // The Overlays header's summary while it is FOLDED: a "+" while the material has no overlay, else
     // the number it carries (syncOverlaySummary). MARKS, not controls: children of the header
     // that let the mouse through (its hover runs under them, a click there folds or unfolds the
     // section like a click anywhere else on it), centered on the restore buttons' column.
@@ -379,14 +389,14 @@ private:
     QWidget*     m_overlayAdd = nullptr;   // (the drawn "+": PlusMark in materialpanel_build.cpp)
     QLabel*      m_overlayCount = nullptr;
 
-    QStringList  m_zoneNames; // the picker's items as last built
     MaterialView m_view;      // what the rows show now
-    std::string  m_shownZone; // which object + zone the sections were last opened for
-    /// The shown zone's material as a scrub field's GESTURE found it (set where the box opens
-    /// its edit bracket, cleared where it closes it; empty outside one — a value set without a
-    /// bracket, as the scripted `ui set` sets it, is a whole gesture from the values as they
-    /// stand). The Roughness row scales the dual lobe from THIS (setField says why).
-    std::optional<MaterialParams> m_scrubStart;
+    std::string  m_shownZone; // which object + material the sections were last opened for
+    /// True while a scrub field's GESTURE is open (set where the box opens its edit bracket,
+    /// cleared where it closes it; false outside one — a value set without a bracket, as the
+    /// scripted `ui set` sets it, is a whole gesture from the values as they stand). While it is,
+    /// the Roughness row scales each material's dual lobe from what the gesture found it holding
+    /// (setField says why).
+    bool m_scrubbing = false;
 
     colorswatch::ColorPick m_colorPick;                          // a color row's dialog, while one is open
     MaterialColor          m_colorPicking = MaterialColor::Base; // … and the color it edits

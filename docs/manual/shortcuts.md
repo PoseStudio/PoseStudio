@@ -79,7 +79,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | --- | --- |
 | `Enter` in the search field | Search |
 | `F2` on a collection | Rename it |
-| Double-click an asset | Import it (a model, a figure, a Gaussian splat scene), put it on the selected zone (a saved or MaterialX material, a shader preset), put each of its surfaces on its zone (a material preset), apply it to the figure (a `.pose` file), open it (a `.pss` project), make it the environment (an `.hdr` or `.exr` panorama), follow it (a script link), or open it with its application |
+| Double-click an asset | Import it (a model, a figure, a Gaussian splat scene), put it on the selected material (a saved or MaterialX material, a shader preset), put each of its surfaces on its material (a material preset), apply it to the figure (a `.pose` file), open it (a `.pss` project), make it the environment (an `.hdr` or `.exr` panorama), follow it (a script link), or open it with its application |
 | Double-click a folder | Open the folder |
 | Drag a thumbnail | Reorder (in Favorites and Collections), or drop onto Favorites / a Collection in the tree |
 
@@ -124,16 +124,25 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 
 | Gesture | Action |
 | --- | --- |
-| Click a surface in the viewport | Select the object and the material zone under the cursor |
-| Drag across a value | Scrub it (every matching zone with it, while **Edit matching zones together** is on) |
+| Click a surface in the viewport | Select the object and the material under the cursor |
+| Click a material in the list | Select it alone (see [The material list](materials.md#the-material-list)) |
+| Ctrl + click a material in the list | Add it to the selection, or take it out |
+| Shift + click a material in the list | Select every row from the one last clicked (alone or with Ctrl) to this one, both included |
+| Ctrl + Shift + click a material in the list | Add that run of rows to the selection |
+| Drag down the list | Select the rows the pointer passes over |
+| Ctrl + A in the list | Select every material of the object |
+| Click a material's eye | Hide it or show it again — every selected material, when it is one of them |
+| Right-click the list | **Select All**, **Show All**, **Hide Selected**, **Show Only Selected** |
+| Drag the grip under the list | Show more or fewer rows |
+| Drag across a value | Scrub it (on every selected material at once) |
 | Click a value | Type it; `Enter` confirms, `Esc` cancels |
 | Click the Base Color swatch | Open the color picker; `Cancel` puts the color back |
 | The small button beside a row | Return that value to what the file imported with |
-| **+ Add Overlay** | Add an empty overlay over the zone's skin, to make into a tattoo, a mark or makeup on its card (see [Overlays](materials.md#overlays-tattoos-marks-and-makeup)) |
+| **+ Add Overlay** | Add an empty overlay over the material's skin, to make into a tattoo, a mark or makeup on its card (see [Overlays](materials.md#overlays-tattoos-marks-and-makeup)) |
 | Click a small square on an overlay's card | Choose that row's image — the picture on Base Color, the mask on Opacity, the Metallic map, a Bump, Normal or Displacement image; right-click to remove the image or open its folder |
 | Right-click an overlay's name | **Rename…** it (Enter keeps the new name, Esc drops it) |
-| **Save** / **Import** (top right) | Save the zone's material to your library with its icon / put a saved material (`.psm`), a MaterialX material (`.mtlx`) or a shader preset (`.duf`) on the zone, or a material preset's surfaces on their zones |
-| **Reset Zone** / **Reset All Zones** | Return the zone — or every zone — to the imported material, values and texture maps, as one undo step; overlays stay |
+| **Save** / **Import** (top right) | Save the material the tab shows to your library with its icon / put a saved material (`.psm`), a MaterialX material (`.mtlx`) or a shader preset (`.duf`) on the selected materials, or a material preset's surfaces on their materials |
+| **Reset Material** / **Reset All Materials** | Return the selected materials — or every material of the object — each to its imported values and texture maps, as one undo step; overlays and hidden materials stay as they are |
 
 ## Materials Library tab
 
@@ -141,7 +150,7 @@ The [Asset Manager](#asset-manager)'s keys and gestures all work here. In additi
 
 | Gesture | Action |
 | --- | --- |
-| Double-click a material | Put it on the zone the Materials tab shows (one undo step) |
+| Double-click a material | Put it on the materials the Materials tab has selected (one undo step) |
 | Right-click a material you saved | Rename…, Duplicate, Move To Folder…, Export Package…, Delete (a stock material: Export Package… only) |
 
 ## Soft Body Physics tab

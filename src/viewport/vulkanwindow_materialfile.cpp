@@ -215,7 +215,7 @@ bool VulkanWindow::saveMaterialFile(const QString& path, bool copyTextures, QStr
     }
     const MaterialView view = materialView();
     if (!view.valid || view.zone < 0) {
-        return fail(tr("No object is selected. Click an object in the viewport first: the material of the zone the Materials tab shows is what is saved."));
+        return fail(tr("No object is selected. Click an object in the viewport first: the material the Materials tab shows is what is saved."));
     }
 
     const QFileInfo  file(path);
@@ -631,67 +631,121 @@ bool VulkanWindow::applyMaterialFile(const QString& path, QString* error, int* m
     }
     const MaterialView view = materialView();
     if (!view.valid || view.zone < 0) {
-        return fail(tr("No object is selected. Click an object in the viewport first: a material is put on the zone the Materials tab shows."));
+        return fail(tr("No object is selected. Click an object in the viewport first: a material is put on the materials the Materials tab has selected."));
     }
 
     // 2. FIND its maps (resolveMaps: where the file says, else looked for by name).
     const std::array<QString, kMaterialMapCount> wanted = resolveMaps(doc, path, missingMaps, relocatedMaps);
 
-    // 3. APPLY: the slots as one batch, then the values.
-    // ONE undoable edit (its own bracket, or the one already open).
+    // 3. APPLY, ON EVERY SELECTED MATERIAL: the slots of all of them as one batch, then the
+    // values. A preset that changes PART of a surface is read onto each material's own values (a
+    // tiling preset on a skin and its nails keeps each one's maps and colors); a whole surface is
+    // the same file for each. ONE undoable edit (its own bracket, or the one already open).
     const bool opened = !m_materialEdit;
     if (opened && !beginMaterialEdit()) {
         return fail(tr("The material could not be applied while another edit is in progress."));
     }
-    // Every slot that changes, as ONE batch: the slots that share a packed binding — the
-    // parameter map's four, the layer map's four, the base color and its cutout — then make and
-    // upload it once, not once a slot (applySlotSources).
-    std::vector<std::pair<MaterialMap, std::string>> changes;
-    for (int i = 0; i < kMaterialMapCount; ++i) {
-        const std::size_t slot = static_cast<std::size_t>(i);
-        const MaterialMap map = static_cast<MaterialMap>(i);
-        const bool        has = !view.params.maps[slot].source.empty();
-        const QString     want = wanted[slot];
-        if (partial && !named[slot]) {
-            continue; // (part of a surface: a slot the preset does not name keeps its map)
+    const int                   model = scene().selectedModelIndex();
+    const std::vector<int>      zones = scene().selectedZones();
+    std::vector<MaterialParams> materials = scene().captureMaterials(model);
+    std::vector<MaterialParams> values;  // per selected material, the values it is to carry
+    std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>> zoneSlots;
+    for (const int zone : zones) {
+        if (zone < 0 || static_cast<std::size_t>(zone) >= materials.size()) {
+            continue;
         }
-        if (want.isEmpty()) {
-            if (has) {
-                changes.emplace_back(map, std::string());
+        const MaterialParams& standing = materials[static_cast<std::size_t>(zone)];
+        MaterialDocument      own = doc;
+        if (zone != view.zone && isPresetFile(path)) {
+            MaterialView                        onto = view;
+            bool                                ownPartial = false;
+            std::array<bool, kMaterialMapCount> ownNamed{};
+            onto.zone = zone;
+            onto.params = standing;
+            if (!readPresetAsDocument(path, onto, own, ownPartial, ownNamed, nullptr, nullptr)) {
+                own = doc;
             }
-        } else if (!has || !samePath(QString::fromStdString(view.params.maps[slot].source), want)) {
-            changes.emplace_back(map, want.toStdString());
         }
+        // Every slot that changes, as ONE batch: the slots that share a packed binding — the
+        // parameter map's four, the layer map's four, the base color and its cutout — then make
+        // and upload it once, not once a slot (applySlotSources); a file several materials read
+        // is decoded once (applyZoneSlots).
+        std::vector<std::pair<MaterialMap, std::string>> changes;
+        for (int i = 0; i < kMaterialMapCount; ++i) {
+            const std::size_t slot = static_cast<std::size_t>(i);
+            const MaterialMap map = static_cast<MaterialMap>(i);
+            const bool        has = !standing.maps[slot].source.empty();
+            const QString     want = wanted[slot];
+            if (partial && !named[slot]) {
+                continue; // (part of a surface: a slot the preset does not name keeps its map)
+            }
+            if (want.isEmpty()) {
+                if (has) {
+                    changes.emplace_back(map, std::string());
+                }
+            } else if (!has || !samePath(QString::fromStdString(standing.maps[slot].source), want)) {
+                changes.emplace_back(map, want.toStdString());
+            }
+        }
+        // The values: the file's, all of them (the detail layer's too, which a detail map chosen
+        // on the tab would have brought defaults for) — all but THE SMOOTHING and THE EYE, which
+        // are the object's: each material keeps its own.
+        MaterialParams next = own.params;
+        next.smoothByAngle = standing.smoothByAngle;
+        next.smoothAngle = standing.smoothAngle;
+        next.hidden = standing.hidden;
+        if (!changes.empty()) {
+            zoneSlots.emplace_back(zone, std::move(changes));
+        }
+        values.push_back(next);
     }
     // (Decoded for the material the file brings — its Tiling decides the maps' gutter fill —
     // since the values are set after the slots.)
-    OverlayBake                    bake;
-    const std::vector<MaterialMap> unread =
-        applySlotSources(scene().selectedModelIndex(), scene().selectedZoneIndex(), changes, bake, &doc.params);
+    std::vector<MaterialParams> carried = materials;
+    for (std::size_t k = 0, v = 0; k < zones.size(); ++k) {
+        if (zones[k] >= 0 && static_cast<std::size_t>(zones[k]) < carried.size()) {
+            carried[static_cast<std::size_t>(zones[k])] = values[v++];
+        }
+    }
+    OverlayBake                                 bake;
+    const std::vector<std::vector<MaterialMap>> unread = applyZoneSlots(model, zoneSlots, carried, bake);
     // A map that was FOUND and could not be READ — a truncated file, a format the decoder does
     // not have (an .exr) — is a missing map like one that was not found: its slot is emptied and
-    // it is counted. (Left as it was, the slot kept the PREVIOUS material's map under the new
-    // material's values, and the message after applying said nothing.)
-    if (!unread.empty()) {
-        std::vector<std::pair<MaterialMap, std::string>> emptied;
-        for (const MaterialMap map : unread) {
-            qWarning().noquote() << "[materials] a map of" << QFileInfo(path).fileName() << "could not be read: the" << materialMapName(map)
-                                 << "slot is left empty";
-            emptied.emplace_back(map, std::string());
-            if (missingMaps != nullptr) {
-                ++*missingMaps;
+    // it is counted, once a map whatever the number of materials. (Left as it was, the slot kept
+    // the PREVIOUS material's map under the new material's values, and the message after
+    // applying said nothing.)
+    std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>> emptied;
+    std::array<bool, kMaterialMapCount>                                           counted{};
+    for (std::size_t k = 0; k < zoneSlots.size(); ++k) {
+        if (unread[k].empty()) {
+            continue;
+        }
+        std::vector<std::pair<MaterialMap, std::string>> cleared;
+        for (const MaterialMap map : unread[k]) {
+            cleared.emplace_back(map, std::string());
+            if (!counted[static_cast<std::size_t>(map)]) {
+                counted[static_cast<std::size_t>(map)] = true;
+                qWarning().noquote() << "[materials] a map of" << QFileInfo(path).fileName() << "could not be read: the"
+                                     << materialMapName(map) << "slot is left empty";
+                if (missingMaps != nullptr) {
+                    ++*missingMaps;
+                }
             }
         }
-        applySlotSources(scene().selectedModelIndex(), scene().selectedZoneIndex(), emptied, bake, &doc.params);
+        emptied.emplace_back(zoneSlots[k].first, std::move(cleared));
     }
-    // The values last: they are the file's, all of them (the detail layer's too, which a detail
-    // map chosen on the tab would have brought defaults for).
-    // (All but THE SMOOTHING, which is the object's: the zone keeps its own.)
-    MaterialParams values = doc.params;
-    const MaterialParams own = materialView().params;
-    values.smoothByAngle = own.smoothByAngle;
-    values.smoothAngle = own.smoothAngle;
-    setSelectedMaterial(values, /*linked=*/false);
+    applyZoneSlots(model, emptied, carried, bake);
+    // The values last.
+    std::vector<int> targets;
+    for (const int zone : zones) {
+        if (zone >= 0 && static_cast<std::size_t>(zone) < materials.size()) {
+            targets.push_back(zone);
+        }
+    }
+    if (scene().setZoneMaterials(targets, values)) {
+        syncChosenMapFills(model);
+        syncOverlayBakes(model);
+    }
     if (opened) {
         endMaterialEdit();
     }

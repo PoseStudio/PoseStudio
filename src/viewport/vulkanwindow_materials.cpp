@@ -142,9 +142,18 @@ void VulkanWindow::setMaterialZone(int zone) {
     if (!m_renderer) {
         return;
     }
-    endMaterialEdit(); // an edit belongs to the zone it began on
+    endMaterialEdit(); // an edit belongs to the materials it began on
     scene().setSelectedZone(zone);
     requestUpdate(); // (the frame's notify tells the tab)
+}
+
+void VulkanWindow::setMaterialZones(const std::vector<int>& zones, int active) {
+    if (!m_renderer) {
+        return;
+    }
+    endMaterialEdit();
+    scene().setSelectedZones(zones, active);
+    requestUpdate();
 }
 
 bool VulkanWindow::beginMaterialEdit() {
@@ -164,8 +173,14 @@ bool VulkanWindow::beginMaterialEdit() {
     return true;
 }
 
-void VulkanWindow::setSelectedMaterial(const MaterialParams& params, bool linked) {
-    if (!beginMaterialEdit()) {
+void VulkanWindow::editSelectedMaterials(const MaterialEdit& edit) {
+    if (m_renderer) {
+        editMaterials(scene().selectedZones(), edit);
+    }
+}
+
+void VulkanWindow::editMaterials(const std::vector<int>& zones, const MaterialEdit& edit) {
+    if (!edit || !beginMaterialEdit()) {
         return;
     }
     if (scene().selectedModelIndex() != m_materialEditModel) {
@@ -177,7 +192,31 @@ void VulkanWindow::setSelectedMaterial(const MaterialParams& params, bool linked
             return;
         }
     }
-    if (scene().setSelectedZoneMaterial(params, linked)) {
+    const Model* model = scene().modelOrNull(m_materialEditModel);
+    if (model == nullptr) {
+        return;
+    }
+    // EACH MATERIAL ITS OWN: the edit is made on every one of them from what it holds, what the
+    // bracket found it holding and what its file had — a value set on five materials is set on
+    // each; a restore puts each back to its own; a scrubbed Roughness scales each one's lobes
+    // from where they stood when the scrub began.
+    std::vector<int>            targets;
+    std::vector<MaterialParams> values;
+    for (const int zone : zones) {
+        if (zone < 0 || static_cast<std::size_t>(zone) >= model->meshCount() ||
+            std::find(targets.begin(), targets.end(), zone) != targets.end()) {
+            continue;
+        }
+        const Mesh&           mesh = model->mesh(static_cast<std::size_t>(zone));
+        const MaterialParams& start = static_cast<std::size_t>(zone) < m_preEditMaterials.size()
+                                          ? m_preEditMaterials[static_cast<std::size_t>(zone)]
+                                          : mesh.material();
+        MaterialParams next = mesh.material();
+        edit(next, start, mesh.importedMaterial());
+        targets.push_back(zone);
+        values.push_back(std::move(next));
+    }
+    if (scene().setZoneMaterials(targets, values)) {
         syncChosenMapFills(m_materialEditModel); // (a Tiling value moved under a chosen map's gutter fill)
         syncOverlayBakes(m_materialEditModel);   // (a Metallic value moved under an overlay's baked metal)
         requestUpdate(); // the values ride the model's material buffer: the next frame shows them
@@ -212,7 +251,7 @@ void VulkanWindow::commitMaterialUndo() {
     }
 }
 
-void VulkanWindow::resetSelectedMaterial(bool linked, bool allZones) {
+void VulkanWindow::resetSelectedMaterial(bool allZones) {
     if (!m_renderer) {
         return;
     }
@@ -220,30 +259,32 @@ void VulkanWindow::resetSelectedMaterial(bool linked, bool allZones) {
     if (!beginMaterialEdit()) {
         return;
     }
-    // THE ZONE BACK AS IMPORTED — ITS MAPS TOO. The values alone used to go back (until
-    // 2026-12-01): a zone whose maps had been replaced — a library material put on a skin
+    // THE MATERIALS BACK AS IMPORTED — THEIR MAPS TOO. The values alone used to go back (until
+    // 2026-12-01): a material whose maps had been replaced — a library material put on a skin
     // empties every slot it has no map for — got its sliders back and stayed untextured, with
-    // thirty-five slots to restore one by one. Every zone that is reset — the one shown; with
-    // @p linked the zones imported with the same material (Scene::resetZoneMaterials' own rule);
-    // with @p allZones every zone — has each slot whose source is not the import's put back, as
-    // one batch a zone, BEFORE the values (the order of an undo swap: applyMaterialTextures).
-    // In the same bracket, so Undo brings maps and values back together. THE OVERLAYS STAY: they
-    // are the object's, not the material's, and are painted over whatever map the zone carries.
-    const int model = m_materialEditModel;
+    // thirty-five slots to restore one by one. Every material that is reset — the selected ones,
+    // or with @p allZones every one — has each slot whose source is not the import's put back,
+    // as ONE batch (a map several of them read is decoded once), BEFORE the values (the order of
+    // an undo swap: applyMaterialTextures). In the same bracket, so Undo brings maps and values
+    // back together. THE OVERLAYS STAY: they are the object's, not the material's, and are
+    // painted over whatever map the material carries. So does each material's eye.
+    const int        model = m_materialEditModel;
+    std::vector<int> zones;
     if (const Model* owner = scene().modelAt(static_cast<std::size_t>(model)); owner != nullptr && owner->meshCount() > 0) {
-        const int         shown = scene().selectedZoneIndex();
-        const std::size_t count = owner->meshCount();
-        // (Copies: the slots applied below replace what the meshes hold.)
-        const MaterialParams shownImported =
-            shown >= 0 && static_cast<std::size_t>(shown) < count ? owner->mesh(static_cast<std::size_t>(shown)).importedMaterial() : MaterialParams();
-        OverlayBake bake;
-        for (std::size_t zone = 0; zone < count; ++zone) {
-            const MaterialParams imported = owner->mesh(zone).importedMaterial();
-            if (!allZones && static_cast<int>(zone) != shown && !(linked && shown >= 0 && imported.nearlyEqual(shownImported))) {
-                continue;
+        if (allZones) {
+            for (std::size_t zone = 0; zone < owner->meshCount(); ++zone) {
+                zones.push_back(static_cast<int>(zone));
             }
+        } else {
+            zones = scene().selectedZones();
+        }
+        std::vector<MaterialParams> materials = scene().captureMaterials(model);
+        std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>> zoneSlots;
+        for (const int zone : zones) {
+            // (Copies: the slots applied below replace what the meshes hold.)
+            const MaterialParams imported = owner->mesh(static_cast<std::size_t>(zone)).importedMaterial();
             std::vector<std::pair<MaterialMap, std::string>> changes;
-            const MaterialParams&                            standing = owner->mesh(zone).material();
+            const MaterialParams&                            standing = owner->mesh(static_cast<std::size_t>(zone)).material();
             for (int m = 0; m < kMaterialMapCount; ++m) {
                 const std::string& wanted = imported.maps[static_cast<std::size_t>(m)].source; // "" or kImportedTexture
                 if (standing.maps[static_cast<std::size_t>(m)].source != wanted) {
@@ -251,14 +292,17 @@ void VulkanWindow::resetSelectedMaterial(bool linked, bool allZones) {
                 }
             }
             if (!changes.empty()) {
-                applySlotSources(model, static_cast<int>(zone), changes, bake, &imported);
+                zoneSlots.emplace_back(zone, std::move(changes));
+                materials[static_cast<std::size_t>(zone)] = imported; // (the maps are decoded for the material it is about to carry)
             }
         }
+        OverlayBake bake;
+        applyZoneSlots(model, zoneSlots, materials, bake);
     }
-    scene().resetZoneMaterials(allZones, linked);
+    scene().resetZoneMaterials(zones);
     syncChosenMapFills(m_materialEditModel);
     syncOverlayBakes(m_materialEditModel);
-    endMaterialEdit(); // registers no entry if nothing differed from the imported material
+    endMaterialEdit(); // registers no entry if nothing differed from the imported materials
     requestUpdate();
 }
 
@@ -276,9 +320,10 @@ bool VulkanWindow::setMaterialTexture(MaterialMap map, const QString& source) {
     if (!m_renderer) {
         return false;
     }
-    const int model = scene().selectedModelIndex();
-    const int mesh = scene().selectedZoneIndex();
-    if (model < 0 || mesh < 0) {
+    const int              model = scene().selectedModelIndex();
+    const int              active = scene().selectedZoneIndex();
+    const std::vector<int> zones = scene().selectedZones();
+    if (model < 0 || active < 0 || zones.empty()) {
         return false;
     }
     // ONE undo entry: the tab's choose / clear / restore is a click, so the bracket is this
@@ -287,33 +332,54 @@ bool VulkanWindow::setMaterialTexture(MaterialMap map, const QString& source) {
     if (opened && !beginMaterialEdit()) {
         return false;
     }
-    const bool ok = applySlotSource(model, mesh, map, source.toStdString());
-    if (ok && map == MaterialMap::PoreDetail && !source.isEmpty()) {
+    // EVERY SELECTED MATERIAL: the slot of each that does not already hold @p source (the shown
+    // one always where @p source is a FILE — a file chosen again is read again; an emptied slot or
+    // an imported map already there is no change), as ONE batch: a file the materials share is
+    // decoded once and gutter-filled against all of them, as the import fills an atlas.
+    const std::string                                                              wanted = source.toStdString();
+    const bool                                                                     isFile = !wanted.empty() && wanted != kImportedTexture;
+    const std::vector<MaterialParams>                                              materials = scene().captureMaterials(model);
+    std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>> zoneSlots;
+    bool                                                                           activeHolds = false;
+    for (const int zone : zones) {
+        const bool holds = static_cast<std::size_t>(zone) < materials.size() &&
+                           materials[static_cast<std::size_t>(zone)].maps[static_cast<std::size_t>(map)].source == wanted;
+        if ((zone == active && isFile) || !holds) {
+            zoneSlots.push_back({zone, {{map, wanted}}});
+        } else if (zone == active) {
+            activeHolds = true;
+        }
+    }
+    OverlayBake                                 bake;
+    const std::vector<std::vector<MaterialMap>> unread = applyZoneSlots(model, zoneSlots, materials, bake);
+    bool                                        ok = activeHolds; // (what it was asked to hold already: done)
+    std::vector<int>                            took;
+    for (std::size_t k = 0; k < zoneSlots.size(); ++k) {
+        if (unread[k].empty()) {
+            took.push_back(zoneSlots[k].first);
+            ok = ok || zoneSlots[k].first == active;
+        }
+    }
+    if (map == MaterialMap::PoreDetail && !source.isEmpty() && !took.empty()) {
         // A detail map put into an EMPTY layer brings the layer's defaults with it (the source
         // app's: weight 0.5, 32 tiles) — at weight 0 and no tiling the map would do nothing until
         // both were dialed, and the strength rows read 0 and 0.
-        MaterialParams p = scene().materialView().params;
-        bool           changed = false;
-        if (p.detailWeight <= 0.0f) {
-            p.detailWeight = 0.5f;
-            changed = true;
-        }
-        if (p.detailTiles < 1.0f) {
-            p.detailTiles = 32.0f;
-            changed = true;
-        }
-        if (p.detailTilesV < 1.0f) {
-            p.detailTilesV = p.detailTiles;
-            changed = true;
-        }
-        if (changed) {
-            scene().setSelectedZoneMaterial(p, /*linked=*/false);
-        }
+        editMaterials(took, [](MaterialParams& p, const MaterialParams&, const MaterialParams&) {
+            if (p.detailWeight <= 0.0f) {
+                p.detailWeight = 0.5f;
+            }
+            if (p.detailTiles < 1.0f) {
+                p.detailTiles = 32.0f;
+            }
+            if (p.detailTilesV < 1.0f) {
+                p.detailTilesV = p.detailTiles;
+            }
+        });
     }
     if (opened) {
-        endMaterialEdit(); // (registers nothing if the slot ended as it began)
+        endMaterialEdit(); // (registers nothing if the slots ended as they began)
     }
-    if (ok) {
+    if (!took.empty()) {
         requestUpdate();
     }
     return ok;
@@ -634,6 +700,31 @@ VulkanWindow::FillUnion VulkanWindow::fillUnionOf(
         }
     }
     return zones;
+}
+
+std::vector<std::vector<MaterialMap>> VulkanWindow::applyZoneSlots(
+    int model, const std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>>& zoneSlots,
+    const std::vector<MaterialParams>& materials, OverlayBake& bake) {
+    std::vector<std::vector<MaterialMap>> unread(zoneSlots.size());
+    if (zoneSlots.empty()) {
+        return unread;
+    }
+    const FillUnion fills = fillUnionOf(model, zoneSlots, materials);
+    DecodedSources  decoded;
+    Predecoded      ahead = decodeAhead(model, zoneSlots, materials);
+    m_predecoded = &ahead;
+    struct Release {
+        Predecoded*& at;
+        ~Release() { at = nullptr; }
+    } release{m_predecoded};
+    for (std::size_t k = 0; k < zoneSlots.size(); ++k) {
+        const int             mesh = zoneSlots[k].first;
+        const MaterialParams* standing = mesh >= 0 && static_cast<std::size_t>(mesh) < materials.size()
+                                             ? &materials[static_cast<std::size_t>(mesh)]
+                                             : nullptr;
+        unread[k] = applySlotSources(model, mesh, zoneSlots[k].second, bake, standing, &decoded, &fills);
+    }
+    return unread;
 }
 
 void VulkanWindow::rebindSlot(int model, int mesh, MaterialMap map, OverlayBake& bake) {

@@ -80,14 +80,14 @@ inline MaterialParams everyValueSet() {
 
 /// Whether @p back holds every value of @p written — asked value by value through the tables,
 /// never through MaterialParams::sameValues alone (which is one of the hand-written lists this
-/// guards). @p smoothingKept: a zone object carries the object's smoothing, a material file
-/// leaves it at the default. Prints what differs.
+/// guards). @p smoothingKept: a project's material object carries the object's smoothing and its
+/// eye (hidden), a material file leaves both at the default. Prints what differs.
 inline bool sameAsWritten(const MaterialParams& written, const MaterialParams& back, bool smoothingKept) {
     const MaterialParams fresh;
     bool                 same = true;
     for (int i = 0; i < static_cast<int>(MaterialField::Count); ++i) {
         const auto field = static_cast<MaterialField>(i);
-        const bool smoothing = field == MaterialField::SmoothByAngle || field == MaterialField::SmoothAngle;
+        const bool smoothing = field == MaterialField::SmoothByAngle || field == MaterialField::SmoothAngle || field == MaterialField::Hidden;
         const float want = materialFieldValue(smoothing && !smoothingKept ? fresh : written, field);
         if (materialFieldValue(back, field) != want) {
             checktool::note("%s came back %.9g, not %.9g", materialFieldName(field), static_cast<double>(materialFieldValue(back, field)),

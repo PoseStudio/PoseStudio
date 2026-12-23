@@ -170,12 +170,26 @@ bool GroundSampler::hitTriangle(const PickTriangle& tri, const std::vector<glm::
     return t > 1.0e-4f;
 }
 
+void GroundSampler::setMeshHidden(int mesh, bool hidden) {
+    if (mesh < 0) {
+        return;
+    }
+    if (static_cast<std::size_t>(mesh) >= m_hidden.size()) {
+        if (!hidden) {
+            return;
+        }
+        m_hidden.resize(static_cast<std::size_t>(mesh) + 1, 0);
+    }
+    m_hidden[static_cast<std::size_t>(mesh)] = hidden ? 1 : 0;
+    m_anyHidden = std::any_of(m_hidden.begin(), m_hidden.end(), [](char h) { return h != 0; });
+}
+
 void GroundSampler::nearestTriangle(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
                                     const glm::vec3& origin, const glm::vec3& dir, float& best, int& bestTri,
-                                    float& bestU, float& bestV) {
+                                    float& bestU, float& bestV) const {
     for (std::size_t k = 0; k < triangles.size(); ++k) {
         float t = 0.0f, u = 0.0f, v = 0.0f;
-        if (!hitTriangle(triangles[k], world, origin, dir, t, u, v) || t >= best) {
+        if (hiddenTriangle(triangles[k]) || !hitTriangle(triangles[k], world, origin, dir, t, u, v) || t >= best) {
             continue;
         }
         best = t;
@@ -187,10 +201,10 @@ void GroundSampler::nearestTriangle(const std::vector<PickTriangle>& triangles, 
 
 void GroundSampler::nearestOfEachKind(const std::vector<PickTriangle>& triangles, const std::vector<glm::vec3>& world,
                                       const glm::vec3& origin, const glm::vec3& dir, const std::vector<char>& seeThrough,
-                                      bool listIsSoft, float& opaque, float& soft, int& opaqueMesh, int& softMesh) {
+                                      bool listIsSoft, float& opaque, float& soft, int& opaqueMesh, int& softMesh) const {
     for (const PickTriangle& tri : triangles) {
         float t = 0.0f, u = 0.0f, v = 0.0f;
-        if (!hitTriangle(tri, world, origin, dir, t, u, v)) {
+        if (hiddenTriangle(tri) || !hitTriangle(tri, world, origin, dir, t, u, v)) {
             continue;
         }
         // By the mesh's material as it stands; a mesh beyond the flags' end, as it was imported.
@@ -371,7 +385,8 @@ bool GroundSampler::pickSurfaceSpan(const Armature& armature, const Ray& ray, fl
     for (std::size_t k = 0; k < m_triangles.size(); ++k) {
         float t = 0.0f, u = 0.0f, v = 0.0f;
         bool  winding = false;
-        if (hitTriangle(m_triangles[k], *posed, ray.origin, dir, t, u, v, &winding) && t >= tIn - 1.0e-5f) {
+        if (!hiddenTriangle(m_triangles[k]) && hitTriangle(m_triangles[k], *posed, ray.origin, dir, t, u, v, &winding) &&
+            t >= tIn - 1.0e-5f) {
             crossings.push_back(Crossing{t, winding, k, u, v});
         }
     }

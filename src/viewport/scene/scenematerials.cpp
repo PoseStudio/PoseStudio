@@ -3,9 +3,10 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file scenematerials.cpp
- * @brief THE MATERIALS TAB's side of the Scene (2026-11-09): the selected object's zones and the
- *        selected zone's material values — what the tab shows and what it sets. See
- *        materialparams.h for the contract and mesh.h / model.h for where the values live.
+ * @brief THE MATERIALS TAB's side of the Scene (2026-11-09): the selected object's materials,
+ *        which of them are selected, and their values — what the tab shows and what it sets. See
+ *        materialparams.h for the contract and mesh.h / model.h for where the values live. (A
+ *        "zone" here is one Mesh: one material of its object.)
  */
 
 #include "scene.h"
@@ -46,12 +47,22 @@ MaterialView Scene::materialView() const {
     view.modelName = fileBaseName(model->sourcePath());
     const std::size_t count = model->meshCount();
     view.zones.reserve(count);
+    view.looks.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
-        const std::string& name = model->mesh(i).name();
-        view.zones.push_back(name.empty() ? "Zone " + std::to_string(i + 1) : name);
+        const Mesh&        mesh = model->mesh(i);
+        const std::string& name = mesh.name();
+        view.zones.push_back(name.empty() ? "Material " + std::to_string(i + 1) : name);
+        const MaterialParams& p = mesh.material();
+        MaterialListLook      look;
+        look.hidden = p.hidden;
+        look.color = (p.baseEnabled ? p.baseColor : glm::vec3(0.0f)) * mesh.baseMapMean();
+        look.metalness = p.baseEnabled ? p.metalness : 0.0f;
+        look.roughness = p.roughness;
+        view.looks.push_back(look);
     }
     const int zone = selectedZoneIndex();
     view.zone = zone;
+    view.selected = selectedZones();
     const Mesh& mesh = model->mesh(static_cast<std::size_t>(zone));
     view.params = mesh.material();
     view.imported = mesh.importedMaterial();
@@ -60,18 +71,13 @@ MaterialView Scene::materialView() const {
         view.mapNames[static_cast<std::size_t>(m)] = mesh.slotLabel(static_cast<MaterialMap>(m));
         view.mapPaths[static_cast<std::size_t>(m)] = mesh.slotPath(static_cast<MaterialMap>(m));
     }
-    for (std::size_t i = 0; i < count; ++i) {
-        if (static_cast<int>(i) != zone && model->mesh(i).importedMaterial().nearlyEqual(mesh.importedMaterial())) {
-            ++view.linkedZones;
-        }
-    }
     view.overlayZones = model->overlayZones(static_cast<std::size_t>(zone));
     view.revision = model->materialRevision();
     return view;
 }
 
 MaterialViewKey Scene::materialViewKey() const {
-    // (The same selection, zone and revision materialView() reports: keep the two in step.)
+    // (The same selection, material and revision materialView() reports: keep the two in step.)
     MaterialViewKey key;
     const int       sel = selectedModelIndex();
     const Model*    model = modelOrNull(sel);
@@ -81,13 +87,15 @@ MaterialViewKey Scene::materialViewKey() const {
     const std::size_t count = model->meshCount();
     key.valid = true;
     key.model = sel;
-    key.zone = (m_selectedZone >= 0 && static_cast<std::size_t>(m_selectedZone) < count) ? m_selectedZone : 0;
+    key.zone = selectedZoneIndex();
     key.zoneCount = count;
     key.revision = model->materialRevision();
+    key.selected = selectedZones();
     return key;
 }
 
 void Scene::setSelectedZone(int index) {
+    m_selectedZones.clear();
     const int    sel = selectedModelIndex();
     const Model* model = modelOrNull(sel);
     if (model == nullptr || index < 0 || static_cast<std::size_t>(index) >= model->meshCount()) {
@@ -95,6 +103,54 @@ void Scene::setSelectedZone(int index) {
         return;
     }
     m_selectedZone = index;
+}
+
+void Scene::setSelectedZones(const std::vector<int>& zones, int active) {
+    const int    sel = selectedModelIndex();
+    const Model* model = modelOrNull(sel);
+    m_selectedZones.clear();
+    if (model == nullptr || model->meshCount() == 0) {
+        m_selectedZone = -1;
+        return;
+    }
+    const int count = static_cast<int>(model->meshCount());
+    for (const int zone : zones) {
+        if (zone >= 0 && zone < count) {
+            m_selectedZones.push_back(zone);
+        }
+    }
+    if (active < 0 || active >= count) {
+        active = m_selectedZones.empty() ? 0 : m_selectedZones.front();
+    }
+    m_selectedZones.push_back(active);
+    std::sort(m_selectedZones.begin(), m_selectedZones.end());
+    m_selectedZones.erase(std::unique(m_selectedZones.begin(), m_selectedZones.end()), m_selectedZones.end());
+    m_selectedZone = active;
+    if (m_selectedZones.size() == 1) {
+        m_selectedZones.clear(); // (one material is the plain selection: setSelectedZone's)
+    }
+}
+
+std::vector<int> Scene::selectedZones() const {
+    const int    sel = selectedModelIndex();
+    const Model* model = modelOrNull(sel);
+    if (model == nullptr || model->meshCount() == 0) {
+        return {};
+    }
+    const int        active = selectedZoneIndex();
+    const int        count = static_cast<int>(model->meshCount());
+    std::vector<int> zones;
+    zones.reserve(m_selectedZones.size() + 1);
+    for (const int zone : m_selectedZones) {
+        if (zone >= 0 && zone < count) {
+            zones.push_back(zone);
+        }
+    }
+    if (std::find(zones.begin(), zones.end(), active) == zones.end()) {
+        zones.push_back(active);
+        std::sort(zones.begin(), zones.end());
+    }
+    return zones;
 }
 
 bool Scene::selectZoneAt(const Ray& ray) {
@@ -109,7 +165,7 @@ bool Scene::selectZoneAt(const Ray& ray) {
     int       zone = -1;
     if (model->isAttached()) {
         // A HAIR FITTED ONTO A FIGURE is cards, which the skin cast leaves out (see-through): the
-        // zone of the first triangle of any kind under the click.
+        // material of the first triangle of any kind under the click.
         Model::ModelHit hit;
         if (model->pickExact(ray, hit)) {
             zone = hit.mesh;
@@ -121,47 +177,21 @@ bool Scene::selectZoneAt(const Ray& ray) {
         return false;
     }
     m_selectedZone = zone;
+    m_selectedZones.clear();
     return true;
 }
 
-bool Scene::setSelectedZoneMaterial(const MaterialParams& params, bool linked) {
+bool Scene::setZoneMaterials(const std::vector<int>& zones, const std::vector<MaterialParams>& params) {
     const int sel = selectedModelIndex();
     Model*    model = modelOrNull(sel);
     if (model == nullptr || model->meshCount() == 0) {
         return false;
     }
-    const std::size_t count = model->meshCount();
-    const std::size_t zone = static_cast<std::size_t>(selectedZoneIndex());
-    // The linked zones are read off the IMPORTED materials (a figure's skin zones all carry one
-    // preset's values; its eyes and mouth others), so a zone edited apart earlier still follows
-    // the group when the group is edited again — the imported material is the group's identity.
-    const MaterialParams imported = model->mesh(zone).importedMaterial();
-    // THE SMOOTHING is the object's rather than the surface's, and travels by its own rule: an
-    // edit that does not touch it leaves every linked zone's own; an edit OF it goes to the
-    // linked zones and to every other zone that was smoothed the same way before — the zones
-    // smoothed alike move together (an object's zones mostly are, whatever their materials).
-    const MaterialParams before = model->mesh(zone).material();
-    const bool           smoothingEdited = params.smoothByAngle != before.smoothByAngle || params.smoothAngle != before.smoothAngle;
-    bool                 changed = model->setMeshMaterial(zone, params);
-    if (linked) {
-        for (std::size_t i = 0; i < count; ++i) {
-            if (i == zone) {
-                continue;
-            }
-            const MaterialParams& own = model->mesh(i).material();
-            if (model->mesh(i).importedMaterial().nearlyEqual(imported)) {
-                MaterialParams next = params;
-                if (!smoothingEdited) {
-                    next.smoothByAngle = own.smoothByAngle;
-                    next.smoothAngle = own.smoothAngle;
-                }
-                changed = model->setMeshMaterial(i, next) || changed;
-            } else if (smoothingEdited && own.smoothByAngle == before.smoothByAngle && own.smoothAngle == before.smoothAngle) {
-                MaterialParams next = own;
-                next.smoothByAngle = params.smoothByAngle;
-                next.smoothAngle = params.smoothAngle;
-                changed = model->setMeshMaterial(i, next) || changed;
-            }
+    bool changed = false;
+    for (std::size_t k = 0; k < zones.size() && k < params.size(); ++k) {
+        const int zone = zones[k];
+        if (zone >= 0 && static_cast<std::size_t>(zone) < model->meshCount()) {
+            changed = model->setMeshMaterial(static_cast<std::size_t>(zone), params[k]) || changed;
         }
     }
     syncSmoothing(sel);
@@ -318,48 +348,20 @@ std::vector<int> Scene::overlayZones(int model, int mesh) const {
     return m->overlayZones(static_cast<std::size_t>(mesh));
 }
 
-bool Scene::resetZoneMaterials(bool allZones, bool linked) {
+bool Scene::resetZoneMaterials(const std::vector<int>& zones) {
     const int sel = selectedModelIndex();
     Model*    model = modelOrNull(sel);
     if (model == nullptr || model->meshCount() == 0) {
         return false;
     }
-    const std::size_t count = model->meshCount();
-    bool              changed = false;
-    if (allZones) {
-        for (std::size_t i = 0; i < count; ++i) {
-            changed = model->setMeshMaterial(i, model->mesh(i).importedMaterial()) || changed;
+    bool changed = false;
+    for (const int zone : zones) {
+        if (zone < 0 || static_cast<std::size_t>(zone) >= model->meshCount()) {
+            continue;
         }
-        syncSmoothing(sel);
-        return changed;
-    }
-    const std::size_t    zone = static_cast<std::size_t>(selectedZoneIndex());
-    const MaterialParams imported = model->mesh(zone).importedMaterial();
-    const MaterialParams before = model->mesh(zone).material();
-    // (The setter's own gate: the zones smoothed alike follow only when the reset MOVES this
-    // zone's smoothing. Ungated, a reset of a zone's color sent every zone smoothed like it —
-    // one the user had smoothed apart — back to that zone's imported smoothing.)
-    const bool smoothingReset = before.smoothByAngle != imported.smoothByAngle || before.smoothAngle != imported.smoothAngle;
-    changed = model->setMeshMaterial(zone, imported);
-    if (linked) {
-        for (std::size_t i = 0; i < count; ++i) {
-            if (i == zone) {
-                continue;
-            }
-            const MaterialParams& own = model->mesh(i).material();
-            const MaterialParams& ownImported = model->mesh(i).importedMaterial();
-            if (ownImported.nearlyEqual(imported)) {
-                changed = model->setMeshMaterial(i, ownImported) || changed;
-            } else if (smoothingReset && own.smoothByAngle == before.smoothByAngle && own.smoothAngle == before.smoothAngle) {
-                // THE SMOOTHING's rule (setSelectedZoneMaterial): the zones smoothed alike move
-                // together — a smoothing set on this zone went to them, and goes back with it,
-                // each to its own imported one. Their materials are not this zone's and stay.
-                MaterialParams next = own;
-                next.smoothByAngle = ownImported.smoothByAngle;
-                next.smoothAngle = ownImported.smoothAngle;
-                changed = model->setMeshMaterial(i, next) || changed;
-            }
-        }
+        MaterialParams imported = model->mesh(static_cast<std::size_t>(zone)).importedMaterial();
+        imported.hidden = model->mesh(static_cast<std::size_t>(zone)).material().hidden; // (the eye stays as it is)
+        changed = model->setMeshMaterial(static_cast<std::size_t>(zone), imported) || changed;
     }
     syncSmoothing(sel);
     return changed;

@@ -1249,7 +1249,7 @@ bool readShaderPreset(const std::vector<std::uint8_t>& bytes, const MaterialPara
     if (type != "preset_shader") {
         if (type == "preset_material" || type == "preset_hierarchical_material") {
             error = "This is a material preset - an object's own named surfaces, all at once - not a shader preset of one surface "
-                    "(it is applied to the object, not to a zone).";
+                    "(it is applied to the object, not to one material).";
         } else {
             error = "This file is not a shader preset" + (type.empty() ? std::string(".") : " (it is a \"" + type + "\" file).");
         }

@@ -387,8 +387,8 @@ bool VulkanWindow::applyMaterialPreset(const QString& path, QString* error, int*
         }
         names.removeDuplicates();
         const int shown = std::min<int>(static_cast<int>(names.size()), 8);
-        return fail(tr("No surface of the material preset is a zone of anything in the scene. It names %1%2. Import the object it is for, "
-                       "or select one zone and import a preset of one surface.")
+        return fail(tr("No surface of the material preset is a material of anything in the scene. It names %1%2. Import the object it is "
+                       "for, or select one material and import a preset of one surface.")
                         .arg(names.mid(0, shown).join(QStringLiteral(", ")))
                         .arg(names.size() > shown ? tr(" and %n more", nullptr, static_cast<int>(names.size()) - shown) : QString()));
     }
@@ -397,7 +397,7 @@ bool VulkanWindow::applyMaterialPreset(const QString& path, QString* error, int*
         for (std::size_t i = 0; i < unfound.size() && i < 8; ++i) {
             listed << QString::fromStdString(unfound[i]);
         }
-        const QString said = tr("%n surface(s) of the preset are not a zone of anything in the scene, and were left out: %1%2", nullptr,
+        const QString said = tr("%n surface(s) of the preset are not a material of anything in the scene, and were left out: %1%2", nullptr,
                                 static_cast<int>(unfound.size()))
                                  .arg(listed.join(QStringLiteral(", ")))
                                  .arg(unfound.size() > 8 ? QStringLiteral(", …") : QString());

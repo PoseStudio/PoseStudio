@@ -4,7 +4,7 @@
 /**
  * @file materialpanel_files.cpp
  * @brief MaterialPanel's material FILES: Save (the `.psm` and its icon), Import, and a saved or
- *        MaterialX material applied to the shown zone — the dialogs and messages around the
+ *        MaterialX material applied to the selected materials — the dialogs and messages around the
  *        viewport's own save / apply. See materialpanel.h.
  */
 
@@ -45,7 +45,7 @@ void MaterialPanel::saveMaterial() {
     if (AssetScan::pathsWithin({start}, {library}).isEmpty()) {
         start = library;
     }
-    // The name offered: the zone's, less what a file name cannot hold.
+    // The name offered: the material's, less what a file name cannot hold.
     QString suggested = m_view.zone < static_cast<int>(m_view.zones.size())
                             ? QString::fromStdString(m_view.zones[static_cast<std::size_t>(m_view.zone)])
                             : tr("Material");
@@ -131,9 +131,9 @@ void MaterialPanel::saveMaterial() {
     }
     if (report.leftOut > 0) {
         notes << (copyTextures
-                      ? tr("%n map(s) of this zone could not be written out as files: the saved material does not include them.",
+                      ? tr("%n map(s) of this material could not be written out as files: the saved material does not include them.",
                            nullptr, report.leftOut)
-                      : tr("%n map(s) of this zone exist only inside the model's file and have no file of their own to refer to: "
+                      : tr("%n map(s) of this material exist only inside the model's file and have no file of their own to refer to: "
                            "the saved material does not include them. (With \"Copy texture files when saving a material\" on, in "
                            "Preferences > Assets, they are written out beside the material.)", nullptr, report.leftOut));
     }
