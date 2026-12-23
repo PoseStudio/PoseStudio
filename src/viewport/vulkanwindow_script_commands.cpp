@@ -910,6 +910,9 @@ ScriptFlow VulkanWindow::scriptMaterialCommand(const QString& cmd, const QString
         // matfile.relocated). applymaterial <file.mtlx> [<material>]: a material of a
         // MaterialX document (the first, or the one named) the same way (matfile.materials:
         // how many the file holds; matfile.notes: what it could not carry, counted).
+        // applymaterial <file.duf>: a shader preset on the selected zone, or a MATERIAL PRESET —
+        // an object's named surfaces, each put on its zone of the scene, one undo step
+        // (matpreset.surfaces / .matched / .zones / .models / .unmatched / .inert).
         scriptApplyMaterial(w);
     } else {
         return command.unclaimed();

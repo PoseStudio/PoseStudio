@@ -6,7 +6,9 @@
  * @brief VulkanWindow's side of a MATERIAL AS A FILE: the selected zone's material written to a
  *        `.psm` file (scene/materialfile.h), the picture of it on a ball that becomes the file's
  *        icon, and a material file put on the selected zone — a saved `.psm`, a material of a
- *        MaterialX document (`.mtlx`), or a content library's shader preset (`.duf`).
+ *        MaterialX document (`.mtlx`), or a content library's shader preset (`.duf`). (A
+ *        MATERIAL preset — an object's surfaces, all at once — is handed on to
+ *        vulkanwindow_materialpreset.cpp.)
  *        (A TU of VulkanWindow — see vulkanwindow.h for the class and its other TUs.)
  *
  * SAVING (saveMaterialFile) writes the zone's values and, for every slot that holds a map, the
@@ -65,6 +67,7 @@
 #include "materialball.h"
 #include "materialfile.h"
 #include "materialparams.h"
+#include "materialpresetfile.h" // isMaterialPresetFile: a .duf of an object's surfaces goes elsewhere
 #include "materialxfile.h"
 #include "shaderpresetfile.h"
 #include "texturedecode.h" // raiseImageAllocationLimit
@@ -363,40 +366,6 @@ bool isPresetFile(const QString& path) {
     return path.endsWith(QStringLiteral(".duf"), Qt::CaseInsensitive);
 }
 
-/// The content roots a shader preset's maps are looked for under ("/Runtime/Textures/…" is
-/// relative to one): the library the preset lies in — the nearest folder above it that holds a
-/// "Runtime" or a "data" folder — then the configured figure content folders and the
-/// registered asset libraries.
-std::vector<std::string> shaderPresetRoots(const QString& path) {
-    std::vector<std::string> roots;
-    const auto               add = [&roots](const QString& folder) {
-        if (folder.trimmed().isEmpty()) {
-            return;
-        }
-        const std::string root = QDir::cleanPath(folder.trimmed()).toStdString();
-        if (std::find(roots.begin(), roots.end(), root) == roots.end()) {
-            roots.push_back(root);
-        }
-    };
-    QDir dir = QFileInfo(path).absoluteDir();
-    for (int level = 0; level < 16; ++level) {
-        if (dir.exists(QStringLiteral("Runtime")) || dir.exists(QStringLiteral("runtime")) || dir.exists(QStringLiteral("data"))) {
-            add(dir.absolutePath());
-            break;
-        }
-        if (!dir.cdUp()) {
-            break;
-        }
-    }
-    for (const QString& root : FigureContentRoots::configured()) { // (core/figurecontentroots.h: that preference's one reader)
-        add(root);
-    }
-    for (const QString& root : AssetLibraries::enabledPaths()) {
-        add(root);
-    }
-    return roots;
-}
-
 /// The mean color of the image at @p path, LINEAR, from a small decode of it (a JPEG is scaled
 /// in its decode: milliseconds for a 4K map). False when it cannot be read.
 bool imageMeanLinear(const QString& path, glm::vec3& mean) {
@@ -453,7 +422,7 @@ namespace {
 /// A content library's SHADER PRESET (a one-surface `.duf`: scene/shaderpresetfile.h), read as a
 /// material — onto @p standing, the zone's own material, where the preset names only PART of a
 /// surface: @p partial then says so and @p named which slots it names (the others keep their
-/// maps). Its maps are found under the content roots (shaderPresetRoots); a GLOSSINESS map is
+/// maps). Its maps are found under the content roots (FigureContentRoots::forFile); a GLOSSINESS map is
 /// carried as a roughness map read inverted (the source's `?inverted` mark).
 bool readPresetAsDocument(const QString& path, const MaterialView& standing, MaterialDocument& doc, bool& partial,
                           std::array<bool, kMaterialMapCount>& named, QStringList* notes, QString* error) {
@@ -469,7 +438,7 @@ bool readPresetAsDocument(const QString& path, const MaterialView& standing, Mat
     }
     const QByteArray                raw = in.readAll();
     const std::vector<std::uint8_t> bytes(raw.constBegin(), raw.constEnd());
-    const std::vector<std::string>  roots = shaderPresetRoots(path);
+    const std::vector<std::string>  roots = FigureContentRoots::forFile(path);
     const UriResolver               uris(roots);
     std::unordered_map<std::string, std::pair<bool, glm::vec3>> means; // (a map's mean is asked for once)
     const auto mapMean = [&uris, &means](const std::string& uri, glm::vec3& mean) {
@@ -642,6 +611,11 @@ bool VulkanWindow::applyMaterialFile(const QString& path, QString* error, int* m
     }
     if (!m_renderer) {
         return fail(tr("The viewport is not ready yet."));
+    }
+    // A MATERIAL PRESET is an object's surfaces, not one zone's: each goes on the zone of its name
+    // of the object it is for (vulkanwindow_materialpreset.cpp).
+    if (isPresetFile(path) && isMaterialPresetFile(path.toStdString())) {
+        return applyMaterialPreset(path, error, missingMaps, relocatedMaps, notes);
     }
     // 1. READ the file as a material document, by what kind of file it is.
     MaterialDocument                    doc;
@@ -975,6 +949,7 @@ void VulkanWindow::scriptApplyMaterial(const QStringList& words) {
     s.matFileOk = 0.0;
     s.matFileMissing = 0.0;
     s.matFileRelocated = 0.0;
+    m_presetReport = MaterialPresetReport{}; // (the matpreset.* metrics are the last preset's: none, for another file)
     // applymaterial <name.psm>: from the run's folder (a file `savematerial` wrote), else a test asset.
     // A script's line is split on spaces, and a content library's files have spaces in their
     // names: the file is the LONGEST run of the line's words that names one (so
@@ -1003,6 +978,13 @@ void VulkanWindow::scriptApplyMaterial(const QStringList& words) {
     s.matFileMissing = missing;
     s.matFileRelocated = relocated;
     s.matFileNotes = static_cast<double>(notes.size());
+    const MaterialPresetReport& preset = lastMaterialPresetReport();
+    s.matPresetSurfaces = preset.surfaces;
+    s.matPresetMatched = preset.matched;
+    s.matPresetZones = preset.zones;
+    s.matPresetModels = preset.models;
+    s.matPresetUnmatched = preset.unmatched;
+    s.matPresetInert = preset.inert;
     scriptdetail::say("[ikscript]   material %s: %s%s\n", applied ? "applied" : "NOT applied", qPrintable(path),
                       applied ? "" : qPrintable(QStringLiteral(" (") + error + QLatin1Char(')')));
 }

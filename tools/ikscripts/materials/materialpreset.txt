@@ -1,0 +1,140 @@
+# MATERIAL PRESETS (scene/materialpresetfile.h, vulkanwindow_materialpreset.cpp; the Materials
+# tab's Import, File → Import, or a double-click in a library): a content library's material
+# preset — a `.duf` file of an object's NAMED surfaces, gzip-compressed or plain — put on the
+# scene, each surface on the zone of its name, as ONE undo step; a partial preset changing just
+# what it names; a map that is nowhere emptying its slot; a hierarchical preset matched node by
+# node, a node that names no object taking no target an earlier node took.
+#
+# NOT run by run_all.sh (the subfolder). On the six-sphere scene and the small preset library
+# tools/materials/make_test_assets.py writes (no vendor content is needed):
+#
+#   python tools/materials/make_test_assets.py <assets>
+#   POSESTUDIO_TEST_FIGURE=<assets>/showcase.gltf tools/ikscripts/run.sh \
+#       tools/ikscripts/materials/materialpreset.txt <out> POSESTUDIO_IK_SCRIPT_ASSETS=<assets>
+#
+# LOOK at the shots: the red velvet sphere turns blue and the chalk sphere takes the red map
+# tiled twice (01); undone, both are back (02); the chalk's map tiled four times by a partial
+# preset (03); the car paint green beside the chalk left as it was (04); with a second row of
+# spheres lifted over the first, the second row's iridescent sphere black and its chalk yellow (05).
+
+wait 10
+select 0
+expect zones == 6
+view front
+lookat 0 0.5 0 3.4
+
+# --- 1. A whole look from a compressed preset: two zones, a surface of no zone, one undo step ---
+zone Velvet
+expect mat.color.r > mat.color.b
+applymaterial preset_library/Material Presets/Test/Showcase Look.duf
+expect matfile.ok == 1
+expect matfile.missing == 0
+expect matpreset.surfaces == 3
+expect matpreset.matched == 2
+expect matpreset.zones == 2
+expect matpreset.models == 1
+expect matpreset.unmatched == 1
+expect matfile.notes == 1
+expect mat.color.b > mat.color.r
+expect mat.roughness == 80
+zone Chalk
+expect mattex.basecolor == 2
+expect mat.tilingx == 2
+expect mat.tilingy == 2
+shot 01_look
+undo
+zone Velvet
+expect mat.color.r > mat.color.b
+zone Chalk
+expect mattex.basecolor == 0
+expect mat.tilingx == 1
+shot 02_undone
+redo
+expect mattex.basecolor == 2
+zone Velvet
+expect mat.color.b > mat.color.r
+
+# --- 2. A partial preset: only what it names changes --------------------------------------------
+zone Chalk
+applymaterial preset_library/Material Presets/Test/Chalk Tiles.duf
+expect matfile.ok == 1
+expect matpreset.zones == 1
+expect mat.tilingx == 4
+expect mat.tilingy == 4
+expect mattex.basecolor == 2
+zone Velvet
+expect mat.color.b > mat.color.r
+shot 03_tiles
+
+# --- 3. A map that is nowhere: its slot emptied, counted ------------------------------------------
+zone Brushed
+applymaterial preset_library/Material Presets/Test/Missing Map.duf
+expect matfile.ok == 1
+expect matfile.missing == 1
+expect mattex.basecolor == 0
+
+# --- 4. Another renderer's settings alone: applied to nothing, and said so ----------------------
+applymaterial preset_library/Material Presets/Test/Old Renderer.duf
+expect matpreset.matched == 1
+expect matpreset.zones == 0
+expect matpreset.inert == 1
+expect matfile.notes == 1
+
+# --- 5. A hierarchical preset on one object: the root's surfaces, and not the other node's -------
+zone CarPaint
+expect mat.color.r > mat.color.g
+applymaterial preset_library/Material Presets/Test/Hierarchy.duf
+expect matfile.ok == 1
+expect matpreset.surfaces == 3
+expect matpreset.matched == 1
+expect matpreset.unmatched == 2
+expect mat.color.g > mat.color.r
+expect mat.metallic == 0
+zone Chalk
+expect mattex.basecolor == 2
+expect mat.tilingx == 4
+shot 04_hierarchy_one
+
+# --- 6. … and with a second object: the other node's surfaces on it, both undone as one step -----
+undo
+zone CarPaint
+expect mat.color.r > mat.color.g
+import showcase.gltf
+wait 10
+expect figures == 2
+select 1
+move 0 120 0
+lookat 0 1.1 0 3.6
+select 0
+applymaterial preset_library/Material Presets/Test/Hierarchy.duf
+expect matfile.ok == 1
+expect matpreset.matched == 3
+expect matpreset.unmatched == 0
+expect matpreset.models == 2
+zone CarPaint
+expect mat.color.g > mat.color.r
+zone Chalk
+expect mat.tilingx == 4
+select 1
+zone Iridescent
+expect mat.color.r < 0.05
+zone Chalk
+expect mat.color.b < mat.color.g
+expect mattex.basecolor == 0
+shot 05_hierarchy_two
+undo
+expect selection == 0
+select 1
+zone Iridescent
+expect mat.color.r > 0.5
+select 0
+zone CarPaint
+expect mat.color.r > mat.color.g
+select 1
+redo
+expect selection == 0
+zone CarPaint
+expect mat.color.g > mat.color.r
+select 1
+zone Iridescent
+expect mat.color.r < 0.05

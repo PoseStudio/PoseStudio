@@ -9,6 +9,7 @@
 #include "mesh.h"
 
 #include "descriptorutil.h"
+#include "importedmaterial.h" // a zone's material as the import hands it over (shared with material presets)
 #include "modeldata.h"
 #include "opacitymask.h" // maskIsGradient: a cut card's mask is a shape, a blended one's a gradient
 #include "tangentgen.h"
@@ -125,46 +126,15 @@ Mesh::Mesh(VulkanContext& context, const MeshData& data, VkDescriptorSetLayout m
         m_maps.present[idx(map)] = image != nullptr;
         m_material.maps[idx(map)].source = image ? kImportedTexture : "";
     };
-    // The base color's plain image: the decode layer's, or the uploaded image itself where no
-    // cutout was baked (an older ModelData, a mesh with no mask).
-    plain(MaterialMap::BaseColor, data.diffusePlainImage ? data.diffusePlainImage : (data.hasOpacityMask ? nullptr : data.diffuseImage),
-          data.diffuse.path);
-    plain(MaterialMap::Opacity, data.opacityMaskImage, data.opacityMask.path);
-    plain(MaterialMap::Normal, normalMode == 1 ? data.normalImage : nullptr, data.normal.path);
-    plain(MaterialMap::Bump, normalMode == 2 ? data.normalImage : data.bumpImage, normalMode == 2 ? data.normal.path : data.bumpMap.path);
-    plain(MaterialMap::Roughness, data.roughnessPlainImage, data.roughnessMap.path, data.roughnessChannel);
-    plain(MaterialMap::Metalness, data.metalnessPlainImage, data.metalnessMap.path, data.metalnessChannel);
-    plain(MaterialMap::SpecularMask, data.specMaskImage, data.specMask.path);
-    plain(MaterialMap::Translucency, data.translucencyImage, data.translucencyMap.path);
-    plain(MaterialMap::PoreDetail, data.detailNormalImage, data.detailNormalMap.path);
-    plain(MaterialMap::Emission, data.emissionImage, data.emissionMap.path);
-    // The slots after this line are stored-only (kept for the tab and the project, no texture) but
-    // the seven materialMapIsRendered names, whose uploads follow below.
-    plain(MaterialMap::DiffuseRoughness, data.diffuseRoughnessImage, data.diffuseRoughnessMap.path);
-    plain(MaterialMap::CoatWeight, data.coatWeightImage, data.coatWeightMap.path);
-    plain(MaterialMap::CoatColor, data.coatColorImage, data.coatColorMap.path);
-    plain(MaterialMap::CoatRoughness, data.coatRoughnessImage, data.coatRoughnessMap.path);
-    plain(MaterialMap::CoatReflectivity, data.coatReflectivityImage, data.coatReflectivityMap.path);
-    plain(MaterialMap::CoatBump, data.coatBumpImage, data.coatBumpMap.path);
-    plain(MaterialMap::TranslucencyWeight, data.translucencyWeightImage, data.translucencyWeightMap.path);
-    plain(MaterialMap::SpecularColor, data.specularColorSlotImage, data.specularColorSlotMap.path);
-    plain(MaterialMap::Anisotropy, data.anisotropyImage, data.anisotropyMap.path);
-    plain(MaterialMap::AnisotropyRotation, data.anisotropyRotationImage, data.anisotropyRotationMap.path);
-    plain(MaterialMap::Lobe2Roughness, data.lobe2RoughnessImage, data.lobe2RoughnessMap.path);
-    plain(MaterialMap::LobeRatio, data.lobeRatioImage, data.lobeRatioMap.path);
-    plain(MaterialMap::DetailWeight, data.detailWeightImage, data.detailWeightMap.path);
-    plain(MaterialMap::DetailRoughness, data.detailRoughnessImage, data.detailRoughnessMap.path);
-    plain(MaterialMap::Displacement, data.displacementImage, data.displacementMap.path);
-    plain(MaterialMap::AmbientOcclusion, data.aoImage, data.aoMap.path);
-    plain(MaterialMap::TransmissionColor, data.transmissionColorImage, data.transmissionColorMap.path);
-    plain(MaterialMap::TransmissionWeight, data.transmissionWeightImage, data.transmissionWeightMap.path);
-    plain(MaterialMap::CoatAnisotropy, data.coatAnisotropyImage, data.coatAnisotropyMap.path);
-    plain(MaterialMap::CoatAnisotropyRotation, data.coatAnisotropyRotationImage, data.coatAnisotropyRotationMap.path);
-    plain(MaterialMap::SheenWeight, data.sheenWeightImage, data.sheenWeightMap.path);
-    plain(MaterialMap::SheenColor, data.sheenColorImage, data.sheenColorMap.path);
-    plain(MaterialMap::SheenRoughness, data.sheenRoughnessImage, data.sheenRoughnessMap.path);
-    plain(MaterialMap::ThinFilmWeight, data.thinFilmWeightImage, data.thinFilmWeightMap.path);
-    plain(MaterialMap::ThinFilmThickness, data.thinFilmThicknessImage, data.thinFilmThicknessMap.path);
+    // Which image and file each slot holds: importedmaterial.h's reading, the one a material
+    // preset's surfaces are read through too. (The slots after Emission are stored-only — kept
+    // for the tab and the project, no texture — but the seven materialMapIsRendered names, whose
+    // uploads follow below.)
+    const std::array<ImportedSlot, kMaterialMapCount> slots = importedSlots(data, normalMode);
+    for (int i = 0; i < kMaterialMapCount; ++i) {
+        const ImportedSlot& slot = slots[static_cast<std::size_t>(i)];
+        plain(static_cast<MaterialMap>(i), slot.image, slot.path, slot.channel);
+    }
     // A slot that is a cutout alone: the baked diffuse exists with no base-color map.
     if (data.hasOpacityMask && !data.diffusePlainImage) {
         m_maps.present[idx(MaterialMap::BaseColor)] = false;
@@ -225,65 +195,10 @@ Mesh::Mesh(VulkanContext& context, const MeshData& data, VkDescriptorSetLayout m
     // lobe's reflectivity (1 = the standard 4% dielectric; skin ~0.5 → ~2%; OBJ meshes default
     // to 1), or an importer's conversion of a specular / glossiness source.
     m_name = data.name;
+    m_figureNode = data.figureNode;
+    m_figureNodeName = data.figureNodeName;
     MaterialParams imported = m_material; // (the map sources set above)
-    imported.baseColor = data.baseColor;
-    imported.opacity = data.opacity;
-    imported.roughness = data.roughness;
-    imported.metalness = data.metalness;
-    imported.specular = data.specularWeight;
-    imported.normalStrength = normalMode == 1 ? data.normalStrength : 1.0f;
-    imported.bumpStrength = normalMode == 2 ? data.normalStrength : data.bumpStrength;
-    imported.translucency = data.translucencyWeight;
-    imported.topCoat = data.topCoatWeight;
-    imported.topCoatRoughness = data.topCoatRoughness;
-    imported.detailWeight = data.detailWeight;
-    imported.detailTiles = data.detailTiles;
-    imported.detailTilesV = data.detailTilesV;
-    imported.detailOffset = data.detailOffset;
-    imported.detailRoughness = data.detailRoughness;
-    imported.displacementStrength = data.displacementStrength;
-    imported.displacementMidLevel = data.displacementMidLevel;
-    imported.displacementSubdiv = data.displacementSubdiv;
-    imported.aoWeight = data.aoWeight;
-    imported.lobe1Roughness = data.lobe1Roughness;
-    imported.lobe2Roughness = data.lobe2Roughness;
-    imported.lobeRatio = data.lobeRatio;
-    // The canonical model's further channels, as the reader filled them (neutral defaults else).
-    imported.diffuseRoughness = data.diffuseRoughness;
-    imported.specularColor = data.specularColor;
-    imported.ior = data.ior;
-    imported.anisotropy = data.anisotropy;
-    imported.anisotropyRotation = data.anisotropyRotation;
-    imported.transmission = data.transmission;
-    imported.transmissionColor = data.transmissionColor;
-    imported.transmissionDepth = data.transmissionDepth;
-    imported.transmissionRoughness = data.transmissionRoughness;
-    imported.dispersion = data.dispersion;
-    imported.thinWalled = data.thinWalled;
-    imported.subsurfaceColor = data.subsurfaceColor;
-    imported.subsurfaceRadius = data.subsurfaceRadius;
-    imported.subsurfaceRadiusColor = data.subsurfaceRadiusColor;
-    imported.subsurfaceAnisotropy = data.subsurfaceAnisotropy;
-    imported.sheen = data.sheen;
-    imported.sheenColor = data.sheenColor;
-    imported.sheenRoughness = data.sheenRoughness;
-    imported.coatColor = data.coatColor;
-    imported.coatIor = data.coatIor;
-    imported.coatBumpStrength = data.coatBumpStrength;
-    imported.topCoatEnabled = data.topCoatEnabled;
-    imported.coatAnisotropy = data.coatAnisotropy;
-    imported.coatAnisotropyRotation = data.coatAnisotropyRotation;
-    imported.uvRotation = data.uvRotation;
-    imported.doubleSided = data.doubleSided;
-    imported.smoothByAngle = data.smoothByAngle;
-    imported.smoothAngle = data.smoothAngle;
-    imported.thinFilm = data.thinFilm;
-    imported.thinFilmThickness = data.thinFilmThickness;
-    imported.thinFilmIor = data.thinFilmIor;
-    imported.emissionColor = data.emissionColor;
-    imported.emission = data.emission;
-    imported.uvTiling = data.uvTiling;
-    imported.uvOffset = data.uvOffset;
+    importedMaterialValues(data, normalMode, imported);
     m_importedMaterial = imported;
     m_material = imported;
     packGpu();

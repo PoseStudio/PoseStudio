@@ -570,6 +570,11 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     SubdivisionResult sub = subdivideFigure(geo, uvSets.perZone, vertexSkins, subdivisionLevels);
     out.meshes = std::move(sub.meshes);
     out.baseVertexCount = sub.vertexCount;
+    // Each zone says whose it is (a follower's, merged in below, said so in its own load).
+    for (FigureMesh& zone : out.meshes) {
+        zone.figureNode = out.figureNodeId;
+        zone.figureNodeName = out.figureNodeName;
+    }
     if (!out.correctives.empty()) {
         carryCorrectivesToSubdivided(sub, geo.positions.size(), out.correctives);
     }

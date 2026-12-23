@@ -118,6 +118,15 @@ struct IkScript {
     double      matFileRelocated = 0.0; ///< maps an applied file names that were found by name, elsewhere
     double      matFileMaterials = 0.0; ///< how many materials the applied file holds (a MaterialX document's)
     double      matFileNotes = 0.0;     ///< what an applied MaterialX material could not carry, counted
+    // The last `applymaterial` of a MATERIAL PRESET (VulkanWindow::MaterialPresetReport): its
+    // surfaces, those found as zones, the zones and objects changed, those found nowhere, and the
+    // found ones that set nothing a PoseStudio material reads.
+    double      matPresetSurfaces = 0.0;
+    double      matPresetMatched = 0.0;
+    double      matPresetZones = 0.0;
+    double      matPresetModels = 0.0;
+    double      matPresetUnmatched = 0.0;
+    double      matPresetInert = 0.0;
     double      matIconOk = 0.0;       ///< 1 if the icon was rendered and written
     double      matIconEngine = 0.0;   ///< 1 if the render engine made it, 0 the built-in ball shader
     QImage      matIcon;               ///< the icon (`maticon.size`, `maticon.<r|g|b|a>.<x%>.<y%>`)

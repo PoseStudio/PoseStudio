@@ -24,7 +24,7 @@
  *
  * QtCore only (the preference goes through PreferencesManager: GUI thread, like every use of it).
  * It lives in core/ beside LibraryPaths because both the viewport (the figure import, the shader
- * presets) and the Asset Manager (script links) ask.
+ * and material presets) and the Asset Manager (script links) ask.
  */
 
 #ifndef FIGURECONTENTROOTS_H
@@ -32,6 +32,9 @@
 
 #include <QString>
 #include <QStringList>
+
+#include <string>
+#include <vector>
 
 namespace FigureContentRoots {
 
@@ -50,6 +53,13 @@ QStringList configured();
 /// Remembers @p dir as a content folder (cleaned). Returns false — and stores nothing — when
 /// @p dir is empty or already among the stored folders.
 bool add(const QString& dir);
+
+/// THE CONTENT ROOTS A PRESET FILE AT @p path IS RESOLVED UNDER (a shader or material preset
+/// names its maps and its shader definitions "/Runtime/…", "/data/…": relative to a root), in
+/// the order they are tried: the library the file lies in — the nearest folder above it that
+/// holds a "Runtime" or a "data" folder — then the configured content folders, then the
+/// registered asset libraries; each once, cleaned, as UTF-8 for the Qt-free readers.
+std::vector<std::string> forFile(const QString& path);
 
 } // namespace FigureContentRoots
 

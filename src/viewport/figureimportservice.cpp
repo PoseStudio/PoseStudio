@@ -20,6 +20,7 @@
 
 #include "figurecontentroots.h" // the content folders the user has located (core/)
 #include "runmode.h"            // RunMode::scripted: no dialogs in a scripted run
+#include "materialpresetfile.h" // isMaterialPresetFile: the failure message of a preset of materials
 #include "shaderpresetfile.h"   // isShaderPresetFile: the failure message of a preset that is a material
 
 #include <QDebug>
@@ -142,7 +143,11 @@ QString promptLocateContentFolder(const QString& path) {
 void showImportFailureMessage(const QString& path, const QString& detail, bool notAFigure,
                               bool missingContent) {
     QString body;
-    if (isShaderPresetFile(path.toStdString())) {
+    if (isMaterialPresetFile(path.toStdString())) {
+        body = QObject::tr("\"%1\" is a material preset: the materials of an object's surfaces, not a figure.\n\nImport the object "
+                           "it is for first, then import the preset - or double-click it in a library.")
+                   .arg(QFileInfo(path).fileName());
+    } else if (isShaderPresetFile(path.toStdString())) {
         body = QObject::tr("\"%1\" is a shader preset: a material, not a figure.\n\nTo use it, select an object, open the "
                            "Materials tab and choose Import - or double-click the preset in a library.")
                    .arg(QFileInfo(path).fileName());

@@ -278,6 +278,10 @@ public:
 
     /// The material zone's name (MeshData::name) — the Materials tab's label and a project's key.
     const std::string& name() const { return m_name; }
+    /// The native figure node this zone came with, its id and its name (MeshData::figureNode):
+    /// what a hierarchical material preset addresses a zone by. Empty for other formats.
+    const std::string& figureNode() const { return m_figureNode; }
+    const std::string& figureNodeName() const { return m_figureNodeName; }
     /// THE MATERIALS TAB: the editable material values as they stand, the values the mesh was
     /// IMPORTED with (the tab's restore target), and which maps it carries now.
     const MaterialParams& material() const { return m_material; }
@@ -462,6 +466,8 @@ private:
     bool                           m_smoothApplied = false;
     float                          m_smoothAngleApplied = 60.0f;
     std::string                    m_name;              // the zone's name (MeshData::name)
+    std::string                    m_figureNode;        // … the figure node it came with (MeshData::figureNode)
+    std::string                    m_figureNodeName;
     MaterialParams                 m_material;          // the values as they stand (see material())
     MaterialParams                 m_importedMaterial;  // … and as imported (the restore target)
     MaterialMaps                   m_maps;              // which maps the mesh carries now

@@ -79,6 +79,11 @@ struct MeshData {
     /// figure (FigureImporter::loadWearable — hair, today, which modelhair.h reads as hair whatever
     /// the zone is called). Empty for every other zone.
     std::string           wearable;
+    /// The scene node of the native FIGURE this zone came with, its `id` and its `name`
+    /// (FigureMesh::figureNode): a figure's own zones carry hers, a follower's merged zones its
+    /// own. What a hierarchical material preset addresses a zone by. Empty for every other format.
+    std::string           figureNode;
+    std::string           figureNodeName;
     // Material diffuse color when present, else this default for geometry with no material/texture:
     // a light neutral grey, hex #D1D1D1. Stored LINEAR (sRGB->linear of 209/209/209) because the lit
     // fragment output is hardware-encoded to the sRGB swapchain — so a fully-lit surface reads as

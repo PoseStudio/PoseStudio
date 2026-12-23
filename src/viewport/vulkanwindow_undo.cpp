@@ -19,7 +19,9 @@
  * commitMaterialUndo (vulkanwindow_materials.cpp), pushLightUndo (vulkanwindow_lights.cpp),
  * registerToonUndo (vulkanwindow_toon.cpp), pushAttachmentsUndo (vulkanwindow_hair.cpp) — and
  * APPLIED here, by the one body undo and redo
- * share (swapUndoEntry). To add a kind: the enum value and its snapshot member in UndoEntry
+ * share (swapUndoEntry). Entries of ONE action over several objects (a material preset put on a
+ * figure and the hair she wears) share a group number and are undone and redone together
+ * (swapUndoGroup). To add a kind: the enum value and its snapshot member in UndoEntry
  * (vulkanwindow.h), a push in the feature's file, and a branch below.
  */
 
@@ -58,6 +60,8 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
     from.pop_back();
     UndoEntry counter; // the state this entry replaces — what the opposite direction restores
     counter.kind = entry.kind;
+    counter.group = entry.group; // (one action over several objects stays one step both ways)
+    counter.groupLead = entry.groupLead;
     if (entry.kind == UndoEntry::Kind::Pose) {
         scene().setActiveFigure(entry.figure); // the snapshot belongs to that figure
         counter.figure = entry.figure;
@@ -118,12 +122,37 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
     markProjectDirty(); // undo/redo changes the scene
 }
 
+void VulkanWindow::swapUndoGroup(std::vector<UndoEntry>& from, std::vector<UndoEntry>& to) {
+    // The entry on top, and while the next one down is of the same action (its group), that one
+    // too. An entry that is not taken (a drag owns the pose, the device failed) ends the walk.
+    const int group = from.empty() ? 0 : from.back().group;
+    int       lead = -1; // the object the group's lead entry selects, once the group is stepped over
+    while (!from.empty()) {
+        const std::size_t before = from.size();
+        const bool        isLead = from.back().groupLead;
+        const int         object = from.back().figure;
+        swapUndoEntry(from, to);
+        if (from.size() == before) {
+            return; // (not taken: nothing below it is either)
+        }
+        if (isLead) {
+            lead = object;
+        }
+        if (group == 0 || from.empty() || from.back().group != group) {
+            break;
+        }
+    }
+    if (lead >= 0 && m_renderer && scene().modelOrNull(lead) != nullptr) {
+        scene().setSelectedModel(lead);
+    }
+}
+
 void VulkanWindow::undo() {
-    swapUndoEntry(m_undoStack, m_redoStack);
+    swapUndoGroup(m_undoStack, m_redoStack);
 }
 
 void VulkanWindow::redo() {
-    swapUndoEntry(m_redoStack, m_undoStack);
+    swapUndoGroup(m_redoStack, m_undoStack);
 }
 
 } // namespace pose

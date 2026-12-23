@@ -44,6 +44,9 @@
  *                                   composite, bake, upload.
  *   - vulkanwindow_materialfile.cpp a material saved (.psm) and applied (.psm, a MaterialX
  *                                   document, a `.duf` shader preset), its ball icon rendered.
+ *   - vulkanwindow_materialpreset.cpp a `.duf` MATERIAL PRESET (an object's named surfaces) put
+ *                                   on the scene: each surface on the zone of that name of the
+ *                                   object (or figure node) it is for, one undo step.
  *   - vulkanwindow_lights.cpp       the light objects: the list as an undoable edit, a marker's drag.
  *   - vulkanwindow_render.cpp       the scene captured for a render engine (captureRenderScene).
  *   - vulkanwindow_traced.cpp       the Rendered shade mode: the render engine's picture kept in
@@ -376,8 +379,32 @@ public:
     /// they are; @p notes takes what the preset's shader has and the material does not.
     /// materialNamesIn lists a file's materials: a MaterialX document's, and for a `.psm` or a
     /// preset the one, by the file's own name.
+    /// Or a content library's MATERIAL PRESET (a `.duf` of an object's named surfaces;
+    /// scene/materialpresetfile.h): applyMaterialPreset, below — every surface it names on the
+    /// zone of that name, whichever object is selected.
     bool   applyMaterialFile(const QString& path, QString* error = nullptr, int* missingMaps = nullptr, int* relocatedMaps = nullptr,
                              const QString& material = QString(), QStringList* notes = nullptr);
+    /// A MATERIAL PRESET put on the scene (vulkanwindow_materialpreset.cpp): each surface it
+    /// names is put on the zone of that name of the object it is for — a plain preset on the
+    /// selected object (the node of the selected zone first: an eyelash preset on her lashes), a
+    /// HIERARCHICAL one per figure of the selected figure's hierarchy (her body, her eyelashes,
+    /// the hair she wears), found by its node's name — setting what the preset names and leaving
+    /// the rest. One undo step (an entry for each object it changes, undone together); the
+    /// object it changed most is selected. False with @p error when no surface of the preset is
+    /// a zone of anything in the scene. @p notes says which surfaces were not found and what the
+    /// preset's shader has that a PoseStudio material does not.
+    bool applyMaterialPreset(const QString& path, QString* error = nullptr, int* missingMaps = nullptr, int* relocatedMaps = nullptr,
+                             QStringList* notes = nullptr);
+    /// What the last applyMaterialPreset did, counted (the scripts' `matpreset.*`).
+    struct MaterialPresetReport {
+        int surfaces = 0;  ///< the surfaces the preset names
+        int matched = 0;   ///< … that were found as a zone of something in the scene
+        int zones = 0;     ///< zones whose material changed
+        int models = 0;    ///< objects whose materials changed
+        int unmatched = 0; ///< surfaces found nowhere
+        int inert = 0;     ///< matched surfaces that set nothing a PoseStudio material reads
+    };
+    const MaterialPresetReport& lastMaterialPresetReport() const { return m_presetReport; }
     static QStringList materialNamesIn(const QString& path, QString* error = nullptr);
 
     /// A PRODUCTION RENDER's scene (vulkanwindow_render.cpp): what the viewport shows — every
@@ -1246,6 +1273,14 @@ private:
         std::vector<MaterialParams> materials; // the pre-edit zone materials, in mesh order (kind == Material)
         std::vector<SceneLight>     lights;    // the pre-edit light objects (kind == Lights)
         ToonSettings                toon;      // the pre-edit cartoon settings (kind == Toon)
+        /// Entries of ONE action that touched several objects (a material preset put on a figure
+        /// and the hair she wears) share a group number; undo and redo step over a group at once.
+        /// 0 = an entry of its own.
+        int group = 0;
+        /// In a group, the entry whose object is SELECTED once the whole group has been stepped
+        /// over (each entry selects its own object as it is swapped, and the last one swapped is
+        /// another object undoing than redoing): what the action itself left selected.
+        bool groupLead = false;
     };
     /// The one undo/redo body: pops @p from, re-applies it, and pushes the state it replaced
     /// onto @p to. undo() and redo() are mirror images of each other through it.
@@ -1255,6 +1290,11 @@ private:
     // registerLightingUndo, commitMaterialUndo, pushLightUndo, registerToonUndo.
     std::vector<UndoEntry> m_undoStack;
     std::vector<UndoEntry> m_redoStack;
+    /// The next UndoEntry::group handed out (1 and up).
+    int m_nextUndoGroup = 1;
+    /// swapUndoEntry for the entry on top of @p from and every entry under it of the same
+    /// (non-zero) group: undo() and redo().
+    void swapUndoGroup(std::vector<UndoEntry>& from, std::vector<UndoEntry>& to);
 
     // =========================================================================================
     // The Materials tab (vulkanwindow_materials.cpp): its view and edit bracket, the texture
@@ -1320,9 +1360,37 @@ private:
     /// @p decodedInBatch (applySlotSources') makes the slots of one batch that read the SAME file
     /// the same way share one decoded image — a packed occlusion / roughness / metalness file is
     /// decoded and filled once for its three slots, not once a slot.
+    /// @p fillUnion (a batch over SEVERAL zones of one model: applySlotSources' caller hands the
+    /// same one to each) names, per file, the zones whose UV islands its image is filled against
+    /// — every zone of the batch that reads it — so a map shared by four zones of a character's
+    /// atlas is decoded once and filled once against all four, as the import fills it, where
+    /// filled per zone it would be decoded four times into four different images.
     using DecodedSources = std::map<std::string, std::shared_ptr<const DecodedImage>>;
+    using FillUnion = std::map<std::string, std::vector<int>>;
+    /// Files DECODED AHEAD, across the cores, by an edit that is about to put many of them on
+    /// many zones (a material preset, an undo or redo of one, a project's maps): by rawDecodeKey,
+    /// each image as the decode gave it, and how many of the batch's decodes are still to take
+    /// it. While m_predecoded points at one, decodeSlotSource TAKES an image from it — the last
+    /// taker the image itself, an earlier one a copy (a taker inverts or gutter-fills it in place:
+    /// one file read as a filled roughness map and as an unfilled lobe map is two images) —
+    /// instead of reading the file.
+    struct PredecodedImage {
+        std::shared_ptr<DecodedImage> image; ///< null: the file could not be read (not read again)
+        int                           uses = 1;
+    };
+    using Predecoded = std::map<std::string, PredecodedImage>;
+    Predecoded* m_predecoded = nullptr;
+    /// The key a file is decoded under for slot @p map (Predecoded): the file, and whether it is
+    /// read as a cutout mask (and from which channel) or as color.
+    static std::string rawDecodeKey(const std::string& path, MaterialMap map, int channel);
+    /// Decodes AHEAD, across the cores, every file the batch @p changes (zone by zone of model
+    /// @p model, each zone to carry its material in @p materials) is about to decode — what
+    /// decodeSlotSource would read, counted by the distinct images it would make of it.
+    Predecoded decodeAhead(int model, const std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>>& changes,
+                           const std::vector<MaterialParams>& materials) const;
     bool decodeSlotSource(int model, int mesh, MaterialMap map, const std::string& source, std::shared_ptr<const DecodedImage>& plain,
-                          int& channel, const MaterialParams* standing = nullptr, DecodedSources* decodedInBatch = nullptr);
+                          int& channel, const MaterialParams* standing = nullptr, DecodedSources* decodedInBatch = nullptr,
+                          const FillUnion* fillUnion = nullptr);
     /// Makes mesh @p mesh of model @p model carry in slot @p map what @p source says:
     /// decodeSlotSource, then bindSlot. False when a file could not be read. For ONE slot (the
     /// tab's choose / clear / restore); several slots of a zone go through applySlotSources.
@@ -1331,8 +1399,16 @@ private:
     /// them), each packed binding made once for all of its slots that change and each file
     /// decoded once for all the slots that read it. Returns the slots whose file could not be
     /// read: they are left as they were.
+    /// @p decoded and @p fillUnion: a batch over several zones of one model shares its decodes
+    /// (decodeSlotSource); without them a call decodes for itself.
     std::vector<MaterialMap> applySlotSources(int model, int mesh, const std::vector<std::pair<MaterialMap, std::string>>& changes,
-                                              OverlayBake& bake, const MaterialParams* standing = nullptr);
+                                              OverlayBake& bake, const MaterialParams* standing = nullptr, DecodedSources* decoded = nullptr,
+                                              const FillUnion* fillUnion = nullptr);
+    /// The FillUnion of a batch: @p changes per zone of model @p model (mesh, slot, source), and
+    /// the material each zone is to carry (@p materials, in mesh order) — a file goes to the
+    /// zones whose slot reads it gutter-filled (decodeSlotSource's rule).
+    FillUnion fillUnionOf(int model, const std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>>& changes,
+                          const std::vector<MaterialParams>& materials) const;
     /// Binds slot @p map of the mesh to @p plain (+ @p channel, @p source recorded): derives the
     /// image the binding samples from the slot, its partner slots (as @p pending says they will
     /// be, else as they stand) and the zone's OVERLAYS, and applies it through the Scene.
@@ -1413,6 +1489,9 @@ private:
     /// floor, seen through a long lens, @p pixels square. Null without such a zone.
     std::shared_ptr<RenderSnapshot> ballSnapshot(int model, int mesh, const IconEnvironment& light, const LightingSettings& lighting,
                                                  int pixels);
+
+    /// See lastMaterialPresetReport.
+    MaterialPresetReport m_presetReport;
 
     // =========================================================================================
     // The light objects (vulkanwindow_lights.cpp): the list, its edit bracket, a marker's drag

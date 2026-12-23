@@ -261,7 +261,8 @@ int main(int argc, char *argv[]) {
     // as a double-click on it in a library tab opens it — ONE router, AssetManagerWidget::
     // openWithinApp: a model, a figure (native, or a rigged FBX / glTF / USD) or a splat scene is
     // imported, a saved material / MaterialX document / shader preset is applied to the zone the
-    // Materials tab shows, a panorama becomes the environment, a content-library script is
+    // Materials tab shows, a material preset (an object's named surfaces) is put on the objects
+    // imported before it, a panorama becomes the environment, a content-library script is
     // followed as the link it is. Never openAsset: its fallback hands the file to the operating
     // system, and a file PoseStudio was started WITH must not start another application.
     // The paths arrive absolute (takeLaunchArguments). Two paths, depending on the platform: the

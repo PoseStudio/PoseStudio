@@ -147,7 +147,7 @@ bool longestChildDirection(const Armature& arm, int bone, glm::vec3& direction) 
 ///   backdrop.*                        the image backdrop      (scriptBackdropMetric, vulkanwindow_backdrop.cpp)
 ///   light.*                           the Environment tab's dials, by their keys (lightingsettings.h's tables)
 ///   figures, dirty, shademode, selection, exists.*, count.*   the document and the run's folder
-///   shot.*, render.*, matfile.*, maticon.*                    pictures read as numbers
+///   shot.*, render.*, matfile.*, matpreset.*, maticon.*       pictures read as numbers
 ///   zones, zone, zonename.*, matlinked, mat.*, matimported.*, matmap.*, mattex.*, matstore.*,
 ///   matfaceted …, overlays, overlayzones, overlay.*, metalbaked         the Materials tab
 ///   selstyle.*, uicount.*, uivalue.*, uienabled.*, uivisible.*,         the widgets
@@ -522,6 +522,25 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
             }
         }
         return false; // (a name that is none of them — `matfile.mising` — used to read 0)
+    }
+    // THE LAST `applymaterial` OF A MATERIAL PRESET: matpreset.surfaces, .matched, .zones,
+    // .models, .unmatched, .inert (VulkanWindow::MaterialPresetReport).
+    if (name.startsWith(QLatin1String("matpreset."), Qt::CaseInsensitive)) {
+        const QString what = name.mid(10).toLower();
+        const struct {
+            const char*   name;
+            const double* value;
+        } counts[] = {
+            {"surfaces", &s.matPresetSurfaces}, {"matched", &s.matPresetMatched},     {"zones", &s.matPresetZones},
+            {"models", &s.matPresetModels},     {"unmatched", &s.matPresetUnmatched}, {"inert", &s.matPresetInert},
+        };
+        for (const auto& count : counts) {
+            if (what == QLatin1String(count.name)) {
+                value = *count.value;
+                return true;
+            }
+        }
+        return false;
     }
     if (name.startsWith(QLatin1String("maticon."), Qt::CaseInsensitive)) {
         const QStringList part = name.mid(8).toLower().split(QLatin1Char('.'));

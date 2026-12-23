@@ -213,7 +213,7 @@ void MaterialPanel::importMaterial() {
     // unpacked into one place, and imported from there one after another.)
     const QString path = FileDialogs::openFileName(
         this, tr("Import Material"), Constants::PREF_LAST_MATERIALX_DIR,
-        tr("Material Files (*.mtlx *.psm *.duf);;MaterialX Files (*.mtlx);;PoseStudio Materials (*.psm);;Shader Presets (*.duf)"));
+        tr("Material Files (*.mtlx *.psm *.duf);;MaterialX Files (*.mtlx);;PoseStudio Materials (*.psm);;Shader and Material Presets (*.duf)"));
     if (path.isEmpty()) {
         return; // cancelled
     }

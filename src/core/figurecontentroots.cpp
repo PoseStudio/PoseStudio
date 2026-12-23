@@ -8,10 +8,14 @@
 
 #include "figurecontentroots.h"
 
+#include "assetlibraries.h"
 #include "constants.h" // PREF_FIGURE_CONTENT_ROOTS
 #include "preferencesmanager.h"
 
 #include <QDir>
+#include <QFileInfo>
+
+#include <algorithm>
 
 namespace FigureContentRoots {
 
@@ -70,6 +74,36 @@ bool add(const QString& dir) {
     PreferencesManager::instance().setValue(Constants::PREF_FIGURE_CONTENT_ROOTS,
                                             folders.join(QLatin1Char('\n')));
     return true;
+}
+
+std::vector<std::string> forFile(const QString& path) {
+    std::vector<std::string> roots;
+    const auto               add = [&roots](const QString& folder) {
+        if (folder.trimmed().isEmpty()) {
+            return;
+        }
+        const std::string root = QDir::cleanPath(folder.trimmed()).toStdString();
+        if (std::find(roots.begin(), roots.end(), root) == roots.end()) {
+            roots.push_back(root);
+        }
+    };
+    QDir dir = QFileInfo(path).absoluteDir();
+    for (int level = 0; level < 16; ++level) {
+        if (dir.exists(QStringLiteral("Runtime")) || dir.exists(QStringLiteral("runtime")) || dir.exists(QStringLiteral("data"))) {
+            add(dir.absolutePath());
+            break;
+        }
+        if (!dir.cdUp()) {
+            break;
+        }
+    }
+    for (const QString& root : configured()) {
+        add(root);
+    }
+    for (const QString& root : AssetLibraries::enabledPaths()) {
+        add(root);
+    }
+    return roots;
 }
 
 } // namespace FigureContentRoots

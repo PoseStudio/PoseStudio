@@ -4,9 +4,9 @@ PoseStudio reads four kinds of content today: static models in the Wavefront `.o
 
 There are three ways to import, and they all do the same thing:
 
-- **File → Import → .OBJ (Wavefront)**, **File → Import → .DUF (DUF File)**, **File → Import → .FBX (FBX File)**, **File → Import → .GLB (GL Transmission Format .glTF)**, **File → Import → .USD (Universal Scene Description)**, **File → Import → .VRM (VRM Avatar)** or **File → Import → .PLY / .SPLAT / .SPZ (Gaussian Splat)** — a file dialog, opening in the folder you imported from last time. The file you pick is imported as what it is, whichever entry's dialog you picked it in: an `.obj` chosen under *.FBX* comes in as the model it is. (A MaterialX material or a shader preset is not imported from this menu: it does not add an object, it goes on one — see [MaterialX materials](#materialx-materials-mtlx) and [Shader presets](#shader-presets-duf).)
+- **File → Import → .OBJ (Wavefront)**, **File → Import → .DUF (DUF File)**, **File → Import → .FBX (FBX File)**, **File → Import → .GLB (GL Transmission Format .glTF)**, **File → Import → .USD (Universal Scene Description)**, **File → Import → .VRM (VRM Avatar)** or **File → Import → .PLY / .SPLAT / .SPZ (Gaussian Splat)** — a file dialog, opening in the folder you imported from last time. The file you pick is imported as what it is, whichever entry's dialog you picked it in: an `.obj` chosen under *.FBX* comes in as the model it is. (A MaterialX material or a shader preset is not imported from this menu: it does not add an object, it goes on one — see [MaterialX materials](#materialx-materials-mtlx) and [Shader presets](#shader-presets-duf). A **material preset** — an object's named surfaces — may be: picked under *.DUF*, it is put on the objects already in the scene; see [Material presets](#material-presets-duf).)
 - **Double-click** an `.obj`, `.duf`, `.dsf`, `.fbx`, `.glb`, `.gltf`, `.vrm`, `.usd`, `.usda`, `.usdc`, `.usdz`, `.ply`, `.splat` or `.spz` asset in the [Asset Manager](asset-manager.md) grid. (The grid opens other things too — a material, a pose, a project, a panorama: see [Browsing](asset-manager.md#browsing).)
-- **Open with** PoseStudio, or **drag files onto** `PoseStudio.exe`: the files on the command line are opened in order, each as a double-click in a library would open it — a model, figure or splat file is imported, a panorama becomes the environment — and a `.pose` file after a figure is applied to it. A `.pss` file given this way is not imported into the scene: it is opened as a [project](project-files.md). Nothing given this way is handed on to another program. A material file (a saved material, a MaterialX file, a shader preset) needs a surface to go on, and at start-up none is selected yet: apply it with the Materials tab's **Import** once the window is up.
+- **Open with** PoseStudio, or **drag files onto** `PoseStudio.exe`: the files on the command line are opened in order, each as a double-click in a library would open it — a model, figure or splat file is imported, a panorama becomes the environment — and a `.pose` file after a figure is applied to it. A `.pss` file given this way is not imported into the scene: it is opened as a [project](project-files.md). Nothing given this way is handed on to another program. A material file (a saved material, a MaterialX file, a shader preset) needs a surface to go on, and at start-up none is selected yet: apply it with the Materials tab's **Import** once the window is up. A **material preset** finds its surfaces by their names, so it can be given after its figure — `PoseStudio hero.duf "hero skin.duf"` imports her and then puts the preset on her.
 
 Every import lands a new object in the scene, unselected — click it to select it (outlined in blue); the camera stays where it is (the Home view fits a standing figure), and a figure imported into an empty scene is the posing target all the same. Imports run one at a time on the main thread: the application is busy until the object appears.
 
@@ -41,7 +41,7 @@ Import takes a few seconds for a fully textured character. The progress dialog n
 
 ### Files that are not figures
 
-Pose, material, light and other presets share the `.duf` extension. Importing one of those shows *"This file may be a pose, material, or other preset rather than a figure"* — pick the character's own preset instead. A **shader preset** is the exception: it is a material, and goes on an object through the Materials tab — the message says so, and [Shader presets](#shader-presets-duf) has the steps. (Pose presets in this format are not readable yet; PoseStudio has its own [pose files](pose-files.md).)
+Pose, material, light and other presets share the `.duf` extension. Importing one of those shows *"This file may be a pose, material, or other preset rather than a figure"* — pick the character's own preset instead. Two kinds are the exception, since they are materials: a **material preset** (a figure's or an object's named surfaces) imported from the *.DUF* entry is put on the objects in the scene — see [Material presets](#material-presets-duf) — and a **shader preset** (one surface) goes on an object through the Materials tab — the message says so, and [Shader presets](#shader-presets-duf) has the steps. (Pose presets in this format are not readable yet; PoseStudio has its own [pose files](pose-files.md).)
 
 The same goes for a character that is distributed as **shaping presets** — a "head", a "body", a "feet" preset to apply to a figure that is already loaded — with no preset of the character as a whole: those are not figures, and PoseStudio cannot apply one to a figure in the scene yet. Import the preset that loads the whole character.
 
@@ -200,10 +200,34 @@ When something could not be carried over exactly, a message after applying lists
 What is not read:
 
 - A preset made for **another shader** — a custom shader graph, an older renderer's surface. Its look lives in that shader's own code, not in values that could be carried over, so it is refused with a message.
-- A **material preset** made for one figure's or one object's own named surfaces (it sets *Torso*, *Face*, *Lips* … all at once). Only a shader preset — one surface, for whatever it is applied to — goes on a zone.
+- A **material preset** made for one figure's or one object's own named surfaces (it sets *Torso*, *Face*, *Lips* … all at once) is not a shader preset: it is read as the next section says, each surface on the zone of its name.
 - A partial preset whose settings have no single counterpart in a PoseStudio material (the size of metallic flakes, a coat's layering mode). The message names them.
 
 Presets and their texture maps stay under the licence of the content they came from. A material you save from one copies those maps into your library, and an exported package carries them along — share such a material only if that licence allows it.
+
+## Material presets (.duf)
+
+A character's **look** — her skin, her eyes, her lips and nails, her makeup — usually comes as **material presets**: `.duf` files that set an object's named surfaces all at once (*Torso*, *Face*, *Lips*, *Irises* …). Content libraries put them beside the character, often in a *Materials* folder, one preset a look (a skin tone, a makeup, eye colors) and smaller ones that change a part (*Lips Red*, *Eyes Green*, *Nails Matte*). A clothing item or a hair comes with its own presets of its own surfaces too. A material preset adds nothing to the scene: **each of its surfaces is put on the zone of that name of the object it is for**.
+
+1. Import the figure or the object the preset is for — the base figure of its generation, or the character itself.
+2. Pick the preset under **File → Import → .DUF (DUF File)**, or the Materials tab's **Import**, or double-click it in the [Asset Manager](asset-manager.md) once its content library is one of your asset folders.
+
+What you get:
+
+- **Every named surface on its zone.** A zone is found by its name, as written and then without regard to case. Each zone takes what the preset sets for it — values, and texture maps in their slots — and keeps everything the preset does not set: its overlays, its smoothing, and the maps and values of a partial preset's other settings.
+- **Partial presets** — a preset that changes only part of a look (*the lips red*, *the eyes this color*, *the nails glossy*) — change just that, on the material the zones already have. Apply the whole look first, then its partial presets on top.
+- **The object it is for.** A preset goes to the **selected object** when that object has zones of its surfaces' names; otherwise to the object in the scene that has the most of them. A preset of only one surface that no object in the scene has a zone of is put on the zone the Materials tab shows, as a shader preset is.
+- **Several objects at once.** A *hierarchical* material preset — one saved from a figure together with what she wore — carries the surfaces of each part by the part's name: her body's go to the figure, her eyelashes' to her eyelashes, her hair's to the hair she wears, her clothes' to those clothes where they are in the scene. A part that nothing in the scene is named after takes an object only where no other part of the preset took it, so a preset saved with clothes on never paints a clothing surface onto her skin.
+- **One undo step.** **Ctrl+Z** takes the whole preset back — on every object it changed — and **Ctrl+Y** puts it back. Afterwards the object the preset changed is selected, so the Materials tab shows what it did.
+- **Texture maps** are looked for as a shader preset's are: under the content library the preset lies in, then your figure content folders and asset libraries, then by file name. A map that is found nowhere leaves its slot **empty** (the preset said that slot has a map, and the zone's old one is not it), and a message says how many could not be found. A character's look is a few dozen large maps, read at once on every core: expect a few seconds.
+
+A message after applying names the surfaces that are a zone of nothing in the scene — the parts of a figure the scene does not hold, often her eyebrows, or a clothing item she is not wearing — and says so if the preset holds only settings of another renderer's own (an older preset made for another engine), which change nothing here.
+
+What a preset says is drawn as it says it. A character's own eyelash preset, for one, can give her lashes **shorter and lighter** than the base figure's: its cutout mask may have finer strands that fade to grey, and its opacity may be under 100 %. Raise the eyelashes' **Opacity** on the Materials tab, or choose another cutout map, if you want them stronger.
+
+Not read: presets made for another shader (their look lives in that shader's code), and a material preset that names no surface at all. A material preset's own geometry choices — which of several texture layouts a surface uses — are not switched: a preset meant for another layout than the figure's own may put its maps a little off.
+
+The presets and their maps stay under the licence of the content they came from.
 
 ## Gaussian splat scenes (.ply, .splat, .spz)
 
@@ -231,6 +255,7 @@ A folder that made an import work is remembered, so you only do this once per co
 | Message | What it means |
 | --- | --- |
 | *This file may be a pose, material, or other preset rather than a figure.* | The `.duf` does not describe a figure. Import the character preset. |
+| *Material Preset Not Applied* | No surface of the material preset is a zone of anything in the scene. Import the figure or object it is for first — see [Material presets](#material-presets-duf). |
 | *The figure's geometry and morph data (its "data" folder) couldn't be found.* | Locate the content folder as described above. |
 | *Could not import a character figure from… Details: …* | Something in the files could not be read; the details line names it. |
 | *Could not import "….fbx"* | The file could not be read as FBX (a damaged file, or one in a version of the format the reader does not know), or it holds no mesh. The second line names the cause. |

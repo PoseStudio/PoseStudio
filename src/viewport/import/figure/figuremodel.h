@@ -42,6 +42,13 @@ struct FigureModelReport {
     float restedAboveFloor = 0.0f;
 };
 
+/// Copies one zone's material into the renderer's mesh: every value, and every map as the path
+/// (or, before the caller resolves them, the URI) the material reader left — which detail map
+/// drives the mesh's normal slot decided here (a normal map wins; a bump map then rides its own
+/// slot; a bump map alone is carried on the normal image, MeshData::normalMode 2). The figure
+/// import's and a MATERIAL PRESET's reading (scene/materialpresetfile.h) of a FigureMaterial.
+void copyZoneMaterial(const FigureMaterial& material, MeshData& mesh);
+
 /// Converts a FigureData into the renderer's ModelData, moving the geometry out of @p fig: one
 /// mesh per material zone with its whole material (every value, every map's path), the skeleton,
 /// and the pose correctives. Positions, bone origins and corrective deltas are scaled from the

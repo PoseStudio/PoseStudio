@@ -359,6 +359,30 @@ posestudio_check_tool(PoseStudioShaderPresetCheck shader-preset-check
         posestudio_glm
 )
 
+# The guard of the MATERIAL-PRESET reader (tools/materialpreset): a content library's preset of
+# an object's named surfaces, each surface read three times by the figure importer's own material
+# reader (the preset as it is, its settings moved up and down) to say which values it sets. The
+# reader, the shader-preset reader's document helpers, the material's values and codec, and the
+# import's reading of a zone (importedmaterial). No Qt, no device.
+posestudio_check_tool(PoseStudioMaterialPresetCheck material-preset-check
+    SOURCES
+        tools/materialpreset/check_materialpreset.cpp
+        src/viewport/scene/materialpresetfile.cpp
+        src/viewport/scene/importedmaterial.cpp
+        src/viewport/scene/shaderpresetfile.cpp
+        src/viewport/scene/materialjson.cpp
+        src/viewport/scene/materialparams.cpp
+        src/viewport/scene/materialoverlay.cpp
+        src/viewport/import/specgloss.cpp
+    INCLUDES
+        src/viewport/scene
+        src/viewport/util
+    LIBRARIES
+        posestudio_figureimport
+        posestudio_miniz
+        posestudio_glm
+)
+
 # The guard of a render's Gaussian splat composite (tools/splatcomposite): the display transform
 # and its inverse, the capture coming out of a render as it went in, the backdrop behind it, the
 # scene laid over it in linear light (a figure's edge, the floor's shadow), the front of the

@@ -55,8 +55,13 @@ Writes into the folder given as argv[1]:
                      a compressed whole surface (Painted Metal), a specular / glossiness one
                      with a glossiness map (Glossy Plastic), two partial presets (Tile 4x4,
                      Weave Normal), one whose map is nowhere, one of another shader and a
-                     material preset of named surfaces — and their maps under
+                     material preset that names no surface — and their maps under
                      "Runtime/Textures/Test Maps"
+                     — and MATERIAL PRESETS (tools/ikscripts/materials/materialpreset.txt) in
+                     "Material Presets/Test": a compressed look of three named surfaces (two
+                     of the showcase's zones and one of no zone), a partial one (a tiling), one
+                     whose map is nowhere, one of another renderer's settings alone, and a
+                     hierarchical one of two nodes
 Every buffer is a base64 data URI, every image a PNG data URI but packed_mr.png — one file each.
 """
 import base64, json, math, struct, sys, zlib, os
@@ -600,7 +605,89 @@ open(os.path.join(presets, "Tile 4x4.duf"), "w").write(
     shader_preset({"Horizontal Tiles": 4.0, "Vertical Tiles": 4.0, "Horizontal Offset": 0.0, "Vertical Offset": 0.0}, whole=False))
 open(os.path.join(presets, "Weave Normal.duf"), "w").write(
     shader_preset({"Normal Map": 0.5}, {"Normal Map": MAPS + "weave%20normal.png"}, whole=False))
-# A surface whose color map is nowhere; a preset of another shader; a material preset of named surfaces.
+# A surface whose color map is nowhere; a preset of another shader; a material preset whose
+# tracks name no surface (the selection's materials, with no zone: refused by both readers).
 open(os.path.join(presets, "Missing Map.duf"), "w").write(shader_preset({}, {"diffuse": MAPS + "nowhere%20at%20all.png"}))
 open(os.path.join(presets, "Other Shader.duf"), "w").write(shader_preset(standard=False))
 open(os.path.join(presets, "Named Surfaces.duf"), "w").write(shader_preset(kind="preset_material"))
+
+
+# MATERIAL PRESETS (tools/ikscripts/materials/materialpreset.txt): an object's NAMED surfaces —
+# here the six spheres' zones of showcase.gltf — each a definition of its own in the
+# material_library (a whole surface) or tracks alone (a partial one), in "Material Presets/Test".
+material_presets = os.path.join(library, "Material Presets", "Test")
+os.makedirs(material_presets, exist_ok=True)
+
+
+def definition(id_, values=None, images=None):
+    """A shader definition of the standard shader: its settings, `values` over the defaults, and
+    `images` (setting -> map) on their channels."""
+    values, images = values or {}, images or {}
+    settings = dict(SHADER_DEFAULTS)
+    settings.update({k: v for k, v in values.items() if k != "diffuse"})
+    channels = []
+    for name, value in settings.items():
+        channel = {"id": name, "type": "float", "value": value}
+        if name in images:
+            channel["image_file"] = images[name]
+        channels.append({"channel": channel})
+    diffuse = {"id": "diffuse", "type": "float_color", "value": values.get("diffuse", [0.7529412] * 3)}
+    if "diffuse" in images:
+        diffuse["image_file"] = images["diffuse"]
+    return {"id": id_, "diffuse": {"channel": diffuse}, "extra": [{"type": "studio_material_channels", "channels": channels}]}
+
+
+def surface_track(node, zone, setting, leaf, value):
+    """A track on one named surface: `name://@selection#materials/<zone>:?…` for a plain preset
+    (node None), `<node>#materials/<zone>:?…` for a hierarchical one."""
+    path = "diffuse" if setting == "diffuse" else "extra/studio_material_channels/channels/" + setting.replace(" ", "%20")
+    head = "name://@selection" if node is None else node
+    return {"url": head + "#materials/" + zone.replace(" ", "%20") + ":?" + path + "/" + leaf, "keys": [[0, value]]}
+
+
+def material_preset(surfaces, tracks=(), kind="preset_material", nodes=None):
+    """A material preset: `surfaces` is a list of (zone, definition, node or None) — each zone's
+    scene material assigning it its definition — and `tracks` the settings set on top."""
+    library_, materials = [], []
+    for zone, defn, node in surfaces:
+        library_.append(defn)
+        material = {"url": "#" + defn["id"], "groups": [zone]}
+        if node is not None:
+            material["geometry"] = "#" + node + "-geometry"
+        materials.append(material)
+    scene = {"materials": materials, "animations": list(tracks)}
+    if nodes is not None:
+        scene["nodes"] = nodes
+    return json.dumps({"file_version": "0.6.0.0", "asset_info": {"id": "/Material%20Presets/Test/preset.duf", "type": kind},
+                       "material_library": library_, "scene": scene}, indent=1)
+
+
+# A whole look, stored COMPRESSED: Velvet a blue cloth, Chalk a white surface under the red color
+# map tiled twice, and a third surface ("Lantern") that is no zone of the scene's.
+with gzip.GzipFile(os.path.join(material_presets, "Showcase Look.duf"), "wb", mtime=0) as f:
+    f.write(material_preset([
+        ("Velvet", definition("velvet", {"diffuse": [0.2, 0.4, 0.8], "Glossy Roughness": 0.8}), None),
+        ("Chalk", definition("chalk", {"Horizontal Tiles": 2.0, "Vertical Tiles": 2.0}, {"diffuse": MAPS + "color.png"}), None),
+        ("Lantern", definition("lantern", {"diffuse": [0.9, 0.8, 0.1]}), None),
+    ]).encode("utf-8"))
+# A PARTIAL preset: Chalk's tiling alone (its map and color are left as they are).
+open(os.path.join(material_presets, "Chalk Tiles.duf"), "w").write(material_preset([], [
+    surface_track(None, "Chalk", "Horizontal Tiles", "value", 4.0), surface_track(None, "Chalk", "Vertical Tiles", "value", 4.0)]))
+# A surface whose color map is nowhere: its slot is EMPTIED and the map counted.
+open(os.path.join(material_presets, "Missing Map.duf"), "w").write(material_preset([], [
+    surface_track(None, "Brushed", "diffuse", "image_file", MAPS + "nowhere%20at%20all.png")]))
+# A preset of surfaces that set nothing a PoseStudio material reads (another renderer's settings).
+open(os.path.join(material_presets, "Old Renderer.duf"), "w").write(material_preset([], [
+    {"url": "name://@selection#materials/Glass:?extra/studio_material_channels/channels/Ambient%20Strength/value", "keys": [[0, 0.5]]}]))
+# A HIERARCHICAL preset: its root (the object it was saved from) sets CarPaint green, a second
+# node ("Gadget": something the object wore) sets Iridescent black and Chalk yellow — a node no
+# object in the scene is named, which takes a target only where no earlier node took it.
+hier_nodes = [
+    {"id": "showcase", "url": "name://@selection:", "geometries": [{"id": "showcase-geometry"}]},
+    {"id": "Gadget", "url": "name://@selection/Gadget:", "parent": "#showcase", "geometries": [{"id": "Gadget-geometry"}]},
+]
+open(os.path.join(material_presets, "Hierarchy.duf"), "w").write(material_preset([
+    ("CarPaint", definition("carpaint", {"diffuse": [0.1, 0.7, 0.1], "Metallic Weight": 0.0}), "showcase"),
+    ("Iridescent", definition("gadget_iridescent", {"diffuse": [0.02, 0.02, 0.02]}), "Gadget"),
+    ("Chalk", definition("gadget_chalk", {"diffuse": [0.9, 0.85, 0.1]}), "Gadget"),
+], kind="preset_hierarchical_material", nodes=hier_nodes))

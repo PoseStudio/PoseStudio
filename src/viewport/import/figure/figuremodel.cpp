@@ -17,10 +17,7 @@
 
 namespace pose {
 
-namespace {
-
-// Copies one zone's material into the renderer's mesh: every value, and every map as the path
-// the decode layer will read. Which detail map drives the mesh's normal slot is decided here.
+// (The contract is in figuremodel.h.)
 void copyZoneMaterial(const FigureMaterial& material, MeshData& mesh) {
     mesh.baseColor = material.baseColor;
     mesh.diffuse.path = material.diffuseMapPath;
@@ -122,8 +119,6 @@ void copyZoneMaterial(const FigureMaterial& material, MeshData& mesh) {
     }
 }
 
-} // namespace
-
 // (The contract is in figuremodel.h; the floor rule's reasons are at the end of the function.)
 ModelData toModelData(FigureData&& fig, FigureModelReport* report, const FigureFitBasis* fitTo) {
     // cm -> world, times the character's overall scale (height). Applied to vertices AND bone
@@ -139,6 +134,8 @@ ModelData toModelData(FigureData&& fig, FigureModelReport* report, const FigureF
         MeshData mesh;
         mesh.name = zone.materialZone; // the Materials tab's zone name
         mesh.wearable = std::move(zone.wearable); // (a fitted wearable's zone: its file)
+        mesh.figureNode = std::move(zone.figureNode);         // (whose zone: a material preset's address)
+        mesh.figureNodeName = std::move(zone.figureNodeName);
         mesh.vertices = std::move(zone.vertices);
         mesh.indices = std::move(zone.indices);
         mesh.baseVertex = std::move(zone.baseVertex); // source base index per vertex (for correctives)

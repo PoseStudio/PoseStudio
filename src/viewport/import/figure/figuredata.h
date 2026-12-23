@@ -159,6 +159,13 @@ struct FigureMesh {
     /// wearable fitted onto a figure (FigureImporter::loadWearable); empty for a figure's own
     /// zones and its post-load followers'.
     std::string           wearable;
+    /// The scene node of the FIGURE this zone's geometry came with — its `id` and its `name`
+    /// (FigureData::figureNodeId / figureNodeName): the figure's own for her zones, a follower's
+    /// for the zones merged in with it (her eyelashes). What a hierarchical MATERIAL PRESET
+    /// addresses a zone by (scene/materialpresetfile.h): two zones of one name — the figure's eye
+    /// moisture and her eyelash figure's — are told apart by it. Empty where not known.
+    std::string           figureNode;
+    std::string           figureNodeName;
 };
 
 /// One skeleton joint. `parent` indexes into FigureData::bones (-1 for the figure root). `origin` is

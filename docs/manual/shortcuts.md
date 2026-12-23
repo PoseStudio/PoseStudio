@@ -79,7 +79,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | --- | --- |
 | `Enter` in the search field | Search |
 | `F2` on a collection | Rename it |
-| Double-click an asset | Import it (a model, a figure, a Gaussian splat scene), put it on the selected zone (a saved or MaterialX material, a shader preset), apply it to the figure (a `.pose` file), open it (a `.pss` project), make it the environment (an `.hdr` or `.exr` panorama), follow it (a script link), or open it with its application |
+| Double-click an asset | Import it (a model, a figure, a Gaussian splat scene), put it on the selected zone (a saved or MaterialX material, a shader preset), put each of its surfaces on its zone (a material preset), apply it to the figure (a `.pose` file), open it (a `.pss` project), make it the environment (an `.hdr` or `.exr` panorama), follow it (a script link), or open it with its application |
 | Double-click a folder | Open the folder |
 | Drag a thumbnail | Reorder (in Favorites and Collections), or drop onto Favorites / a Collection in the tree |
 
@@ -132,7 +132,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | **+ Add Overlay** | Add an empty overlay over the zone's skin, to make into a tattoo, a mark or makeup on its card (see [Overlays](materials.md#overlays-tattoos-marks-and-makeup)) |
 | Click a small square on an overlay's card | Choose that row's image — the picture on Base Color, the mask on Opacity, the Metallic map, a Bump, Normal or Displacement image; right-click to remove the image or open its folder |
 | Right-click an overlay's name | **Rename…** it (Enter keeps the new name, Esc drops it) |
-| **Save** / **Import** (top right) | Save the zone's material to your library with its icon / put a saved material (`.psm`), a MaterialX material (`.mtlx`) or a shader preset (`.duf`) on the zone |
+| **Save** / **Import** (top right) | Save the zone's material to your library with its icon / put a saved material (`.psm`), a MaterialX material (`.mtlx`) or a shader preset (`.duf`) on the zone, or a material preset's surfaces on their zones |
 | **Reset Zone** / **Reset All Zones** | Return the zone — or every zone — to the imported material, values and texture maps, as one undo step; overlays stay |
 
 ## Materials Library tab

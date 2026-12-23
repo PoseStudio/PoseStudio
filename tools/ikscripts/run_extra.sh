@@ -95,7 +95,7 @@ scene_of() {
         materials/sg_cube)           scene="$assets/sg_scalar.gltf" ;;
         materials/textured_cube)     scene="$assets/sg_textured.gltf" ;;
         materials/showcase)          scene="$assets/showcase.gltf"; extra=("SHEET_COLS=3") ;;
-        materials/materialx|materials/save|materials/store|materials/shaderpreset)
+        materials/materialx|materials/save|materials/store|materials/shaderpreset|materials/materialpreset)
                                      scene="$assets/showcase.gltf"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
         materials/normal_convention) scene="$assets/wall.obj"

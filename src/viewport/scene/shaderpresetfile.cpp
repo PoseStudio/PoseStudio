@@ -1184,35 +1184,27 @@ std::string textOf(const std::vector<std::uint8_t>& bytes) {
 
 } // namespace
 
-bool isShaderPreset(const std::vector<std::uint8_t>& bytes) {
+std::string presetHeadText(const std::vector<std::uint8_t>& bytes) {
     // The asset's type is said in the document's first lines: those alone are looked at (and, of
     // a compressed document, those alone inflated).
-    static constexpr std::string_view kType = "\"preset_shader\"";
     if (isGzip(bytes)) {
-        return gunzipHead(bytes.data(), bytes.size(), kSniffText).find(kType) != std::string::npos;
+        return gunzipHead(bytes.data(), bytes.size(), kSniffText);
     }
-    const std::string_view head(reinterpret_cast<const char*>(bytes.data()), std::min(bytes.size(), kSniffText));
-    return head.find(kType) != std::string_view::npos;
+    return std::string(reinterpret_cast<const char*>(bytes.data()), std::min(bytes.size(), kSniffText));
 }
 
-bool isShaderPresetFile(const std::string& path) {
-    // The head of the file is enough (see isShaderPreset): this is asked of every `.duf` opened
-    // from a library — a figure, a scene — before the importer that reads it whole.
+std::vector<std::uint8_t> presetFileHead(const std::string& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
-        return false;
+        return {};
     }
     std::vector<std::uint8_t> head(kSniffFile);
     file.read(reinterpret_cast<char*>(head.data()), static_cast<std::streamsize>(head.size()));
     head.resize(static_cast<std::size_t>(std::max<std::streamsize>(file.gcount(), 0)));
-    return !head.empty() && isShaderPreset(head);
+    return head;
 }
 
-bool readShaderPreset(const std::vector<std::uint8_t>& bytes, const MaterialParams& standing, ShaderPresetMaterial& out, std::string& error,
-                      const ShaderPresetMapMean& mapMean) {
-    out = ShaderPresetMaterial();
-    error.clear();
-    nlohmann::json root;
+bool parsePresetDocument(const std::vector<std::uint8_t>& bytes, nlohmann::json& root, std::string& error) {
     try {
         std::string text = textOf(bytes);
         if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF && static_cast<unsigned char>(text[1]) == 0xBB &&
@@ -1221,7 +1213,7 @@ bool readShaderPreset(const std::vector<std::uint8_t>& bytes, const MaterialPara
         }
         root = nlohmann::json::parse(text);
     } catch (const PresetTooLarge&) {
-        error = "The file is too large to be a shader preset (it holds more than 256 MB of text).";
+        error = "The file is too large to be a preset (it holds more than 256 MB of text).";
         return false;
     } catch (const std::exception& e) {
         error = std::string("The file is not a preset this version can read: ") + e.what();
@@ -1231,11 +1223,33 @@ bool readShaderPreset(const std::vector<std::uint8_t>& bytes, const MaterialPara
         error = "The file is not a preset this version can read.";
         return false;
     }
+    return true;
+}
+
+bool isShaderPreset(const std::vector<std::uint8_t>& bytes) {
+    return presetHeadText(bytes).find("\"preset_shader\"") != std::string::npos;
+}
+
+bool isShaderPresetFile(const std::string& path) {
+    // The head of the file is enough (see isShaderPreset): this is asked of every `.duf` opened
+    // from a library — a figure, a scene — before the importer that reads it whole.
+    const std::vector<std::uint8_t> head = presetFileHead(path);
+    return !head.empty() && isShaderPreset(head);
+}
+
+bool readShaderPreset(const std::vector<std::uint8_t>& bytes, const MaterialParams& standing, ShaderPresetMaterial& out, std::string& error,
+                      const ShaderPresetMapMean& mapMean) {
+    out = ShaderPresetMaterial();
+    error.clear();
+    nlohmann::json root;
+    if (!parsePresetDocument(bytes, root, error)) {
+        return false;
+    }
     const std::string type = root.contains("asset_info") ? stringOf(root["asset_info"], "type") : std::string();
     if (type != "preset_shader") {
         if (type == "preset_material" || type == "preset_hierarchical_material") {
-            error = "This is a material preset made for one object's own named surfaces, not a shader preset. Only a shader preset - "
-                    "one surface, for whatever it is applied to - can be put on a zone.";
+            error = "This is a material preset - an object's own named surfaces, all at once - not a shader preset of one surface "
+                    "(it is applied to the object, not to a zone).";
         } else {
             error = "This file is not a shader preset" + (type.empty() ? std::string(".") : " (it is a \"" + type + "\" file).");
         }

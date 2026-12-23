@@ -41,8 +41,9 @@
  *
  * WHAT IS NOT: a preset made for another shader (a custom shader graph, an older renderer's
  * surface) is refused with a message — its look lives in shader code, not in values this
- * reader could carry. A material preset of asset type `preset_material` (one object's named
- * surfaces, all at once) is another kind of file and is refused too.
+ * reader could carry. A MATERIAL preset (asset type `preset_material` or
+ * `preset_hierarchical_material`: one object's named surfaces, all at once) is another kind of
+ * file, read by materialpresetfile.h; this reader refuses it.
  *
  * Like materialfile.h this is a codec of BYTES in, values out: the caller reads the file and
  * finds the maps — a map comes back as the URI the file wrote ("/Runtime/Textures/…",
@@ -56,6 +57,7 @@
 #include "materialparams.h"
 
 #include <glm/glm.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -105,6 +107,23 @@ bool isShaderPresetFile(const std::string& path);
 /// are a partial preset of settings that cannot be applied one by one.
 bool readShaderPreset(const std::vector<std::uint8_t>& bytes, const MaterialParams& standing, ShaderPresetMaterial& out, std::string& error,
                       const ShaderPresetMapMean& mapMean = {});
+
+// --- What a content library's preset readers share (this reader and materialpresetfile.h) ------
+
+/// The first few kilobytes of a preset document's TEXT — of a compressed one only those are
+/// inflated —, where its asset type is said: what a `.duf` file is routed by. Empty for bytes
+/// that are a damaged stream. Never throws.
+std::string presetHeadText(const std::vector<std::uint8_t>& bytes);
+
+/// The head of the file at @p path (UTF-8): its first 64 KB, enough for presetHeadText whether
+/// it is compressed or not. Empty for a file that cannot be read.
+std::vector<std::uint8_t> presetFileHead(const std::string& path);
+
+/// A preset document's bytes (gzip-compressed or plain) parsed into @p root: a byte-order mark
+/// passed over, no more than 256 MB of text inflated (a few kilobytes of a compressed stream can
+/// be gigabytes of it). False with a human-readable @p error ("too large", "not a preset this
+/// version can read: …").
+bool parsePresetDocument(const std::vector<std::uint8_t>& bytes, nlohmann::json& root, std::string& error);
 
 } // namespace pose
 

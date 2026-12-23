@@ -17,6 +17,8 @@
 #include "vulkanwindow.h"
 
 #include "figureimportservice.h"
+#include "importprogress.h"     // reportImportFailure, importDialogParent: a material preset that could not be applied
+#include "materialpresetfile.h" // isMaterialPresetFile: a .duf of an object's surfaces is applied, not imported
 #include "importformats.h"
 #include "riggedimportservice.h"
 #include "splatimportservice.h"
@@ -34,6 +36,7 @@
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QMessageBox>
 #include <QSize>
 #include <QTimer>
 #include <QVulkanInstance>
@@ -374,6 +377,28 @@ bool VulkanWindow::runImport(const PendingImport& import, bool showProgress) {
         if (WearableInfo wearable; isWearableFile(import.path, &wearable)) {
             ok = fitHairFile(import.path, showProgress, &wearable);
             break;
+        }
+        // A MATERIAL PRESET (an object's named surfaces) is no figure either: it is put on what is
+        // in the scene (vulkanwindow_materialpreset.cpp) — its own undo step, its own document mark.
+        if (import.path.endsWith(QStringLiteral(".duf"), Qt::CaseInsensitive) && isMaterialPresetFile(import.path.toStdString())) {
+            QString     why;
+            int         missing = 0;
+            QStringList notes;
+            const bool  applied = applyMaterialPreset(import.path, &why, &missing, nullptr, &notes);
+            if (!applied) {
+                reportImportFailure(showProgress, tr("Material Preset Not Applied"), import.path, why);
+            } else if (showProgress && (missing > 0 || !notes.isEmpty())) {
+                QStringList said;
+                if (missing > 0) {
+                    said << tr("%n texture file(s) of the preset could not be used: not found under the content folders, nor by name "
+                               "beside the preset or in its library - or found, and not readable as an image. Those slots were left "
+                               "empty.", nullptr, missing);
+                }
+                said << notes;
+                QMessageBox::information(importDialogParent(), tr("Material Preset"), said.join(QStringLiteral("\n\n")));
+            }
+            requestUpdate();
+            return applied; // (true when the scene changed; its own undo entry marked the document)
         }
         // (By extension: a native figure file, or a rigged character in an interchange file —
         // FBX, glTF / GLB, USD — conformed to the rig standard on the way in, see

@@ -580,6 +580,7 @@ add_executable(
     src/viewport/vulkanwindow_materials.cpp # the Materials tab's side: the view, the edit bracket, the texture slots (decode + bake + upload)
     src/viewport/vulkanwindow_render.cpp  # the scene captured for a render engine (captureRenderScene)
     src/viewport/vulkanwindow_materialfile.cpp # a material saved (.psm), its ball icon rendered, a saved one applied
+    src/viewport/vulkanwindow_materialpreset.cpp # a .duf material preset (an object's named surfaces) put on the scene: each surface on its zone, one undo step
     src/viewport/vulkanwindow_lights.cpp  # the light objects: the list as an undoable edit, a marker's drag
     src/viewport/vulkanwindow_traced.cpp  # the Rendered mode: the render engine's picture kept in step with the scene
     src/viewport/vulkanwindow_toon.cpp    # the cartoon renderer: its settings as an undoable edit, a Cartoon render
@@ -774,6 +775,8 @@ add_executable(
     src/viewport/scene/textureuploadcache.h
     src/viewport/scene/mesh.cpp          # one material group: buffers, material set, draw
     src/viewport/scene/mesh.h
+    src/viewport/scene/importedmaterial.cpp # a zone's material as the import hands it over (the Mesh's and a material preset's one reading)
+    src/viewport/scene/importedmaterial.h
     src/viewport/scene/correctiveset.cpp # a model's GPU-blended pose correctives (delta table + weights)
     src/viewport/scene/breastdent.cpp    # THE DENT: a limb's impression in a breast's drawn skin (read against the limbs' skin, drawn as a corrective)
     src/viewport/scene/correctiveset.h
@@ -821,6 +824,8 @@ add_executable(
     src/viewport/scene/materialxml.h
     src/viewport/scene/shaderpresetfile.cpp # a content library's shader preset (.duf) read as a material: values + map URIs
     src/viewport/scene/shaderpresetfile.h
+    src/viewport/scene/materialpresetfile.cpp # a content library's MATERIAL preset (.duf): every named surface of an object, per zone
+    src/viewport/scene/materialpresetfile.h
     src/viewport/scene/materialball.cpp  # the ball a saved material is pictured on: its mesh, and the built-in ball shader
     src/viewport/scene/materialball.h
     # (The Armature, scene/armature*.cpp, and scene/ik/ are the library posestudio_ik: see

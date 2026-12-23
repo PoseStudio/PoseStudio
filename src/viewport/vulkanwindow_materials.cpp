@@ -53,6 +53,7 @@
 #include "texturedecode.h"
 #include "texturegutters.h"
 #include "overlaycompositor.h"
+#include "parallelfor.h"
 #include "scene.h"
 
 #include <QDateTime>
@@ -64,6 +65,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <map>
+#include <set>
 
 namespace pose {
 
@@ -361,7 +363,7 @@ std::shared_ptr<const DecodedImage> VulkanWindow::OverlayBake::put(const std::st
 
 bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const std::string& source,
                                     std::shared_ptr<const DecodedImage>& plain, int& channel, const MaterialParams* standing,
-                                    DecodedSources* decodedInBatch) {
+                                    DecodedSources* decodedInBatch, const FillUnion* fillUnion) {
     // The slot's new PLAIN image: the imported one back, a file decoded, or none.
     plain.reset();
     channel = 0;
@@ -384,6 +386,24 @@ bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const 
                                 : nullptr;
         const bool   fill = materialMapIsGutterFilled(map) && zone != nullptr &&
                             !movesMapsAcrossUvs(standing != nullptr ? *standing : zone->material());
+        // … and against WHICH zones' islands: this zone's, or — in a batch over several zones that
+        // read the file (fillUnion) — all of theirs, as the import fills an atlas.
+        std::vector<int> fillZones;
+        if (fill) {
+            if (fillUnion != nullptr) {
+                if (const auto it = fillUnion->find(path); it != fillUnion->end()) {
+                    for (const int other : it->second) {
+                        if (other >= 0 && static_cast<std::size_t>(other) < owner->meshCount()) {
+                            fillZones.push_back(other);
+                        }
+                    }
+                }
+            }
+            if (std::find(fillZones.begin(), fillZones.end(), mesh) == fillZones.end()) {
+                fillZones.push_back(mesh);
+            }
+            std::sort(fillZones.begin(), fillZones.end());
+        }
         // ONE FILE, SEVERAL SLOTS: a packed image — occlusion, roughness and metalness in the
         // channels of one file, as a MaterialX or glTF material has them — is the source of three
         // slots, and decoded (and filled) per slot it cost three 4K decodes and three images kept
@@ -391,11 +411,18 @@ bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const 
         // slots that read the same file the same way take the SAME image: the channel is the
         // slot's own, not the image's. The key is everything that decides the pixels — the file,
         // the inversion, the mask decode (and which channel a mask was cut from) against the
-        // plain one, and the fill.
+        // plain one, and the fill with the zones it was made against (a batch may span zones).
         std::string cacheKey;
         if (decodedInBatch != nullptr) {
+            std::string filled;
+            if (fill) {
+                filled = "#f";
+                for (const int other : fillZones) {
+                    filled += std::to_string(other) + ",";
+                }
+            }
             cacheKey = path + (inverted ? "?inv" : "") +
-                       (map == MaterialMap::Opacity ? "#mask" + std::to_string(wanted) : std::string("#rgba")) + (fill ? "#f" : "");
+                       (map == MaterialMap::Opacity ? "#mask" + std::to_string(wanted) : std::string("#rgba")) + filled;
             if (const auto known = decodedInBatch->find(cacheKey); known != decodedInBatch->end()) {
                 plain = known->second;
                 channel = map == MaterialMap::Opacity ? 0 : wanted;
@@ -403,7 +430,26 @@ bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const 
             }
         }
         std::shared_ptr<DecodedImage> decoded;
-        if (map == MaterialMap::Opacity) {
+        bool                          readAhead = false;
+        if (m_predecoded != nullptr) {
+            // (Decoded ahead, across the cores: the image is TAKEN — it is changed in place below,
+            // so an earlier taker of a file several decodes read gets a copy. A file that could
+            // not be read ahead is not read again.)
+            if (const auto ahead = m_predecoded->find(rawDecodeKey(path, map, wanted)); ahead != m_predecoded->end()) {
+                if (ahead->second.uses > 1 && ahead->second.image) {
+                    decoded = std::make_shared<DecodedImage>(*ahead->second.image);
+                    --ahead->second.uses;
+                } else {
+                    decoded = std::move(ahead->second.image);
+                    m_predecoded->erase(ahead);
+                }
+                channel = map == MaterialMap::Opacity ? 0 : wanted;
+                readAhead = true;
+            }
+        }
+        if (readAhead) {
+            // (decoded above)
+        } else if (map == MaterialMap::Opacity) {
             if (wanted != 0) {
                 const std::shared_ptr<DecodedImage> image = decodeTextureFile(path);
                 decoded = image ? channelAsMask(*image, wanted) : nullptr;
@@ -437,7 +483,12 @@ bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const 
         // before anything is derived from the image, so the packed and baked bindings and the
         // overlays' composites start from a filled picture and no edit step fills anything.
         if (fill) {
-            fillImageGutters(decoded->pixels, decoded->width, decoded->height, {{&zone->cpuVertices(), &zone->cpuIndices()}});
+            std::vector<UvMeshRef> users;
+            for (const int other : fillZones) {
+                const Mesh& user = owner->mesh(static_cast<std::size_t>(other));
+                users.push_back({&user.cpuVertices(), &user.cpuIndices()});
+            }
+            fillImageGutters(decoded->pixels, decoded->width, decoded->height, users);
             for (auto it = m_gutterFilled.begin(); it != m_gutterFilled.end();) {
                 it = it->second.expired() ? m_gutterFilled.erase(it) : std::next(it);
             }
@@ -451,6 +502,72 @@ bool VulkanWindow::decodeSlotSource(int model, int mesh, MaterialMap map, const 
     return true;
 }
 
+std::string VulkanWindow::rawDecodeKey(const std::string& path, MaterialMap map, int channel) {
+    return path + (map == MaterialMap::Opacity ? "#mask" + std::to_string(channel) : std::string("#rgba"));
+}
+
+VulkanWindow::Predecoded VulkanWindow::decodeAhead(
+    int model, const std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>>& changes,
+    const std::vector<MaterialParams>& materials) const {
+    Predecoded   ahead;
+    const Model* owner = m_renderer ? scene().modelOrNull(model) : nullptr;
+    if (owner == nullptr) {
+        return ahead;
+    }
+    // What decodeSlotSource will read, and the distinct images it will make of each file — by
+    // whether it is gutter-filled and whether it is inverted (its own decisions, made the same way).
+    struct Wanted {
+        std::string                path;
+        MaterialMap                map = MaterialMap::BaseColor;
+        int                        channel = 0;
+        std::set<std::pair<bool, bool>> variants; // (filled, inverted)
+    };
+    std::map<std::string, Wanted> wanted;
+    for (const auto& [mesh, zoneChanges] : changes) {
+        if (mesh < 0 || static_cast<std::size_t>(mesh) >= owner->meshCount()) {
+            continue;
+        }
+        const MaterialParams& carried = static_cast<std::size_t>(mesh) < materials.size() ? materials[static_cast<std::size_t>(mesh)]
+                                                                                           : owner->mesh(static_cast<std::size_t>(mesh)).material();
+        for (const auto& [map, source] : zoneChanges) {
+            if (source.empty() || source == kImportedTexture) {
+                continue;
+            }
+            int               channel = 0;
+            bool              inverted = false;
+            const std::string path = textureSourcePath(source, &channel, &inverted);
+            Wanted&           w = wanted[rawDecodeKey(path, map, channel)];
+            w.path = path;
+            w.map = map;
+            w.channel = channel;
+            w.variants.insert({materialMapIsGutterFilled(map) && !movesMapsAcrossUvs(carried), inverted});
+        }
+    }
+    std::vector<const Wanted*> files;
+    for (const auto& [key, w] : wanted) {
+        files.push_back(&w);
+    }
+    raiseImageAllocationLimit();
+    std::vector<std::shared_ptr<DecodedImage>> decoded(files.size());
+    parallelFor(static_cast<int>(files.size()), [&files, &decoded](int i) {
+        const Wanted& w = *files[static_cast<std::size_t>(i)];
+        std::shared_ptr<DecodedImage>& out = decoded[static_cast<std::size_t>(i)];
+        if (w.map != MaterialMap::Opacity) {
+            out = decodeTextureFile(w.path);
+        } else if (w.channel != 0) {
+            const std::shared_ptr<DecodedImage> image = decodeTextureFile(w.path);
+            out = image ? channelAsMask(*image, w.channel) : nullptr;
+        } else {
+            out = decodeMaskFile(w.path);
+        }
+    });
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        ahead[rawDecodeKey(files[i]->path, files[i]->map, files[i]->channel)] = {std::move(decoded[i]),
+                                                                                 static_cast<int>(files[i]->variants.size())};
+    }
+    return ahead;
+}
+
 bool VulkanWindow::applySlotSource(int model, int mesh, MaterialMap map, const std::string& source) {
     std::shared_ptr<const DecodedImage> plain;
     int                                 channel = 0;
@@ -462,17 +579,19 @@ bool VulkanWindow::applySlotSource(int model, int mesh, MaterialMap map, const s
 }
 
 std::vector<MaterialMap> VulkanWindow::applySlotSources(int model, int mesh, const std::vector<std::pair<MaterialMap, std::string>>& changes,
-                                                        OverlayBake& bake, const MaterialParams* standing) {
+                                                        OverlayBake& bake, const MaterialParams* standing, DecodedSources* decoded,
+                                                        const FillUnion* fillUnion) {
     // Decode first, bind after: bound one at a time, each slot of a packed binding would pack and
     // upload the map again with the partners it found (the parameter map up to four times). With
     // every new image known, each slot of a group derives the SAME bound image — made once (the
     // bake) and uploaded once (SlotUploads).
     std::vector<MaterialMap> unread;
     PendingSlots             pending;
-    DecodedSources           decoded; // (a file several of the slots read is decoded once: decodeSlotSource)
+    DecodedSources           own; // (a file several of the slots read is decoded once: decodeSlotSource)
+    DecodedSources&          batch = decoded != nullptr ? *decoded : own;
     for (const auto& [map, source] : changes) {
         PendingSlots::Slot& slot = pending.bySlot[static_cast<std::size_t>(map)];
-        if (decodeSlotSource(model, mesh, map, source, slot.plain, slot.channel, standing, &decoded)) {
+        if (decodeSlotSource(model, mesh, map, source, slot.plain, slot.channel, standing, &batch, fillUnion)) {
             slot.set = true;
         } else {
             unread.push_back(map);
@@ -485,6 +604,36 @@ std::vector<MaterialMap> VulkanWindow::applySlotSources(int model, int mesh, con
         }
     }
     return unread;
+}
+
+VulkanWindow::FillUnion VulkanWindow::fillUnionOf(
+    int model, const std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>>& changes,
+    const std::vector<MaterialParams>& materials) const {
+    FillUnion    zones;
+    const Model* owner = m_renderer ? scene().modelOrNull(model) : nullptr;
+    if (owner == nullptr) {
+        return zones;
+    }
+    for (const auto& [mesh, zoneChanges] : changes) {
+        if (mesh < 0 || static_cast<std::size_t>(mesh) >= owner->meshCount()) {
+            continue;
+        }
+        const MaterialParams& carried = static_cast<std::size_t>(mesh) < materials.size() ? materials[static_cast<std::size_t>(mesh)]
+                                                                                           : owner->mesh(static_cast<std::size_t>(mesh)).material();
+        if (movesMapsAcrossUvs(carried)) {
+            continue; // (its maps are read unfilled: decodeSlotSource)
+        }
+        for (const auto& [map, source] : zoneChanges) {
+            if (!materialMapIsGutterFilled(map) || source.empty() || source == kImportedTexture) {
+                continue;
+            }
+            std::vector<int>& users = zones[textureSourcePath(source)];
+            if (std::find(users.begin(), users.end(), mesh) == users.end()) {
+                users.push_back(mesh);
+            }
+        }
+    }
+    return zones;
 }
 
 void VulkanWindow::rebindSlot(int model, int mesh, MaterialMap map, OverlayBake& bake) {
@@ -754,26 +903,44 @@ void VulkanWindow::applyMaterialTextures(int model, const std::vector<MaterialPa
     const std::vector<MaterialParams> now = scene().captureMaterials(model);
     const std::size_t                 count = std::min(now.size(), materials.size());
     OverlayBake                       bake;
+    // The slots whose source differs, zone by zone — first all of them, so that a file several
+    // zones read (a character's atlas, after a material preset) is decoded ONCE and filled
+    // against all of their islands (fillUnionOf), as the import made it.
+    std::vector<std::pair<int, std::vector<std::pair<MaterialMap, std::string>>>> changed;
+    for (std::size_t mesh = 0; mesh < count; ++mesh) {
+        std::vector<std::pair<MaterialMap, std::string>> changes;
+        for (int m = 0; m < kMaterialMapCount; ++m) {
+            const std::string& source = materials[mesh].maps[static_cast<std::size_t>(m)].source;
+            if (source != now[mesh].maps[static_cast<std::size_t>(m)].source) {
+                changes.emplace_back(static_cast<MaterialMap>(m), source);
+            }
+        }
+        changed.emplace_back(static_cast<int>(mesh), std::move(changes));
+    }
+    const FillUnion fills = fillUnionOf(model, changed, materials);
+    DecodedSources  decoded;
+    // (The files read ahead, across the cores: a redo of a material preset is a few dozen maps.)
+    Predecoded ahead = decodeAhead(model, changed, materials);
+    m_predecoded = &ahead;
+    struct Release {
+        Predecoded*& at;
+        ~Release() { at = nullptr; }
+    } release{m_predecoded};
     for (std::size_t mesh = 0; mesh < count; ++mesh) {
         const std::vector<MaterialOverlay>& before = now[mesh].overlays;
         const std::vector<MaterialOverlay>& wanted = materials[mesh].overlays;
         scene().setMeshOverlays(model, static_cast<int>(mesh), wanted);
         // The slots whose source differs, as ONE batch (a packed binding is made once for all of
         // its slots that change) …
-        std::vector<std::pair<MaterialMap, std::string>> changes;
+        const std::vector<std::pair<MaterialMap, std::string>>& changes = changed[mesh].second;
         bool parametersBound = false; // (the roughness and the metalness share one binding: once is enough)
-        for (int m = 0; m < kMaterialMapCount; ++m) {
-            const MaterialMap  map = static_cast<MaterialMap>(m);
-            const std::string& source = materials[mesh].maps[static_cast<std::size_t>(m)].source;
-            if (source != now[mesh].maps[static_cast<std::size_t>(m)].source) {
-                changes.emplace_back(map, source);
-                parametersBound = parametersBound || map == MaterialMap::Roughness || map == MaterialMap::Metalness;
-            }
+        for (const auto& [map, source] : changes) {
+            parametersBound = parametersBound || map == MaterialMap::Roughness || map == MaterialMap::Metalness;
         }
         // (A file that has gone: the slot keeps what it has — the warning says which. The maps
         // are decoded for the material the zone is about to carry: its Tiling decides the
         // gutter fill.)
-        applySlotSources(model, static_cast<int>(mesh), changes, bake, &materials[mesh]);
+        applySlotSources(model, static_cast<int>(mesh), changes, bake, &materials[mesh], &decoded, &fills);
         // … then the slots whose source stands and whose overlays differ.
         for (const MaterialMap map : kOverlaySlots) {
             const std::size_t m = static_cast<std::size_t>(map);
