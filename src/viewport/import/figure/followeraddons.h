@@ -35,6 +35,7 @@ namespace pose {
 
 struct FigureData;
 struct FigureMesh;
+struct FitSurface;
 struct GeometryData;
 
 /// One follower addon a character preset asks to be loaded after it: the wearable figure file plus
@@ -77,9 +78,23 @@ void followParentShape(FigureData& addon, const std::vector<glm::vec3>& baseCage
 /// cage vertices within a reach that grows with its distance from the skin — a continuous shift, so
 /// that a strand's points move alike (followParentShape's nearest vertex rippled them). No-op when
 /// @p baseCage or the addon is empty; POSESTUDIO_WEARABLE_FOLLOW_NEAREST is followParentShape.
+///
+/// AND THE CLEARANCE IT KEEPS, given her skin as @p keepClearanceOf (FitSurface): no vertex ends
+/// nearer her skin than it was MODELLED to the base figure's. Each vertex within reach of her skin
+/// is read, BEFORE it is moved, against the base figure's render surface — the nearest spot of
+/// skin and its height over it (how it was modelled: a scalp cap a fifth of a millimetre over the
+/// skull, a strand's root a few millimetres inside it) — and, moved, against THAT SPOT where her
+/// morphed skin has it; one that has come nearer is pushed out along her skin by the difference,
+/// one that has come clearer is left alone.
+/// The follow places a vertex within a few tenths of a millimetre of where the skin under it went,
+/// and a cap's whole clearance is a few tenths: left to the follow, about a tenth of a cap's
+/// vertices ended UNDER a shaped head, where her skin won the depth test in patches (2026-12-21).
+/// On an unmorphed figure the two readings agree and nothing moves. Null, or an empty surface:
+/// the follow alone. POSESTUDIO_WEARABLE_NO_CLEARANCE=1 is the follow alone (the fit as it was).
 void followWearableShape(FigureData& addon, const std::vector<glm::vec3>& baseCage,
                          const std::vector<glm::vec3>& cageDeltas,
-                         const std::vector<uint8_t>& eligibleCageVerts);
+                         const std::vector<uint8_t>& eligibleCageVerts,
+                         const FitSurface* keepClearanceOf = nullptr);
 
 /// Merges @p addon into @p parent: meshes appended with their joints remapped into the merged
 /// skeleton (shared bones by NAME resolve to the parent's; follower-only bones are appended) and

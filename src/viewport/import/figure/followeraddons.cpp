@@ -19,7 +19,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 
 namespace pose {
@@ -261,6 +264,192 @@ namespace {
 /// does and as it did at first (POSESTUDIO_WEARABLE_FOLLOW_NEAREST; followWearableShape's note).
 const bool kWearableFollowNearest = envSet("POSESTUDIO_WEARABLE_FOLLOW_NEAREST");
 
+/// A/B lever: a wearable is fitted by the follow alone, with no clearance kept (POSESTUDIO_WEARABLE_NO_CLEARANCE).
+const bool kWearableNoClearance = envSet("POSESTUDIO_WEARABLE_NO_CLEARANCE");
+/// POSESTUDIO_WEARABLE_FIT_TRACE=1 prints, per zone, what the clearance keep found and moved.
+const bool kWearableFitTrace = envSet("POSESTUDIO_WEARABLE_FIT_TRACE");
+
+/// THE KEEP'S REACH (native cm): a vertex further than this from her skin, as modelled, keeps the
+/// follow's place — out there the follow's reach is wide and a strand's own collision keeps it
+/// off her; the cap, the roots and the hair lying on her are within it. Also the search's limit.
+constexpr float kClearanceReach = 4.0f;
+/// The cells her triangles are kept in (native cm).
+constexpr float kSurfaceCell = 1.0f;
+
+/// Her skin as triangles in cells, with a vertex normal per welded vertex: the signed distance of
+/// a point to it, and the surface's own normal at the nearest point (for the sign, and the way
+/// out). The sign is the interpolated vertex normal's: continuous across the triangles' edges,
+/// where a face normal alone is ambiguous at a crease.
+struct SkinSurface {
+    const std::vector<glm::vec3>& pos;
+    const std::vector<uint32_t>&  tris;
+    std::vector<glm::vec3>        normal; ///< per vertex, unit (area-weighted faces)
+    std::vector<glm::vec3>        lo, hi;  ///< per triangle box
+    std::unordered_map<uint64_t, std::vector<uint32_t>> cells;
+
+    SkinSurface(const std::vector<glm::vec3>& positions, const std::vector<uint32_t>& triangles,
+                const std::vector<glm::vec3>* orientLike)
+        : pos(positions), tris(triangles) {
+        normal.assign(pos.size(), glm::vec3(0.0f));
+        const std::size_t count = tris.size() / 3;
+        lo.resize(count);
+        hi.resize(count);
+        for (std::size_t t = 0; t < count; ++t) {
+            const glm::vec3& a = pos[tris[3 * t]];
+            const glm::vec3& b = pos[tris[3 * t + 1]];
+            const glm::vec3& c = pos[tris[3 * t + 2]];
+            glm::vec3 n = glm::cross(b - a, c - a); // area-weighted
+            if (orientLike != nullptr) {
+                // (The base surface's faces are turned as her morphed surface's normals say: the
+                // same triangles, a little moved, so the two never disagree by much.)
+                const glm::vec3 ref = (*orientLike)[tris[3 * t]] + (*orientLike)[tris[3 * t + 1]] + (*orientLike)[tris[3 * t + 2]];
+                if (glm::dot(n, ref) < 0.0f) {
+                    n = -n;
+                }
+            }
+            normal[tris[3 * t]] += n;
+            normal[tris[3 * t + 1]] += n;
+            normal[tris[3 * t + 2]] += n;
+            lo[t] = glm::min(a, glm::min(b, c));
+            hi[t] = glm::max(a, glm::max(b, c));
+            for (int x = cellOf(lo[t].x); x <= cellOf(hi[t].x); ++x) {
+                for (int y = cellOf(lo[t].y); y <= cellOf(hi[t].y); ++y) {
+                    for (int z = cellOf(lo[t].z); z <= cellOf(hi[t].z); ++z) {
+                        cells[key(x, y, z)].push_back(static_cast<uint32_t>(t));
+                    }
+                }
+            }
+        }
+        for (glm::vec3& n : normal) {
+            const float len = glm::length(n);
+            n = len > 1e-20f ? n / len : glm::vec3(0.0f, 1.0f, 0.0f);
+        }
+    }
+
+    static int cellOf(float x) { return static_cast<int>(std::floor(x / kSurfaceCell)); }
+    static uint64_t key(int x, int y, int z) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(x + 0x100000)) << 42) ^
+               (static_cast<uint64_t>(static_cast<uint32_t>(y + 0x100000)) << 21) ^
+               static_cast<uint64_t>(static_cast<uint32_t>(z + 0x100000));
+    }
+
+    /// The closest point of triangle (a, b, c) to p, with its barycentric weights (Ericson).
+    static glm::vec3 closestOnTriangle(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c,
+                                       const glm::vec3& p, glm::vec3& bary) {
+        const glm::vec3 ab = b - a, ac = c - a, ap = p - a;
+        const float     d1 = glm::dot(ab, ap), d2 = glm::dot(ac, ap);
+        if (d1 <= 0.0f && d2 <= 0.0f) { bary = glm::vec3(1.0f, 0.0f, 0.0f); return a; }
+        const glm::vec3 bp = p - b;
+        const float     d3 = glm::dot(ab, bp), d4 = glm::dot(ac, bp);
+        if (d3 >= 0.0f && d4 <= d3) { bary = glm::vec3(0.0f, 1.0f, 0.0f); return b; }
+        const float vc = d1 * d4 - d3 * d2;
+        if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+            const float v = d1 / (d1 - d3);
+            bary = glm::vec3(1.0f - v, v, 0.0f);
+            return a + v * ab;
+        }
+        const glm::vec3 cp = p - c;
+        const float     d5 = glm::dot(ab, cp), d6 = glm::dot(ac, cp);
+        if (d6 >= 0.0f && d5 <= d6) { bary = glm::vec3(0.0f, 0.0f, 1.0f); return c; }
+        const float vb = d5 * d2 - d1 * d6;
+        if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+            const float w = d2 / (d2 - d6);
+            bary = glm::vec3(1.0f - w, 0.0f, w);
+            return a + w * ac;
+        }
+        const float va = d3 * d6 - d5 * d4;
+        if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+            const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            bary = glm::vec3(0.0f, 1.0f - w, w);
+            return b + w * (c - b);
+        }
+        const float denom = 1.0f / (va + vb + vc);
+        const float v = vb * denom, w = vc * denom;
+        bary = glm::vec3(1.0f - v - w, v, w);
+        return a + ab * v + ac * w;
+    }
+
+    struct Reading {
+        bool      found = false;
+        float     signedDistance = 0.0f; ///< + outside her skin, − inside: the height over the spot along its normal
+        glm::vec3 normal{0.0f};          ///< the surface's own at the nearest point, unit
+        uint32_t  triangle = 0;          ///< the spot: the nearest triangle ...
+        glm::vec3 bary{0.0f};            ///< ... and the nearest point's weights on its corners
+    };
+
+    /// The SAME SPOT on this surface: the point of @p triangle at @p bary and the interpolated
+    /// normal there — where a spot of the base figure's skin stands on hers.
+    void spot(uint32_t triangle, const glm::vec3& bary, glm::vec3& point, glm::vec3& unitNormal) const {
+        const uint32_t a = tris[3 * triangle], b = tris[3 * triangle + 1], c = tris[3 * triangle + 2];
+        point = bary.x * pos[a] + bary.y * pos[b] + bary.z * pos[c];
+        glm::vec3   n = bary.x * normal[a] + bary.y * normal[b] + bary.z * normal[c];
+        const float len = glm::length(n);
+        unitNormal = len > 1e-12f ? n / len : normal[a];
+    }
+
+    /// The nearest point of the surface to @p p within kClearanceReach: its signed distance and
+    /// the normal there. The cells are visited ring by ring, and the search ends once no unvisited
+    /// cell can hold a nearer point (a cell in ring r + 1 is a whole r cells away).
+    Reading read(const glm::vec3& p) const {
+        Reading  out;
+        float    best = std::numeric_limits<float>::max();
+        uint32_t bestTri = 0;
+        glm::vec3 bestBary(0.0f), bestPoint(0.0f);
+        const int cx = cellOf(p.x), cy = cellOf(p.y), cz = cellOf(p.z);
+        const int rings = static_cast<int>(std::ceil(kClearanceReach / kSurfaceCell));
+        for (int r = 0; r <= rings; ++r) {
+            if (best <= static_cast<float>(r) * kSurfaceCell) {
+                break; // nothing unvisited can be nearer
+            }
+            for (int x = cx - r; x <= cx + r; ++x) {
+                for (int y = cy - r; y <= cy + r; ++y) {
+                    for (int z = cz - r; z <= cz + r; ++z) {
+                        if (std::max(std::abs(x - cx), std::max(std::abs(y - cy), std::abs(z - cz))) != r) {
+                            continue; // (the ring's shell alone)
+                        }
+                        const auto it = cells.find(key(x, y, z));
+                        if (it == cells.end()) {
+                            continue;
+                        }
+                        for (const uint32_t t : it->second) {
+                            // (A triangle whose box stands further than the best so far cannot win.)
+                            const glm::vec3 gap = glm::max(lo[t] - p, glm::max(p - hi[t], glm::vec3(0.0f)));
+                            if (glm::dot(gap, gap) >= best * best) {
+                                continue;
+                            }
+                            glm::vec3       bary;
+                            const glm::vec3 q = closestOnTriangle(pos[tris[3 * t]], pos[tris[3 * t + 1]], pos[tris[3 * t + 2]], p, bary);
+                            const float     d = glm::length(q - p);
+                            if (d < best) {
+                                best = d;
+                                bestTri = t;
+                                bestBary = bary;
+                                bestPoint = q;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (best > kClearanceReach) {
+            return out;
+        }
+        glm::vec3 n = bestBary.x * normal[tris[3 * bestTri]] + bestBary.y * normal[tris[3 * bestTri + 1]] + bestBary.z * normal[tris[3 * bestTri + 2]];
+        const float len = glm::length(n);
+        if (len < 1e-12f) {
+            return out;
+        }
+        n /= len;
+        out.found = true;
+        out.normal = n;
+        out.signedDistance = glm::dot(p - bestPoint, n);
+        out.triangle = bestTri;
+        out.bary = bestBary;
+        return out;
+    }
+};
+
+
 /// THE SMOOTH FOLLOW'S REACH (native cm): a point's shift is the weighted mean of the cage vertices
 /// within kFollowSpread times its distance from the nearest one, plus kFollowLeast — a centimetre
 /// and a half on the skin itself (two or three cage vertices on a head), wider the further off the
@@ -382,7 +571,8 @@ struct CageCells {
 // reach is a centimetre and a half: a cap follows the skull as before, to the cage's own detail.
 void followWearableShape(FigureData& addon, const std::vector<glm::vec3>& baseCage,
                          const std::vector<glm::vec3>& cageDeltas,
-                         const std::vector<uint8_t>& eligibleCageVerts) {
+                         const std::vector<uint8_t>& eligibleCageVerts,
+                         const FitSurface* keepClearanceOf) {
     if (kWearableFollowNearest) {
         followParentShape(addon, baseCage, cageDeltas, eligibleCageVerts);
         return;
@@ -412,11 +602,64 @@ void followWearableShape(FigureData& addon, const std::vector<glm::vec3>& baseCa
         // (Nothing within the reach: there is no such point — the reach takes in the nearest.)
         return total > 1.0e-12 ? glm::vec3(sum / total) : glm::vec3(0.0f);
     };
+    // THE CLEARANCE KEPT (the header): her skin as two sets of positions over one set of triangles,
+    // her render surface welded by subdivided-cage vertex — as the base figure's, and as hers — so
+    // a vertex's modelled clearance and its clearance now are measured alike, and the push is along
+    // her skin's own normal at the nearest point: out of a crease, never across it.
+    const bool keep = !kWearableNoClearance && keepClearanceOf != nullptr && !keepClearanceOf->empty() &&
+                      keepClearanceOf->morphed.size() == keepClearanceOf->base.size();
+    std::unique_ptr<SkinSurface> now, modelled;
+    if (keep) {
+        now = std::make_unique<SkinSurface>(keepClearanceOf->morphed, keepClearanceOf->triangles, nullptr);
+        modelled = std::make_unique<SkinSurface>(keepClearanceOf->base, keepClearanceOf->triangles, &now->normal);
+    }
     for (FigureMesh& mesh : addon.meshes) {
+        std::vector<float> pushed(keep && kWearableFitTrace ? mesh.vertices.size() : 0, 0.0f);
+        std::vector<float> deficit(keep && kWearableFitTrace ? mesh.vertices.size() : 0, 0.0f);
         parallelFor(static_cast<int>(mesh.vertices.size()), [&](int vi) {
             Vertex& v = mesh.vertices[static_cast<std::size_t>(vi)];
+            // (Read where it was MODELLED, before it moves.)
+            const SkinSurface::Reading was = keep ? modelled->read(v.pos) : SkinSurface::Reading{};
             v.pos += shiftAt(v.pos);
+            if (!was.found) {
+                return; // no clearance to keep: modelled out of reach of the skin
+            }
+            // The spot of skin the vertex was modelled over, where HER skin has it: the vertex's
+            // height over it now, along its normal, against its modelled height. One reading of
+            // one spot — read against the nearest point of each surface in turn, the two heights
+            // carried the triangulation's own scallop (a smooth card over facets) at different
+            // places, and the push varied a tenth of a millimetre from vertex to vertex: a card
+            // lying on the forehead came out faintly rumpled (the rounding cut it a fifth more).
+            glm::vec3 spotNow, normalNow;
+            now->spot(was.triangle, was.bary, spotNow, normalNow);
+            const float short_ = was.signedDistance - glm::dot(v.pos - spotNow, normalNow);
+            if (!deficit.empty()) {
+                deficit[static_cast<std::size_t>(vi)] = short_;
+            }
+            if (short_ <= 0.0f) {
+                return; // as clear as modelled, or clearer
+            }
+            v.pos += normalNow * short_;
+            if (!pushed.empty()) {
+                pushed[static_cast<std::size_t>(vi)] = short_;
+            }
         });
+        if (!pushed.empty()) {
+            std::size_t moved = 0;
+            double      sum = 0.0;
+            float       most = 0.0f, deepest = 0.0f;
+            for (std::size_t i = 0; i < pushed.size(); ++i) {
+                deepest = std::max(deepest, deficit[i]);
+                if (pushed[i] > 0.0f) {
+                    ++moved;
+                    sum += pushed[i];
+                    most = std::max(most, pushed[i]);
+                }
+            }
+            std::fprintf(stderr, "[wearable] %s: %zu of %zu vertices came nearer her skin than modelled, pushed out %.2f mm on average, %.2f at most\n",
+                         mesh.materialZone.c_str(), moved, mesh.vertices.size(), moved ? 10.0 * sum / static_cast<double>(moved) : 0.0,
+                         static_cast<double>(10.0f * most));
+        }
     }
 }
 

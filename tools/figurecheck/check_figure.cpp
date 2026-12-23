@@ -1277,6 +1277,107 @@ void checkWearableFollow() {
           detail);
 }
 
+// --- 37b. The clearance a wearable keeps: no vertex nearer her skin than it was modelled ---
+void checkWearableClearance() {
+    checktool::section("a wearable keeps its modelled clearance over a shaped figure (a scalp cap a fifth of a millimetre over the skull)");
+    // Her skin: a 20 x 20 cm patch of cage, flat as the base figure's (y = 0) and, morphed, a hill
+    // a centimetre high in its middle, falling to nothing 6 cm out — the cage is the surface here
+    // (a level of subdivision changes nothing of the question). Wound so its normal is +y.
+    pose::FitSurface       surface;
+    std::vector<glm::vec3> cage, deltas;
+    const int              n = 21;
+    const auto             hillAt = [](float x, float z) {
+        const float r2 = (x * x + z * z) / 36.0f;
+        return r2 < 1.0f ? (1.0f - r2) * (1.0f - r2) : 0.0f;
+    };
+    for (int ix = 0; ix < n; ++ix) {
+        for (int iz = 0; iz < n; ++iz) {
+            const float x = -10.0f + static_cast<float>(ix), z = -10.0f + static_cast<float>(iz);
+            cage.push_back(glm::vec3(x, 0.0f, z));
+            deltas.push_back(glm::vec3(0.0f, hillAt(x, z), 0.0f));
+            surface.base.push_back(cage.back());
+            surface.morphed.push_back(cage.back() + deltas.back());
+        }
+    }
+    for (int ix = 0; ix + 1 < n; ++ix) {
+        for (int iz = 0; iz + 1 < n; ++iz) {
+            const uint32_t a = static_cast<uint32_t>(ix * n + iz), b = static_cast<uint32_t>((ix + 1) * n + iz);
+            const uint32_t c = static_cast<uint32_t>((ix + 1) * n + iz + 1), d = static_cast<uint32_t>(ix * n + iz + 1);
+            surface.triangles.insert(surface.triangles.end(), {a, c, b, a, d, c});
+        }
+    }
+    const std::vector<uint8_t> eligible(cage.size(), 1);
+    // The hill's height under a point, as the TRIANGLES have it (the keep measures against them).
+    const auto surfaceAt = [&](float x, float z) {
+        const float fx = x + 10.0f, fz = z + 10.0f;
+        const int   ix = std::min(std::max(static_cast<int>(std::floor(fx)), 0), n - 2);
+        const int   iz = std::min(std::max(static_cast<int>(std::floor(fz)), 0), n - 2);
+        const float u = fx - static_cast<float>(ix), w = fz - static_cast<float>(iz);
+        const float ha = hillAt(-10.0f + static_cast<float>(ix), -10.0f + static_cast<float>(iz));
+        const float hb = hillAt(-10.0f + static_cast<float>(ix + 1), -10.0f + static_cast<float>(iz));
+        const float hc = hillAt(-10.0f + static_cast<float>(ix + 1), -10.0f + static_cast<float>(iz + 1));
+        const float hd = hillAt(-10.0f + static_cast<float>(ix), -10.0f + static_cast<float>(iz + 1));
+        return u >= w ? ha + u * (hb - ha) + w * (hc - hb) : ha + w * (hd - ha) + u * (hc - hd); // (a, c, b) / (a, d, c)
+    };
+    // A scalp cap modelled 0.2 mm over the flat skull, and four more vertices: one modelled 5 mm
+    // INSIDE the skull, one 2 cm over it, one 3 cm over it, and one 10 cm up.
+    pose::FigureData hair;
+    hair.meshes.resize(1);
+    std::vector<pose::Vertex>& cap = hair.meshes[0].vertices;
+    for (int ix = -8; ix <= 8; ++ix) {
+        for (int iz = -8; iz <= 8; ++iz) {
+            pose::Vertex v{};
+            v.pos = glm::vec3(0.5f * static_cast<float>(ix), 0.02f, 0.5f * static_cast<float>(iz));
+            cap.push_back(v);
+        }
+    }
+    const std::size_t capCount = cap.size();
+    for (const float y : {-0.5f, 2.0f, 3.0f, 10.0f}) {
+        pose::Vertex v{};
+        v.pos = glm::vec3(0.25f, y, 0.25f);
+        cap.push_back(v);
+    }
+    const auto over = [&](const pose::Vertex& v) { return v.pos.y - surfaceAt(v.pos.x, v.pos.z); };
+    // The follow alone (as the fit was), then the follow with the clearance kept, each on a copy.
+    pose::FigureData followed = hair, kept = hair;
+    pose::followWearableShape(followed, cage, deltas, eligible, nullptr);
+    pose::followWearableShape(kept, cage, deltas, eligible, &surface);
+    const std::vector<pose::Vertex>& f = followed.meshes[0].vertices;
+    const std::vector<pose::Vertex>& k = kept.meshes[0].vertices;
+    float deepestFollowed = 0.0f, least = std::numeric_limits<float>::max(), most = 0.0f, moved = 0.0f;
+    std::size_t pushed = 0, lowered = 0;
+    for (std::size_t i = 0; i < capCount; ++i) {
+        deepestFollowed = std::max(deepestFollowed, -over(f[i]));
+        const float h = over(k[i]);
+        least = std::min(least, h);
+        if (k[i].pos.y > f[i].pos.y + 1e-6f) {
+            ++pushed;
+            moved = std::max(moved, k[i].pos.y - f[i].pos.y);
+            most = std::max(most, h); // (a PUSHED vertex lands at its modelled clearance exactly)
+        } else if (k[i].pos.y < f[i].pos.y - 1e-6f) {
+            ++lowered;
+        }
+    }
+    char detail[360];
+    std::snprintf(detail, sizeof detail,
+                  "the follow alone leaves the cap %.3f mm under the hill at the deepest; with the clearance kept the cap stands %.3f mm "
+                  "over the skin at the least, a pushed vertex %.3f mm at the most (%zu of %zu vertices pushed, by %.3f mm at most, %zu pulled in); the vertex modelled 5 mm inside ends %.2f mm "
+                  "inside (%.2f by the follow), 2 cm over ends %.2f over (%.2f), 3 cm %.2f (%.2f), 10 cm %.3f (%.3f)",
+                  static_cast<double>(deepestFollowed * 10.0f), static_cast<double>(least * 10.0f), static_cast<double>(most * 10.0f), pushed, capCount,
+                  static_cast<double>(moved * 10.0f), lowered, static_cast<double>(-over(k[capCount]) * 10.0f), static_cast<double>(-over(f[capCount]) * 10.0f),
+                  static_cast<double>(over(k[capCount + 1]) * 10.0f), static_cast<double>(over(f[capCount + 1]) * 10.0f),
+                  static_cast<double>(over(k[capCount + 2]) * 10.0f), static_cast<double>(over(f[capCount + 2]) * 10.0f),
+                  static_cast<double>(over(k[capCount + 3]) * 10.0f), static_cast<double>(over(f[capCount + 3]) * 10.0f));
+    check(deepestFollowed > 0.005f, "the follow alone leaves part of the cap UNDER the shaped skull (the fault the keep is for)", detail);
+    check(least >= 0.02f - 0.001f, "with the clearance kept no vertex of the cap is nearer the skin than its modelled 0.2 mm", detail);
+    check(most <= 0.022f, "... and a pushed vertex lands AT its modelled clearance (within a slope's own hundredths), never past it", detail);
+    check(pushed > 0 && pushed < capCount && lowered == 0, "... the vertices the follow left short were pushed, the rest left where the follow put them, none pulled in", detail);
+    check(std::abs(-over(k[capCount]) - 0.5f) <= 0.003f, "a vertex modelled 5 mm inside the skull is kept 5 mm inside, no further", detail);
+    check(over(k[capCount + 1]) >= 2.0f - 0.003f && over(k[capCount + 1]) <= over(f[capCount + 1]) + 0.2f, "a vertex modelled 2 cm over it stands 2 cm over it", detail);
+    check(over(k[capCount + 2]) >= 3.0f - 0.003f, "a vertex modelled 3 cm over it stands 3 cm over it", detail);
+    check(std::abs(k[capCount + 3].pos.y - f[capCount + 3].pos.y) <= 1e-6f, "a vertex modelled out of the keep's reach (10 cm up) keeps the follow's place", detail);
+}
+
 // --- 38. Wearables: loaded against the figure they are fitted onto, subdivided as their files say ---
 void checkWearables(const fs::path& library, const fs::path& presets) {
     // The library's follower — the Lashes, one quad — fitted onto the figure as a WEARABLE: a scene
@@ -1518,6 +1619,7 @@ int runChecks() {
     checkModelStep(library, presets);
     checkWearables(library, presets);
     checkWearableFollow();
+    checkWearableClearance();
 
     return checktool::finish();
 }

@@ -215,6 +215,64 @@ void resolveZoneUvSets(const GeometryData& geo, const nlohmann::json& root, cons
     }
 }
 
+
+// HER SKIN AS A SURFACE for the clearance a wearable keeps (FitSurface, figuredata.h): the render
+// triangles of her own visible, unmasked zones — read before any follower is merged in — welded
+// by subdivided-cage vertex, at their morphed places and at the places the subdivision gives the
+// UNMORPHED cage: her morph deltas carried over the subdivision's own stencils (the correctives'
+// carry, over one dense field), taken off the morphed positions. Catmull-Clark is linear, so that
+// is the base figure's render surface to the rounding, with no second subdivision.
+FitSurface buildFitSurface(const SubdivisionResult& sub, std::size_t cageVertexCount,
+                           const std::vector<glm::vec3>& cageDeltas, const std::vector<FigureMesh>& meshes) {
+    FitSurface surface;
+    if (sub.vertexCount == 0) {
+        return surface;
+    }
+    std::vector<PoseCorrective> carried(1);
+    carried[0].deltas.reserve(cageDeltas.size());
+    for (std::size_t i = 0; i < cageDeltas.size() && i < cageVertexCount; ++i) {
+        if (glm::dot(cageDeltas[i], cageDeltas[i]) > 0.0f) {
+            carried[0].deltas.emplace_back(static_cast<uint32_t>(i), cageDeltas[i]);
+        }
+    }
+    carryCorrectivesToSubdivided(sub, cageVertexCount, carried);
+    std::vector<glm::vec3> delta(sub.vertexCount, glm::vec3(0.0f));
+    for (const auto& [index, d] : carried[0].deltas) {
+        if (index < delta.size()) {
+            delta[index] = d;
+        }
+    }
+    surface.morphed.assign(sub.vertexCount, glm::vec3(0.0f));
+    surface.base.assign(sub.vertexCount, glm::vec3(0.0f));
+    std::vector<uint8_t> placed(sub.vertexCount, 0);
+    for (const FigureMesh& zone : meshes) {
+        // (A hidden zone, a clear shell or a masked card is no skin a wearable keeps off: the
+        // followers' projection draws the same line at opacity 0.06.)
+        if (zone.material.opacity <= 0.06f || !zone.material.opacityMapPath.empty() || zone.baseVertex.size() != zone.vertices.size()) {
+            continue;
+        }
+        for (std::size_t i = 0; i < zone.vertices.size(); ++i) {
+            const uint32_t b = zone.baseVertex[i];
+            if (b < sub.vertexCount && !placed[b]) {
+                surface.morphed[b] = zone.vertices[i].pos;
+                surface.base[b] = zone.vertices[i].pos - delta[b];
+                placed[b] = 1;
+            }
+        }
+        for (std::size_t i = 0; i + 2 < zone.indices.size(); i += 3) {
+            const uint32_t a = zone.baseVertex[zone.indices[i]];
+            const uint32_t b = zone.baseVertex[zone.indices[i + 1]];
+            const uint32_t c = zone.baseVertex[zone.indices[i + 2]];
+            if (a < sub.vertexCount && b < sub.vertexCount && c < sub.vertexCount && a != b && b != c && a != c) {
+                surface.triangles.push_back(a);
+                surface.triangles.push_back(b);
+                surface.triangles.push_back(c);
+            }
+        }
+    }
+    return surface;
+}
+
 FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool includeAddons,
                           const std::string& nodeId = {});
 
@@ -591,8 +649,15 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     // follower is, as a model of its own (FigureImporter::loadWearable), with no re-import of her.
     if (includeAddons) {
         AddonProjection projection = buildAddonProjection(geo, baseCagePositions, out.meshes);
+        // (Her skin as a surface, read off her own zones before the followers join them; an
+        // unmorphed figure needs none: a wearable keeps its clearance by construction there.)
+        FitSurface surface;
+        if (projection.anyDelta) {
+            surface = buildFitSurface(sub, geo.positions.size(), projection.cageDeltas, out.meshes);
+        }
         mergePostLoadAddons(out, root, projection, baseCagePositions, resolver, presetDir);
         auto basis = std::make_shared<FigureFitBasis>();
+        basis->surface = std::move(surface);
         basis->baseCage = std::move(baseCagePositions);
         basis->cageDeltas = std::move(projection.cageDeltas);
         basis->eligibleCageVerts = std::move(projection.eligibleCageVerts);
@@ -649,7 +714,8 @@ FigureData FigureImporter::loadWearable(const std::string& path, const std::vect
             // (A populated graft is a vendor's fit in place, as for a follower: not projected. A
             // wearable stands off her skin, so its follow is the SMOOTH one: followWearableShape.)
             if (basis.anyDelta && !data.graftPopulated) {
-                followWearableShape(data, basis.baseCage, basis.cageDeltas, basis.eligibleCageVerts);
+                followWearableShape(data, basis.baseCage, basis.cageDeltas, basis.eligibleCageVerts,
+                                    &basis.surface); // (... and no vertex nearer her skin than modelled)
             }
             mergeAddonFigure(out, std::move(data));
             fitted = true;

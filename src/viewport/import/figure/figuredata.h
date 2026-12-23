@@ -228,6 +228,19 @@ struct ShapeReport {
 /// brought into the scene in her units and at her place on the floor (toModelData's `fitTo`) —
 /// with no re-import of her. Native centimetres throughout but `floorShift`, which toModelData
 /// fills in world units.
+/// HER SKIN AS A SURFACE, for the clearance a wearable fitted onto her keeps (followeraddons.h:
+/// keepWearableClearance): her own visible, unmasked zones' render triangles over ONE vertex per
+/// subdivided-cage vertex (a seam's copies welded), each vertex at its MORPHED place and at the
+/// place it would have with no morph (the subdivision's own stencils carried over her morph deltas:
+/// Catmull-Clark is linear, so that IS the base figure's render surface). Native cm, before her
+/// scale and floor shift. Empty for an unmorphed figure.
+struct FitSurface {
+    std::vector<glm::vec3> morphed;  ///< Per welded vertex: where her skin is (cm).
+    std::vector<glm::vec3> base;     ///< Per welded vertex: where the base figure's skin was (cm).
+    std::vector<uint32_t>  triangles; ///< Index triples into the two lists.
+    bool empty() const { return triangles.empty(); }
+};
+
 struct FigureFitBasis {
     std::vector<glm::vec3>  baseCage;          ///< Her cage's positions before her morphs (cm).
     std::vector<glm::vec3>  cageDeltas;        ///< Per cage vertex: morphed − base (cm).
@@ -240,6 +253,8 @@ struct FigureFitBasis {
     /// How far toModelData moved her DOWN to put her on the floor (world units: the y subtracted
     /// from every vertex and bone; 0 where she stood on it as authored). A wearable is moved alike.
     float                   floorShift = 0.0f;
+    /// Her skin, morphed and as the base figure's, for the clearance keep (FitSurface).
+    FitSurface              surface;
 };
 
 /// One imported figure: its per-zone meshes plus the skeleton and the pose correctives. The skin
