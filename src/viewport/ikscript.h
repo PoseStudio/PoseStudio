@@ -29,6 +29,7 @@
 
 #include <glm/glm.hpp>
 
+#include "scene/postsettings.h" // PostSettings (the `post` command's undo bracket)
 #include "scene/toonsettings.h" // ToonSettings (the `toon` command's undo bracket)
 
 #include <memory>
@@ -101,6 +102,7 @@ struct IkScript {
     double      renderCompareCovered = 0.0;
     QImage      renderImage;         ///< The last render's picture (the `probe`'s reading)
     ToonSettings toonBefore;         ///< The cartoon settings before the last `toon` line (`toon undo` registers them)
+    PostSettings postBefore;         ///< The post processing before the last `post` line (`post undo` registers it)
     QImage      shotImage;           ///< The last `shot`'s picture (`shot.darkest`, `shot.below.<n>`)
     QImage      shotReference;       ///< The shot kept by `shotref`: what `shot.fromref` / `shot.likeref` measure the last shot against
     QImage      shotBase;            ///< … and the shot kept by `shotbase`: the picture WITHOUT the thing compared (`shot.likeref`)

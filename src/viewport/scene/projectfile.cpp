@@ -434,6 +434,39 @@ bool readLight(const json& j, SceneLight& light, std::string& at) {
            readNamed(j, "castShadow", light.castShadow, at);
 }
 
+/// The `postProcessing` object (postsettings.h): every setting by its key from the settings' own
+/// table. Absent keeps the default; a value of the wrong type or a non-finite one rejects the
+/// file (@p at: which); one out of its range is brought into it.
+bool readPost(const json& j, PostSettings& post, std::string& at) {
+    if (!j.is_object()) {
+        at = "it is not an object";
+        return false;
+    }
+    for (const PostField& field : kPostFields) {
+        if (!readNamed(j, field.key, post.*field.member, at)) {
+            return false;
+        }
+    }
+    for (const PostColor& color : kPostColors) {
+        if (!readNamedVec3(j, color.key, post.*color.member, at)) {
+            return false;
+        }
+    }
+    if (!readNamed(j, kPostColoredGrainKey, post.coloredGrain, at)) {
+        return false;
+    }
+    // The color LUT by its file's path ("" or absent: none).
+    if (const auto lutIt = j.find(kPostLutKey); lutIt != j.end()) {
+        if (!lutIt->is_string()) {
+            at = std::string("\"") + kPostLutKey + "\" is not a file's path";
+            return false;
+        }
+        post.lutPath = lutIt->get<std::string>();
+    }
+    post = clampedPostSettings(post);
+    return true;
+}
+
 /// The `cartoon` object (toonsettings.h): every scalar and color by its key from the settings'
 /// own tables, the three switches by name. Absent keeps the default; a value of the wrong type
 /// or a non-finite one rejects the file (@p at: which); one out of its range is brought into it.
@@ -476,6 +509,116 @@ bool readView(const json& j, ProjectView& view, std::string& at) {
             return false;
         }
         view.shadeMode = it->get<std::string>();
+    }
+    return true;
+}
+
+/// One of a camera's choices, saved by its KEY (@p keys, @p count of them): absent = @p out as
+/// it is, a key this build does not know likewise (a newer build's projection opens as the
+/// default one); false on a value that is no text.
+template <typename Choice>
+bool readCameraChoice(const json& j, const char* name, const char* const* keys, int count, Choice& out, std::string& at) {
+    const auto it = j.find(name);
+    if (it == j.end()) {
+        return true;
+    }
+    if (!it->is_string()) {
+        at = std::string("\"") + name + "\" is not text";
+        return false;
+    }
+    const std::string key = it->get<std::string>();
+    for (int i = 0; i < count; ++i) {
+        if (key == keys[i]) {
+            out = static_cast<Choice>(i);
+        }
+    }
+    return true;
+}
+
+/// One scene camera (scenecamera.h): every field by name, absent = the struct's default; a value
+/// out of its range is brought into it (clampedCamera). False on a value of the wrong type or a
+/// non-finite one (@p at: which; camera.name is filled first, for the caller's message).
+/// (`manualExposure`, a switch, is how a project saved before the exposure MODES said Manual:
+/// read where the file names no `exposureMode`.)
+bool readSceneCamera(const json& j, SceneCamera& camera, std::string& at) {
+    if (!j.is_object()) {
+        at = "it is not an object";
+        return false;
+    }
+    if (const auto it = j.find("name"); it != j.end()) {
+        if (!it->is_string()) {
+            at = "\"name\" is not text";
+            return false;
+        }
+        camera.name = it->get<std::string>();
+    }
+    const bool read =
+        readNamedVec3(j, "position", camera.position, at) && readNamed(j, "turnDeg", camera.turnDeg, at) &&
+        readNamed(j, "tiltDeg", camera.tiltDeg, at) && readNamed(j, "rollDeg", camera.rollDeg, at) &&
+        readNamed(j, "focalLengthMm", camera.focalLengthMm, at) && readNamed(j, "sensorWidthMm", camera.sensorWidthMm, at) &&
+        readNamed(j, "shiftX", camera.shiftX, at) && readNamed(j, "shiftY", camera.shiftY, at) &&
+        readNamed(j, "clipNear", camera.clipNear, at) && readNamed(j, "clipFar", camera.clipFar, at) &&
+        readNamed(j, "depthOfField", camera.depthOfField, at) && readNamed(j, "fStop", camera.fStop, at) &&
+        readNamed(j, "focusDistance", camera.focusDistance, at) && readNamed(j, "blades", camera.blades, at) &&
+        readNamed(j, "bladeRotationDeg", camera.bladeRotationDeg, at) && readNamed(j, "anamorphic", camera.anamorphic, at) &&
+        readNamed(j, "shutterSpeed", camera.shutterSpeed, at) &&
+        readNamed(j, "iso", camera.iso, at) && readNamed(j, "exposureCompensation", camera.exposureCompensation, at) &&
+        readNamed(j, "bladeCurvature", camera.bladeCurvature, at) && readNamed(j, "temperatureK", camera.temperatureK, at) &&
+        readNamed(j, "tint", camera.tint, at) &&
+        readCameraChoice(j, "projection", kCameraProjectionKeys, kCameraProjectionCount, camera.projection, at) &&
+        readCameraChoice(j, "exposureMode", kCameraExposureKeys, kCameraExposureCount, camera.exposureMode, at);
+    if (!read) {
+        return false;
+    }
+    if (j.find("exposureMode") == j.end()) {
+        bool manual = false;
+        if (!readNamed(j, "manualExposure", manual, at)) {
+            return false;
+        }
+        if (manual) {
+            camera.exposureMode = CameraExposure::Manual;
+        }
+    }
+    camera = clampedCamera(camera);
+    return true;
+}
+
+/// The `views` object: `current` (a view's key, or "camera" with `camera`, an index) and one
+/// object per view that says where it stood. A key this build does not know is passed over; a
+/// value of the wrong type or a non-finite one rejects the file (@p at: which).
+bool readViews(const json& j, ProjectViews& views, std::string& at) {
+    if (!j.is_object()) {
+        at = "it is not an object";
+        return false;
+    }
+    views.present = true;
+    if (const auto it = j.find("current"); it != j.end()) {
+        if (!it->is_string()) {
+            at = "\"current\" is not text";
+            return false;
+        }
+        views.current = it->get<std::string>();
+    }
+    if (!readNamed(j, "camera", views.camera, at)) {
+        return false;
+    }
+    for (int slot = 0; slot < kProjectViewCount; ++slot) {
+        const auto it = j.find(kProjectViewKeys[slot]);
+        if (it == j.end()) {
+            continue;
+        }
+        ProjectViewFraming& framing = views.framings[static_cast<std::size_t>(slot)];
+        std::string         inner;
+        if (!it->is_object()) {
+            inner = "it is not an object";
+        } else if (readNamedVec3(*it, "target", framing.target, inner) && readNamed(*it, "yaw", framing.yaw, inner) &&
+                   readNamed(*it, "pitch", framing.pitch, inner) && readNamed(*it, "distance", framing.distance, inner) &&
+                   readNamed(*it, "roll", framing.roll, inner)) {
+            framing.present = true;
+            continue;
+        }
+        at = inQuotes(kProjectViewKeys[slot]) + ": " + inner;
+        return false;
     }
     return true;
 }
@@ -688,6 +831,22 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
     cartoon["irisCustom"] = doc.toon.irisCustom;
     root["cartoon"] = std::move(cartoon);
 
+    // The post processing (color, grading, lens effects, bloom, enhancement, film grain): every
+    // value by its key, the colors as arrays, the LUT by its file's path where one is chosen.
+    json postProcessing = json::object();
+    for (const PostField& field : kPostFields) {
+        postProcessing[field.key] = doc.post.*field.member;
+    }
+    for (const PostColor& color : kPostColors) {
+        const glm::vec3& c = doc.post.*color.member;
+        postProcessing[color.key] = json::array({c.x, c.y, c.z});
+    }
+    postProcessing[kPostColoredGrainKey] = doc.post.coloredGrain;
+    if (!doc.post.lutPath.empty()) {
+        postProcessing[kPostLutKey] = doc.post.lutPath;
+    }
+    root["postProcessing"] = std::move(postProcessing);
+
     const ProjectCamera& cam = doc.camera;
     root["camera"] = {
         {"target",   json::array({cam.target.x, cam.target.y, cam.target.z})},
@@ -696,6 +855,65 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
         {"distance", cam.distance},
         {"ortho",    cam.ortho},
     };
+
+    // The scene cameras (scenecamera.h): every field by name. (Written only where there are
+    // any: a scene without one saves as it always did.)
+    if (!doc.cameras.empty()) {
+        json cameras = json::array();
+        for (const SceneCamera& camera : doc.cameras) {
+            cameras.push_back({
+                {"name", camera.name},
+                {"position", json::array({camera.position.x, camera.position.y, camera.position.z})},
+                {"turnDeg", camera.turnDeg},
+                {"tiltDeg", camera.tiltDeg},
+                {"rollDeg", camera.rollDeg},
+                {"focalLengthMm", camera.focalLengthMm},
+                {"sensorWidthMm", camera.sensorWidthMm},
+                {"shiftX", camera.shiftX},
+                {"shiftY", camera.shiftY},
+                {"clipNear", camera.clipNear},
+                {"clipFar", camera.clipFar},
+                {"depthOfField", camera.depthOfField},
+                {"fStop", camera.fStop},
+                {"focusDistance", camera.focusDistance},
+                {"blades", camera.blades},
+                {"bladeRotationDeg", camera.bladeRotationDeg},
+                {"anamorphic", camera.anamorphic},
+                {"exposureMode", kCameraExposureKeys[static_cast<int>(camera.exposureMode)]},
+                {"shutterSpeed", camera.shutterSpeed},
+                {"iso", camera.iso},
+                {"exposureCompensation", camera.exposureCompensation},
+                {"projection", kCameraProjectionKeys[static_cast<int>(camera.projection)]},
+                {"bladeCurvature", camera.bladeCurvature},
+                {"temperatureK", camera.temperatureK},
+                {"tint", camera.tint},
+            });
+        }
+        root["cameras"] = std::move(cameras);
+    }
+
+    // The views: which one was looked through, and where each stood.
+    if (doc.views.present) {
+        json views = json::object();
+        views["current"] = doc.views.current;
+        if (doc.views.camera >= 0) {
+            views["camera"] = doc.views.camera;
+        }
+        for (int slot = 0; slot < kProjectViewCount; ++slot) {
+            const ProjectViewFraming& framing = doc.views.framings[static_cast<std::size_t>(slot)];
+            if (!framing.present) {
+                continue;
+            }
+            views[kProjectViewKeys[slot]] = {
+                {"target",   json::array({framing.target.x, framing.target.y, framing.target.z})},
+                {"yaw",      framing.yaw},
+                {"pitch",    framing.pitch},
+                {"distance", framing.distance},
+                {"roll",     framing.roll},
+            };
+        }
+        root["views"] = std::move(views);
+    }
 
     // The view: the shade mode BY NAME (ProjectView). A document that names none writes no
     // `view` at all — which is what a file from before the key reads as.
@@ -823,9 +1041,35 @@ bool readProjectFile(const std::string& path, ProjectDocument& doc, std::string&
         error = "malformed camera entry: " + at;
         return false;
     }
+    const auto camerasIt = root.find("cameras");
+    if (camerasIt != root.end()) {
+        if (!camerasIt->is_array()) {
+            error = "malformed document: \"cameras\" is not an array";
+            return false;
+        }
+        for (const json& entry : *camerasIt) {
+            SceneCamera camera;
+            if (!readSceneCamera(entry, camera, at)) {
+                error = "malformed camera entry " + std::to_string(read.cameras.size() + 1) + " of " + std::to_string(camerasIt->size()) +
+                        (camera.name.empty() ? std::string() : " (" + inQuotes(camera.name) + ")") + ": " + at;
+                return false;
+            }
+            read.cameras.push_back(std::move(camera));
+        }
+    }
+    const auto viewsIt = root.find("views");
+    if (viewsIt != root.end() && !readViews(*viewsIt, read.views, at)) {
+        error = "malformed views entry: " + at;
+        return false;
+    }
     const auto cartoonIt = root.find("cartoon");
     if (cartoonIt != root.end() && !readToon(*cartoonIt, read.toon, at)) {
         error = "malformed cartoon entry: " + at;
+        return false;
+    }
+    const auto postIt = root.find("postProcessing");
+    if (postIt != root.end() && !readPost(*postIt, read.post, at)) {
+        error = "malformed postProcessing entry: " + at;
         return false;
     }
     const auto viewIt = root.find("view");

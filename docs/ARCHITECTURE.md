@@ -277,10 +277,10 @@ beside it, rename / move / delete, `.zip` packages), `AssetScriptLink` (a conten
 read as the link it is, never run), and the tree and grid's delegates, drag controller and
 thumbnail loader. `assetpaths.h` and `assetnodeids.h` hold the module's shared vocabulary.
 
-**`src/properties/` — the six property tabs**, one class each: `TransformPanel`, `MaterialPanel`
+**`src/properties/` — the seven property tabs**, one class each: `TransformPanel`, `MaterialPanel`
 (several `.cpp` files, with `MaterialList` for its list of the object's materials — their selection and
 eyes — and `OverlayStack` for its overlays), `SoftBodyPanel`, `EnvironmentPanel`
-(with `HdriSelector`), `LightsPanel`, `ToonPanel` (the Cartoon tab). They are built from shared
+(with `HdriSelector`), `LightsPanel`, `CameraPanel` (the Camera tab: the scene's cameras), `ToonPanel` (the Cartoon tab). They are built from shared
 parts — `propertyrows.{h,cpp}` (the scroll column, groups, scrub rows, restore buttons, the label
 column), `colorswatch.{h,cpp}` (the color row and its dialog), `editbracket.h` (one undo entry a
 gesture) — and talk to the engine only through `ViewportWidget`.
@@ -311,7 +311,7 @@ settings it hands the stage), `enhancepanel_models.cpp` (the Model list, the fol
 download), `enhancepanel_device.cpp` (the Device list and the memory check),
 `enhancepanel_loras.cpp` (the two LoRA slots) and `enhancepanel_prompts.cpp` (the prompt boxes
 and the saved prompts), over `enhancepanel_detail.h`; the Cartoon tab is
-`ToonPanel` in `src/properties/`; and the PERFORMANCE tab ("monitor" in the code) is
+`ToonPanel` and the Post Processing tab `PostPanel`, both in `src/properties/`; and the PERFORMANCE tab ("monitor" in the code) is
 `MonitorPanel` (`monitorpanel.{h,cpp}`: it draws, and reads nothing itself) over
 `src/render/monitor/` — `ResourceSampler` (a reading a second on a thread of its own, the last
 half hour kept, with a mark where each render or AI pass began and ended — the graphs show
@@ -372,6 +372,7 @@ can run and the LoRAs for the model chosen (`civitailinks`). The first-use downl
 | The skeleton | `armature.h`, `armature*.cpp`, `armaturetypes.h`, `armaturesoftbody.h` | `Armature`: the pose, forward kinematics, dials, pins, the whole IK drag, the soft body. Standard library and GLM only. |
 | Materials | `materialparams`, `materialoverlay`, `overlaycompositor`, `materialjson`, `materialfile`, `materialxfile`, `shaderpresetfile`, `materialpresetfile`, `importedmaterial`, `materialball`, `meshdisplace` | The one canonical material (`MaterialParams`) and everything that reads, writes, layers or pictures it. |
 | Lighting | `lightingsettings.h`, `scenelight.h`, `environment` | The environment dials, the light objects, the CPU bake of a panorama into lighting maps. |
+| Views and cameras | `camera`, `scenecamera.h`, `cameralook`, `colorlut` (and `viewpreset.h`, `vulkanwindow_camera.cpp`, `vulkanwindow_cameras.cpp` one folder up) | `Camera` is the one orbit camera the viewport draws through: a framing (target, angles, distance, roll), a projection, a lens. `SceneCamera` is a camera the USER placed — a real camera's body, lens and settings as plain data, and what the numbers mean. `CameraLook` is what is done to the finished picture — the camera's share (its white balance, a fisheye's bend) and the SCENE's post processing (`postsettings.h`, `PostSettings`: color adjustments, a color LUT and three tints, the lens effects, bloom and halation, sharpening / clarity / texture / dehaze, film grain — every number one row of `kPostFields`, every color one of `kPostColors`; one set for the scene, edited on the Render window's Post Processing tab, `PostPanel` in `src/properties/`, and held by the window in `vulkanwindow_post.cpp`; `colorlut` reads a `.cube` table and caches it by its file) — drawn by `composite.frag` and `PostProcess`'s bloom, glow and detail passes in a Cartoon render (the composite's first set is the picture's sources and its 128-byte push block the lens; its SECOND set is the finish: a dynamic uniform block of the grade's numbers and the halation, detail and LUT textures), and by `applyCameraLook` and `bloomOfSource`, their twins on the processor, on a Cycles render. The post processing is the RENDERED picture's: the viewport's composite is handed the camera's share with the post processing at its defaults (`VulkanWindow::pushCameraLook`; a render's look is `renderLook()`), and the scripts' `postpreview on` lets it show the scene's, so its effects can be read off viewport shots. THE TWO MUST AGREE: a setting added to one is added to the other, and `render/post.txt` reads both at the same places. `RenderSession` keeps the render as it was before the look, so a finished render takes a changed look with no new render (`relook`), and the Post Processing tab's Compare shows it without the post processing (`unprocessedImage`; a Cartoon render's is drawn beside it, `CartoonPicture::unprocessed`). The window keeps a framing for each of its seven own views (Perspective and six flat ones, each left and come back to as it was) and puts the view or the scene camera being looked through onto the `Camera`; navigating through a scene camera writes back to it. |
 | The picture backdrop | `backdropimage`, `backdroplayer` | A photograph behind the figure (the Backdrop Mode `Image`): where it lies in the frame, its adjustments and blur — one arithmetic for the viewport and a render's plate — and the pipeline that draws it first in the scene pass, the floor shadow on it (`shaders/backdropimage.*`, `shaders/include/ground_shadow.glsl`, shared with the grid). |
 | The cartoon renderer | `toonsettings`, `toonmap*`, `zoneclass` | Its settings, the cartoon map (a texture redrawn in flat areas), what each material zone is to it. |
 | Soft body at import | `softbodyfields`, `foldcontact*`, `cpuskinning.h` | The per-vertex delta fields baked when a figure is imported. |
@@ -402,7 +403,10 @@ weights the file gave them. `hair.h` is
 the folder's map (its files, the model in words, what is built and what moves). `hairbuild.h`
 is what is built at import (`buildGuides`: the cards read in `haircards.cpp`; the locks, a guide
 per lock and each vertex's binding in `hairbuild.cpp`; a file's own chains of bones made into
-guides in `hairchains.cpp`; what they share in `hairbuild_detail.h`); `hairsim.h` is what moves (`hair::Sim`: its life and a tick in
+guides in `hairchains.cpp`; BRAIDS, each one rope with a guide of its own — told by a hairstyle's
+own chain of bones down a thin tube in `hairropes.cpp`, or read from their shape in
+`hairbraids.cpp`, which also hangs what RIDES the hair (beads, ties, tufts) on the guide it sits
+by; what they share in `hairbuild_detail.h`); `hairsim.h` is what moves (`hair::Sim`: its life and a tick in
 `hairsim.cpp`, one substep in its stages in `hairsubstep.cpp`, the chain's frames and the hair
 joints in `hairframes.cpp`, every constant of the motion with its reason in `hairsim_detail.h`);
 `hairround.h` is what is DRAWN (`roundCards`: a card cut finer along its length where it turns,
@@ -612,7 +616,7 @@ is given with each one, because a rule whose reason is known gets kept.
   needs as a plain struct (`rendering/ibldata.h`, `rendering/selectionstyle.h`).
 - **The rest of the application sees the viewport as `ViewportWidget`**, plus the plain-data
   headers of the core that describe what is edited (`materialparams.h`, `lightingsettings.h`,
-  `scenelight.h`, `toonsettings.h`, `jointtransform.h`, `shademode.h`). No file outside
+  `scenelight.h`, `scenecamera.h`, `toonsettings.h`, `jointtransform.h`, `shademode.h`). No file outside
   `src/viewport/` includes `vulkanwindow.h`. Something new the interface wants of the viewport is
   a function on `ViewportWidget` that forwards to the window.
 - **The render engine is reached only through `render/renderengineapi.h`:** plain structs and one
@@ -666,6 +670,7 @@ that exist:
 | Reading an environment lever | `util/envlever.h` |
 | Smoothstep; a loop over all cores; ASCII lower-casing | `util/smoothstep.h`, `util/parallelfor.h`, `util/asciilower.h` |
 | A gzip header; a spline through knots | `util/gzipheader.h`, `util/knotspline.h` |
+| The bloom's blur passes for a radius (the GPU's passes and the processor's twin read one rule) | `util/bloompasses.h` |
 | Composing a joint's Euler pose, and its inverse | `eulerMatrix` / `eulerFromMatrix` in `scene/ik/ikmath.h` |
 | Reading a bone's name (side, digit, twist words) | `scene/ik/namerules.h` |
 | Whether one body part's skin is inside another's, and which way is out | `scene/ik/skinshell.h` (the fields and probes), `IkRig::skinContacts` / `skinDepth` (`ik/ikrigskin.cpp`) |

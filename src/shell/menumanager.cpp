@@ -9,7 +9,7 @@
  * work), Import (one entry per format), Save / Load Pose and Quit; Edit → Undo/Redo (the
  * viewport's unified edit stack), Delete Selected Object, Add Light, the pose utilities (reset
  * joint/limb/pose, mirror pose/limb), Turn Joint with Mouse and Preferences; the whole View menu
- * (Show Skeleton, the axis views, Flip, Frame Selected and Home View — all with app-wide
+ * (Show Skeleton, Perspective View, the axis views, Flip, Reset View, Frame Selected — all with app-wide
  * shortcuts in Blender's numpad convention — and VR Mode); Render → Render Image / Show Render
  * Window; Help → the User Manual (F1), What's New, the release notes, Tutorials, Support, the
  * website link, Check for Updates, About, License and About Qt. The remaining entries (Save Copy,
@@ -39,6 +39,7 @@
 #include "recentprojectsmenu.h" // File → Open Recent
 #include "renderwindow.h"    // Render → Render Image: the Render window and its session
 #include "toonpanel.h"       // the Render window's Cartoon tab: the cartoon renderer's settings
+#include "postpanel.h"       // the Render window's Post Processing tab: lens effects, bloom, film grain
 #include "viewport/viewportwidget.h"
 #include "jointtransform.h" // pose::JointTransform: which of the joint-mode keys are live
 #include "vrsettings.h"      // VR Mode: can it start, and why not
@@ -246,6 +247,12 @@ void MenuManager::buildEditMenu() {
             if (viewportWidget) viewportWidget->addLight(kind);
         });
     }
+    // A SCENE CAMERA (the Camera tab lists and sets them): made of the view as it stands, named
+    // Camera 1, Camera 2 …, and looked through at once. Each is one of the View list's views.
+    QAction *addCameraAction = editMenu->addAction(tr("Add Camera"));
+    QObject::connect(addCameraAction, &QAction::triggered, mainWindow, [this]() {
+        if (viewportWidget) viewportWidget->addCamera();
+    });
     editMenu->addSeparator();
 
     // Pose utilities, on the ACTIVE figure (the one whose joint was last clicked). "Limb" = the
@@ -348,8 +355,10 @@ void MenuManager::buildViewMenu() {
         {tr("Top View"),    pose::AxisView::Top,    Qt::Key_7, Qt::Key_Home,     false},
         {tr("Bottom View"), pose::AxisView::Bottom, Qt::Key_7, Qt::Key_Home,     true},
     };
+    QAction *firstViewAction = nullptr; // (the Perspective View entry goes in before it, below)
     for (const AxisViewEntry& entry : axisViews) {
         QAction *action = viewMenu->addAction(entry.label);
+        if (!firstViewAction) firstViewAction = action;
         const Qt::KeyboardModifiers mods = entry.ctrl ? Qt::ControlModifier : Qt::NoModifier;
         action->setShortcuts({QKeySequence(mods | entry.rowKey),
                               QKeySequence(mods | Qt::KeypadModifier | entry.padKey)});
@@ -372,12 +381,23 @@ void MenuManager::buildViewMenu() {
     QObject::connect(frameSelectedAction, &QAction::triggered, mainWindow, [this]() {
         if (viewportWidget) viewportWidget->frameSelected();
     });
-    // Home View = the viewport's Home button: the default perspective three-quarter framing.
-    // On 5 — the centre of the numpad's view cluster (numpad 5 sends Clear with NumLock off).
-    QAction *homeViewAction = viewMenu->addAction(tr("Home View"));
-    homeViewAction->setShortcuts({QKeySequence(Qt::Key_5),
-                                  QKeySequence(Qt::KeypadModifier | Qt::Key_Clear)});
-    QObject::connect(homeViewAction, &QAction::triggered, mainWindow, [this]() {
+    // PERSPECTIVE VIEW: the free view, where the user left it (every view remembers where it
+    // stands). On 5 — the centre of the numpad's view cluster (numpad 5 sends Clear with NumLock
+    // off). It is listed first, as in the viewport's View list.
+    QAction *perspectiveViewAction = new QAction(tr("Perspective View"), viewMenu);
+    perspectiveViewAction->setShortcuts({QKeySequence(Qt::Key_5),
+                                         QKeySequence(Qt::KeypadModifier | Qt::Key_Clear)});
+    QObject::connect(perspectiveViewAction, &QAction::triggered, mainWindow, [this]() {
+        if (viewportWidget) viewportWidget->selectView(pose::ViewPreset::Perspective);
+    });
+    viewMenu->insertAction(firstViewAction, perspectiveViewAction);
+    // RESET VIEW = the viewport's Home button: the view being shown back at its own default
+    // (the Perspective view's three-quarter framing, a flat view square on and unturned, a
+    // camera at the default view of the scene).
+    QAction *resetViewAction = viewMenu->addAction(tr("Reset View"));
+    resetViewAction->setShortcuts({QKeySequence(Qt::ControlModifier | Qt::Key_5),
+                                   QKeySequence(Qt::ControlModifier | Qt::KeypadModifier | Qt::Key_Clear)});
+    QObject::connect(resetViewAction, &QAction::triggered, mainWindow, [this]() {
         if (viewportWidget) viewportWidget->resetView();
     });
 
@@ -663,6 +683,7 @@ pose::RenderWindow *MenuManager::openRenderWindow() {
             redo ? viewportWidget->redo() : viewportWidget->undo();
         }
     };
+    sources.postSettings = [this]() { return viewportWidget ? viewportWidget->postSettings() : pose::PostSettings(); };
     window->setSources(std::move(sources));
     if (viewportWidget && !m_cartoonPanelGiven) {
         // The Cartoon tab: made with the viewport whose cartoon renderer it sets (it reads the
@@ -670,6 +691,9 @@ pose::RenderWindow *MenuManager::openRenderWindow() {
         // (It has no Render button of its own: the window's renders a cartoon while it is in front.)
         m_cartoonPanelGiven = true;
         window->setCartoonPanel(new pose::ToonPanel(viewportWidget));
+        // … and the Post Processing tab, made the same way (its settings are the scene's, kept by
+        // the viewport, which previews them).
+        window->setPostPanel(new pose::PostPanel(viewportWidget));
     }
     return window;
 }

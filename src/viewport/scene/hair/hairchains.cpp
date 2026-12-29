@@ -210,10 +210,13 @@ float placeOnChain(const Guide& g, const ChainLine& line, const ChainShare& shar
 /// their bones are in (@p guideOfChain, -1: none), and gathers how far each stands across its chain
 /// into @p spreadOf.
 void bindChainZone(const MeshIn& mesh, const std::vector<ChainLine>& lines, const std::vector<int>& guideOfChain,
-                   const ChainOfBone& chainOfBone, const SpreadDirections& dirs, std::vector<std::vector<SpreadAt>>& spreadOf,
-                   const Build& out, std::vector<Binding>& bindings) {
+                   const ChainOfBone& chainOfBone, const SpreadDirections& dirs, const std::vector<char>* inLock,
+                   std::vector<std::vector<SpreadAt>>& spreadOf, const Build& out, std::vector<Binding>& bindings) {
     const std::size_t count = std::min({mesh.positions->size(), mesh.bones->size(), mesh.weights->size(), bindings.size()});
     for (std::size_t v = 0; v < count; ++v) {
+        if (inLock != nullptr && v < inLock->size() && (*inLock)[v] != 0) {
+            continue; // (a card of a lock's, in a zone read as cards too: the cards' step bound it)
+        }
         const auto [share, second] = chainSharesOf((*mesh.bones)[v], (*mesh.weights)[v], chainOfBone);
         if (share.chain < 0 || share.weight < kChainShareLeast) {
             continue; // (keeps its own skin)
@@ -282,18 +285,19 @@ void bindChainZone(const MeshIn& mesh, const std::vector<ChainLine>& lines, cons
 
 } // namespace
 
-void guidesFromChains(const BuildInput& in, float spacing, float scale, const PointGrid& cranium, std::vector<std::vector<SpreadAt>>& spreadOf,
-                      Build& out) {
+void guidesFromChains(const BuildInput& in, float spacing, float scale, const PointGrid& cranium, const std::vector<std::vector<char>>& inLock,
+                      std::vector<std::vector<SpreadAt>>& spreadOf, Build& out, std::vector<int>& guideOfChain) {
+    guideOfChain.assign(in.chains.size(), -1);
     if (in.chains.empty()) {
         return;
     }
     // Each chain's line, and a guide along it (numbered on after the cards' guides).
     const std::vector<ChainLine> lines = chainLines(in, scale);
-    std::vector<int>             guideOfChain(in.chains.size(), -1);
     ChainOfBone                  chainOfBone;
     for (std::size_t c = 0; c < in.chains.size(); ++c) {
         Guide      g;
         const bool made = chainGuide(lines[c], spacing, scale, cranium, g);
+        g.rope = in.chains[c].rope;
         if (kChainTrace) {
             const int held = static_cast<int>(std::count_if(g.held.begin(), g.held.end(), [](float h) { return h >= 0.999f; }));
             std::fprintf(stderr, "[hair-chain] %zu: %zu bone(s) from %d, %zu joint(s)%s, line %zu point(s) %.1f mm: %s (%zu nodes, %d held)\n", c,
@@ -321,7 +325,8 @@ void guidesFromChains(const BuildInput& in, float spacing, float scale, const Po
         if (mesh.bones == nullptr || mesh.weights == nullptr || mesh.positions == nullptr) {
             continue;
         }
-        bindChainZone(mesh, lines, guideOfChain, chainOfBone, dirs, spreadOf, out, out.bindings[m]);
+        bindChainZone(mesh, lines, guideOfChain, chainOfBone, dirs, m < inLock.size() && !inLock[m].empty() ? &inLock[m] : nullptr, spreadOf, out,
+                      out.bindings[m]);
     }
 }
 

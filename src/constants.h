@@ -58,6 +58,11 @@ namespace Constants {
     // a backdrop to the library browsers (assets/assetpaths.h): listed as an asset with itself as
     // its thumbnail, and set as the backdrop by a double-click.
     inline constexpr const char* LIBRARY_BACKDROPS_DIRNAME = "Backdrops";
+    // THE COLOR LUTS (2026-12-28): color grading tables (.cube) the Render window's Post
+    // Processing tab lists under Color LUT. In both libraries; in the built-in one its first
+    // level says where the tables come from ("LUTs/PoseStudio/..."), as "HDRIs/Poly Haven" does.
+    // A table a user imports on the tab is copied into the user library's folder of this name.
+    inline constexpr const char* LIBRARY_LUTS_DIRNAME = "LUTs";
 
     // THE BUILT-IN ASSET LIBRARY — the one that ships with the application and holds its stock
     // content, one folder per kind of asset: Reflex/ (the base figures, named after PoseStudio's
@@ -187,6 +192,11 @@ namespace Constants {
     inline constexpr const char* PREF_RENDER_TAB = "RenderWindowTab";
     /// Where a backdrop picture was last chosen (the Environment tab's Picture row, Browse…).
     inline constexpr const char* PREF_LAST_BACKDROP_DIR = "LastBackdropDir";
+    /// The Render window's Post Processing tab (2026-12-28): which of its six groups are open —
+    /// one number, bit n = group n in the tab's order (absent = Color Adjustments and Lens
+    /// Effects) — and where a color LUT was last imported from (Import LUT…).
+    inline constexpr const char* PREF_POST_GROUPS_OPEN = "PostGroupsOpen";
+    inline constexpr const char* PREF_LAST_LUT_DIR = "LastLutDir";
     /// Where the Materials tab's Add Overlay dialog opened last (2026-11-11): overlays — tattoos,
     /// makeup — live in a library of their own, apart from a figure's texture maps.
     inline constexpr const char* PREF_LAST_OVERLAY_DIR = "LastOverlayDir";

@@ -393,6 +393,9 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
             (mi < perMeshRanges.size() && !perMeshRanges[mi].empty()) ? &perMeshRanges[mi] : nullptr;
         m_meshes.emplace_back(context, meshData, materialSetLayout, m_descriptorPool.get(),
                               fallbackDiffuse, fallbackNormal, uploads, batch, ranges, static_cast<uint32_t>(mi));
+        if (hairZone[m] != 0 && std::getenv("POSESTUDIO_HAIR_LIT_AS_SKIN") == nullptr) {
+            m_meshes.back().setHair(true); // (no rim on hair, its glints bounded: Mesh::isHair)
+        }
         if (sampled) {
             // (Opaque skin only is pickable: a click on the eye's clear shells is a click on the eye.)
             m_ground.add(meshData.vertices, meshData.indices, meshData.opacity >= 0.999f && !meshData.hasOpacityMask,
@@ -449,6 +452,11 @@ Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayou
     // Partition the meshes for the record paths (m_meshes is complete and never reallocates
     // again, so the pointers stay valid).
     repartitionMeshes();
+    if (attached) {
+        // What the import's bake was made for (occlusionStale) — or that it made none: a model
+        // past the import bake's size limit is baked after it is shown (beginOcclusionBake).
+        m_occlusionBakedFor = data.occlusionBaked ? occlusionKey() : std::string("(not baked)");
+    }
     m_jointCount = m_armature.jointCount();
 
     createPoseBuffers(context, poseSetLayout);
@@ -760,142 +768,344 @@ std::vector<char> Model::bonesRidingHead() {
     return rides;
 }
 
-Model::ShadeOnFigure Model::shadeOf(const ModelData& wearable) {
-    ShadeOnFigure shade;
-    static const bool off = envSet("POSESTUDIO_HAIR_NO_SKIN_SHADE");
-    if (off || m_attached) {
-        return shade;
-    }
-    const auto                      started = std::chrono::steady_clock::now();
-    const std::shared_ptr<const AoCaster> caster = makeAoCaster(wearable);
-    const std::vector<char>         rides = bonesRidingHead();
-    if (caster == nullptr || rides.empty()) {
-        return shade;
+std::uint64_t Model::nextSerial() {
+    static std::atomic<std::uint64_t> last{0};
+    return ++last;
+}
+
+Model::ShadeProbe Model::shadeProbe() {
+    ShadeProbe              probe;
+    const std::vector<char> rides = bonesRidingHead();
+    if (m_attached || rides.empty()) {
+        return probe;
     }
     // Her vertices that ride the head at all, every mesh of hers together (one pass across the cores).
-    std::vector<std::pair<uint32_t, uint32_t>> refs; // (mesh, vertex)
-    std::vector<glm::vec3>                     positions;
-    std::vector<glm::vec3>                     normals;
+    probe.vertexCounts.resize(m_meshes.size());
+    probe.revisions.resize(m_meshes.size());
     for (std::size_t m = 0; m < m_meshes.size(); ++m) {
         const std::vector<Vertex>& vertices = m_meshes[m].cpuVertices();
+        probe.vertexCounts[m] = vertices.size();
+        probe.revisions[m] = m_meshes[m].geometryRevision();
         for (std::size_t i = 0; i < vertices.size(); ++i) {
             if (rideShare(vertices[i], rides) > 0.0f) {
-                refs.emplace_back(static_cast<uint32_t>(m), static_cast<uint32_t>(i));
-                positions.push_back(vertices[i].pos);
-                normals.push_back(vertices[i].normal);
+                probe.refs.emplace_back(static_cast<uint32_t>(m), static_cast<uint32_t>(i));
+                probe.positions.push_back(vertices[i].pos);
+                probe.normals.push_back(vertices[i].normal);
             }
         }
     }
-    std::vector<float> open = aoOpenness(*caster, positions, normals);
-
-    // SMOOTHED OVER HER SKIN: 32 rays a point through a head of strands and gaps leave each point
-    // a few hundredths off (aoOpenness turns every point's rays apart, so the error is each
-    // point's own), and a shade under hair is soft. Her points are WELDED by position — a seam's
-    // two vertices, a zone's border with the next, are one point of the skin — and each takes
-    // half of its neighbours' mean, kSmoothPasses times (about a centimetre and a half on a
-    // figure's subdivided head).
-    {
-        constexpr int kSmoothPasses = 16;
-        const auto    keyOf = [](const glm::vec3& p) {
-            std::array<uint32_t, 3> key{};
-            for (int c = 0; c < 3; ++c) {
-                const float value = p[c] == 0.0f ? 0.0f : p[c]; // (-0 is +0: one place)
-                std::memcpy(&key[static_cast<std::size_t>(c)], &value, sizeof(float));
-            }
-            return key;
-        };
-        struct KeyHash {
-            std::size_t operator()(const std::array<uint32_t, 3>& k) const {
-                return (static_cast<std::size_t>(k[0]) * 73856093u) ^ (static_cast<std::size_t>(k[1]) * 19349663u) ^
-                       (static_cast<std::size_t>(k[2]) * 83492791u);
-            }
-        };
-        std::unordered_map<std::array<uint32_t, 3>, uint32_t, KeyHash> pointOf;
-        pointOf.reserve(refs.size());
-        std::vector<uint32_t> point(refs.size());
-        for (std::size_t k = 0; k < refs.size(); ++k) {
-            point[k] = pointOf.emplace(keyOf(positions[k]), static_cast<uint32_t>(pointOf.size())).first->second;
+    // Her points WELDED by position — a seam's two vertices, a zone's border with the next, are
+    // one point of the skin (shadeOpenness smooths over them).
+    const auto keyOf = [](const glm::vec3& p) {
+        std::array<uint32_t, 3> key{};
+        for (int c = 0; c < 3; ++c) {
+            const float value = p[c] == 0.0f ? 0.0f : p[c]; // (-0 is +0: one place)
+            std::memcpy(&key[static_cast<std::size_t>(c)], &value, sizeof(float));
         }
-        const std::size_t points = pointOf.size();
-        std::vector<float> value(points, 0.0f);
-        std::vector<float> weight(points, 0.0f);
-        for (std::size_t k = 0; k < refs.size(); ++k) {
-            value[point[k]] += open[k];
-            weight[point[k]] += 1.0f;
+        return key;
+    };
+    struct KeyHash {
+        std::size_t operator()(const std::array<uint32_t, 3>& k) const {
+            return (static_cast<std::size_t>(k[0]) * 73856093u) ^ (static_cast<std::size_t>(k[1]) * 19349663u) ^
+                   (static_cast<std::size_t>(k[2]) * 83492791u);
         }
-        for (std::size_t p = 0; p < points; ++p) {
-            value[p] /= std::max(weight[p], 1.0f);
+    };
+    const auto& refs = probe.refs;
+    std::unordered_map<std::array<uint32_t, 3>, uint32_t, KeyHash> pointOf;
+    pointOf.reserve(refs.size());
+    probe.point.resize(refs.size());
+    for (std::size_t k = 0; k < refs.size(); ++k) {
+        probe.point[k] = pointOf.emplace(keyOf(probe.positions[k]), static_cast<uint32_t>(pointOf.size())).first->second;
+    }
+    probe.points = pointOf.size();
+    // The edges between her points, from every mesh's triangles (both ends riding the head).
+    std::vector<std::vector<int32_t>> candidateOf(m_meshes.size());
+    for (std::size_t k = 0; k < refs.size(); ++k) {
+        std::vector<int32_t>& its = candidateOf[refs[k].first];
+        if (its.empty()) {
+            its.assign(m_meshes[refs[k].first].cpuVertices().size(), -1);
         }
-        // The edges between her points, from every mesh's triangles (both ends riding the head).
-        std::vector<std::vector<int32_t>> candidateOf(m_meshes.size());
-        for (std::size_t k = 0; k < refs.size(); ++k) {
-            std::vector<int32_t>& its = candidateOf[refs[k].first];
-            if (its.empty()) {
-                its.assign(m_meshes[refs[k].first].cpuVertices().size(), -1);
-            }
-            its[refs[k].second] = static_cast<int32_t>(k);
+        its[refs[k].second] = static_cast<int32_t>(k);
+    }
+    std::vector<std::pair<uint32_t, uint32_t>>& edges = probe.edges;
+    for (std::size_t m = 0; m < m_meshes.size(); ++m) {
+        if (candidateOf[m].empty()) {
+            continue;
         }
-        std::vector<std::pair<uint32_t, uint32_t>> edges;
-        for (std::size_t m = 0; m < m_meshes.size(); ++m) {
-            if (candidateOf[m].empty()) {
-                continue;
-            }
-            const std::vector<uint32_t>& indices = m_meshes[m].cpuIndices();
-            for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
-                for (int e = 0; e < 3; ++e) {
-                    const uint32_t a = indices[i + static_cast<std::size_t>(e)];
-                    const uint32_t b = indices[i + static_cast<std::size_t>((e + 1) % 3)];
-                    if (a >= candidateOf[m].size() || b >= candidateOf[m].size() || candidateOf[m][a] < 0 || candidateOf[m][b] < 0) {
-                        continue;
-                    }
-                    const uint32_t pa = point[static_cast<std::size_t>(candidateOf[m][a])];
-                    const uint32_t pb = point[static_cast<std::size_t>(candidateOf[m][b])];
-                    if (pa != pb) {
-                        edges.emplace_back(std::min(pa, pb), std::max(pa, pb));
-                    }
+        const std::vector<uint32_t>& indices = m_meshes[m].cpuIndices();
+        for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+            for (int e = 0; e < 3; ++e) {
+                const uint32_t a = indices[i + static_cast<std::size_t>(e)];
+                const uint32_t b = indices[i + static_cast<std::size_t>((e + 1) % 3)];
+                if (a >= candidateOf[m].size() || b >= candidateOf[m].size() || candidateOf[m][a] < 0 || candidateOf[m][b] < 0) {
+                    continue;
+                }
+                const uint32_t pa = probe.point[static_cast<std::size_t>(candidateOf[m][a])];
+                const uint32_t pb = probe.point[static_cast<std::size_t>(candidateOf[m][b])];
+                if (pa != pb) {
+                    edges.emplace_back(std::min(pa, pb), std::max(pa, pb));
                 }
             }
         }
-        std::sort(edges.begin(), edges.end());
-        edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
-        std::vector<float> next(points);
-        std::vector<float> sum(points);
-        std::vector<float> count(points);
-        for (int pass = 0; pass < kSmoothPasses; ++pass) {
-            std::fill(sum.begin(), sum.end(), 0.0f);
-            std::fill(count.begin(), count.end(), 0.0f);
-            for (const auto& [a, b] : edges) {
-                sum[a] += value[b];
-                count[a] += 1.0f;
-                sum[b] += value[a];
-                count[b] += 1.0f;
-            }
-            for (std::size_t p = 0; p < points; ++p) {
-                next[p] = count[p] > 0.0f ? 0.5f * value[p] + 0.5f * sum[p] / count[p] : value[p];
-            }
-            value.swap(next);
-        }
-        for (std::size_t k = 0; k < refs.size(); ++k) {
-            open[k] = value[point[k]];
-        }
     }
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    return probe;
+}
 
+std::vector<float> Model::shadeOpenness(const ShadeProbe& probe, const ModelData& wearable, std::size_t mostTriangles) {
+    static const bool off = envSet("POSESTUDIO_HAIR_NO_SKIN_SHADE");
+    if (off || probe.refs.empty()) {
+        return {};
+    }
+    const std::shared_ptr<const AoCaster> caster = makeAoCaster(wearable, mostTriangles);
+    if (caster == nullptr) {
+        return {};
+    }
+    std::vector<float> open = aoOpenness(*caster, probe.positions, probe.normals);
+
+    // SMOOTHED OVER HER SKIN: 32 rays a point through a head of strands and gaps leave each point
+    // a few hundredths off (aoOpenness turns every point's rays apart, so the error is each
+    // point's own), and a shade under hair is soft. Each welded point takes half of its
+    // neighbours' mean, kSmoothPasses times (about a centimetre and a half on a figure's
+    // subdivided head).
+    constexpr int      kSmoothPasses = 16;
+    const std::size_t  points = probe.points;
+    std::vector<float> value(points, 0.0f);
+    std::vector<float> weight(points, 0.0f);
+    for (std::size_t k = 0; k < probe.refs.size(); ++k) {
+        value[probe.point[k]] += open[k];
+        weight[probe.point[k]] += 1.0f;
+    }
+    for (std::size_t p = 0; p < points; ++p) {
+        value[p] /= std::max(weight[p], 1.0f);
+    }
+    std::vector<float> next(points);
+    std::vector<float> sum(points);
+    std::vector<float> count(points);
+    for (int pass = 0; pass < kSmoothPasses; ++pass) {
+        std::fill(sum.begin(), sum.end(), 0.0f);
+        std::fill(count.begin(), count.end(), 0.0f);
+        for (const auto& [a, b] : probe.edges) {
+            sum[a] += value[b];
+            count[a] += 1.0f;
+            sum[b] += value[a];
+            count[b] += 1.0f;
+        }
+        for (std::size_t p = 0; p < points; ++p) {
+            next[p] = count[p] > 0.0f ? 0.5f * value[p] + 0.5f * sum[p] / count[p] : value[p];
+        }
+        value.swap(next);
+    }
+    for (std::size_t k = 0; k < probe.refs.size(); ++k) {
+        open[k] = value[probe.point[k]];
+    }
+    return open;
+}
+
+Model::ShadeOnFigure Model::shadeFrom(const ShadeProbe& probe, const std::vector<float>& open) const {
+    ShadeOnFigure shade;
+    if (open.size() != probe.refs.size() || open.empty() || probe.vertexCounts.size() != m_meshes.size()) {
+        return shade;
+    }
     shade.open.resize(m_meshes.size());
     shade.revision.resize(m_meshes.size(), 0);
-    double sum = 0.0;
-    for (std::size_t k = 0; k < refs.size(); ++k) {
-        std::vector<float>& its = shade.open[refs[k].first];
-        if (its.empty()) {
-            its.assign(m_meshes[refs[k].first].cpuVertices().size(), 1.0f);
-            shade.revision[refs[k].first] = m_meshes[refs[k].first].geometryRevision();
+    for (std::size_t k = 0; k < probe.refs.size(); ++k) {
+        const std::size_t m = probe.refs[k].first;
+        if (m_meshes[m].cpuVertices().size() != probe.vertexCounts[m] || m_meshes[m].geometryRevision() != probe.revisions[m]) {
+            continue; // (her mesh's geometry was replaced since the probe was taken: the smoothing)
         }
-        its[refs[k].second] = open[k];
-        sum += open[k];
+        std::vector<float>& its = shade.open[m];
+        if (its.empty()) {
+            its.assign(probe.vertexCounts[m], 1.0f);
+            shade.revision[m] = probe.revisions[m];
+        }
+        its[probe.refs[k].second] = open[k];
     }
-    std::fprintf(stderr, "[hair] its shade on her: %zu of her vertices ride the head, mean openness %.2f (%.0f ms)\n", refs.size(),
-                 refs.empty() ? 1.0 : sum / static_cast<double>(refs.size()),
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     return shade;
+}
+
+Model::ShadeOnFigure Model::shadeOf(const ModelData& wearable) {
+    static const bool off = envSet("POSESTUDIO_HAIR_NO_SKIN_SHADE");
+    if (off || m_attached) {
+        return {};
+    }
+    const auto               started = std::chrono::steady_clock::now();
+    const ShadeProbe         probe = shadeProbe();
+    const std::vector<float> open = shadeOpenness(probe, wearable, kAoMostTriangles);
+    if (open.empty()) {
+        return {};
+    }
+    double sum = 0.0;
+    for (const float value : open) {
+        sum += value;
+    }
+    std::fprintf(stderr, "[hair] its shade on her: %zu of her vertices ride the head, mean openness %.2f (%.0f ms)\n", open.size(),
+                 sum / static_cast<double>(open.size()),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    return shadeFrom(probe, open);
+}
+
+std::string Model::occlusionKey() const {
+    std::string key;
+    for (const Mesh& mesh : m_meshes) {
+        const MaterialParams& p = mesh.material();
+        const bool            transmits = p.transmissionEnabled && p.transmission > 0.5f;
+        if (p.opacity >= 0.999f && !mesh.hasOpacityMask() && !transmits) {
+            key += "S;"; // (solid: it blocks light whole)
+        } else if (mesh.hasOpacityMask() && !mesh.softMask() && p.opacity >= 0.5f && !transmits) {
+            // A card: which mask, and where the zone reads it. The mask by its file where it has
+            // one (the same file chosen again is the same mask), else by the image itself.
+            std::string mask = mesh.slotPath(MaterialMap::Opacity);
+            if (mask.empty()) {
+                const auto image = mesh.slotImage(MaterialMap::Opacity);
+                mask = "@" + std::to_string(reinterpret_cast<std::uintptr_t>(image ? image.get() : mesh.slotImage(MaterialMap::BaseColor).get()));
+            }
+            const bool tiled = p.tilingEnabled;
+            key += "C" + mask + "|" + std::to_string(tiled ? p.uvTiling.x : 1.0f) + "," + std::to_string(tiled ? p.uvTiling.y : 1.0f) + "," +
+                   std::to_string(tiled ? p.uvOffset.x : 0.0f) + "," + std::to_string(tiled ? p.uvOffset.y : 0.0f) + "," +
+                   std::to_string(tiled ? p.uvRotation : 0.0f) + ";";
+        } else {
+            key += "R;"; // (it only receives)
+        }
+    }
+    return key;
+}
+
+bool Model::occlusionStale() const {
+    static const bool off = envSet("POSESTUDIO_HAIR_NO_REBAKE");
+    return m_attached && m_attachedTo != nullptr && !off && occlusionKey() != m_occlusionBakedFor;
+}
+
+/// One occlusion bake of an attached model, from the snapshot to the result (Model::beginOcclusionBake).
+struct ModelOcclusionBake {
+    // WHAT THE RAYS READ (beginOcclusionBake, the GUI thread):
+    std::uint64_t                serial = 0;    // the model it was taken of (Model::serial)
+    std::string                  key;           // ... and what its meshes blocked light with then
+    ModelData                    data;          // its meshes as the bake reads a model (aobaker.h)
+    std::vector<DecodedImagePtr> opacityPlain;  // per mesh: a card's Opacity slot image (its red is the mask), or null
+    std::vector<glm::vec3>       hers;          // her opaque triangles at bind, and which way each faces out
+    std::vector<glm::vec3>       outward;
+    Model::ShadeProbe            probe;         // her skin that rides the head
+    // WHAT THEY FOUND (runOcclusionBake, any thread): data.meshes[].vertices[].ao, and
+    std::vector<float>           open;          // ... each probe's openness under this model
+    bool                         cancelled = false;
+    double                       milliseconds = 0.0;
+};
+
+std::shared_ptr<Model::OcclusionBake> Model::beginOcclusionBake() const {
+    if (!m_attached || m_attachedTo == nullptr) {
+        return nullptr;
+    }
+    auto bake = std::make_shared<OcclusionBake>();
+    bake->serial = m_serial;
+    bake->key = occlusionKey();
+    // The meshes as the bake reads a model (aobaker.h): geometry, what each blocks light with,
+    // and a card's mask — the Opacity slot's image (handed on as it is: runOcclusionBake writes
+    // its red into the alpha the bake reads), or, for a cut-out that came in the base color's
+    // own alpha, that image.
+    ModelData& data = bake->data;
+    data.meshes.resize(m_meshes.size());
+    bake->opacityPlain.resize(m_meshes.size());
+    for (std::size_t m = 0; m < m_meshes.size(); ++m) {
+        const Mesh&           mesh = m_meshes[m];
+        const MaterialParams& p = mesh.material();
+        MeshData&             out = data.meshes[m];
+        out.name = mesh.name();
+        out.vertices = mesh.cpuVertices();
+        out.indices = mesh.cpuIndices();
+        out.opacity = p.opacity;
+        out.transmission = p.transmissionEnabled ? p.transmission : 0.0f;
+        out.hasOpacityMask = mesh.hasOpacityMask(); // (a gradient's too: it then blocks nothing, having no image below)
+        if (p.tilingEnabled) {
+            out.uvTiling = p.uvTiling;
+            out.uvOffset = p.uvOffset;
+            out.uvRotation = glm::radians(p.uvRotation);
+        }
+        if (!mesh.hasOpacityMask() || mesh.softMask()) {
+            continue;
+        }
+        bake->opacityPlain[m] = mesh.slotImage(MaterialMap::Opacity);
+        if (!bake->opacityPlain[m]) {
+            out.diffuseImage = mesh.slotImage(MaterialMap::BaseColor);
+        }
+    }
+    bake->hers = m_attachedTo->opaqueBindTriangles(&bake->outward);
+    bake->probe = m_attachedTo->shadeProbe();
+    return bake;
+}
+
+void Model::runOcclusionBake(OcclusionBake& bake, const std::atomic<bool>* cancel) {
+    const auto started = std::chrono::steady_clock::now();
+    // Each card's mask in the ALPHA of its `diffuseImage`, once per image.
+    std::unordered_map<const DecodedImage*, DecodedImagePtr> masks;
+    for (std::size_t m = 0; m < bake.data.meshes.size(); ++m) {
+        const DecodedImagePtr& plain = bake.opacityPlain[m];
+        if (!plain) {
+            continue;
+        }
+        DecodedImagePtr& mask = masks[plain.get()];
+        if (!mask && plain->width > 0 && plain->height > 0 &&
+            plain->pixels.size() >= static_cast<std::size_t>(plain->width) * plain->height * 4u) {
+            auto image = std::make_shared<DecodedImage>();
+            image->width = plain->width;
+            image->height = plain->height;
+            image->pixels.assign(static_cast<std::size_t>(plain->width) * plain->height * 4u, 255);
+            for (std::size_t i = 0, n = static_cast<std::size_t>(plain->width) * plain->height; i < n; ++i) {
+                image->pixels[i * 4 + 3] = plain->pixels[i * 4];
+            }
+            mask = std::move(image);
+        }
+        bake.data.meshes[m].diffuseImage = mask;
+    }
+    const auto stopped = [cancel] { return cancel != nullptr && cancel->load(std::memory_order_relaxed); };
+    bakeVertexAO(bake.data, bake.hers, bake.outward, kAoMostWearableTriangles, cancel);
+    if (!stopped()) {
+        bake.open = shadeOpenness(bake.probe, bake.data, kAoMostWearableTriangles);
+    }
+    bake.cancelled = stopped();
+    bake.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+}
+
+bool Model::occlusionBakeCurrent(const OcclusionBake& bake) const {
+    return m_attached && m_attachedTo != nullptr && bake.serial == m_serial && bake.key == occlusionKey();
+}
+
+bool Model::applyOcclusionBake(const OcclusionBake& bake) {
+    if (bake.cancelled || !occlusionBakeCurrent(bake) || bake.data.meshes.size() != m_meshes.size()) {
+        return false;
+    }
+    for (std::size_t m = 0; m < m_meshes.size(); ++m) {
+        if (bake.data.meshes[m].vertices.size() != m_meshes[m].cpuVertices().size()) {
+            return false; // (its geometry was replaced since: the smoothing — the key will ask again)
+        }
+    }
+    // (Baked or not — a model the bake passes over even at the wearable's limit — this is what
+    // there is for these cut-outs: it is not asked for again until they change.)
+    m_occlusionBakedFor = bake.key;
+    if (!bake.data.occlusionBaked) {
+        return false;
+    }
+    for (std::size_t m = 0; m < m_meshes.size(); ++m) {
+        std::vector<float> occlusion(bake.data.meshes[m].vertices.size());
+        for (std::size_t i = 0; i < occlusion.size(); ++i) {
+            occlusion[i] = bake.data.meshes[m].vertices[i].ao;
+        }
+        m_meshes[m].setBakedOcclusion(occlusion);
+    }
+    m_shadeOnFigure = m_attachedTo->shadeFrom(bake.probe, bake.open);
+    m_attachedTo->refreshAttachmentOcclusion();
+    std::fprintf(stderr, "[hair] its occlusion made for its cut-outs as they stand (%.0f ms)\n", bake.milliseconds);
+    return true;
+}
+
+bool Model::rebakeOcclusion() {
+    const std::shared_ptr<OcclusionBake> bake = beginOcclusionBake();
+    if (!bake) {
+        return false;
+    }
+    runOcclusionBake(*bake);
+    return applyOcclusionBake(*bake);
 }
 
 void Model::refreshAttachmentOcclusion() {

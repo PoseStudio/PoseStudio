@@ -1,0 +1,10 @@
+PoseStudio's stock color LUTs
+
+Every .cube file in this folder was made by PoseStudio's own tool, tools/luts/make_stock_luts.py,
+from the formulas in that file. No table of anybody else's is copied here.
+
+To the extent possible under law, PoseFoundation LLC has waived all copyright and related or
+neighboring rights to these files (CC0 1.0 Universal):
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Use them in any picture, change them, pass them on.

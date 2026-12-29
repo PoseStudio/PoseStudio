@@ -17,6 +17,12 @@
 # that unset it is SKIPPED the same way. hair/wearable.txt fits hair WEARABLES onto the test figure
 # and needs two hairstyle presets made for its generation, POSESTUDIO_HAIR_WEARABLE and
 # POSESTUDIO_HAIR_WEARABLE_2 (vendor content, never a test asset); with either unset it is SKIPPED.
+# hair/fibres.txt is about hair made of single fibres and needs such a hairstyle preset,
+# POSESTUDIO_HAIR_FIBRES, and a material preset that gives it its maps, POSESTUDIO_HAIR_FIBRES_LOOK
+# (and, optionally, one that makes it dark, POSESTUDIO_HAIR_FIBRES_LOOK_2); SKIPPED without them.
+# hair/braids.txt is about braids — hair bound into ropes — and needs a hairstyle preset with braids
+# that hang, POSESTUDIO_HAIR_BRAIDS (fitted onto POSESTUDIO_HAIR_BRAIDS_FIGURE where the hairstyle
+# was made for another figure than the test figure); SKIPPED without it.
 #
 # <outdir>/<group>_<script> is each script's folder (run.sh's rules apply to it); the generated
 # assets go to <outdir>/assets, <outdir>/assets_smoothing and <outdir>/assets_library. With no
@@ -121,7 +127,7 @@ scene_of() {
                                      [ -n "$scene" ] || { skip="POSESTUDIO_FULL_BUST_FIGURE"; return 2; } ;;
         splats/edge|splats/pick)     scene="$figure"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
-        render/button|render/figure|render/rendered_mode|render/window)
+        render/button|render/figure|render/rendered_mode|render/window|render/camera|render/post)
                                      scene="$figure" ;;
         render/monitor)              scene="$figure"
                                      extra=("POSESTUDIO_MONITOR_FAKE=1" "POSESTUDIO_MONITOR_INTERVAL_MS=50") ;;
@@ -150,6 +156,15 @@ scene_of() {
                                      [ -n "${POSESTUDIO_HAIR_WEARABLE_2:-}" ] || { skip="POSESTUDIO_HAIR_WEARABLE_2"; return 2; }
                                      extra=("POSESTUDIO_IK_SCRIPT_HAIR=$POSESTUDIO_HAIR_WEARABLE"
                                             "POSESTUDIO_IK_SCRIPT_HAIR2=$POSESTUDIO_HAIR_WEARABLE_2") ;;
+        hair/fibres)                 scene="$figure"
+                                     [ -n "${POSESTUDIO_HAIR_FIBRES:-}" ] || { skip="POSESTUDIO_HAIR_FIBRES"; return 2; }
+                                     [ -n "${POSESTUDIO_HAIR_FIBRES_LOOK:-}" ] || { skip="POSESTUDIO_HAIR_FIBRES_LOOK"; return 2; }
+                                     extra=("POSESTUDIO_HAIR_FIBRES=$POSESTUDIO_HAIR_FIBRES"
+                                            "POSESTUDIO_HAIR_FIBRES_LOOK=$POSESTUDIO_HAIR_FIBRES_LOOK"
+                                            "POSESTUDIO_HAIR_FIBRES_LOOK_2=${POSESTUDIO_HAIR_FIBRES_LOOK_2:-$POSESTUDIO_HAIR_FIBRES_LOOK}") ;;
+        hair/braids)                 scene="${POSESTUDIO_HAIR_BRAIDS_FIGURE:-$figure}"
+                                     [ -n "${POSESTUDIO_HAIR_BRAIDS:-}" ] || { skip="POSESTUDIO_HAIR_BRAIDS"; return 2; }
+                                     extra=("POSESTUDIO_HAIR_BRAIDS=$POSESTUDIO_HAIR_BRAIDS") ;;
         *) return 1 ;;
     esac
     return 0

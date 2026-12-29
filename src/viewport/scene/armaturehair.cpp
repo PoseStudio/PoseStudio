@@ -64,6 +64,28 @@ namespace {
 const float     kHairHeadMarginMost = pose::envSet("POSESTUDIO_HAIR_HEAD_MARGIN_WIDE") ? 0.04f : 0.025f;
 constexpr float kHairBodyMarginMost = 0.01f;
 
+/// A ROPE's radius at node @p n of @p guide (Guide::rope: a braid — m), or 0 for a lock: how far the
+/// hair on it stands across it there (the mean of its spread's reaches, over the node and its two
+/// neighbours), no more than kRopeRadiusMost at the reference's size. What a rope's node keeps from
+/// the body beyond a lock's centimetre, so that a braid comes to rest ON her and not half in her.
+/// POSESTUDIO_HAIR_ROPE_NO_RADIUS=1: a rope keeps a lock's centimetre (the A/B).
+constexpr float kRopeRadiusMost = 0.04f;
+const bool      kRopeNoRadius = pose::envSet("POSESTUDIO_HAIR_ROPE_NO_RADIUS");
+float ropeRadiusAt(const hair::Guide& guide, std::size_t n, float scale) {
+    if (!guide.rope || kRopeNoRadius) {
+        return 0.0f;
+    }
+    float sum = 0.0f;
+    int   count = 0;
+    for (std::size_t k = n > 0 ? n - 1 : 0; k <= n + 1 && k < guide.spread.size(); ++k) {
+        for (const glm::vec3& reach : guide.spread[k]) {
+            sum += glm::length(reach);
+            ++count;
+        }
+    }
+    return count > 0 ? std::min(sum / static_cast<float>(count), kRopeRadiusMost * scale) : 0.0f;
+}
+
 /// POSESTUDIO_HAIR_MARGIN_VALID_ONLY=1: a node's margin from the fields that read it where they
 /// name its bone's skin alone (the A/B of measureRestDistances' rim readings: a lock at the nape,
 /// past the head's skin as modelled, kept the cap (4 cm then) from it, was pushed 13 mm off its styled
@@ -196,7 +218,9 @@ void Armature::setHair(const std::vector<hair::Guide>& guides, int jointCount) {
             const float head = kHairMarginValidOnly ? m_hairRestHead[g][n] : readHead[g][n];
             const float body = kHairMarginValidOnly ? m_hairRestBody[g][n] : readBody[g][n];
             marginHead[g].push_back(std::min(head, kHairHeadMarginMost * scale));
-            marginBody[g].push_back(std::min(body, kHairBodyMarginMost * scale));
+            // (A ROPE keeps its own thickness from the body: a braid lies ON her, not half in her.)
+            const float bodyMost = std::max(kHairBodyMarginMost * scale, ropeRadiusAt(guides[g], n, scale));
+            marginBody[g].push_back(std::min(body, bodyMost));
             const float was = std::min(m_hairRestHead[g][n], kHairHeadMarginMost * scale) - marginHead[g].back();
             const float wasBody = std::min(m_hairRestBody[g][n], kHairBodyMarginMost * scale) - marginBody[g].back();
             if (was > 1.0e-4f || wasBody > 1.0e-4f) {

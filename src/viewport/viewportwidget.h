@@ -24,6 +24,8 @@
 #include "scene/camera.h" // AxisView (the View menu's camera entries)
 #include "scene/materialparams.h" // MaterialEdit (the Materials tab's edits of the selected materials)
 #include "scene/scenelight.h" // SceneLight, LightKind (the Lights tab)
+#include "scene/scenecamera.h" // SceneCamera (the Camera tab)
+#include "viewpreset.h" // ViewPreset, ViewChoice (the views)
 
 #include <QImage>
 #include <QPointF>
@@ -61,6 +63,7 @@ enum class OverlayImageKind;
 class JointModalInput;
 struct LightingSettings;
 struct ToonSettings;
+struct PostSettings;
 struct CartoonPicture; // a Cartoon render's pixels (render/renderscene.h)
 
 /**
@@ -198,6 +201,23 @@ public:
     void                    endLightEdit();
     void                    aimLightAtSubject(int index);
 
+    /// THE CAMERA TAB's side of the scene cameras (scene/scenecamera.h; VulkanWindow's methods
+    /// of the same names): the list, the camera the tab shows and the one the viewport looks
+    /// through (-1: none), adding and removing (one undo entry each), and the camera edit — one
+    /// undo entry per begin..end however many values are set between. Empty / no-ops if the
+    /// viewport degraded. camerasChanged says when to re-read.
+    std::vector<SceneCamera> cameras() const;
+    int                      shownCamera() const;
+    void                     showCamera(int index);
+    int                      viewCamera() const;
+    int                      addCamera();
+    void                     removeCamera(int index);
+    bool                     beginCameraEdit();
+    void                     setCamera(int index, const SceneCamera& camera);
+    void                     endCameraEdit();
+    void                     aimCameraAtSubject(int index);
+    void                     focusCameraOnSubject(int index);
+
     /// The scene as the viewport shows it, frozen for a render engine (VulkanWindow::
     /// captureRenderScene; render/renderscene.h) — what the Render window renders. Null while the
     /// viewport has no renderer.
@@ -215,15 +235,20 @@ public:
     /// mode's anywhere in the application (JointModalInput).
     void toggleJointModal(int kind);
 
-    /// Returns the camera to the default perspective framing (the strip's Home button, the 5
-    /// key). No-op if the viewport degraded.
-    void resetView();
+    /// THE VIEWS (VulkanWindow's methods of the same names; viewpreset.h): the viewport looks
+    /// through Perspective, one of the six flat views or a scene camera, and each view remembers
+    /// where it stands. selectView enters one (@p camera: the scene camera's index for
+    /// ViewPreset::Camera); resetView is the strip's HOME button — the CURRENT view back to its
+    /// default position. No-ops if the viewport degraded.
+    void       selectView(ViewPreset view, int camera = -1);
+    void       resetView();
+    ViewChoice currentView() const;
 
-    /// Camera views in Blender's numpad convention. The View menu's QActions carry the keys
-    /// APP-WIDE (1/3/7 + Ctrl for the opposite side, 9 = flip, 5 = Home, "." = frame selected,
-    /// number row and keypad alike); the window handles the same keys itself only as the
-    /// fallback for a platform that hands the native window the key first. No-ops if the
-    /// viewport degraded.
+    /// The views in Blender's numpad convention. The View menu's QActions carry the keys
+    /// APP-WIDE (1/3/7 + Ctrl for the opposite side, 9 = flip, 5 = Perspective, Ctrl+5 = Home,
+    /// "." = frame selected, number row and keypad alike); the window handles the same keys
+    /// itself only as the fallback for a platform that hands the native window the key first.
+    /// No-ops if the viewport degraded.
     void setAxisView(AxisView view);
     void flipView();
     void frameSelected();
@@ -279,6 +304,13 @@ public:
     ToonSettings toonSettings() const;
     void         setToonSettings(const ToonSettings& settings);
     void         registerToonUndo(const ToonSettings& preEdit);
+    /// THE POST PROCESSING (scene/postsettings.h; the Render window's Post Processing tab): the
+    /// lens effects, bloom and film grain as they stand, set live, and a committed gesture's undo
+    /// entry (VulkanWindow::setPostSettings / registerPostUndo). No-ops if the viewport degraded
+    /// (the settings then read as defaults).
+    PostSettings postSettings() const;
+    void         setPostSettings(const PostSettings& settings);
+    void         registerPostUndo(const PostSettings& preEdit);
     /// A Cartoon render of the scene (VulkanWindow::renderCartoon): the Render window's Cartoon
     /// engine. False with @p error when it cannot be made.
     bool renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error = nullptr);
@@ -329,6 +361,9 @@ signals:
     /// Re-emitted from the viewport when the cartoon renderer's settings were set by something
     /// other than the Cartoon tab (undo / redo, a project opened, File → New, a script).
     void toonRestored(const ToonSettings& settings);
+    /// Re-emitted from the viewport when the post processing was set by something other than its
+    /// tab (undo / redo, a project opened, File → New, a script).
+    void postRestored(const PostSettings& settings);
     /// Emitted whenever the skeleton overlay's visibility changes (from the strip's Skeleton
     /// button or the View menu, or because a scene reset — File → New, File → Open — turned it
     /// off), so the two controls stay in sync. The renderer state is already updated by the time
@@ -345,6 +380,9 @@ signals:
     /// The light objects or the selected light changed by any means (VulkanWindow::lightsChanged).
     /// The Lights tab re-reads lights() / selectedLight() on it.
     void lightsChanged();
+    /// The scene cameras, the Camera tab's camera or the camera looked through changed by any
+    /// means (VulkanWindow::camerasChanged). The Camera tab re-reads on it.
+    void camerasChanged();
     /// Re-emitted from the viewport when the .pss document's state changes (path adopted, dirty
     /// flag transitioned), so the main window can keep its title in sync. The window-title update
     /// listens to this; the state itself is read back through projectPath() / isProjectDirty().

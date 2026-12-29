@@ -394,7 +394,29 @@ posestudio_check_tool(PoseStudioSplatCompositeCheck splat-composite-check
         src/render/splatcomposite.cpp
     INCLUDES
         src/render
+        src/viewport/scene # (renderscene.h's view carries a CameraLook: scene/cameralook.h)
         src/viewport/util
+    LIBRARIES
+        posestudio_glm
+)
+
+# The camera look's guard (tools/cameralook): a scene camera's white balance and lens effects as
+# a Cycles render applies them to its finished picture — the gains (one at daylight, blue for a
+# tungsten setting), the vignette, barrel and pincushion distortion and their way back (what a
+# pick under a bent picture goes through), a fisheye's formula, circle and empty surround, the
+# colour fringes, the softness, the flare, the two halves a transparent Cartoon render applies
+# them in — and the exposure modes. scene/cameralook.cpp alone — no Qt, no device.
+posestudio_check_tool(PoseStudioCameraLookCheck camera-look-check
+    SOURCES
+        tools/cameralook/check_cameralook.cpp
+        tools/cameralook/check_grade.cpp
+        src/viewport/scene/cameralook.cpp
+        src/viewport/scene/colorlut.cpp
+    INCLUDES
+        src/viewport/scene
+        src/viewport/util
+    LIBRARIES
+        posestudio_glm
 )
 
 # The backdrop's guard (tools/backdrop): the COLOR backdrop's fill — Solid, a Linear gradient's
@@ -501,6 +523,7 @@ posestudio_check_tool(PoseStudioFigureCheck figure-shape-check
         tools/figurecheck/library.h
         tools/figurecheck/report.cpp         # --report, --dump: what a real preset imports as
         tools/figurecheck/report.h
+        tools/figurecheck/wearable.cpp       # --wearable: a wearable fitted onto a real figure, where they cross
     INCLUDES
         tools/figurecheck
     LIBRARIES
@@ -788,6 +811,7 @@ set_target_properties(PoseStudioMonitorCheck PROPERTIES AUTOMOC ON)
 posestudio_check_tool(PoseStudioHairCheck hair-check
     SOURCES
         tools/hair/check_hair.cpp
+        tools/hair/check_braids.cpp
     LIBRARIES
         posestudio_ik
 )

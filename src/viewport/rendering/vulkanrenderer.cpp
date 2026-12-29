@@ -17,6 +17,7 @@
 #include "vulkanrenderer.h"
 
 #include "vulkanrenderer_detail.h"
+#include "scene/colorlut.h" // ColorLut (the color grading table the post chain is handed)
 
 #include "tracedview.h"
 #include "toonsettings.h"
@@ -27,6 +28,7 @@
 #include "grid.h"
 #include "scene.h"
 
+#include "bloompasses.h" // bloomHeightScale: the bloom's width in a picture taller than 1080
 #include "envlever.h" // envSet, envOr: the two diagnostic levers below
 
 #include <algorithm>
@@ -431,12 +433,33 @@ void VulkanRenderer::setSelectionStyle(const SelectionStyle& style) {
     }
 }
 
+void VulkanRenderer::setCameraLook(const CameraLook& look) {
+    const bool newLut = look.lut != m_cameraLook.lut;
+    m_cameraLook = look;
+    if (newLut && m_postProcess) {
+        // THE COLOR LUT is a texture of the post chain's: replaced with nothing in flight.
+        vkDeviceWaitIdle(m_context.device());
+        try {
+            m_postProcess->setLut(look.lut ? look.lut->rgb.data() : nullptr, look.lut ? look.lut->size : 0);
+        } catch (const VulkanError&) {
+            m_postProcess->setLut(nullptr, 0); // (no room for it: the picture goes without)
+        }
+    }
+}
+
+bool VulkanRenderer::photoGlow() const {
+    return !kNoBloom && m_scene->isPbr() && m_cameraLook.glows();
+}
+
 bool VulkanRenderer::sceneBloom(bool postEffects, float& strength) const {
     if (kNoBloom || !postEffects) {
         return false;
     }
     if (m_scene->isPbr()) {
-        return true; // (the composite's own strength)
+        // THE POST PROCESSING'S BLOOM (scene/postsettings.h, carried by the look): its strength
+        // is the composite's, and none at all at 0.
+        strength = m_cameraLook.bloom;
+        return m_cameraLook.blooms();
     }
     if (m_scene->isCartoon() && m_scene->toonSettings().glow > 0.0f) {
         strength = m_scene->toonSettings().glow * kCartoonGlowStrength;
@@ -540,9 +563,16 @@ bool VulkanRenderer::recordScenePasses(VkCommandBuffer cmd, const Camera& camera
         if (m_scene->hasMeshes()) {
             post.recordSss(cmd); // diffuses skin in place (HDR alpha = the SSS mask)
         }
-        if (!kNoBloom && extractBloom) {
-            post.recordBloom(cmd); // then blooms the diffused image
+        if (extractBloom && photoGlow()) {
+            // … then the GLOW of the diffused image: the post processing's bloom and halation,
+            // from its threshold, each as wide as its radius says in a picture of this height.
+            post.recordGlow(cmd, glowOf(m_cameraLook, static_cast<float>(extent.height)));
         }
+    }
+    // --- IMAGE ENHANCEMENT's two blurred copies of the finished scene (clarity, texture, dehaze:
+    // every shade mode; only where the look asks for them). --------------------------------------
+    if (m_cameraLook.details()) {
+        post.recordDetail(cmd, bloomHeightScale(static_cast<float>(extent.height)), kDetailLargeRadius);
     }
     return outlined;
 }
@@ -746,15 +776,23 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
         composite.outlineFromSplats = m_vr->lastOutlineSplat;
     } else if (m_tracedShown && m_traced->hasImage()) {
         // THE RENDERED MODE: the scene pass holds the render engine's path-traced picture (and
-        // the line overlays); nothing is rasterized, blurred or bloomed — the picture is what a
-        // final render of this view is.
+        // the line overlays); nothing is rasterized or blurred — the picture is what a final
+        // render of this view is, and it BLOOMS as a final render does (the post processing's
+        // bloom, made of the traced picture by the same chain).
         m_traced->prepare(cmd, m_currentFrame); // (a picture handed over since the last frame: uploaded)
         const bool outlined = recordTracedPasses(cmd, m_camera, m_currentFrame, extent);
         outlineWidthPx = outlined ? kOutlineWidthLogicalPx * m_uiScale : 0.0f;
         m_hdrTarget->photoUvScale(composite.photoUvScale);
         composite.outlineFromSplats = m_scene->selectedIsSplat();
         composite.edgeMode = kSplatEdgeBlend ? m_hdrTarget->coverageMode() : 0;
-        bloom = false;
+        bloom = !kNoBloom && m_cameraLook.blooms();
+        composite.bloomStrength = m_cameraLook.bloom;
+        if (photoGlow()) {
+            m_postProcess->recordGlow(cmd, glowOf(m_cameraLook, static_cast<float>(extent.height)));
+        }
+        if (m_cameraLook.details()) {
+            m_postProcess->recordDetail(cmd, bloomHeightScale(static_cast<float>(extent.height)), kDetailLargeRadius);
+        }
     } else {
         // Key-light shadow pass first (its own depth-only render pass on the shadow map), so the
         // scene pass can sample the fresh map. Also fits this frame's light matrix, which
@@ -767,6 +805,13 @@ void VulkanRenderer::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageInde
         m_hdrTarget->photoUvScale(composite.photoUvScale);
         composite.outlineFromSplats = m_scene->selectedIsSplat();
         composite.edgeMode = kSplatEdgeBlend ? m_hdrTarget->coverageMode() : 0;
+    }
+
+    if (!composite.fromMirror) {
+        // The camera's white balance and the post processing (composite.frag): the lens and the
+        // grain, and the picture's finish — with the glow's and the detail's shares only where
+        // their passes ran for this frame.
+        lookInto(composite, m_cameraLook, photoGlow(), m_cameraLook.details());
     }
 
     // --- Swapchain pass: the fullscreen composite (tonemap + bloom add + outline). -------------

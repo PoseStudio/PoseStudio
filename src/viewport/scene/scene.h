@@ -59,6 +59,7 @@ class LineOverlay;
 class Mesh;
 class Armature;
 class Model;
+struct ModelOcclusionBake; // a fitted hair's occlusion bake (model.h)
 struct JointDialSweep; // armature.h (selectedJointDialSweep)
 class OutlineMask;
 class OutlinePass;
@@ -340,6 +341,9 @@ public:
     /// The VR controllers' pointer rays, drawn by the line overlay from now on (VR Mode sets
     /// them every frame; empty = none, the state outside VR Mode).
     void setVrPointerLines(std::vector<PointerLine> lines);
+    /// The scene cameras' markers, drawn by the line overlay from now on (the window hands them
+    /// over whenever the cameras or the view change; empty = none).
+    void setCameraMarkers(std::vector<CameraMarker> markers);
 
     // --- Shading ---
     /// Selects the viewport shade mode: an index into the picker's table (scene/shademode.h),
@@ -567,6 +571,19 @@ public:
     /// material values ends with it; a caller that sets them on the Model itself — a project's
     /// load — calls it afterwards. True if any geometry changed.
     bool syncSmoothing(int model);
+    /// AN ATTACHED MODEL'S OCCLUSION FOLLOWS ITS CUT-OUTS (Model::occlusionStale): the first
+    /// attached model whose baked occlusion is no longer the one its masks ask for — or that has
+    /// none yet — (null: none); the model of that serial while it is still in the scene (a bake
+    /// names its model so: Model::serial); a finished bake taken in (after a device wait: new
+    /// vertex buffers, hers too — false where the model has gone or changed since); and
+    /// syncAttachedOcclusion(), every such model's bake made here and now, on the calling thread
+    /// (seconds to most of a minute on a dense hairstyle: a scripted run's, before a shot — the
+    /// window bakes in the background, VulkanWindow::syncHairShade).
+    Model* staleAttachedModel() const;
+    Model* modelOfSerial(std::uint64_t serial) const;
+    bool   applyOcclusionBake(std::uint64_t serial, const ModelOcclusionBake& bake);
+    bool   attachedOcclusionStale() const { return staleAttachedModel() != nullptr; }
+    bool   syncAttachedOcclusion();
     /// Every zone material of model @p model in mesh order (an undo snapshot), and its
     /// re-application. Empty / no-op for a bad index.
     std::vector<MaterialParams> captureMaterials(int model) const;

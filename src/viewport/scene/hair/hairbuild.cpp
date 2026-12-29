@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <unordered_set>
 #include <utility>
 
 namespace pose::hair {
@@ -135,12 +136,39 @@ std::vector<glm::vec3> craniumOf(const BuildInput& in) {
 /// 1. Every zone's CARDS (haircards.cpp's zoneCards), in zone order: each zone's bindings sized to
 /// its vertices on the way, and which end of its cards is the root recorded (Build::rootAtMin, and
 /// the cards that chose the other end themselves: Build::rootsOwn).
-std::vector<Card> readCards(const BuildInput& in, const PointGrid& head, Build& out) {
+std::vector<Card> readCards(const BuildInput& in, const PointGrid& head, std::vector<std::vector<char>>& inLock, Build& out) {
     std::vector<Card> cards;
+    // The bones of the chains hair hangs from (a zone read as cards AND by its chains: MeshIn::cardsToo).
+    std::unordered_set<int> chainBones;
+    for (const ChainIn& chain : in.chains) {
+        chainBones.insert(chain.bones.begin(), chain.bones.end());
+    }
+    // Whether a chain's bones carry @p card: more than half of its vertices are theirs by half
+    // their weight or more — a braid's link, which hangs from the braid's chain and is no lock's.
+    const auto onChain = [&chainBones](const MeshIn& mesh, const Card& card) {
+        std::size_t theirs = 0;
+        for (const int v : card.vertices) {
+            const std::size_t i = static_cast<std::size_t>(v);
+            if (i >= mesh.bones->size() || i >= mesh.weights->size()) {
+                continue;
+            }
+            float share = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                share += chainBones.count(static_cast<int>((*mesh.bones)[i][k])) != 0 ? (*mesh.weights)[i][k] : 0.0f;
+            }
+            theirs += share >= 0.5f ? 1 : 0;
+        }
+        return 2 * theirs > card.vertices.size();
+    };
+    inLock.assign(in.meshes.size(), {});
     for (std::size_t m = 0; m < in.meshes.size(); ++m) {
         const MeshIn& mesh = in.meshes[m];
         out.bindings[m].resize(mesh.positions != nullptr ? mesh.positions->size() : 0);
-        if (mesh.bones != nullptr) {
+        const bool chained = mesh.bones != nullptr && mesh.weights != nullptr;
+        if (chained) {
+            inLock[m].assign(out.bindings[m].size(), 0);
+        }
+        if (chained && !mesh.cardsToo) {
             continue; // (a chain zone: the chains' step binds it)
         }
         std::vector<Card> strips;
@@ -152,6 +180,14 @@ std::vector<Card> readCards(const BuildInput& in, const PointGrid& head, Build& 
         out.rootAtMin[m] = rootAtMin ? 1 : 0;
         out.rootsOwn += ownRoots;
         for (Card& c : strips) {
+            if (chained) {
+                if (onChain(mesh, c)) {
+                    continue; // (a rope's card: the chains' step binds it)
+                }
+                for (const int v : c.vertices) {
+                    inLock[m][static_cast<std::size_t>(v)] = 1;
+                }
+            }
             cards.push_back(std::move(c));
         }
     }
@@ -462,7 +498,7 @@ void reachCards(std::vector<glm::vec3>& rest, const std::vector<Card>& cards, co
 /// as its cards do (reachCards), and what of it is held (holdOnCranium).
 /// @p length: how long it is (m) — as long as the lock's longest card.
 Guide makeGuide(const std::vector<Card>& cards, const std::vector<int>& members, float spacing, float scale, const PointGrid& cranium,
-                float& length) {
+                float& length, float* typicalLength = nullptr) {
     std::vector<float> lengths;
     for (const int c : members) {
         lengths.push_back(cards[static_cast<std::size_t>(c)].length());
@@ -474,6 +510,9 @@ Guide makeGuide(const std::vector<Card>& cards, const std::vector<int>& members,
     // than their guide, standing out stiff and pointing into the floor).
     const float typical = lengths[std::min(lengths.size() - 1, static_cast<std::size_t>(std::ceil(0.85 * static_cast<double>(lengths.size()))) - 1)];
     length = kGuideTypical ? typical : lengths.back();
+    if (typicalLength != nullptr) {
+        *typicalLength = typical;
+    }
     const int nodes = std::max(2, static_cast<int>(std::ceil(length / spacing)) + 1);
     Guide     g;
     g.spacing = length / static_cast<float>(nodes - 1);
@@ -594,65 +633,260 @@ void finishSpread(const std::vector<std::vector<SpreadAt>>& spreadOf, Build& out
     }
 }
 
-/// 4. THE BINDING of every card: a card of a free lock follows its guide where it lies along it
-/// (bindCard), a card of a lock held whole rides the head (bindToHead); how far its vertices stand
-/// across the lock is gathered into @p spreadOf (per guide: buildGuides makes each node's SPREAD of
-/// it, finishSpread; hairbuild.h's Guide::spread).
-void bindCards(const BuildInput& in, const std::vector<Card>& cards, const Locks& locks, const std::vector<int>& guideOfLock,
-               std::vector<std::vector<SpreadAt>>& spreadOf, Build& out) {
-    const SpreadDirections dirs;
-    for (std::size_t c = 0; c < cards.size(); ++c) {
-        const int gi = guideOfLock[static_cast<std::size_t>(locks.of[c])];
-        if (gi < 0) {
-            continue;
-        }
-        const Guide&          g = out.guides[static_cast<std::size_t>(gi)];
-        const Card&           card = cards[c];
-        std::vector<Binding>& bindings = out.bindings[static_cast<std::size_t>(card.mesh)];
-        if (!g.free()) {
-            bindToHead(card, bindings);
-            continue;
-        }
-        bindCard(card, g, *in.meshes[static_cast<std::size_t>(card.mesh)].positions, dirs, spreadOf[static_cast<std::size_t>(gi)], bindings);
+/// One lock on its way to being a guide: its cards, the cards that ride it (step 6), its guide.
+struct LockGuide {
+    std::vector<int> members;
+    std::vector<int> riders;
+    Guide            g;
+    float            length = 0.0f;
+    float            typical = 0.0f;
+    int              guide = -1; ///< Its place among Build::guides once added.
+};
+
+/// Steps 2 and 3 for the cards @p subset (their numbers among @p cards): grouped into locks
+/// (groupLocks over them alone; one card is a lock of its own), and a guide per lock (makeGuide),
+/// in lock order.
+std::vector<LockGuide> lockGuidesOf(const std::vector<Card>& cards, const std::vector<int>& subset, float spacing, float scale,
+                                    const PointGrid& cranium) {
+    std::vector<LockGuide> made;
+    if (subset.empty()) {
+        return made;
     }
-}
-
-/// Steps 1-4, THE CARDS: every zone's cards (readCards), grouped into locks (groupLocks), a guide per
-/// lock (makeGuide, addGuide), and each card's vertices bound (bindCards) — guides a node apart every
-/// @p spacing, held where they lie on the @p cranium; what each guide's vertices stand across it
-/// gathered into @p spreadOf (one per guide, in Build::guides' order).
-void guidesFromCards(const BuildInput& in, const PointGrid& head, const PointGrid& cranium, float spacing, float scale,
-                     std::vector<std::vector<SpreadAt>>& spreadOf, Build& out) {
-    // 1. CARDS, zone by zone.
-    const std::vector<Card> cards = readCards(in, head, out);
-    out.cards = static_cast<int>(cards.size());
-    if (cards.size() < 2) {
-        return;
+    Locks locks;
+    if (subset.size() == cards.size()) {
+        locks = groupLocks(cards, scale);
+    } else if (subset.size() == 1) {
+        locks.count = 1;
+        locks.of.assign(1, 0);
+    } else {
+        std::vector<Card> part;
+        part.reserve(subset.size());
+        for (const int c : subset) {
+            part.push_back(cards[static_cast<std::size_t>(c)]);
+        }
+        locks = groupLocks(part, scale);
     }
-
-    // 2. LOCKS: the cards grouped by their whole shapes.
-    const Locks locks = groupLocks(cards, scale);
-
-    // 3. THE GUIDES, a lock each, and what of each is held.
-    std::vector<int> guideOfLock(locks.count, -1);
     for (std::size_t l = 0; l < locks.count; ++l) {
-        std::vector<int> members;
-        for (std::size_t c = 0; c < cards.size(); ++c) {
-            if (locks.of[c] == static_cast<int>(l)) {
-                members.push_back(static_cast<int>(c));
+        LockGuide lock;
+        for (std::size_t k = 0; k < subset.size(); ++k) {
+            if (locks.of[k] == static_cast<int>(l)) {
+                lock.members.push_back(subset[k]);
             }
         }
-        if (members.empty()) {
+        if (lock.members.empty()) {
             continue;
         }
-        float length = 0.0f;
-        Guide g = makeGuide(cards, members, spacing, scale, cranium, length);
-        guideOfLock[l] = addGuide(std::move(g), length, out);
+        lock.g = makeGuide(cards, lock.members, spacing, scale, cranium, lock.length, &lock.typical);
+        made.push_back(std::move(lock));
+    }
+    return made;
+}
+
+/// The guide of a TUBE ROPE (hairbraids.cpp): a node every @p spacing or a little less along its
+/// line, held as a lock's is where it lies on the @p cranium (a cornrow), a rope (Guide::rope).
+Guide ropeGuide(const detail::TubeRope& rope, float spacing, float scale, const PointGrid& cranium) {
+    std::vector<float> s(rope.line.size(), 0.0f);
+    for (std::size_t n = 1; n < rope.line.size(); ++n) {
+        s[n] = s[n - 1] + glm::length(rope.line[n] - rope.line[n - 1]);
+    }
+    const int nodes = std::max(2, static_cast<int>(std::ceil(s.back() / spacing - 1.0e-4f)) + 1);
+    Guide     g;
+    g.spacing = s.back() / static_cast<float>(nodes - 1);
+    g.rest.resize(static_cast<std::size_t>(nodes));
+    for (int n = 0; n < nodes; ++n) {
+        g.rest[static_cast<std::size_t>(n)] = placeAt(rope.line, s, g.spacing * static_cast<float>(n), false);
+    }
+    g.cards = rope.cards;
+    g.rope = true;
+    if (rope.onHead) {
+        g.held.assign(g.rest.size(), 1.0f); // (the head's own)
+    } else {
+        holdOnCranium(g, s.back(), scale, cranium);
+    }
+    return g;
+}
+
+/// How far from a guide that hangs a card that floats may lie and still ride it (m, at the
+/// reference figure's size): a flyaway's root on a thick braid's skin, a tuft's at its tip.
+constexpr float kRiderReach = 0.06f;
+
+/// Steps 1-4, THE CARDS: every zone's cards (readCards); the braids among them and among the zones'
+/// other pieces read as ropes of their own (1b: detail::tubeRopes); the cards that float set aside;
+/// the others grouped into locks, a guide per lock (lockGuidesOf); each card that floats given to the
+/// guide that hangs nearest it — a lock's, a rope's, or one of the file's chains' (@p chainRiders:
+/// the card and its chain, bound by buildGuides once the chains' guides are made) — or, with none
+/// in reach, grouped with the others like it into locks of their own; a guide carried on through
+/// what hangs from its tip (reachCards); and every card's vertices bound (bindCard, detail::bindRider,
+/// detail::bindToGuide). Guides a node apart every @p spacing, held where they lie on the @p cranium;
+/// what each guide's own vertices stand across it gathered into @p spreadOf (one per guide, in
+/// Build::guides' order). Hair with no tube and no card that floats is built as it always was.
+void guidesFromCards(const BuildInput& in, const PointGrid& head, const PointGrid& cranium, float spacing, float scale,
+                     std::vector<std::vector<SpreadAt>>& spreadOf, std::vector<std::vector<char>>& inLock, std::vector<Card>& cards,
+                     std::vector<std::pair<int, int>>& chainRiders, Build& out) {
+    // 1. CARDS, zone by zone.
+    cards = readCards(in, head, inLock, out);
+    out.cards = static_cast<int>(cards.size());
+
+    // 1b. THE BRAIDS read from their own shape: a rope each, its links no lock's.
+    const std::vector<detail::TubeRope> ropes = detail::tubeRopes(in, cards, head, scale);
+    std::vector<char>                   taken(cards.size(), 0);
+    std::vector<Guide>                  ropeGuides;
+    for (const detail::TubeRope& rope : ropes) {
+        for (const int c : rope.cards) {
+            taken[static_cast<std::size_t>(c)] = 1;
+        }
+        for (const auto& [mesh, vertices] : rope.pieces) {
+            std::vector<char>& mine = inLock[static_cast<std::size_t>(mesh)]; // (the chains' step leaves a rope's pieces alone)
+            for (const int v : vertices) {
+                if (static_cast<std::size_t>(v) < mine.size()) {
+                    mine[static_cast<std::size_t>(v)] = 1;
+                }
+            }
+        }
+        ropeGuides.push_back(ropeGuide(rope, spacing, scale, cranium));
+    }
+    out.tubeRopes = static_cast<int>(ropes.size());
+
+    // The cards that FLOAT, set aside; the others are the locks'.
+    std::vector<int> pool, floating;
+    for (std::size_t c = 0; c < cards.size(); ++c) {
+        if (taken[c] == 0) {
+            (detail::cardFloats(cards[c], head, scale) ? floating : pool).push_back(static_cast<int>(c));
+        }
     }
 
-    // 4. THE BINDING, and what each node's vertices stand across its guide.
+    // 2, 3. LOCKS of the cards grouped by their whole shapes, and a guide each. (A single card in
+    // all is no lock, as ever.)
+    std::vector<LockGuide> locks;
+    if (pool.size() >= 2 || (pool.size() == 1 && cards.size() > 1)) {
+        locks = lockGuidesOf(cards, pool, spacing, scale, cranium);
+    }
+
+    // What FLOATS rides the guide that hangs nearest it — or, with none in reach, makes locks of
+    // its own with the others like it.
+    std::vector<std::vector<int>> ropeRiders(ropes.size());
+    std::vector<int>              orphans;
+    if (!floating.empty()) {
+        std::vector<Guide> chainLines(in.chains.size());
+        for (std::size_t c = 0; c < in.chains.size(); ++c) {
+            chainLines[c].rest = in.chains[c].joints;
+            if (chainLines[c].rest.size() >= 2) {
+                holdOnCranium(chainLines[c], 1.0f, scale, cranium);
+            }
+        }
+        for (const int c : floating) {
+            const Card& card = cards[static_cast<std::size_t>(c)];
+            float       nearest = kRiderReach * scale;
+            int         kind = -1, which = -1;
+            const auto  offer = [&](const Guide& g, int k, std::size_t i) {
+                if (g.rest.size() < 2) {
+                    return;
+                }
+                const float d = detail::cardFreeDistance(g.rest, g.held, card);
+                if (d < nearest) {
+                    nearest = d;
+                    kind = k;
+                    which = static_cast<int>(i);
+                }
+            };
+            for (std::size_t i = 0; i < locks.size(); ++i) {
+                offer(locks[i].g, 0, i);
+            }
+            for (std::size_t i = 0; i < ropeGuides.size(); ++i) {
+                offer(ropeGuides[i], 1, i);
+            }
+            for (std::size_t i = 0; i < chainLines.size(); ++i) {
+                offer(chainLines[i], 2, i);
+            }
+            if (kind == 0) {
+                locks[static_cast<std::size_t>(which)].riders.push_back(c);
+            } else if (kind == 1) {
+                ropeRiders[static_cast<std::size_t>(which)].push_back(c);
+            } else if (kind == 2) {
+                chainRiders.emplace_back(c, which);
+            } else {
+                orphans.push_back(c);
+            }
+        }
+    }
+    std::vector<LockGuide> orphanLocks = lockGuidesOf(cards, orphans, spacing, scale, cranium);
+
+    // A guide is carried on through what hangs from its tip (a braid's tuft).
+    for (LockGuide& lock : locks) {
+        if (!lock.riders.empty()) {
+            reachCards(lock.g.rest, cards, lock.riders, spacing, lock.g.spacing);
+            holdOnCranium(lock.g, lock.typical, scale, cranium);
+            lock.length = std::max(lock.length, lock.g.spacing * static_cast<float>(lock.g.rest.size() - 1));
+            lock.g.cards.insert(lock.g.cards.end(), lock.riders.begin(), lock.riders.end());
+        }
+    }
+    std::vector<float> ropeLength(ropes.size(), 0.0f);
+    for (std::size_t r = 0; r < ropes.size(); ++r) {
+        Guide& g = ropeGuides[r];
+        ropeLength[r] = ropes[r].length;
+        if (!ropeRiders[r].empty() && !ropes[r].onHead) {
+            reachCards(g.rest, cards, ropeRiders[r], spacing, g.spacing);
+            ropeLength[r] = std::max(ropeLength[r], g.spacing * static_cast<float>(g.rest.size() - 1));
+            holdOnCranium(g, ropeLength[r], scale, cranium);
+            g.cards.insert(g.cards.end(), ropeRiders[r].begin(), ropeRiders[r].end());
+        }
+    }
+
+    // The guides, numbered: the locks', then the locks of what floats alone, then the ropes'.
+    for (LockGuide& lock : locks) {
+        lock.guide = addGuide(std::move(lock.g), lock.length, out);
+    }
+    for (LockGuide& lock : orphanLocks) {
+        lock.guide = addGuide(std::move(lock.g), lock.length, out);
+    }
+    std::vector<int> guideOfRope(ropes.size(), -1);
+    for (std::size_t r = 0; r < ropes.size(); ++r) {
+        guideOfRope[r] = addGuide(std::move(ropeGuides[r]), ropeLength[r], out);
+    }
+
+    // 4. THE BINDING, and what each node's own vertices stand across its guide.
     spreadOf.resize(out.guides.size());
-    bindCards(in, cards, locks, guideOfLock, spreadOf, out);
+    const SpreadDirections dirs;
+    const auto             bindLock = [&](const LockGuide& lock) {
+        const Guide& g = out.guides[static_cast<std::size_t>(lock.guide)];
+        for (const int c : lock.members) {
+            const Card&           card = cards[static_cast<std::size_t>(c)];
+            std::vector<Binding>& bindings = out.bindings[static_cast<std::size_t>(card.mesh)];
+            if (!g.free()) {
+                bindToHead(card, bindings);
+            } else {
+                bindCard(card, g, *in.meshes[static_cast<std::size_t>(card.mesh)].positions, dirs, spreadOf[static_cast<std::size_t>(lock.guide)], bindings);
+            }
+        }
+        for (const int c : lock.riders) {
+            const Card& card = cards[static_cast<std::size_t>(c)];
+            detail::bindRider(card, g, *in.meshes[static_cast<std::size_t>(card.mesh)].positions, scale, out.bindings[static_cast<std::size_t>(card.mesh)]);
+            ++out.riders;
+        }
+    };
+    for (const LockGuide& lock : locks) {
+        bindLock(lock);
+    }
+    for (const LockGuide& lock : orphanLocks) {
+        bindLock(lock);
+    }
+    for (std::size_t r = 0; r < ropes.size(); ++r) {
+        const Guide&           g = out.guides[static_cast<std::size_t>(guideOfRope[r])];
+        std::vector<SpreadAt>& spread = spreadOf[static_cast<std::size_t>(guideOfRope[r])];
+        for (const int c : ropes[r].cards) {
+            const Card& card = cards[static_cast<std::size_t>(c)];
+            detail::bindToGuide(g, *in.meshes[static_cast<std::size_t>(card.mesh)].positions, card.vertices, &dirs, &spread,
+                                out.bindings[static_cast<std::size_t>(card.mesh)]);
+        }
+        for (const auto& [mesh, vertices] : ropes[r].pieces) {
+            detail::bindToGuide(g, *in.meshes[static_cast<std::size_t>(mesh)].positions, vertices, &dirs, &spread, out.bindings[static_cast<std::size_t>(mesh)]);
+        }
+        for (const int c : ropeRiders[r]) {
+            const Card& card = cards[static_cast<std::size_t>(c)];
+            detail::bindRider(card, g, *in.meshes[static_cast<std::size_t>(card.mesh)].positions, scale, out.bindings[static_cast<std::size_t>(card.mesh)]);
+            ++out.riders;
+        }
+    }
 }
 
 } // namespace
@@ -814,6 +1048,30 @@ Binding bindingOfTwo(const Guide& g, int seg, float f, int segments) {
 
 } // namespace detail
 
+namespace {
+
+/// Build::strayVertices: the vertices far from the head's skin that no hair joint carries.
+int strayVerticesOf(const BuildInput& in, const PointGrid& head, float scale, const Build& out) {
+    const float from = 0.10f * scale;
+    int         stray = 0;
+    for (std::size_t m = 0; m < in.meshes.size() && m < out.bindings.size(); ++m) {
+        const std::vector<glm::vec3>& positions = *in.meshes[m].positions;
+        const std::vector<Binding>&   bindings = out.bindings[m];
+        for (std::size_t v = 0; v < positions.size() && v < bindings.size(); ++v) {
+            bool hangs = false;
+            for (int k = 0; k < kBindSlots; ++k) {
+                hangs = hangs || (bindings[v].joint[k] >= 0 && bindings[v].weight[k] > 0.0f);
+            }
+            if (!hangs && head.nearest(positions[v], from * 1.01f + 1.0e-4f) > from) {
+                ++stray;
+            }
+        }
+    }
+    return stray;
+}
+
+} // namespace
+
 Build buildGuides(const BuildInput& in) {
     Build out;
     out.bindings.resize(in.meshes.size());
@@ -829,10 +1087,32 @@ Build buildGuides(const BuildInput& in) {
     std::vector<std::vector<SpreadAt>> spreadOf;
 
     // 1-4. THE CARDS: locks of cards, a guide each.
-    guidesFromCards(in, head, cranium, spacing, scale, spreadOf, out);
+    // (Per zone read as cards AND by its chains, per vertex: 1 where a lock has it — the chains'
+    // step leaves those alone.)
+    std::vector<std::vector<char>>   inLock;
+    std::vector<Card>                cards;
+    std::vector<std::pair<int, int>> chainRiders; // (a card that floats by one of the file's chains, and that chain)
+    guidesFromCards(in, head, cranium, spacing, scale, spreadOf, inLock, cards, chainRiders, out);
 
     // 5. THE CHAINS a file hangs hair from, a guide each (hairchains.cpp).
-    detail::guidesFromChains(in, spacing, scale, cranium, spreadOf, out);
+    std::vector<int> guideOfChain;
+    detail::guidesFromChains(in, spacing, scale, cranium, inLock, spreadOf, out, guideOfChain);
+
+    // 6. WHAT RIDES THE HAIR (hairbraids.cpp): the cards that float by a chain's guide, and the small
+    // solid pieces nothing has bound that sit on hair that hangs (a hair tie, a bead).
+    for (const auto& [c, chain] : chainRiders) {
+        const Card&           card = cards[static_cast<std::size_t>(c)];
+        std::vector<Binding>& bindings = out.bindings[static_cast<std::size_t>(card.mesh)];
+        const int             gi = static_cast<std::size_t>(chain) < guideOfChain.size() ? guideOfChain[static_cast<std::size_t>(chain)] : -1;
+        if (gi < 0) {
+            bindToHead(card, bindings); // (a chain too short for a guide: its hair is the head's)
+            continue;
+        }
+        detail::bindRider(card, out.guides[static_cast<std::size_t>(gi)], *in.meshes[static_cast<std::size_t>(card.mesh)].positions, scale, bindings);
+        ++out.riders;
+    }
+    out.solidRiders = detail::bindSolidRiders(in, head, scale, out);
+    out.strayVertices = strayVerticesOf(in, head, scale, out);
 
     // Each node's spread, from what its vertices gathered.
     finishSpread(spreadOf, out);

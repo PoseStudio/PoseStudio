@@ -38,6 +38,14 @@
  * it. Resolution-dependent images and descriptors rebuild on resize(); the pass and the
  * pipelines are format-only and stay.
  *
+ * THE PICTURE'S FINISH (2026-12-28): the rest of the post processing (scene/cameralook.h is the
+ * design). Three more half-resolution targets — the HALATION (a second blur of the bloom's bright
+ * light, recordGlow) and the picture's SMALL and LARGE blurred copies (recordDetail: what
+ * clarity, texture and dehaze compare the picture with) — a color LUT as a texture of tiles
+ * (setLut), and the numbers of it all in a uniform block the composite reads through a SECOND
+ * descriptor set (the push block is full): one slot of a small ring per composite recorded, so
+ * the composites of the frames in flight each keep their own.
+ *
  * NOT HERE (each beside this chain, built on the same target pass): the cartoon renderer's LINES
  * (toonlines.h — they borrow the scratch target, which the cartoon mode's frame leaves idle) and
  * VR Mode's depth resolve (depthresolve.h). Pure Vulkan + std, no Qt.
@@ -48,6 +56,7 @@
 
 #include "fullscreenpass.h"
 #include "selectionstyle.h" // the outline's default color (kSelectionAccentLinear)
+#include "vulkanbuffer.h"
 #include "vulkanhandles.h"
 
 #include <glm/glm.hpp>
@@ -61,6 +70,50 @@ namespace pose {
 
 class VulkanContext;
 class VulkanPipeline;
+class VulkanTexture;
+
+/// THE PICTURE'S FINISH as the composite takes it (composite.frag's Finish block; the renderer
+/// fills it from a CameraLook — vulkanrenderer_detail.h's lookInto): everything off by default,
+/// and the composite is then the picture as it always was.
+struct PostProcessFinish {
+    /// THE GRADE of the finished picture's display values (cameralook.h's GradeTerms): brightness
+    /// as a gamma, contrast as a power, the four tonal ranges as display shifts, saturation and
+    /// vibrance, the hue's turn as a matrix (rows), the three tints as display offsets, and the
+    /// color LUT's strength (the LUT itself: PostProcess::setLut).
+    bool  grade = false;
+    float gamma = 1.0f;
+    float power = 1.0f;
+    float saturation = 1.0f;
+    float vibrance = 0.0f;
+    float shadows = 0.0f;
+    float highlights = 0.0f;
+    float whites = 0.0f;
+    float blacks = 0.0f;
+    bool  turnsHue = false;
+    float hue[9] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    float shadowTint[3] = {0.0f, 0.0f, 0.0f};
+    float midtoneTint[3] = {0.0f, 0.0f, 0.0f};
+    float highlightTint[3] = {0.0f, 0.0f, 0.0f};
+    float lutStrength = 0.0f;
+    /// THE GLOW: the bloom in a tint, and the halation added (its tint times its strength) —
+    /// only for a picture whose glow passes ran (recordGlow with Glow::halation).
+    bool  bloomTinted = false;
+    float bloomTint[3] = {1.0f, 1.0f, 1.0f};
+    bool  halation = false;
+    float halationGain[3] = {0.0f, 0.0f, 0.0f};
+    /// IMAGE ENHANCEMENT: sharpness and its radius; and — `details`, only for a picture whose
+    /// recordDetail ran — clarity, texture and dehaze.
+    bool  enhance = false;
+    bool  details = false;
+    float sharpness = 0.0f;
+    float sharpenRadius = 1.0f;
+    float clarity = 0.0f;
+    float texture = 0.0f;
+    float dehaze = 0.0f;
+    /// THE FILM GRAIN's character (its strength and size ride in CompositeOptions::lens).
+    float grainPower = 1.0f;
+    bool  grainColored = false;
+};
 
 /// The composite's optional inputs (VR Mode — see VulkanRenderer::drawVrFrame): draw from the
 /// MIRROR source (setMirrorSource) instead of this chain's own targets, through a crop of its
@@ -86,9 +139,20 @@ struct PostProcessCompositeOptions {
     /// with (composite.frag) — 1 with the photo layer at the scene's size, 2 with it scaled
     /// down. Never with fromMirror: the mirror samples between texels.
     int   edgeMode = 0;
-    /// How much of the bloom target is added (recordBloom's output; the PBR mode's 0.35, the
+    /// How much of the bloom target is added (recordBloom's output; the post processing's
+    /// Bloom Strength for the PBR mode — 0.35 unless the user moved it —, the
     /// cartoon renderer's Glow).
     float bloomStrength = 0.35f;
+    /// THE CAMERA'S LOOK (scene/cameralook.h; the renderer fills these from a CameraLook while
+    /// the viewport looks through a scene camera — never for a VR eye or the mirror): the white
+    /// balance's gains on the scene's light, and the lens as composite.frag's three vec4 —
+    /// (distortion k, chromatic aberration, fisheye share, fisheye source tangent), (softness,
+    /// flare, 0, 0), (vignette strength, radius, softness, 0). All zero (and gains of one) = no
+    /// look: the composite is then the picture as it always was.
+    float whiteBalance[3] = {1.0f, 1.0f, 1.0f};
+    float lens[12] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    /// THE PICTURE'S FINISH (above). Never for the mirror: it shows an eye as rendered.
+    PostProcessFinish finish;
 };
 
 class PostProcess {
@@ -150,12 +214,42 @@ public:
     /// composite — just sees the diffused image). Call right after the HDR scene pass, PBR only.
     void recordSss(VkCommandBuffer cmd);
 
-    /// Records the bloom chain (bright -> blur across -> blur down), three small render passes
-    /// at half resolution. Call between the HDR scene pass and the composite's pass — the PBR
-    /// mode, and the cartoon renderer's Glow. @p threshold is the luminance where the bloom
-    /// starts: 1.0 for the PBR mode's linear radiance, lower for the cartoon mode's
-    /// display-referred colors.
-    void recordBloom(VkCommandBuffer cmd, float threshold = 1.0f);
+    /// Records the bloom chain (bright -> blur across -> blur down), small render passes at half
+    /// resolution. Call between the HDR scene pass and the composite's pass — the PBR mode, and
+    /// the cartoon renderer's Glow. @p threshold is the luminance where the bloom starts: the
+    /// post processing's for the PBR mode's linear radiance (1 by default), lower for the cartoon
+    /// mode's display-referred colors. @p radius is the bloom's width as a multiple of the blur
+    /// kernel's own: 1 is the one pair of blur passes the chain always ran; a wider bloom runs
+    /// several pairs (util/bloompasses.h says why and how many).
+    void recordBloom(VkCommandBuffer cmd, float threshold = 1.0f, float radius = 1.0f);
+
+    /// THE GLOW's passes: the bloom, the halation, or both, off one bright extract.
+    struct Glow {
+        float threshold = 1.0f;      ///< the luminance where the bright light starts
+        float knee = 1.0f;           ///< ... and how far above it all of it is kept (1 = the bloom as it always was)
+        bool  bloom = true;          ///< blur the bright light into the bloom target
+        float bloomRadius = 1.0f;    ///< as recordBloom's radius
+        bool  halation = false;      ///< ... and, to a radius of its own, into the halation target
+        float halationRadius = 1.0f;
+    };
+    /// Records the bright extract and the blurs @p glow asks for. With `bloom` false the bloom
+    /// target is left holding the UNBLURRED bright light: the composite must then not add it
+    /// (its @p bloom false).
+    void recordGlow(VkCommandBuffer cmd, const Glow& glow);
+
+    /// Records the picture's two blurred copies (the SMALL one a bloom pass wide, the LARGE one
+    /// @p largeRadius times that — both times @p heightScale, util/bloompasses.h's rule for a
+    /// picture taller than the reference) for a composite whose finish has `details`. Call after
+    /// everything that changes the HDR resolve (the SSS blur, the cartoon lines) and after
+    /// recordGlow (it borrows the bloom's intermediate target).
+    void recordDetail(VkCommandBuffer cmd, float heightScale, float largeRadius);
+
+    /// THE COLOR LUT: @p size cubed colors, three floats each in 0..1, the red index fastest
+    /// (scene/colorlut.h's layout) — uploaded as a texture of tiles; null or a size under 2 =
+    /// none. The caller must have made the device idle (the texture a frame in flight reads is
+    /// replaced). A finish's lutStrength counts only while a LUT is set.
+    void setLut(const float* rgb, int size);
+    bool hasLut() const { return m_lutSize >= 2; }
 
     /// The composite's optional inputs: see PostProcessCompositeOptions above.
     using CompositeOptions = PostProcessCompositeOptions;
@@ -198,6 +292,9 @@ private:
     void createTargets();
     void destroyTargets();
     void updateDescriptors(const Sources& sources);
+    /// Writes the finish set: the uniform block's buffer and its four images (the LUT's binding
+    /// holds the halation target again while no LUT is set — never read then).
+    void writeFinishSet();
     /// Writes all the bindings of one of the chain's sets: binding i holds @p named[i], and the
     /// bindings not named hold the FIRST image again (see updateDescriptors for why).
     void writeSet(VkDescriptorSet set, std::initializer_list<const VkDescriptorImageInfo*> named);
@@ -217,6 +314,9 @@ private:
     VkSampler        m_sampler = VK_NULL_HANDLE; // clamp+linear, borrowed from the SamplerCache
     ColorTarget      m_bloomA; // bright output, then final (post blur-down) bloom
     ColorTarget      m_bloomB; // blur-across intermediate
+    ColorTarget      m_halation;    // the halation: the bright light blurred to its own radius (recordGlow)
+    ColorTarget      m_detailSmall; // the picture's small blurred copy (recordDetail)
+    ColorTarget      m_detailLarge; // ... and its large one
 
     // SSS: a full-res scratch target for the pass across, and a framebuffer ON the HDR resolve
     // image so the pass down writes the diffused result back in place (the target pass is
@@ -237,6 +337,9 @@ private:
     VkDescriptorSet           m_sssHSet = VK_NULL_HANDLE;      // 0 = HDR resolve
     VkDescriptorSet           m_sssVSet = VK_NULL_HANDLE;      // 0 = the scratch target, 1 = spec resolve
     VkDescriptorSet           m_mirrorSet = VK_NULL_HANDLE;    // the composite over setMirrorSource's images
+    VkDescriptorSet           m_halationSet = VK_NULL_HANDLE;    // 0 = the halation target
+    VkDescriptorSet           m_detailSmallSet = VK_NULL_HANDLE; // 0 = the small blurred copy
+    VkDescriptorSet           m_detailLargeSet = VK_NULL_HANDLE; // 0 = the large one
     bool                      m_hasMirror = false;
     VkDescriptorImageInfo     m_mirrorInfos[6]{};              // hdr, bloom, outline, photo, the two coverages
                                                                // (re-written on resize)
@@ -247,6 +350,18 @@ private:
     float m_outlineColor[3] = {kSelectionAccentLinear[0], kSelectionAccentLinear[1],
                                kSelectionAccentLinear[2]};
     float m_outlineOpacity = 1.0f;
+
+    // THE FINISH: the composite's second set — a dynamic uniform block (one slot of the ring a
+    // composite) and four images — and the LUT's texture of tiles.
+    UniqueDescriptorSetLayout      m_finishLayout;
+    UniqueDescriptorPool           m_finishPool;
+    VkDescriptorSet                m_finishSet = VK_NULL_HANDLE;
+    VulkanBuffer                   m_finishBuffer; // host-mapped: kFinishSlots blocks
+    uint32_t                       m_finishSlot = 0;
+    std::unique_ptr<VulkanTexture> m_lut;
+    int                            m_lutSize = 0;    // the cube's side (0 = no LUT)
+    int                            m_lutColumns = 1; // its tiles across
+    int                            m_lutRows = 1;    // ... and down
 
     std::unique_ptr<VulkanPipeline> m_brightPipeline; // target pass
     std::unique_ptr<VulkanPipeline> m_blurPipeline;   // target pass (direction via push constant)

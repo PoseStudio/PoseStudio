@@ -70,6 +70,13 @@ struct DialedMorph {
 /// FigureBone::origin) are the summed `center_point/{x,y,z}` driver-formula contributions.
 using JointCenterOffsets = std::unordered_map<std::string, glm::vec3>;
 
+/// What a preset's dials add to whether one node is shown: the node's own Visible value (1 =
+/// shown) plus @c plus, times @c times — the sum and the mult stage of the formulas that drive it.
+struct NodeVisibility {
+    float plus  = 0.0f;
+    float times = 1.0f;
+};
+
 /// What a preset's dials come to for one figure.
 struct ResolvedShape {
     /// Every reached channel (control, driven, and directly dialed) with a non-zero value and a
@@ -81,6 +88,11 @@ struct ResolvedShape {
     float figureScale = 1.0f;
     /// The per-bone `center_point` adjustments the same formulas drive (see JointCenterOffsets).
     JointCenterOffsets jointCenterOffsets;
+    /// What the formulas drive of each node's VISIBILITY, keyed by node id (decoded): a
+    /// hairstyle's or a garment's "hide this part" switches are dials whose formulas drive a
+    /// node's Visible channel. Only the nodes a reached formula drives are listed; what a hidden
+    /// node hides is the importer's (hiddenNodeIds, figureimporter.cpp).
+    std::unordered_map<std::string, NodeVisibility> nodeVisibility;
     /// Channels the preset dials or a control drives that could not be read — "<id>: <why>" (its
     /// file is not under any content root, or the file does not define that id) — and, after
     /// them, what a formula with an unknown operation would have driven. Reported, so a character

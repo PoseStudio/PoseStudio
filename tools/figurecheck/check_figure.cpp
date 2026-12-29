@@ -37,6 +37,7 @@
 
 #include "figureimporter.h"
 #include "followeraddons.h" // the wearable's smooth follow, asked directly
+#include "wearablecover.h" // THE COVER, asked directly
 #include "figuremodel.h" // the model step: the unit scale, the floor
 #include "figurescope.h" // what kind of figure file a file is (a wearable, strand-based hair)
 #include "figureutils.h" // … and the reference parser
@@ -1378,7 +1379,312 @@ void checkWearableClearance() {
     check(std::abs(k[capCount + 3].pos.y - f[capCount + 3].pos.y) <= 1e-6f, "a vertex modelled out of the keep's reach (10 cm up) keeps the follow's place", detail);
 }
 
+// --- 37c. THE COVER: a cap lying on her skin hides it, at rest and posed (wearablecover.h) ---
+void checkWearableCover() {
+    checktool::section("THE COVER: a hair's cap hides her skin — a margin over it, and her skinning under it; a hair base, the margin alone");
+    // Her skin: a dome, a sphere of 12 cm, meshed finely (a quarter of a centimetre), as her
+    // subdivided skin is; her weights run from joint 0 on her left to joint 1 on her right, and one
+    // corrective of hers moves her skin up by a millimetre on her right (x > 2 cm).
+    constexpr float R = 12.0f;
+    const auto      sphere = [&](float x, float z) { return glm::vec3(x, std::sqrt(R * R - x * x - z * z), z); };
+    pose::FigureFitBasis basis;
+    pose::FitSurface&    s = basis.surface;
+    const int            n = 73; // -9 .. 9 cm, a quarter of a centimetre apart
+    for (int ix = 0; ix < n; ++ix) {
+        for (int iz = 0; iz < n; ++iz) {
+            const float     x = -9.0f + 0.25f * static_cast<float>(ix), z = -9.0f + 0.25f * static_cast<float>(iz);
+            const glm::vec3 p = sphere(x, z);
+            s.morphed.push_back(p);
+            s.base.push_back(p);
+            s.normals.push_back(glm::normalize(p));
+            const float w0 = (x + 9.0f) / 18.0f;
+            s.joints.push_back(glm::uvec4(0, 1, 0, 0));
+            s.weights.push_back(glm::vec4(w0, 1.0f - w0, 0.0f, 0.0f));
+        }
+    }
+    for (int ix = 0; ix + 1 < n; ++ix) {
+        for (int iz = 0; iz + 1 < n; ++iz) {
+            const uint32_t a = static_cast<uint32_t>(ix * n + iz), b = static_cast<uint32_t>((ix + 1) * n + iz);
+            const uint32_t c = static_cast<uint32_t>((ix + 1) * n + iz + 1), d = static_cast<uint32_t>(ix * n + iz + 1);
+            s.triangles.insert(s.triangles.end(), {a, b, c, a, c, d});
+        }
+    }
+    pose::PoseCorrective fold;
+    fold.id = "her-fold";
+    for (uint32_t i = 0; i < s.morphed.size(); ++i) {
+        if (s.morphed[i].x > 2.0f) {
+            fold.deltas.emplace_back(i, glm::vec3(0.0f, 0.1f, 0.0f));
+        }
+    }
+    basis.correctives.push_back(fold);
+    // The cap: coarse (two centimetres a face), its vertices 0.2 mm over the dome — between them its
+    // flat faces cut under the curved skin, which shows through (the fault). Skinned by its file to
+    // joint 2. A strand lying 2 mm over the cap's middle, and one 3 cm up.
+    pose::FigureData hair;
+    hair.meshes.resize(2);
+    pose::FigureMesh& cap = hair.meshes[0];
+    cap.materialZone = "Cap";
+    const int m = 9; // -8 .. 8 cm
+    for (int ix = 0; ix < m; ++ix) {
+        for (int iz = 0; iz < m; ++iz) {
+            pose::Vertex v{};
+            const glm::vec3 p = sphere(-8.0f + 2.0f * static_cast<float>(ix), -8.0f + 2.0f * static_cast<float>(iz));
+            v.pos = p + 0.02f * glm::normalize(p);
+            v.normal = glm::normalize(p);
+            v.joints = glm::uvec4(2, 0, 0, 0);
+            v.weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+            cap.baseVertex.push_back(static_cast<uint32_t>(cap.vertices.size()));
+            cap.vertices.push_back(v);
+        }
+    }
+    for (int ix = 0; ix + 1 < m; ++ix) {
+        for (int iz = 0; iz + 1 < m; ++iz) {
+            const uint32_t a = static_cast<uint32_t>(ix * m + iz), b = static_cast<uint32_t>((ix + 1) * m + iz);
+            const uint32_t c = static_cast<uint32_t>((ix + 1) * m + iz + 1), d = static_cast<uint32_t>(ix * m + iz + 1);
+            cap.indices.insert(cap.indices.end(), {a, b, c, a, c, d});
+        }
+    }
+    pose::FigureMesh& strand = hair.meshes[1];
+    strand.materialZone = "Strand";
+    for (const float lift : {0.2f, 3.0f}) {
+        for (int k = 0; k < 3; ++k) {
+            pose::Vertex v{};
+            const glm::vec3 p = sphere(-1.0f + static_cast<float>(k), 0.5f);
+            v.pos = p + (0.02f + lift) * glm::normalize(p);
+            v.joints = glm::uvec4(2, 0, 0, 0);
+            v.weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+            strand.baseVertex.push_back(static_cast<uint32_t>(cap.vertices.size() + strand.vertices.size()));
+            strand.vertices.push_back(v);
+        }
+    }
+    strand.indices = {0, 1, 2, 3, 4, 5};
+    hair.baseVertexCount = static_cast<uint32_t>(cap.vertices.size() + strand.vertices.size());
+    // Read as the fit reads it, before and after.
+    const auto read = [&](const pose::FigureData& h) {
+        std::vector<glm::vec3> capPos;
+        for (const pose::Vertex& v : h.meshes[0].vertices) {
+            capPos.push_back(v.pos);
+        }
+        return pose::readCover(s.morphed, s.normals, capPos, h.meshes[0].indices, 1.0f);
+    };
+    const pose::CoverReading before = read(hair);
+    pose::FigureData covered = hair;
+    const pose::CoverReport report = pose::coverHerSkin(covered, basis);
+    const pose::CoverReading after = read(covered);
+    // How the strand stands over the cap (its middle vertex against the cap's surface along the
+    // normal), before and after; and the far strand's move.
+    const auto strandOver = [&](const pose::FigureData& h) {
+        const glm::vec3 p = h.meshes[1].vertices[1].pos;
+        const glm::vec3 nrm = glm::normalize(p);
+        float           capHere = 0.0f;
+        float           best = 1e9f;
+        for (const pose::Vertex& v : h.meshes[0].vertices) { // (the cap vertex nearest: its height)
+            const float d = glm::length(glm::normalize(v.pos) - nrm);
+            if (d < best) {
+                best = d;
+                capHere = glm::length(v.pos);
+            }
+        }
+        return glm::length(p) - capHere;
+    };
+    const float farMoved = glm::length(covered.meshes[1].vertices[4].pos - hair.meshes[1].vertices[4].pos);
+    // Her weights, at the cap's vertices, against hers at the spot: joint 0's share (x + 9) / 18.
+    float       weightOff = 0.0f;
+    std::size_t herJoints = 0;
+    for (const pose::Vertex& v : covered.meshes[0].vertices) {
+        float w0 = 0.0f, w1 = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            w0 += v.joints[k] == 0u ? v.weights[k] : 0.0f;
+            w1 += v.joints[k] == 1u ? v.weights[k] : 0.0f;
+        }
+        herJoints += std::abs(w0 + w1 - 1.0f) < 1e-4f ? 1 : 0;
+        const float spotX = v.pos.x * R / glm::length(v.pos); // (the dome's spot under it, along its normal)
+        weightOff = std::max(weightOff, std::abs(w0 - (spotX + 9.0f) / 18.0f));
+    }
+    // Her corrective, carried: a cap vertex on her right moves as her skin there does, one on her
+    // left not at all.
+    float rightDelta = 0.0f, leftDelta = 0.0f;
+    bool  carried = covered.correctives.size() == 1 && covered.correctives[0].id == "her-fold";
+    for (const pose::PoseCorrective& c : covered.correctives) {
+        for (const auto& [index, delta] : c.deltas) {
+            const glm::vec3 p = covered.meshes[0].vertices[index].pos;
+            if (p.x > 4.0f) {
+                rightDelta = std::max(rightDelta, delta.y);
+            }
+            if (p.x < -1.0f) {
+                leftDelta = std::max(leftDelta, std::abs(delta.y));
+            }
+        }
+    }
+    char detail[420];
+    std::snprintf(detail, sizeof detail,
+                  "as fitted %zu of her %zu vertices under the cap stand through it (%.3f mm at most); covered %zu through, the least gap "
+                  "%.3f mm, %d zone(s), %d round(s), the cap lifted %.3f mm at most; the strand stood %.3f mm over the cap and stands %.3f; "
+                  "the far strand moved %.4f mm; %zu of %zu cap vertices on her joints, her weights within %.4f; correctives carried %zu, "
+                  "a right vertex moved %.3f mm by it, a left one %.4f",
+                  before.through, before.under, static_cast<double>(before.deepest * 10.0f), after.through,
+                  static_cast<double>(after.nearest * 10.0f), report.zones, report.rounds, static_cast<double>(report.mostLift * 10.0f),
+                  static_cast<double>(strandOver(hair) * 10.0f), static_cast<double>(strandOver(covered) * 10.0f),
+                  static_cast<double>(farMoved * 10.0f), herJoints, covered.meshes[0].vertices.size(), static_cast<double>(weightOff),
+                  covered.correctives.size(), static_cast<double>(rightDelta * 10.0f), static_cast<double>(leftDelta * 10.0f));
+    check(before.through > 0, "as fitted, her finer, curved skin stands through the cap's flat faces (the fault)", detail);
+    check(report.zones == 1 && covered.meshes[0].coversSkin && !covered.meshes[1].coversSkin,
+          "the cap is found to cover her skin; the strand is not", detail);
+    check(after.through == 0 && after.nearest >= 0.05f - 0.002f, "covered, none of her skin stands through the cap, and none within half a millimetre of it", detail);
+    check(strandOver(covered) >= strandOver(hair) - 0.005f, "the strand lying on the cap rides up with it: it is no nearer the cap than it was", detail);
+    check(farMoved <= 1e-6f, "a strand 3 cm up is left where it was", detail);
+    check(herJoints == covered.meshes[0].vertices.size() && weightOff <= 0.002f,
+          "every cap vertex takes her skin weights at the spot under it", detail);
+    check(carried && rightDelta >= 0.1f - 0.002f && leftDelta <= 1e-6f,
+          "her corrective that moves the skin under the cap moves the cap as much, and nowhere else", detail);
+    // A HAIR BASE: a mesh standing 6 mm off the dome, which dips a tenth of a millimetre under the
+    // skin at its middle (a base touching the skull at the crown): no cap (a fifth of it is within
+    // 3 mm), but all of it lies within a centimetre — the margin for it, and its own weighting kept.
+    pose::FigureData based;
+    based.meshes.resize(1);
+    pose::FigureMesh& base = based.meshes[0];
+    base.materialZone = "Base";
+    const int b = 9; // -4 .. 4 cm
+    for (int ix = 0; ix < b; ++ix) {
+        for (int iz = 0; iz < b; ++iz) {
+            pose::Vertex    v{};
+            const bool      middle = ix == b / 2 && iz == b / 2;
+            const glm::vec3 p = sphere(-4.0f + static_cast<float>(ix), -4.0f + static_cast<float>(iz));
+            v.pos = p + (middle ? -0.01f : 0.6f) * glm::normalize(p);
+            v.normal = glm::normalize(p);
+            v.joints = glm::uvec4(2, 0, 0, 0);
+            v.weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+            base.baseVertex.push_back(static_cast<uint32_t>(base.vertices.size()));
+            base.vertices.push_back(v);
+        }
+    }
+    for (int ix = 0; ix + 1 < b; ++ix) {
+        for (int iz = 0; iz + 1 < b; ++iz) {
+            const uint32_t a = static_cast<uint32_t>(ix * b + iz), c1 = static_cast<uint32_t>((ix + 1) * b + iz);
+            const uint32_t c2 = static_cast<uint32_t>((ix + 1) * b + iz + 1), d = static_cast<uint32_t>(ix * b + iz + 1);
+            base.indices.insert(base.indices.end(), {a, c1, c2, a, c2, d});
+        }
+    }
+    based.baseVertexCount = static_cast<uint32_t>(base.vertices.size());
+    const pose::CoverReading baseBefore = read(based);
+    const pose::CoverReport  baseReport = pose::coverHerSkin(based, basis);
+    const pose::CoverReading baseAfter = read(based);
+    bool ownWeights = true;
+    for (const pose::Vertex& v : based.meshes[0].vertices) {
+        ownWeights = ownWeights && v.joints[0] == 2u && v.weights[0] == 1.0f;
+    }
+    char baseDetail[260];
+    std::snprintf(baseDetail, sizeof baseDetail,
+                  "as fitted %zu of her vertices through the base (%.3f mm at most); after %zu, the least gap %.3f mm; %d zone(s), %d of them a base; "
+                  "its own weights kept %d, correctives carried %zu",
+                  baseBefore.through, static_cast<double>(baseBefore.deepest * 10.0f), baseAfter.through,
+                  static_cast<double>(baseAfter.nearest * 10.0f), baseReport.zones, baseReport.bases, ownWeights ? 1 : 0,
+                  based.correctives.size());
+    check(baseBefore.through > 0 && baseReport.zones == 1 && baseReport.bases == 1 && based.meshes[0].coversSkin,
+          "a hair base standing off the skull but touching it is found as a base (as fitted her skin stands through it there)", baseDetail);
+    check(baseAfter.through == 0 && baseAfter.nearest >= 0.05f - 0.002f, "... it is given the margin: none of her skin through it, none within half a millimetre", baseDetail);
+    check(ownWeights && based.correctives.empty(), "... and keeps its own skinning (a base's weights are its strands')", baseDetail);
+}
+
 // --- 38. Wearables: loaded against the figure they are fitted onto, subdivided as their files say ---
+// --- The parts a preset hides ------------------------------------------------------------------
+// A figure's polygons are sorted into face groups named after its bones, and a preset shows or
+// hides a part by that bone's Visible channel: set on the scene's node, or driven by a dial (a
+// hairstyle's "hide the back hair"). hidePartsOf (figureimporter.cpp) leaves a hidden part out.
+void checkHiddenParts(const fs::path& library, const fs::path& presets) {
+    checktool::section("the parts a preset hides are left out (a hairstyle's unused styles)");
+    // The box, its four sides the hip's part and its bottom and top the chest's.
+    json parted = baseFigure();
+    json& geometry = parted["geometry_library"][0];
+    geometry["polygon_groups"] = {{"count", 2}, {"values", {"hip", "chest"}}};
+    int face = 0;
+    for (auto& polygon : geometry["polylist"]["values"]) {
+        polygon[0] = (face == 0 || face == 5) ? 1 : 0; // (the bottom, the four sides, the top)
+        ++face;
+    }
+    const std::string file = "/data/Maker/Parted/Parted.dsf";
+    parted["asset_info"]["id"] = file;
+    writeJson(library / "data/Maker/Parted/Parted.dsf", parted);
+    // A switch that hides the chest: its formula takes the chest's Visible to nothing.
+    const std::string hideFile = "/data/Maker/Parted/Morphs/Maker/Base/Hide%20Chest.dsf";
+    writeJson(library / "data/Maker/Parted/Morphs/Maker/Base/Hide Chest.dsf",
+              {{"file_version", "0.6.0.0"},
+               {"asset_info", {{"id", hideFile}, {"type", "modifier"}}},
+               {"modifier_library",
+                json::array({{{"id", "Hide Chest"},
+                              {"parent", file + "#Figure"},
+                              {"channel", {{"id", "value"}, {"type", "bool"}, {"value", false}}},
+                              {"formulas",
+                               json::array({{{"output", "chest:" + file + "#chest?extra/studio_node_channels/channels/Visible"},
+                                             {"operations",
+                                              json::array({push("Figure:#Hide%20Chest?value"), push(-1.0), json{{"op", "mult"}}})}}})}}})}});
+    const auto sceneNode = [&](const std::string& id, const std::string& parent, const json& visible = json()) {
+        json node = {{"id", id}, {"url", file + "#" + id}};
+        if (id == "Figure") {
+            node["geometries"] = json::array({{{"id", "geometry-1"}, {"url", file + "#geometry"}}});
+        } else {
+            node["parent"] = "#" + parent;
+        }
+        if (!visible.is_null()) {
+            node["extra"] = json::array(
+                {{{"type", "studio_node_channels"},
+                  {"channels", json::array({{{"channel", {{"id", "Visible"}, {"type", "bool"}, {"current_value", visible}}}}})}}});
+        }
+        return node;
+    };
+    const auto hideDial = [&](bool on) {
+        return json{{"id", "Hide Chest"},
+                    {"url", hideFile + "#Hide%20Chest"},
+                    {"parent", "#Figure"},
+                    {"channel", {{"id", "value"}, {"type", "bool"}, {"current_value", on}}}};
+    };
+    const auto trianglesOf = [](const pose::FigureData& fig) {
+        std::size_t n = 0;
+        for (const pose::FigureMesh& m : fig.meshes) {
+            n += m.indices.size() / 3;
+        }
+        return n;
+    };
+    const auto hiddenIs = [](const pose::FigureData& fig, const std::string& id, std::size_t polygons) {
+        return fig.shape.hidden.size() == 1 && fig.shape.hidden[0].id == id && fig.shape.hidden[0].polygons == polygons;
+    };
+
+    writeJson(presets / "Parted Whole.duf",
+              preset(json::array({sceneNode("Figure", ""), sceneNode("hip", "Figure"), sceneNode("chest", "hip", true)}),
+                     json::array({hideDial(false)})));
+    const pose::FigureData whole = load(library, presets / "Parted Whole.duf");
+    const std::size_t      all = trianglesOf(whole);
+    check(all > 0 && whole.shape.hidden.empty(), "a figure whose switch is off keeps every part");
+
+    writeJson(presets / "Parted Hidden.duf",
+              preset(json::array({sceneNode("Figure", ""), sceneNode("hip", "Figure"), sceneNode("chest", "hip", true)}),
+                     json::array({hideDial(true)})));
+    const pose::FigureData hidden = load(library, presets / "Parted Hidden.duf");
+    check(hiddenIs(hidden, "chest", 2), "a switch that drives a bone's Visible to nothing hides that bone's part: two polygons, reported");
+    check(trianglesOf(hidden) * 3 == all * 2, "… and its polygons are left out of the surface (" + std::to_string(trianglesOf(hidden)) +
+                                                  " triangles of " + std::to_string(all) + ")");
+    bool topZoneGone = true;
+    for (const pose::FigureMesh& m : hidden.meshes) {
+        topZoneGone = topZoneGone && (m.materialZone != "Eye Moisture" || m.indices.empty());
+    }
+    check(topZoneGone, "… a material zone that was all of the hidden part's has no surface left");
+    check(hidden.bones.size() == whole.bones.size() && boneNamed(hidden, "chest") != nullptr,
+          "… while the skeleton is as it was: the hidden part's bone is still a bone");
+
+    writeJson(presets / "Parted Node.duf",
+              preset(json::array({sceneNode("Figure", ""), sceneNode("hip", "Figure", false), sceneNode("chest", "hip")}),
+                     json::array()));
+    const pose::FigureData byNode = load(library, presets / "Parted Node.duf");
+    check(hiddenIs(byNode, "hip", 4), "a node the scene itself says is not visible hides its part too");
+
+    writeJson(presets / "Parted Figure.duf",
+              preset(json::array({sceneNode("Figure", "", false), sceneNode("hip", "Figure"), sceneNode("chest", "hip")}),
+                     json::array()));
+    const pose::FigureData figureHidden = load(library, presets / "Parted Figure.duf");
+    check(figureHidden.shape.hidden.empty() && trianglesOf(figureHidden) == all,
+          "a figure saved hidden as a whole is imported whole (it was asked for)");
+}
+
 void checkWearables(const fs::path& library, const fs::path& presets) {
     // The library's follower — the Lashes, one quad — fitted onto the figure as a WEARABLE: a scene
     // node fitted to her (conform_target), its geometry instance saying what kind of surface it is.
@@ -1580,6 +1886,7 @@ int runChecks() {
     writeSharedPresets(presets);
 
     checkOneDialDrivesSeveralShapes(library, presets);
+    checkHiddenParts(library, presets);
     checkDialedAndDrivenIsLimited(library, presets);
     checkSplines(library, presets);
     checkSceneOfSeveralFigures(library, presets);
@@ -1620,6 +1927,7 @@ int runChecks() {
     checkWearables(library, presets);
     checkWearableFollow();
     checkWearableClearance();
+    checkWearableCover();
 
     return checktool::finish();
 }
@@ -1630,12 +1938,14 @@ const char* const kUsage =
     "                                                               (CTest figure-shape-check)\n"
     "       PoseStudioFigureCheck --report <preset> [content root ...]  what a real preset imports as\n"
     "       PoseStudioFigureCheck --dump <preset> [content root ...]    the same import, whole: two builds are\n"
-    "                                                               compared by it\n";
+    "                                                               compared by it\n"
+    "       PoseStudioFigureCheck --wearable <figure> <wearable> [content root ...]  the wearable fitted onto\n"
+    "                                                               her: where its surface and her skin cross\n";
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (const int code = checktool::argumentsExit(argc, argv, {{"--report", 1}, {"--dump", 1}}, kUsage); code >= 0) {
+    if (const int code = checktool::argumentsExit(argc, argv, {{"--report", 1}, {"--dump", 1}, {"--wearable", 2}}, kUsage); code >= 0) {
         return code;
     }
     if (argc >= 3 && (std::string(argv[1]) == "--report" || std::string(argv[1]) == "--dump")) {
@@ -1645,6 +1955,13 @@ int main(int argc, char** argv) {
         }
         return std::string(argv[1]) == "--dump" ? figurecheck::dump(argv[2], std::move(roots))
                                                 : figurecheck::report(argv[2], std::move(roots));
+    }
+    if (argc >= 4 && std::string(argv[1]) == "--wearable") {
+        std::vector<std::string> roots;
+        for (int i = 4; i < argc; ++i) {
+            roots.emplace_back(argv[i]);
+        }
+        return figurecheck::wearable(argv[2], argv[3], std::move(roots));
     }
     return runChecks();
 }

@@ -579,6 +579,15 @@ bool nameIsHairAccessory(const std::string& name) {
     return false;
 }
 
+bool nameIsBraid(const std::string& name) {
+    for (const std::string& w : wordsOf(name)) {
+        if (anyOf(w, {"braid", "braids", "braided", "plait", "plaits", "dread", "dreads", "dreadlock", "dreadlocks", "cornrow", "cornrows"})) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool isCardZone(const MeshIn& mesh) {
     std::vector<Card> strips;
     bool              rootAtMin = true;

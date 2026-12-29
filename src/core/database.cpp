@@ -323,6 +323,9 @@ void createDefaultUserLibraryOnce(QSqlDatabase& db) {
             if (!has(Constants::LIBRARY_BACKDROPS_DIRNAME)) {
                 QDir().mkpath(QDir(root).filePath(QLatin1String(Constants::LIBRARY_BACKDROPS_DIRNAME)));
             }
+            if (!has(Constants::LIBRARY_LUTS_DIRNAME)) {
+                QDir().mkpath(QDir(root).filePath(QLatin1String(Constants::LIBRARY_LUTS_DIRNAME)));
+            }
             QSqlQuery insert(db);
             insert.prepare(QStringLiteral(
                 "INSERT OR IGNORE INTO AssetLibraries (AssetLibraryPath, AssetLibraryIsBuiltIn) "

@@ -31,6 +31,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace pose {
@@ -42,6 +43,20 @@ constexpr float kOrbitRadiansPerPixel = 0.008f;
 constexpr float kPanPerPixel = 0.0015f;
 constexpr float kDollyPerWheelStep = 0.12f; // per 120-unit wheel notch
 } // namespace
+
+bool VulkanWindow::pointerUnbent(const QEvent* event, const QPointF& position, QPointF& unbent) const {
+    if (!m_renderer || !event->spontaneous() || !m_renderer->cameraLook().warps() || width() <= 0 || height() <= 0) {
+        return false;
+    }
+    const glm::vec2 uv(static_cast<float>(position.x()) / static_cast<float>(width()),
+                       static_cast<float>(position.y()) / static_cast<float>(height()));
+    glm::vec2 source;
+    if (!lensSourceUv(m_renderer->cameraLook(), static_cast<float>(width()), static_cast<float>(height()), uv, source)) {
+        return false;
+    }
+    unbent = QPointF(static_cast<qreal>(source.x) * width(), static_cast<qreal>(source.y) * height());
+    return true;
+}
 
 Ray VulkanWindow::cursorRay(const QPointF& localPos) const {
     return m_renderer->camera().screenPointToRay(
@@ -56,6 +71,12 @@ int VulkanWindow::boneAt(const QPointF& localPos) {
 }
 
 void VulkanWindow::mousePressEvent(QMouseEvent* event) {
+    if (QPointF unbent; pointerUnbent(event, event->position(), unbent)) {
+        // (Under a lens that bends the picture: the same event at the place the scene is read by.)
+        QMouseEvent at(event->type(), unbent, event->globalPosition(), event->button(), event->buttons(), event->modifiers());
+        mousePressEvent(&at);
+        return;
+    }
     // THE JOINT MOUSE MODE owns the mouse while it is on (B / S / T: beginJointModal): a left
     // click keeps what it made, a right click puts the joint back — and neither is a press on
     // the scene: no selection, no drag, no context menu (the matching release is the mode's too).
@@ -196,6 +217,11 @@ bool VulkanWindow::selectAttachmentAtClick(const QPointF& localPos) {
 }
 
 void VulkanWindow::mouseReleaseEvent(QMouseEvent* event) {
+    if (QPointF unbent; pointerUnbent(event, event->position(), unbent)) {
+        QMouseEvent at(event->type(), unbent, event->globalPosition(), event->button(), event->buttons(), event->modifiers());
+        mouseReleaseEvent(&at);
+        return;
+    }
     if (m_modal.swallow & event->button()) {
         m_modal.swallow &= ~event->button(); // the click that ended the joint mouse mode: all of it
         return;
@@ -409,6 +435,11 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
     if (!m_renderer) {
         return;
     }
+    if (QPointF unbent; pointerUnbent(event, event->position(), unbent)) {
+        QMouseEvent at(event->type(), unbent, event->globalPosition(), event->button(), event->buttons(), event->modifiers());
+        mouseMoveEvent(&at);
+        return;
+    }
     const QPointF delta = event->position() - m_pointer.lastPos;
     m_pointer.lastPos = event->position();
     if (m_modal.kind >= 0) {
@@ -465,6 +496,20 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
             // timer's — with a high-polling-rate mouse the damped-motion dynamics (all tuned
             // in per-tick units) ran several times faster than designed.
         }
+    } else if ((active & Qt::LeftButton) && viewIsFlat(m_view.view)) {
+        // A FLAT VIEW DOES NOT TURN: the six flat views (Top, Bottom, Front, Back, Left, Right)
+        // are drawings seen square on, and are only slid (the middle button) and zoomed (the
+        // wheel). A left-drag on nothing in one does nothing; a press that stays a click still
+        // selects or clears on its release. (The user, 2026-12-28: "the 6 flat views ... should
+        // not have the ability to rotate at all ... only zoom and pan". For a day they turned —
+        // Top and Bottom about the line of sight, the side views round the up.)
+        if (m_pointer.leftClickCandidate) {
+            const QPointF sincePress = event->position() - m_pointer.leftPressPos;
+            if (sincePress.manhattanLength() >= QGuiApplication::styleHints()->startDragDistance()) {
+                m_pointer.leftClickCandidate = false; // a drag, not a click: its release selects nothing
+            }
+        }
+        return; // nothing changed, no frame
     } else if (active & Qt::LeftButton) {
         // A press that may still be a CLICK (it hit no joint) orbits nothing while the pointer
         // stays within the platform's drag distance of it: a click made with a pixel or two of
@@ -485,16 +530,15 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
         // scene turns right; drag DOWN and it tips toward you — the camera rises to look from above
         // — drag up and the camera sinks to look from below. (Until 2026-11-11 the vertical was the
         // other way round, an airplane's yoke: mouse forward looked down.)
-        if (!turn.isNull()) { // (Camera::orbit leaves an orthographic view even for a turn of nothing)
+        if (!turn.isNull()) {
             camera.orbit(-static_cast<float>(turn.x()) * kOrbitRadiansPerPixel,
                          static_cast<float>(turn.y()) * kOrbitRadiansPerPixel);
-            noteView(ViewPreset::Free); // orbited away from whatever named view this was
-            noteCameraChange();
+            viewNavigated(); // (a scene camera looked through goes where the view went)
         }
     } else if (active & Qt::MiddleButton) {
         camera.pan(static_cast<float>(delta.x()) * kPanPerPixel,
                    static_cast<float>(delta.y()) * kPanPerPixel);
-        noteCameraChange();
+        viewNavigated();
     } else {
         // Plain hover (QWindow gets move events with no buttons held): nothing changed, so don't
         // schedule a frame — an unconditional requestUpdate() here redraws the whole scene at
@@ -511,6 +555,12 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
 
 void VulkanWindow::wheelEvent(QWheelEvent* event) {
     if (!m_renderer) {
+        return;
+    }
+    if (QPointF unbent; pointerUnbent(event, event->position(), unbent)) {
+        QWheelEvent at(unbent, event->globalPosition(), event->pixelDelta(), event->angleDelta(), event->buttons(),
+                       event->modifiers(), event->phase(), event->inverted());
+        wheelEvent(&at);
         return;
     }
     const float steps = static_cast<float>(event->angleDelta().y()) / 120.0f;
@@ -544,7 +594,7 @@ void VulkanWindow::wheelEvent(QWheelEvent* event) {
         return;
     }
     m_renderer->camera().dolly(steps * kDollyPerWheelStep);
-    noteCameraChange();
+    viewNavigated();
     requestUpdate();
 }
 

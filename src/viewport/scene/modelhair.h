@@ -46,8 +46,9 @@ struct SoftBodyField;
 /// named for hair, or a zone of a hair WEARABLE fitted onto the figure (MeshData::wearable,
 /// whatever its zone is called: "Back1", "Bangs"), and made of strips (hair::nameIsHair,
 /// hair::isCardZone); else 3 where it is a fitted hair wearable's zone that is NO cards — a cap, a
-/// lock modelled solid — hair that keeps the skin its file gave it (never built into guides, and,
-/// as every hair zone, no skin of the body's). A model with chain zones has no card zones: its
+/// lock modelled solid — hair that keeps the skin it was imported with (never built into guides,
+/// and, as every hair zone, no skin of the body's; a cap that lies on her skin was given HER
+/// skinning at the fit: THE COVER, import/figure/wearablecover.h). A model with chain zones has no card zones: its
 /// file's chains are its hair. All 0 for a model with no bones, or under POSESTUDIO_NO_HAIR.
 std::vector<char> hairZonesOf(const ModelData& data);
 
@@ -72,6 +73,14 @@ struct HairRoundReport {
 /// is already kept apart (MeshData::fileVertices) is left as it is. POSESTUDIO_HAIR_AS_MODELLED=1
 /// rounds nothing (the A/B).
 HairRoundReport roundHairCards(ModelData& data);
+
+/// THE ROPES OF A FITTED HAIRSTYLE (hair/hairropes.h): the chains of @p data's own bones — those
+/// from @p hostBones on; the bones before are the figure's it is fitted onto — that carry a BRAID
+/// are added to its spring chains (ModelSpringChain::rope), so that the hair hangs the braid from
+/// its chain as one body. @p sizeScale is the figure's size against the reference. Called at the
+/// fit, before the cards are rounded and the model made; returns how many ropes it found.
+/// POSESTUDIO_HAIR_NO_BONE_ROPES=1 finds none (the A/B: a braid read as loose hair).
+int findHairRopes(ModelData& data, std::size_t hostBones, float sizeScale);
 
 /// THE HEAD'S SKIN: @p data's opaque zones' vertices (no hair zone's, @p hairZone) the head of
 /// @p rig — or its face rig — weighs most on: where the hair grows from, and the skull it lies on.

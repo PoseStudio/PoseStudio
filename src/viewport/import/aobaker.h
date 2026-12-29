@@ -58,6 +58,8 @@
 
 #include <glm/glm.hpp>
 
+#include <atomic>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -65,8 +67,21 @@ namespace pose {
 
 struct ModelData;
 
+/// THE BAKE'S SIZE LIMIT, in triangles that block light (the model's own and the extra ones): a
+/// model past it is not baked at all — every vertex stays fully open — since the bake's time
+/// grows with it and a scan of tens of millions of triangles must not stall its import.
+/// A WEARABLE (a hair fitted onto a figure) gets five times the room: a dense hairstyle is a
+/// million triangles of cards and more, and left unbaked it has no shade of its own — every
+/// layer of it, the scalp cap under it and her skin beneath as bright as its outermost lock,
+/// which reads as thin hair with the scalp showing through (found 2026-12-23 on a hairstyle of
+/// 1.2 million triangles; its bake takes some ten seconds).
+constexpr std::size_t kAoMostTriangles = 600000;
+constexpr std::size_t kAoMostWearableTriangles = 3000000;
+/// (A bake past the ordinary limit casts HALF the rays a vertex, 16 for 32: it is a head of hair
+/// of a million triangles, whose shade is strand noise anyway, and its time is the rays'.)
+
 /// Fills every mesh vertex's `ao` in place. Skipped (all vertices stay 1.0) when the model has no
-/// light-blocking geometry or exceeds the occluder-triangle cap (a huge OBJ shouldn't stall import).
+/// light-blocking geometry or exceeds @p mostTriangles (above).
 /// A triangle with an index past its mesh's vertices, or with a corner at a position that is not
 /// a number, casts no occlusion (the readers hand over neither — meshrepair.h takes such
 /// vertices out — but the bake does not rely on it).
@@ -75,17 +90,21 @@ struct ModelData;
 /// hair's scalp cap and inner locks; FigureImportService::attachInto). Corners that are not
 /// numbers are passed over, as the model's own. @p extraOutward, when it has one entry per extra
 /// triangle, is each one's OUTWARD normal (zero: no side is out): a ray that leaves such a
-/// triangle from inside counts as fully blocked (the file comment).
+/// triangle from inside counts as fully blocked (the file comment). Sets @p data.occlusionBaked.
+/// @p cancel, when given and set while the bake runs, ends it early: the occlusion is then
+/// part old, part new, and occlusionBaked stays false (a bake on a worker thread for a model
+/// that has gone, or an application that is closing).
 void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders = {},
-                  const std::vector<glm::vec3>& extraOutward = {});
+                  const std::vector<glm::vec3>& extraOutward = {}, std::size_t mostTriangles = kAoMostTriangles,
+                  const std::atomic<bool>* cancel = nullptr);
 
 /// What a model BLOCKS for the bake — its opaque triangles, and its cards through their masks — in
 /// a tree, the images its masks are read from kept with it. Made once and asked many times.
 class AoCaster;
 
-/// The caster of @p data's meshes (null when nothing of it blocks light, or past the triangle cap).
+/// The caster of @p data's meshes (null when nothing of it blocks light, or past @p mostTriangles).
 /// The masks are read from the decoded base colors, so the textures are decoded first.
-std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data);
+std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data, std::size_t mostTriangles = kAoMostTriangles);
 
 /// How open each point is to the light @p caster blocks — and nothing else: one hemisphere about
 /// its normal, read as bakeVertexAO reads a vertex (1 open … 0 occluded). @p normals runs with

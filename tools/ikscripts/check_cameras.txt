@@ -1,0 +1,556 @@
+# THE VIEWS AND THE SCENE CAMERAS (vulkanwindow_camera.cpp, vulkanwindow_cameras.cpp,
+# scene/scenecamera.h; the Camera tab). The viewport looks through ONE of: the Perspective view,
+# six flat views (top / bottom / front / back / left / right) or a camera the user added — and
+# EACH REMEMBERS WHERE IT STANDS: left and come back to, a view is as it was left. A flat view
+# does not turn: it is slid (the middle button) and zoomed (the wheel), a left-drag in one does
+# nothing, and it always looks along its axis. The Home button puts the view being shown back at
+# its own default.
+#
+# `viewpick`, `viewhome`, `viewflip`, `viewdrag`, `viewwheel` are what the View list, the Home
+# button, the 9 key and the mouse do; `view` and `orbit` are the older tests' shorthands (which
+# carry the framing along, so their shots stay as they were). `camera ...` drives the cameras as
+# the Camera tab does. Read by `view` (0 perspective, 1 top, 2 bottom, 3 front, 4 back, 5 left,
+# 6 right, 7 a camera), `view.<yaw|pitch|roll|distance|ortho|x|y|z|fov|aperture|exposure>`,
+# `cameras`, `camerashown`, `cameraview` and `camera.<n>.<field>` (the tab's units).
+# Run with POSESTUDIO_TAB=Camera for the `uishot`s of the tab.
+
+# --- 1. As it starts: the Perspective view at its default, no camera ---
+expect view == 0
+expect view.ortho == 0
+expect view.yaw == 25
+expect view.pitch == 10
+expect view.distance == 2.6
+expect cameras == 0
+expect cameraview == -1
+expect uivalue.viewport.view.0 == 0
+shot 01_perspective_default
+
+# --- 2. The Perspective view remembers: turned by the mouse, left for the Front view, back ---
+# (pressed on empty space, beside her: a press ON her poses her)
+viewdrag 8 50 12 6
+viewwheel 2
+expect view == 0
+expect view.yaw < 24
+expect view.distance < 2.6
+shot 02_perspective_turned
+viewpick front
+expect view == 3
+expect view.ortho == 1
+expect view.yaw == 0
+expect view.pitch == 0
+expect view.distance == 2.6
+expect uivalue.viewport.view.0 == 3
+shot 03_front
+viewpick perspective
+expect view == 0
+expect view.ortho == 0
+expect view.yaw < 24
+expect view.distance < 2.6
+shot 04_perspective_again
+
+# --- 3. A flat view does not turn: a left-drag changes nothing; it is panned and zoomed ---
+viewpick front
+viewdrag 75 50 6 0
+viewdrag 75 30 0 20
+viewdrag 75 50 0 20
+expect view == 3
+expect view.ortho == 1
+expect view.yaw == 0
+expect view.pitch == 0
+expect view.roll == 0
+expect view.distance == 2.6
+expect view.x == 0
+expect view.y == 0.9
+shot 05_front_dragged
+# Panned and zoomed (the middle button, the wheel): what a flat view keeps.
+viewdrag 50 50 8 0 middle
+viewwheel 3
+expect view.ortho == 1
+expect view.yaw == 0
+expect view.distance < 2.6
+expect view.x < -0.05
+# Left for the Top view (which is as IT was left: at its default) ...
+viewpick top
+expect view == 1
+expect view.ortho == 1
+expect view.roll == 0
+expect view.distance == 2.6
+expect view.pitch > 89
+shot 06_top
+# The Top view does not turn either.
+viewdrag 50 12 20 0
+viewdrag 80 50 0 20
+expect view == 1
+expect view.ortho == 1
+expect view.pitch > 89
+expect view.yaw == 0
+expect view.roll == 0
+shot 07_top_dragged
+viewwheel 2
+expect view.distance < 2.6
+# ... and back: the Front view as it was left, panned and zoomed.
+viewpick front
+expect view == 3
+expect view.yaw == 0
+expect view.roll == 0
+expect view.distance < 2.6
+expect view.x < -0.05
+shot 08_front_again
+
+# --- 4. The Home button: the view being shown, back at its default — and only that view ---
+viewhome
+expect view == 3
+expect view.ortho == 1
+expect view.yaw == 0
+expect view.roll == 0
+expect view.distance == 2.6
+expect view.x == 0
+expect view.y == 0.9
+shot 09_front_home
+viewpick top
+# (the Top view kept its own zoom: Home in the Front view was the Front view's)
+expect view.distance < 2.6
+shot 10_top_kept
+viewhome
+expect view.distance == 2.6
+viewpick perspective
+expect view.yaw < 24
+viewhome
+expect view == 0
+expect view.yaw == 25
+expect view.pitch == 10
+expect view.distance == 2.6
+shot 11_perspective_home
+
+# --- 5. The 9 key: a flat view's other side (Front <-> Back, Top <-> Bottom), each its own ---
+viewpick front
+viewwheel 2
+viewflip
+expect view == 4
+expect view.ortho == 1
+expect view.pitch == 0
+expect view.yaw == 180
+expect view.distance < 2.6
+shot 10b_back_flipped
+viewflip
+expect view == 3
+expect view.yaw == 0
+viewhome
+viewpick top
+viewflip
+expect view == 2
+expect view.ortho == 1
+expect view.pitch < -89
+viewflip
+expect view == 1
+expect view.pitch > 89
+viewhome
+viewpick front
+viewpick perspective
+viewflip
+expect view == 0
+expect view.yaw == -155
+viewhome
+
+# --- 6. Cameras: Camera 1, Camera 2, Camera 3 — each a view in the View list ---
+orbit 20 5
+camera add
+expect cameras == 1
+expect camera.0.number == 1
+expect view == 7
+expect cameraview == 0
+expect camerashown == 0
+expect camera.0.focal == 50
+expect view.ortho == 0
+# (a 50 mm lens sees narrower than the viewport's own view: the camera stands further back, and
+# what it frames is what the view framed)
+expect view.distance > 2.6
+expect dirty == 1
+shot 12_camera_1
+# (the View list follows with the frame: it shows the camera, entry 7)
+expect uivalue.viewport.view.0 == 7
+uishot 12_camera_1
+# The Perspective view is where it was left when the camera was made.
+viewpick perspective
+expect view == 0
+expect view.yaw == 45
+expect view.pitch == 15
+expect cameraview == -1
+shot 13_perspective_with_marker
+viewpick front
+camera add
+expect cameras == 2
+expect camera.1.number == 2
+expect cameraview == 1
+viewpick perspective
+camera add
+expect cameras == 3
+expect camera.2.number == 3
+expect cameraview == 2
+# The View list: seven views and the three cameras (entry 7, 8, 9). (It is filled with the
+# frame that follows a change: a few ticks first.)
+wait 5
+ui pick viewport.view 0 8
+expect view == 7
+expect cameraview == 1
+expect camerashown == 1
+ui pick viewport.view 0 0
+expect view == 0
+shot 14_three_cameras
+
+# --- 7. A camera is a camera: lens, depth of field, exposure ---
+viewpick camera 0
+camera 0 focal 85
+expect camera.0.focal == 85
+expect camera.0.fov > 23.8
+expect camera.0.fov < 24.0
+shot 15_camera_85mm
+camera 0 fov 60
+expect camera.0.focal > 31.1
+expect camera.0.focal < 31.3
+camera 0 focal 85
+camera 0 sensor 23.6
+expect camera.0.fov < 16
+camera 0 sensor 36
+expect view.aperture == 0
+camera 0 dof 1
+camera 0 fstop 2
+expect camera.0.dof == 1
+expect view.aperture == 21.25
+camera 0 blades 7
+expect camera.0.blades == 7
+camera 0 blades 2
+expect camera.0.blades == 0
+# THE EXPOSURE MODE. Automatic (a new camera's): the camera leaves the scene's Exposure as it
+# is, whatever its aperture, shutter and ISO say ...
+expect camera.0.exposuremode == 1
+expect view.exposure == 0.65
+camera 0 iso 800
+expect view.exposure == 0.65
+camera 0 iso 100
+# ... Manual: f/2.8, 1/125 s and ISO 100 change nothing, and the aperture was opened a stop
+# above: twice the light.
+camera 0 exposuremode manual
+expect camera.0.exposuremode == 0
+expect view.exposure > 1.27
+expect view.exposure < 1.28
+camera 0 fstop 2.8
+expect view.exposure == 0.65
+camera 0 shutter 250
+expect view.exposure == 0.325
+shot 16_camera_stop_darker
+camera 0 iso 400
+expect view.exposure == 1.3
+camera 0 iso 100
+camera 0 shutter 125
+# ... Aperture Priority: the camera picks the shutter for the aperture and the ISO, so neither
+# changes the brightness — two stops more open, a shutter four times shorter.
+camera 0 exposuremode aperturepriority
+expect camera.0.exposuremode == 2
+expect view.exposure == 0.65
+expect camera.0.autoshutter > 124
+expect camera.0.autoshutter < 126
+camera 0 fstop 1.4
+expect view.exposure == 0.65
+expect camera.0.autoshutter > 495
+expect camera.0.autoshutter < 505
+camera 0 fstop 2.8
+# The compensation is added in every mode.
+camera 0 compensation 1
+expect view.exposure == 1.3
+camera 0 exposuremode automatic
+expect view.exposure == 1.3
+camera 0 compensation 0
+expect view.exposure == 0.65
+# The Perspective view is never exposed by a camera.
+camera 0 compensation -2
+viewpick perspective
+expect view.exposure == 0.65
+viewpick camera 0
+expect view.exposure == 0.1625
+camera 0 compensation 0
+# A shift lens: the picture moves, the camera does not.
+camera 0 shifty 20
+expect camera.0.shifty == 20
+shot 17_camera_shifted
+camera 0 shifty 0
+# The aperture's curvature: curved half way and more, the opening is round to a renderer.
+camera 0 blades 6
+expect view.blades == 6
+camera 0 curvature 60
+expect view.blades == 0
+expect camera.0.blades == 6
+camera 0 curvature 0
+camera 0 blades 0
+camera 0 dof 0
+
+# --- 7b. THE PROJECTION TYPE: perspective, orthographic, fisheye ---
+expect camera.0.projection == 0
+expect view.ortho == 0
+expect view.warps == 0
+camera 0 projection orthographic
+expect camera.0.projection == 1
+expect view.ortho == 1
+expect view.warps == 0
+shot 17b_camera_orthographic
+camera 0 projection fisheye
+expect camera.0.projection == 2
+expect view.ortho == 0
+expect view.warps == 1
+camera 0 focal 16
+# A 16 mm fisheye on a full-frame sensor sees 137 degrees.
+expect camera.0.fov > 136
+expect camera.0.fov < 139
+shot 17c_camera_fisheye_16mm
+camera 0 focal 8
+expect camera.0.fov == 360
+# An 8 mm one draws a circle: the picture's corners are empty.
+shot 17d_camera_fisheye_8mm
+expect shot.px.lum.2.2 < 2
+expect shot.px.lum.50.50 > 20
+camera 0 projection perspective
+camera 0 focal 85
+expect view.warps == 0
+expect view.look == 0
+
+# --- 7c. THE CAMERA'S WHITE BALANCE on the viewport's picture; the scene's post processing NOT ---
+# (The lens effects are the scene's since 2026-12-28 — the Render window's Post Processing tab,
+# the scripts' `post <key> <value>` — and the rendered picture's alone: check_post.txt and
+# render/camera.txt have their own tests.)
+# (The backdrop is the viewport's neutral grey: at the top left corner the picture is backdrop.)
+shot 17e_look_none
+expect shot.px.r.3.3 > 60
+expect shot.px.b.3.3 < 90
+camera 0 temperature 3200
+expect view.look == 1
+shot 17f_look_tungsten
+expect shot.px.b.3.3 > 110
+expect shot.px.r.3.3 < 62
+camera 0 temperature 9000
+shot 17g_look_shade
+expect shot.px.r.3.3 > shot.px.b.3.3
+camera 0 temperature 5500
+camera 0 tint 80
+shot 17h_look_tint_magenta
+expect shot.px.g.3.3 < shot.px.r.3.3
+camera 0 tint 0
+expect view.look == 0
+# THE POST PROCESSING IS THE RENDERED PICTURE'S (2026-12-28, the user: "Post Processing should
+# only apply to the render view, not the viewport"): looking through a camera the viewport wears
+# the camera's white balance and none of the post processing.
+post vignetteStrength 90
+post distortion 100
+post chromaticAberration 100
+post lensSoftness 100
+post lensFlare 100
+expect view.look == 0
+expect view.warps == 0
+shot 17i_post_not_in_viewport
+expect shot.px.lum.2.2 > 50
+expect shot.px.r.3.3 > 60
+post reset
+expect view.look == 0
+# The WHITE BALANCE is the camera's: the Perspective view never wears it.
+camera 0 temperature 3200
+expect view.look == 1
+viewpick perspective
+expect view.look == 0
+shot 17o_perspective_no_balance
+expect shot.px.b.3.3 < 90
+viewpick camera 0
+expect view.look == 1
+camera 0 temperature 5500
+expect view.look == 0
+
+# --- 8. Looking through a camera, the mouse moves the CAMERA: one undo step a move ---
+camera 0 turn 0
+camera 0 tilt 0
+camera 0 x 0
+camera 0 y 120
+camera 0 z 400
+camera 0 focus 4
+camera settle
+expect view.yaw == 0
+expect view.distance == 4
+orbit 30 10
+expect camera.0.turn == 30
+expect camera.0.tilt == 10
+expect camera.0.y > 180
+camera settle
+shot 18_camera_orbited
+undo
+expect camera.0.turn == 0
+expect camera.0.y == 120
+expect view.yaw == 0
+redo
+expect camera.0.turn == 30
+# Home, looking through a camera: the camera back at the default view of the scene (its lens kept).
+viewhome
+expect view == 7
+expect camera.0.turn == 25
+expect camera.0.tilt == 10
+expect camera.0.focal == 85
+shot 19_camera_home
+undo
+expect camera.0.turn == 30
+# Aim at Subject.
+camera 0 turn 80
+camera aim 0
+expect camera.0.turn < 40
+viewpick perspective
+viewhome
+expect view == 0
+
+# --- 9. The Camera tab ---
+ui pick sidepanel 0 7
+wait 5
+expect uivisible.camera.picker.0 == 1
+expect uivalue.camera.picker.0 == 0
+# Twenty-four value rows (Transform 0-5, Camera Body & Lens 6-12, Focus & Depth of Field 13-18,
+# Exposure 19-21, White Balance & Color 22-23); no Name row, no Set from View, and no Lens
+# Effects (the Render window's Post Processing tab has them).
+expect uicount.camera.field == 24
+expect uicount.camera.name == 0
+expect uicount.camera.fromview == 0
+expect uicount.camera.manual == 0
+ui pick camera.picker 0 2
+expect camerashown == 2
+expect cameraview == -1
+expect uivalue.camera.look.0 == 0
+# LOOK THROUGH switches the viewport to the camera shown; pressed again it does nothing.
+ui click camera.look 0
+expect view == 7
+expect cameraview == 2
+wait 3
+expect uivalue.camera.look.0 == 1
+ui click camera.look 0
+expect view == 7
+expect cameraview == 2
+wait 3
+expect uivalue.camera.look.0 == 1
+# (The way back is the View list.)
+ui pick viewport.view 0 0
+expect view == 0
+wait 3
+expect uivalue.camera.look.0 == 0
+ui pick camera.picker 0 0
+# Transform (the first group): the camera's place and angles.
+expect uivalue.camera.field.3 == camera.0.turn
+ui set camera.field 1 150
+expect camera.0.y == 150
+undo
+# Camera Body & Lens.
+expect uivalue.camera.field.7 == 85
+ui set camera.field 7 35
+expect camera.0.focal == 35
+undo
+expect camera.0.focal == 85
+ui pick camera.sensor 0 2
+expect camera.0.sensor < 30
+undo
+expect camera.0.sensor == 36
+ui pick camera.projection 0 2
+expect camera.0.projection == 2
+# (A fisheye has no shift: its rows are greyed.)
+expect uienabled.camera.field.9 == 0
+ui pick camera.projection 0 1
+expect camera.0.projection == 1
+ui pick camera.projection 0 0
+expect camera.0.projection == 0
+expect uienabled.camera.field.9 == 1
+# Focus & Depth of Field: the aperture's shape needs depth of field, its curvature blades.
+ui check camera.dof 0 1
+expect camera.0.dof == 1
+expect uienabled.camera.field.15 == 1
+expect uienabled.camera.field.17 == 0
+ui set camera.field 15 6
+wait 3
+expect uienabled.camera.field.17 == 1
+ui set camera.field 17 80
+expect camera.0.curvature == 80
+ui set camera.field 15 0
+ui check camera.dof 0 0
+expect uienabled.camera.field.15 == 0
+# Exposure: the shutter is the user's in Manual alone, the ISO not in Automatic.
+expect uivalue.camera.exposuremode.0 == 1
+expect uienabled.camera.field.19 == 0
+expect uienabled.camera.field.20 == 0
+ui pick camera.exposuremode 0 0
+expect camera.0.exposuremode == 0
+expect uienabled.camera.field.19 == 1
+expect uienabled.camera.field.20 == 1
+ui pick camera.exposuremode 0 2
+expect uienabled.camera.field.19 == 0
+expect uienabled.camera.field.20 == 1
+ui pick camera.exposuremode 0 1
+# White Balance & Color: a preset sets the temperature (and no tint); Daylight is the default.
+expect uivalue.camera.whitebalance.0 == 3
+ui set camera.field 23 40
+ui pick camera.whitebalance 0 1
+expect camera.0.temperature == 3200
+expect camera.0.tint == 0
+ui set camera.field 22 4300
+expect camera.0.temperature == 4300
+wait 3
+expect uivalue.camera.whitebalance.0 == -1
+ui pick camera.whitebalance 0 3
+expect camera.0.temperature == 5500
+ui click camera.add 0
+expect cameras == 4
+expect camera.3.number == 4
+expect view == 7
+expect cameraview == 3
+wait 5
+uishot 20_camera_tab
+ui click camera.remove 0
+expect cameras == 3
+expect view == 0
+undo
+expect cameras == 4
+undo
+expect cameras == 3
+
+# --- 10. A camera removed while it is looked through: the Perspective view ---
+viewpick camera 1
+camera remove 1
+expect cameras == 2
+expect view == 0
+expect camera.1.number == 3
+undo
+expect cameras == 3
+expect camera.1.number == 2
+# A new camera takes the first free number.
+camera remove 0
+camera add
+expect cameras == 3
+expect camera.2.number == 1
+undo
+undo
+expect cameras == 3
+expect camera.0.number == 1
+
+# --- 11. A project carries the cameras and every view's framing ---
+viewpick front
+viewhome
+viewwheel 3
+viewpick camera 1
+saveproject cameras.pss
+new
+expect cameras == 0
+expect view == 0
+expect view.yaw == 25
+openproject cameras.pss
+expect cameras == 3
+expect camera.0.focal == 85
+expect camera.1.number == 2
+expect view == 7
+expect cameraview == 1
+expect dirty == 0
+shot 21_reopened_camera
+viewpick front
+expect view.distance < 2.6
+expect view.yaw == 0
+expect view.ortho == 1
+viewpick perspective
+expect view.yaw == 25
+shot 22_reopened_perspective

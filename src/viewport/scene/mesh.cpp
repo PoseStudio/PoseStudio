@@ -198,6 +198,7 @@ Mesh::Mesh(VulkanContext& context, const MeshData& data, VkDescriptorSetLayout m
     m_name = data.name;
     m_figureNode = data.figureNode;
     m_figureNodeName = data.figureNodeName;
+    m_coversSkin = data.coversSkin;
     MaterialParams imported = m_material; // (the map sources set above)
     importedMaterialValues(data, normalMode, imported);
     m_importedMaterial = imported;
@@ -292,7 +293,7 @@ void Mesh::packGpu() {
     g.transmission = glm::vec4(m.transmissionEnabled ? m.transmission : 0.0f, m.transmissionDepth,
                                m.thinWalled ? 1.0f : 0.0f, m.ior);
     g.transmissionColor = glm::vec4(m.transmissionColor, m.dispersion);
-    g.subsurface = glm::vec4(m.subsurfaceColor, m.subsurfaceRadius);
+    g.subsurface = glm::vec4(m.subsurfaceColor, m_hair ? 1.0f : 0.0f); // (w: the mesh is hair — material.glsl)
     g.sheen = glm::vec4(m.sheenEnabled ? m.sheen : 0.0f, m.sheenRoughness, glm::radians(m.anisotropyRotation), m.coatIor);
     g.sheenColor = glm::vec4(m.sheenColor, m.thinFilmThickness);
     g.coatColor = glm::vec4(m.coatColor, m.thinFilmIor);
@@ -384,6 +385,20 @@ void Mesh::uploadVertices() {
         shaded[i].ao *= m_aoFactor[i];
     }
     m_vertexBuffer = createDeviceLocalBuffer(*m_context, shaded.data(), sizeof(Vertex) * shaded.size(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+}
+
+void Mesh::setBakedOcclusion(const std::vector<float>& occlusion) {
+    if (occlusion.size() != m_cpuVertices.size()) {
+        return;
+    }
+    bool changed = false;
+    for (std::size_t i = 0; i < occlusion.size(); ++i) {
+        changed = changed || m_cpuVertices[i].ao != occlusion[i];
+        m_cpuVertices[i].ao = occlusion[i];
+    }
+    if (changed) {
+        uploadVertices();
+    }
 }
 
 void Mesh::setOcclusionFactor(std::vector<float> factor) {
@@ -592,6 +607,13 @@ void Mesh::refreshToonSource(const std::shared_ptr<const DecodedImage>& boundBas
         m_toonTexture.reset();
         m_toonMadeOf.reset();
         m_toonKey = -1;
+    }
+}
+
+void Mesh::setHair(bool hair) {
+    if (m_hair != hair) {
+        m_hair = hair;
+        packGpu();
     }
 }
 

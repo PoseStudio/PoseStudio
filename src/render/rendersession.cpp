@@ -255,6 +255,14 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
     clampSize(m_options.width, m_options.height); // (options() says the size rendered)
     m_options.samples = std::clamp(options.samples, 1, 1 << 20);
     m_tonemap = view.tonemap;
+    m_look = view.look;
+    m_post = view.post;
+    std::vector<float>().swap(m_base);
+    m_bloomSource = BloomSource();
+    m_coverageBase = QImage();
+    m_unprocessed = QImage();
+    m_unprocessedMade = false;
+    m_unprocessedIsImage = false;
     m_deviceId = options.deviceId.toUtf8();
 
     renderapi::Settings settings;
@@ -364,6 +372,9 @@ bool RenderSession::showPicture(CartoonPicture picture) {
     m_composite.reset();
     m_composited = false;
     m_coverage = QImage();
+    m_coverageBase = QImage();
+    std::vector<float>().swap(m_base); // (a Cartoon picture has its look drawn in: nothing to relook)
+    m_bloomSource = BloomSource();
     if (m_stage) {
         m_stage->clear(); // (the pass is for an engine's render: Render AI renders one first)
     }
@@ -392,6 +403,19 @@ bool RenderSession::showPicture(CartoonPicture picture) {
             displayPictureOf(picture.comparison.data(), picture.width, picture.height, comparison,
                              picture.comparisonTonemap, picture.transparent, /*lightAsCoverage=*/picture.transparent);
             m_comparison = std::move(comparison);
+        }
+    }
+    // THE PICTURE BEFORE ITS POST PROCESSING (the Post Processing tab's Compare): drawn beside it
+    // where the scene has post processing; where it has none the picture is its own.
+    m_unprocessed = QImage();
+    m_unprocessedMade = true;
+    m_unprocessedIsImage = !picture.postApplied;
+    if (picture.postApplied && picture.unprocessed.size() >= pixels * 4u) {
+        QImage unprocessed(picture.width, picture.height, QImage::Format_RGBA8888);
+        if (!unprocessed.isNull()) {
+            displayPictureOf(picture.unprocessed.data(), picture.width, picture.height, unprocessed, /*tonemap=*/false,
+                             /*keepAlpha=*/picture.transparent, /*lightAsCoverage=*/picture.transparent);
+            m_unprocessed = std::move(unprocessed);
         }
     }
     m_status = renderapi::Status{};
@@ -445,6 +469,10 @@ void RenderSession::finishRun() {
     // them — read from the scene as it was captured, while it is still held, and only where the
     // pass can run.
     m_parts.clear();
+    // (They are of the scene as the UNBENT camera sees it — partsForStage() withholds them under
+    // a lens that bends the picture, a distortion or a fisheye: they would lie beside the hands
+    // they are for, and such a picture is enhanced without close-ups. Read whatever the look is
+    // now: the post processing may be changed after the render, relook().)
     if (m_scene && m_status.state == renderapi::State::Finished && !m_image.isNull() && EnhanceService::helperPresent()) {
         m_parts = m_scene->renderParts(m_image.width(), m_image.height());
     }
@@ -459,14 +487,97 @@ void RenderSession::finishRun() {
     // the destructor: its signals are blocked, and its stage goes with it.)
     const bool finished = m_status.state == renderapi::State::Finished && !m_image.isNull();
     if (finished && m_stage && !signalsBlocked()) {
-        m_stage->setPicture(m_image, m_coverage, m_parts);
+        m_stage->setPicture(m_image, m_coverage, partsForStage());
     }
     emit statusChanged();
     emit ended();
 }
 
+std::vector<RenderPart> RenderSession::partsForStage() const {
+    return m_look.warps() ? std::vector<RenderPart>() : m_parts;
+}
+
+bool RenderSession::canRelook() const {
+    const std::size_t pixels = static_cast<std::size_t>(std::max(m_options.width, 0)) * static_cast<std::size_t>(std::max(m_options.height, 0));
+    return !m_running && !m_cartoon && !m_image.isNull() && pixels > 0 && m_base.size() == pixels * 4u && m_linear.size() == pixels * 4u &&
+           (m_status.state == renderapi::State::Finished || m_status.state == renderapi::State::Cancelled);
+}
+
+bool RenderSession::relook(const PostSettings& post) {
+    if (!canRelook()) {
+        return false;
+    }
+    const PostSettings wanted = clampedPostSettings(post);
+    const CameraLook   look = lookWithPost(m_look, wanted);
+    m_post = wanted;
+    if (look == m_look) {
+        return true; // (the picture is that already)
+    }
+    // (The picture shown may be held by a listener — the Render window's view shows a shallow
+    // copy: a fresh one is written, as refreshImage writes one.)
+    QImage image(m_options.width, m_options.height, QImage::Format_RGBA8888);
+    if (image.isNull()) {
+        return false;
+    }
+    m_image = std::move(image);
+    m_look = look;
+    std::copy(m_base.begin(), m_base.end(), m_linear.begin());
+    applyLook(/*displayMade=*/false);
+    // The AI Enhance pass's results were made of the picture as it was: it is handed the new one
+    // (which lets them go), as a render that finishes hands it one.
+    if (m_stage && m_status.state == renderapi::State::Finished) {
+        m_stage->setPicture(m_image, m_coverage, partsForStage());
+    }
+    emit imageChanged();
+    emit statusChanged();
+    return true;
+}
+
 const QImage& RenderSession::image() const {
     return (m_stage && m_stage->showsEnhanced()) ? m_stage->shown() : m_image;
+}
+
+bool RenderSession::hasUnprocessed() const {
+    if (m_running || m_image.isNull()) {
+        return false;
+    }
+    if (m_cartoon) {
+        return m_unprocessedIsImage || !m_unprocessed.isNull();
+    }
+    return canRelook();
+}
+
+const QImage& RenderSession::unprocessedImage() const {
+    if (m_cartoon) {
+        return m_unprocessedIsImage ? m_image : m_unprocessed;
+    }
+    // AN ENGINE'S PICTURE before its post processing is made of the picture kept from before its
+    // look (m_base), the first time it is asked for: the look with every post setting off — the
+    // camera's white balance and a fisheye's bend are the camera's, and stay — applied as
+    // applyLook applies one, onto a copy.
+    if (!m_unprocessedMade && canRelook()) {
+        m_unprocessedMade = true;
+        m_unprocessed = QImage();
+        const int w = m_options.width;
+        const int h = m_options.height;
+        try {
+            std::vector<float> linear(m_base);
+            const CameraLook   look = lookWithPost(m_look, postSettingsOff());
+            PictureBloom       bloom = bloomOfSource(m_bloomSource, look);
+            bloom.asCoverage = m_options.transparent;
+            if (look.any() || !bloom.empty()) {
+                applyCameraLook(linear.data(), w, h, look, /*bendFisheye=*/true, &bloom, /*tonemapped=*/m_tonemap);
+            }
+            QImage image(w, h, QImage::Format_RGBA8888);
+            if (!image.isNull()) {
+                displayPictureOf(linear.data(), w, h, image, m_tonemap, m_options.transparent);
+                m_unprocessed = std::move(image);
+            }
+        } catch (const std::bad_alloc&) {
+            m_unprocessed = QImage(); // (no room: Compare has nothing to show)
+        }
+    }
+    return m_unprocessed;
 }
 
 EnhanceStage* RenderSession::enhanceStage() {
@@ -483,7 +594,7 @@ EnhanceStage* RenderSession::enhanceStage() {
             emit activity()->changed(g_activeRenders);
         });
         if (!m_cartoon && !m_running && m_status.state == renderapi::State::Finished && !m_image.isNull()) {
-            m_stage->setPicture(m_image, m_coverage, m_parts); // (a render that finished before the pass was asked for)
+            m_stage->setPicture(m_image, m_coverage, partsForStage()); // (a render that finished before the pass was asked for)
         }
     }
     return m_stage.get();
@@ -528,6 +639,8 @@ void RenderSession::refreshImage() {
         return;
     }
     m_shownVersion = m_status.imageVersion;
+    m_unprocessed = QImage(); // (made again of the new picture when it is asked for: unprocessedImage)
+    m_unprocessedMade = false;
     // A picture of the right size is written over in place — unless a listener still holds it
     // (the Render window's view shows a shallow copy of image()): writing through bits() would
     // then first COPY the whole picture, 33 MB at 4K, only to overwrite the copy, at every update
@@ -539,17 +652,26 @@ void RenderSession::refreshImage() {
     if (m_image.isNull()) {
         return; // (no memory for the 8-bit picture: the render goes on unshown; save() says there is none)
     }
+    // THE BLOOM (the post processing's: scene/cameralook.h) is the light of the SCENE's bright
+    // parts spread about them — made of the engine's own picture, before a capture or a picture
+    // backdrop is laid under it (a photograph's white wall does not bloom: the viewport's does
+    // not either), and added with the rest of the look (applyLook). What it is made of is kept
+    // small (the picture at the bloom's size), so that a bloom of other settings can be made of
+    // the finished picture (relook).
+    m_bloomSource = makeBloomSource(m_linear.data(), w, h);
     if (m_composite) {
         // Over an image backdrop the engine's coverage is the AI Enhance pass's matte (the
         // backdrop kept: enhancestage.h) — read before the composite writes over the pixels.
         if (m_composite->overPicture()) {
-            if (m_coverage.size() != QSize(w, h)) {
-                m_coverage = QImage(w, h, QImage::Format_Grayscale8);
+            // (Unshared before it is written: m_coverage is a shallow copy of it.)
+            m_coverage = QImage();
+            if (m_coverageBase.size() != QSize(w, h)) {
+                m_coverageBase = QImage(w, h, QImage::Format_Grayscale8);
             }
-            if (!m_coverage.isNull()) {
+            if (!m_coverageBase.isNull()) {
                 const float*    linear = m_linear.data();
-                uchar*          bits = m_coverage.bits();
-                const qsizetype stride = m_coverage.bytesPerLine();
+                uchar*          bits = m_coverageBase.bits();
+                const qsizetype stride = m_coverageBase.bytesPerLine();
                 parallelFor(h, [&](int y) {
                     const float* in = linear + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u;
                     uchar*       out = bits + static_cast<qsizetype>(y) * stride;
@@ -563,11 +685,80 @@ void RenderSession::refreshImage() {
         // and the same picture in linear light in place of the engine's (what an OpenEXR file is
         // saved from).
         m_composite->compose(m_linear.data(), m_image.bits(), static_cast<std::size_t>(m_image.bytesPerLine()), m_linear.data());
-        emit imageChanged();
+    }
+    // THE PICTURE BEFORE ITS LOOK is kept (the engine's, with its capture or backdrop laid in):
+    // a finished render is given other post processing from it without rendering again
+    // (relook). Where there is no room for the copy the render goes on without one.
+    try {
+        m_base.assign(m_linear.begin(), m_linear.end());
+    } catch (const std::bad_alloc&) {
+        std::vector<float>().swap(m_base);
+    }
+    // THE PICTURE'S LOOK (scene/cameralook.h): the camera's white balance and the post
+    // processing — lens effects, bloom, film grain — on the linear picture, before the tone map:
+    // what the viewport's composite does to its own, so a render comes out as the viewport
+    // showed it. It goes on the WHOLE picture — the scene with its capture or its backdrop, as
+    // the viewport's composite bends and tints them together. (m_linear is the engine's picture
+    // copied afresh at every refresh: nothing is applied twice.)
+    applyLook(/*displayMade=*/m_composite != nullptr);
+    emit imageChanged();
+}
+
+void RenderSession::applyLook(bool displayMade) {
+    const int w = m_options.width;
+    const int h = m_options.height;
+    // In a transparent picture the bloom's glow counts as coverage, or it would be lost where
+    // nothing else covers.
+    PictureBloom bloom = bloomOfSource(m_bloomSource, m_look);
+    bloom.asCoverage = m_options.transparent;
+    // The coverage the AI Enhance pass keeps a backdrop by is bent with the picture.
+    m_coverage = m_coverageBase;
+    if (m_look.warps() && !m_coverage.isNull()) {
+        bendCoverage();
+    }
+    if (displayMade && !m_look.any() && bloom.empty()) {
+        return; // (the composite's own display picture stands)
+    }
+    // (The grade and the LUT are of the picture as it is SHOWN: through the tone map where the
+    // display picture is made through it.)
+    applyCameraLook(m_linear.data(), w, h, m_look, /*bendFisheye=*/true, &bloom, /*tonemapped=*/m_tonemap);
+    makeDisplayPicture(m_tonemap, m_options.transparent);
+}
+
+void RenderSession::bendCoverage() {
+    // The lens's bend alone, on the coverage as a picture of its own (applyCameraLook bends four
+    // floats a pixel: the coverage rides in all four).
+    const int w = m_coverage.width();
+    const int h = m_coverage.height();
+    std::vector<float> plane;
+    try {
+        plane.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u);
+    } catch (const std::bad_alloc&) {
+        m_coverage = QImage(); // (no room: the pass then enhances the backdrop with the rest)
         return;
     }
-    makeDisplayPicture(m_tonemap, m_options.transparent);
-    emit imageChanged();
+    uchar*          bits = m_coverage.bits();
+    const qsizetype stride = m_coverage.bytesPerLine();
+    parallelFor(h, [&](int y) {
+        const uchar* in = bits + static_cast<qsizetype>(y) * stride;
+        float*       out = plane.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u;
+        for (int x = 0; x < w; ++x) {
+            const float c = static_cast<float>(in[x]) / 255.0f;
+            out[4 * x + 0] = out[4 * x + 1] = out[4 * x + 2] = out[4 * x + 3] = c;
+        }
+    });
+    CameraLook bend;
+    bend.distortion = m_look.distortion;
+    bend.fisheyeShare = m_look.fisheyeShare;
+    bend.fisheyeSourceTan = m_look.fisheyeSourceTan;
+    applyCameraLook(plane.data(), w, h, bend);
+    parallelFor(h, [&](int y) {
+        const float* in = plane.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u;
+        uchar*       out = bits + static_cast<qsizetype>(y) * stride;
+        for (int x = 0; x < w; ++x) {
+            out[x] = static_cast<uchar>(std::lround(std::clamp(in[4 * x + 3], 0.0f, 1.0f) * 255.0f));
+        }
+    });
 }
 
 void RenderSession::makeDisplayPicture(bool tonemap, bool keepAlpha) {

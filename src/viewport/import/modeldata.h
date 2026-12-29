@@ -84,6 +84,10 @@ struct MeshData {
     /// own. What a hierarchical material preset addresses a zone by. Empty for every other format.
     std::string           figureNode;
     std::string           figureNodeName;
+    /// A wearable's zone that lies ON her skin, a hair cap (FigureMesh::coversSkin, THE COVER in
+    /// import/figure/wearablecover.h): kept a margin clear of her skin and skinned as her skin under
+    /// it is. Read by the scripts' cover metrics. False for every other zone.
+    bool                  coversSkin = false;
     // Material diffuse color when present, else this default for geometry with no material/texture:
     // a light neutral grey, hex #D1D1D1. Stored LINEAR (sRGB->linear of 209/209/209) because the lit
     // fragment output is hardware-encoded to the sRGB swapchain — so a fully-lit surface reads as
@@ -441,6 +445,9 @@ struct ModelSpringChain {
     std::string      name;             ///< The file's name for the spring or its group (may be empty).
     std::vector<int> bones;            ///< Model bone indices, root first; the last bone's tip ends the strand where the file marked it.
     bool             fromHead = false; ///< Its root hangs from the head: a strand of hair, a ribbon in it.
+    /// A ROPE: a braid's chain in a fitted hairstyle (scene/modelhair.h's findHairRopes) — the
+    /// hair its bones carry hangs from it as one body, beside the hairstyle's loose hair.
+    bool             rope = false;
     float            stiffness = 1.0f;
     float            gravity = 0.0f;
     float            drag = 0.5f;
@@ -450,6 +457,9 @@ struct ModelSpringChain {
 /// static model — the renderer binds a single identity joint, which its vertices default to.
 struct ModelData {
     std::vector<MeshData>       meshes;
+    /// Set by bakeVertexAO when it baked the meshes' occlusion (false: left fully open — a model
+    /// with nothing that blocks light, or one past the bake's size limit).
+    bool                        occlusionBaked = false;
     std::vector<ModelBone>      bones;
     std::vector<PoseCorrective> correctives; ///< Pose-driven corrective morphs; empty for static models.
     /// Anything the reader wants in the import log (a conversion it made, a channel it could not

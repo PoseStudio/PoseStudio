@@ -34,6 +34,9 @@ bool nameIsHair(const std::string& name);
 /// a band, a pin, a tie, a comb ("Hair Clip", "Hairband", "Hair Sticks"). Such a thing goes on
 /// BESIDE the hairstyle a figure wears; read as a hairstyle, it took her hair off in its place.
 bool nameIsHairAccessory(const std::string& name);
+/// Whether a name reads as a BRAID — hair bound into a rope: one of its words is a braid, a plait or
+/// a dreadlock ("braid1-07", "Left Plait", "Dreads"). What hairropes.h reads of a chain of bones.
+bool nameIsBraid(const std::string& name);
 
 /// One hair zone as the builder reads it (bind space; the model's own).
 struct MeshIn {
@@ -44,6 +47,11 @@ struct MeshIn {
     /// vertex the four bones the file weighted it to, and their weights. Null for a CARD zone.
     const std::vector<glm::uvec4>*    bones = nullptr;
     const std::vector<glm::vec4>*     weights = nullptr;
+    /// With bones given: false — a chain zone, never read as cards; true — a zone of a hairstyle
+    /// that has ROPES (hairropes.h) beside its loose hair: it IS read as cards, and the cards a
+    /// chain's bones carry (a braid's links), with whatever of the zone is no card, hang from that
+    /// chain while the other cards are grouped into locks as ever.
+    bool                              cardsToo = false;
 };
 
 /// Whether a zone is made of CARDS: eight strips or more (connected pieces longer than they are
@@ -60,6 +68,9 @@ struct ChainIn {
     /// last bone ends, that tip after them (then one more than the bones).
     std::vector<glm::vec3> joints;
     glm::vec3              above{0.0f}; ///< The joint of the bone the root hangs from (the way a chain of one bone points).
+    /// A ROPE (hairropes.h: a braid's chain): its guide is Guide::rope — the hair on it keeps the
+    /// rope's own thickness from the body.
+    bool                   rope = false;
 };
 
 /// What buildGuides reads.
@@ -86,6 +97,10 @@ struct Guide {
     /// cross-section a lock lies flat by (Sim's Section), and what keeps the lock's cards, not only
     /// its centreline, off the floor (Sim::cardReach).
     std::vector<std::vector<glm::vec3>> spread;
+    /// A ROPE: a braid, a plait, a dreadlock — hair bound into one body that hangs as a rope does.
+    /// Every vertex on it stands rigidly round the guide, so its nodes keep the rope's own radius
+    /// from the body (Armature::setHair), where a lock's keep a centimetre at most.
+    bool                   rope = false;
     bool                   free() const { return firstJoint >= 0; }
 };
 
@@ -113,6 +128,13 @@ struct Build {
     std::vector<std::vector<Binding>> bindings;       ///< Per mesh of the input, per vertex.
     // The report (the import's log line and the scripts' metrics).
     int              cards = 0;
+    int              tubeRopes = 0;   ///< Ropes read from the hair's own shape (hairbraids.cpp: braids modelled as tubes).
+    int              riders = 0;      ///< Cards that ride a guide that hangs where they lie (flyaways, tufts, beads read as cards).
+    int              solidRiders = 0; ///< Solid pieces that ride one (hair ties, beads).
+    /// STRAY hair: the vertices handed in that stand more than 10 cm (times the figure's size) from
+    /// the head's skin and hang from NOTHING — they ride the head, or keep the skin their file gave
+    /// them. What a braid that falls apart is made of: its links left in the air as the head turns.
+    int              strayVertices = 0;
     int              chains = 0;      ///< Chains made into guides (BuildInput::chains that were long enough).
     int              freeNodes = 0;
     int              heldGuides = 0;  ///< Guides held whole (no joints).

@@ -59,6 +59,7 @@
 #include <vulkan/vulkan.h>
 
 #include <array>
+#include <atomic>
 #include <limits>
 #include <memory>
 #include <cstddef>
@@ -74,6 +75,7 @@ class VulkanTexture;
 struct DecodedImage;
 struct FigureFitBasis;
 struct ModelData;
+struct ModelOcclusionBake; // one occlusion bake of an attached model, snapshot to result (Model::beginOcclusionBake; model.cpp)
 struct Ray;
 class SplatCloud;
 struct SplatData;
@@ -312,6 +314,41 @@ public:
     /// changes: THE CALLER HAS WAITED FOR THE DEVICE (Scene::addModel / removeModel, applySmoothing).
     /// POSESTUDIO_HAIR_NO_SKIN_SHADE=1 leaves her skin as her own bake has it (the A/B).
     void refreshAttachmentOcclusion();
+    /// AN ATTACHED MODEL'S OCCLUSION FOLLOWS ITS CUT-OUTS (2026-12-23). A hair's baked occlusion —
+    /// its own, and its shade on her — is made when it is fitted, from its cards' masks as its
+    /// file has them. Some hairstyles' files carry no masks at all: a material preset applied
+    /// afterwards gives every card its shape, and until this day the bake stood as made for
+    /// SOLID quads (a black shade across her forehead) — or, for a hairstyle past the bake's
+    /// size limit, for nothing. occlusionStale(): this model is attached and what its meshes
+    /// block light with (which are solid, which are cards and by which mask, read where) is no
+    /// longer what its occlusion was baked for — or it was never baked at all (a hairstyle past
+    /// the import bake's size limit, aobaker.h: left for after it is shown).
+    /// THE BAKE IS IN THREE STEPS, so that its rays — seconds on a hairstyle, most of a minute
+    /// on a very dense one — can be cast OFF THE GUI THREAD: beginOcclusionBake() snapshots what
+    /// the rays read (the meshes as they stand with their masks, her opaque triangles, her skin
+    /// that rides the head); runOcclusionBake() casts them and touches NO Model (any thread; it
+    /// may be cancelled); applyOcclusionBake() takes the result — this model's vertex occlusion,
+    /// its shade on her — if the model still is what the snapshot was taken of (its key and its
+    /// meshes' and hers' geometry), else drops it: THE CALLER HAS WAITED FOR THE DEVICE
+    /// (Scene::applyOcclusionBake). rebakeOcclusion() is the three in a row (a scripted run's,
+    /// before a shot: Scene::syncAttachedOcclusion). False if nothing was applied.
+    /// POSESTUDIO_HAIR_NO_REBAKE=1 leaves the occlusion as the fit made it (the A/B).
+    using OcclusionBake = ModelOcclusionBake;
+    friend struct ModelOcclusionBake;
+    bool occlusionStale() const;
+    std::shared_ptr<OcclusionBake> beginOcclusionBake() const;
+    static void runOcclusionBake(OcclusionBake& bake, const std::atomic<bool>* cancel = nullptr);
+    bool applyOcclusionBake(const OcclusionBake& bake);
+    /// Whether @p bake was taken of this model as its cut-outs still stand (a bake under way for
+    /// cut-outs that have changed since is not worth finishing).
+    bool occlusionBakeCurrent(const OcclusionBake& bake) const;
+    /// What this model's meshes block light with, as text: it changes when a bake is to be made
+    /// again (the window waits until it has stood a moment).
+    std::string occlusionWants() const { return occlusionKey(); }
+    bool rebakeOcclusion();
+    /// A number no other Model of the process has had (a pending bake names its model by it: an
+    /// address may be another model's by the time the bake lands).
+    std::uint64_t serial() const { return m_serial; }
     /// What a wearable fitted onto this figure needs of her (her base cage and its morphs, her
     /// bones, her scale and floor shift: FigureFitBasis), kept from her import — null for a model
     /// that takes none (not a figure of the native format).
@@ -612,9 +649,32 @@ private:
         std::vector<std::uint32_t>      revision;
     };
     ShadeOnFigure            m_shadeOnFigure;
+    /// What this attached model's meshes block light with, as text (occlusionStale): per mesh
+    /// solid / a card with its mask's identity and placement / neither.
+    std::string occlusionKey() const;
+    std::string              m_occlusionBakedFor;
     /// What @p wearable — a model being attached to this figure, its textures decoded — casts on
-    /// her skin that rides the head (aobaker.h: makeAoCaster, aoOpenness).
+    /// her skin that rides the head (aobaker.h: makeAoCaster, aoOpenness). In three steps, as the
+    /// occlusion bake is (beginOcclusionBake): shadeProbe() reads her skin that rides the head —
+    /// its points welded, the edges between them — on the GUI thread; shadeOpenness() casts the
+    /// rays and smooths the result over her skin, touching no Model; shadeFrom() files it per
+    /// mesh of hers, passing over a mesh whose geometry is no longer the probe's.
+    struct ShadeProbe {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> refs; // (mesh, vertex) of each probe
+        std::vector<glm::vec3>                               positions;
+        std::vector<glm::vec3>                               normals;
+        std::vector<std::uint32_t>                           point;  // each probe's welded point
+        std::size_t                                          points = 0;
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> edges;  // between welded points
+        std::vector<std::size_t>                             vertexCounts; // per mesh of hers
+        std::vector<std::uint32_t>                           revisions;    // ... its geometry's
+    };
     ShadeOnFigure shadeOf(const ModelData& wearable);
+    ShadeProbe    shadeProbe();
+    static std::vector<float> shadeOpenness(const ShadeProbe& probe, const ModelData& wearable, std::size_t mostTriangles);
+    ShadeOnFigure shadeFrom(const ShadeProbe& probe, const std::vector<float>& open) const;
+    static std::uint64_t nextSerial();
+    std::uint64_t            m_serial = nextSerial();
     /// Which of her bones ride the head: the head, every bone below it (the face rig) and the
     /// neck chain up to it (empty: no head found, or no skeleton).
     std::vector<char> bonesRidingHead();

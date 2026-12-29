@@ -30,6 +30,12 @@ int report(const std::string& preset, std::vector<std::string> roots);
 /// compare equal are two imports a caller cannot tell apart.
 int dump(const std::string& preset, std::vector<std::string> roots);
 
+/// --wearable: imports the figure @p figurePreset and fits the wearable @p wearablePreset onto her
+/// (FigureImporter::loadWearable, as the application does), then prints, zone by zone of the
+/// wearable, where its surface and her skin cross: its vertices inside her skin, and HER skin's
+/// vertices standing outside its surface where it lies over them (wearable.cpp).
+int wearable(const std::string& figurePreset, const std::string& wearablePreset, std::vector<std::string> roots);
+
 } // namespace figurecheck
 
 #endif // FIGURECHECK_REPORT_H

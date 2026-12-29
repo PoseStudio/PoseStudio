@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace pose::hair::detail {
@@ -225,6 +226,56 @@ Binding bindingAt(const Guide& g, int seg, float f, int segments);
 /// cosine — the segment's alone half way along it, half and half at a node, level at both.
 Binding bindingOfTwo(const Guide& g, int seg, float f, int segments);
 
+// --- Steps 1b and 6: braids read from their own shape, and what rides the hair (hairbraids.cpp) ------
+
+/// One ROPE read from the hair's own shape (hair.h's step 1b): a braid modelled as a tube, or as a
+/// string of tubes end to end, or as strands wound round each other.
+struct TubeRope {
+    std::vector<glm::vec3> line;         ///< Its centreline, root first (the end nearer the head's skin).
+    float                  length = 0.0f;
+    float                  radius = 0.0f;
+    /// It LIES ON THE HEAD for most of its length (a scarf wound round the head, a braid pinned up
+    /// round it): the head's own — its guide is held whole.
+    bool                   onHead = false;
+    std::vector<int>       cards;        ///< Its links that are cards (their numbers among the cards read).
+    /// Its links that are no cards (pieces too large for one, or no strips in their texture): per
+    /// piece its zone and its vertices.
+    std::vector<std::pair<int, std::vector<int>>> pieces;
+};
+
+/// 1b. THE TUBE ROPES of the hair: among @p cards and the zones' pieces that are no cards, the round,
+/// slender ones (links), those that are one strand taken together, joined end to end, and what is
+/// then long enough (hairbraids.cpp's file comment). None with POSESTUDIO_HAIR_NO_TUBE_ROPES.
+std::vector<TubeRope> tubeRopes(const BuildInput& in, const std::vector<Card>& cards, const PointGrid& head, float scale);
+
+/// Whether @p card FLOATS: both its ends lie well off the head's skin (a hand's width; a card too
+/// short to hang by itself, three centimetres) — hair that does not grow from the scalp, and rides
+/// what hangs where it lies if anything does. Never with POSESTUDIO_HAIR_NO_RIDERS.
+bool cardFloats(const Card& card, const PointGrid& head, float scale);
+
+/// How far @p p lies from the part of the guide line @p rest that HANGS (the segments whose far
+/// node is held by less than a half, @p held); the largest float where none does.
+float freeDistance(const std::vector<glm::vec3>& rest, const std::vector<float>& held, const glm::vec3& p);
+/// The same for a card: the least over its two ends and its middle.
+float cardFreeDistance(const std::vector<glm::vec3>& rest, const std::vector<float>& held, const Card& card);
+
+/// Binds @p vertices (of the zone whose @p positions and @p bindings these are) to guide @p g, each
+/// where it lies nearest along it (bindingAt; a guide held whole: to the head) — and, where
+/// @p spread is given, gathers how far each stands across the guide (a rope's own links: its
+/// thickness; what merely rides a guide adds nothing to it).
+void bindToGuide(const Guide& g, const std::vector<glm::vec3>& positions, const std::vector<int>& vertices, const SpreadDirections* dirs,
+                 std::vector<SpreadAt>* spread, std::vector<Binding>& bindings);
+/// Binds @p vertices to guide @p g RIGIDLY: all of them where their middle lies along it.
+void bindRigidly(const Guide& g, const std::vector<glm::vec3>& positions, const std::vector<int>& vertices, std::vector<Binding>& bindings);
+/// Binds the card @p card that RIDES guide @p g: rigidly where it is short (a bead, a wisp), else
+/// vertex by vertex.
+void bindRider(const Card& card, const Guide& g, const std::vector<glm::vec3>& positions, float scale, std::vector<Binding>& bindings);
+
+/// 6. THE SOLID RIDERS: every connected piece of the zones that nothing has bound, small, off the
+/// head's skin and by a guide that hangs, bound to that guide (a hair tie, a bead: riding the
+/// file's bones it stayed in the air when the braid it sits on fell). Returns how many.
+int bindSolidRiders(const BuildInput& in, const PointGrid& head, float scale, Build& out);
+
 // --- Step 5: the chains (hairchains.cpp) --------------------------------------------------------------
 
 /// 5. THE CHAINS a file hangs hair from (BuildInput::chains: a VRM avatar's spring bones), a guide
@@ -233,9 +284,13 @@ Binding bindingOfTwo(const Guide& g, int seg, float f, int segments);
 /// @p cranium); then every vertex of a chain zone (MeshIn::bones) that the chains' bones weigh most
 /// on placed along its chain where the bones it is weighted to lie, bound there (bindingOfTwo), and how
 /// far it stands across the chain gathered into @p spreadOf (one per guide, grown to Build::guides).
-/// A chain too short to make a guide binds nothing: its vertices keep their own skin.
-void guidesFromChains(const BuildInput& in, float spacing, float scale, const PointGrid& cranium,
-                      std::vector<std::vector<SpreadAt>>& spreadOf, Build& out);
+/// A chain too short to make a guide binds nothing: its vertices keep their own skin. In a zone
+/// read as cards too (MeshIn::cardsToo) the vertices a lock has (@p inLock, per zone per vertex)
+/// are left alone: what hangs from the chains there is the cards their bones carry — a braid's
+/// links — and whatever of the zone is no card.
+/// @p guideOfChain: per chain of the input, the guide made of it, or -1.
+void guidesFromChains(const BuildInput& in, float spacing, float scale, const PointGrid& cranium, const std::vector<std::vector<char>>& inLock,
+                      std::vector<std::vector<SpreadAt>>& spreadOf, Build& out, std::vector<int>& guideOfChain);
 
 } // namespace pose::hair::detail
 

@@ -10,6 +10,7 @@
     { "id": "materials",        "title": "Materials",               "file": "materials.md" },
     { "id": "environment",      "title": "Lighting and Environment","file": "environment.md" },
     { "id": "lights",           "title": "Lights",                  "file": "lights.md" },
+    { "id": "cameras",          "title": "Cameras",                 "file": "cameras.md" },
     { "id": "rendering",        "title": "Rendering",               "file": "rendering.md" },
     { "id": "cartoon",          "title": "Cartoon Rendering",       "file": "cartoon.md" },
     { "id": "vr",               "title": "VR Mode",                 "file": "vr.md" },

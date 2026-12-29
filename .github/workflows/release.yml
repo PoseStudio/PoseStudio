@@ -302,7 +302,7 @@ jobs:
           # Constants::BUILTIN_LIBRARY_DIRNAME ("Built-In": the name the application
           # shows it under), READ here from src\constants.h — the one place that says
           # it; CMake reads the same line. It is copied from the SOURCE tree, where it
-          # is resources\assets — Reflex, Materials, HDRIs and Backdrops inside, all committed. A
+          # is resources\assets — Reflex, Materials, HDRIs, Backdrops and LUTs inside, all committed. A
           # build does not mirror it: it only writes "<name>.location" beside the exe,
           # which points a developer's build at resources\assets and must never be
           # packaged (it is not copied here).
@@ -313,7 +313,7 @@ jobs:
           Copy-Item build\Release\PoseStudio.exe dist\app\
           Copy-Item -Recurse build\Release\shaders dist\app\shaders
           Copy-Item -Recurse resources\assets "dist\app\$builtIn"
-          foreach ($folder in 'Reflex', 'Materials', 'HDRIs', 'Backdrops') {
+          foreach ($folder in 'Reflex', 'Materials', 'HDRIs', 'Backdrops', 'LUTs') {
             if (-not (Test-Path "dist\app\$builtIn\$folder")) { throw "The stock content has no $folder folder." }
           }
           # A checkout that brought the folders and not what is in them (a filter, a
@@ -324,17 +324,19 @@ jobs:
           $materials = @(Get-ChildItem "dist\app\$builtIn\Materials" -Recurse -Filter *.psm).Count
           $panoramas = @(Get-ChildItem "dist\app\$builtIn\HDRIs" -Recurse -Include *.hdr, *.exr).Count
           $backdrops = @(Get-ChildItem "dist\app\$builtIn\Backdrops" -Recurse -Include *.jpg, *.jpeg, *.png).Count
-          if ($materials -lt 100 -or $panoramas -lt 20 -or $backdrops -lt 20) {
-            throw "The stock content is incomplete: $materials materials (.psm), $panoramas panoramas (.hdr / .exr) and $backdrops backdrop pictures."
+          # … and 13 color LUTs (LUTs\PoseStudio, made by tools\luts\make_stock_luts.py).
+          $luts = @(Get-ChildItem "dist\app\$builtIn\LUTs" -Recurse -Filter *.cube).Count
+          if ($materials -lt 100 -or $panoramas -lt 20 -or $backdrops -lt 20 -or $luts -lt 8) {
+            throw "The stock content is incomplete: $materials materials (.psm), $panoramas panoramas (.hdr / .exr), $backdrops backdrop pictures and $luts color LUTs (.cube)."
           }
           # Each source's folder carries its license (licenses\NOTICES.txt names them), and so
           # do the base figures' folder (the PoseStudio Content License, CONTENT-LICENSE.md,
           # staged next to the exe below - not the AGPL) and the Materials folder (PoseStudio's
           # own material files and icons, under CC0).
-          foreach ($source in 'Reflex', 'Materials', 'HDRIs\Poly Haven', 'Materials\Poly Haven', 'Materials\Physically Based', 'Backdrops\Wikimedia Commons') {
+          foreach ($source in 'Reflex', 'Materials', 'HDRIs\Poly Haven', 'Materials\Poly Haven', 'Materials\Physically Based', 'Backdrops\Wikimedia Commons', 'LUTs\PoseStudio') {
             if (-not (Test-Path "dist\app\$builtIn\$source\license.txt")) { throw "The stock content's $source folder has no license.txt." }
           }
-          Write-Host "Stock content: $materials materials, $panoramas panoramas, $backdrops backdrop pictures."
+          Write-Host "Stock content: $materials materials, $panoramas panoramas, $backdrops backdrop pictures, $luts color LUTs."
           & "$env:QT_ROOT_DIR\bin\windeployqt.exe" `
             --release --no-translations --no-compiler-runtime dist\app\PoseStudio.exe
           if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed.' }

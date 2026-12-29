@@ -10,6 +10,8 @@
 
 #include "samplercache.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +48,7 @@ VulkanContext::VulkanContext(VkInstance instance, VkSurfaceKHR surface, uint32_t
         createLogicalDevice(options.extraDeviceExtensions);
         createAllocator(apiVersion);
         m_samplers = std::make_unique<SamplerCache>(m_device);
+        m_samplers->setMaxAnisotropy(m_maxAnisotropy);
     } catch (...) {
         destroy();
         throw;
@@ -237,6 +240,19 @@ void VulkanContext::createLogicalDevice(const std::vector<std::string>& extraExt
     // modes then draw their surface fill alone — see Scene).
     features.fillModeNonSolid = supported.fillModeNonSolid;
     m_supportsWireframe = supported.fillModeNonSolid == VK_TRUE;
+    // ANISOTROPIC TEXTURE FILTERING for model textures (SamplerDesc::anisotropic; 2026-12-23).
+    // Without it a surface seen at a slant read its maps at the detail of its footprint's LONG
+    // axis: a hair card beside the face had its strand mask blurred into an even haze — a tenth
+    // covered everywhere where a render has crisp strands — and skin seen along a limb lost its
+    // pores. Universal on desktop GPUs and MoltenVK; a device without it filters as before.
+    // POSESTUDIO_NO_ANISOTROPY=1 is the A/B.
+    const char* const noAnisotropy = std::getenv("POSESTUDIO_NO_ANISOTROPY");
+    if (supported.samplerAnisotropy == VK_TRUE && (noAnisotropy == nullptr || noAnisotropy[0] == '\0')) {
+        features.samplerAnisotropy = VK_TRUE;
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(m_physicalDevice, &properties);
+        m_maxAnisotropy = std::min(SamplerCache::kMaxAnisotropy, properties.limits.maxSamplerAnisotropy);
+    }
 
     // Start from the hard requirements, then append VK_KHR_portability_subset if the chosen
     // device exposes it (mandatory on MoltenVK — see the constant's note above).

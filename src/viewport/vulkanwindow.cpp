@@ -137,6 +137,11 @@ VulkanWindow::VulkanWindow(QVulkanInstance* instance, uint32_t apiVersion, QStri
     m_softTail.timer->setInterval(16);
     connect(m_softTail.timer, &QTimer::timeout, this, &VulkanWindow::onSoftTailTick);
 
+    // Each view starts at its default framing (vulkanwindow_camera.cpp: the views' memory).
+    for (int slot = 0; slot < kViewSlotCount; ++slot) {
+        m_viewFramings[static_cast<std::size_t>(slot)] = defaultViewFraming(static_cast<ViewPreset>(slot));
+    }
+
     m_diag = IkDiagnostics::fromEnvironment(); // null unless POSESTUDIO_IK_PERF / _BENCH is set
     m_script = IkScript::fromEnvironment();    // null unless POSESTUDIO_IK_SCRIPT is set
 
@@ -221,8 +226,11 @@ void VulkanWindow::initializeVulkan() {
         syncTracedMode(); // (a Rendered mode chosen before the renderer existed)
         m_renderer->setSelectionStyle(m_selectionStyle); // Preferences → Selection, as handed over so far
         m_renderer->setUiScale(static_cast<float>(devicePixelRatio())); // outline width in logical px
-        noteView(ViewPreset::Home); // a fresh camera starts at its default framing (a renderer
-                                    // rebuilt on a re-created surface must not keep a stale view)
+        // The view the viewport looks through, as it was left (chosen before the renderer
+        // existed, or kept by releaseVulkan from the renderer that went): its framing, its
+        // projection, a scene camera's lens — and the camera markers.
+        applyView();
+        announceView();
 
         // Image-based lighting: bake a real HDR panorama over the renderer's built-in procedural
         // studio — the environment the user picked before first expose, else the default. A
@@ -300,6 +308,7 @@ void VulkanWindow::failDevice(const char* stage, const VulkanError& error) {
 }
 
 void VulkanWindow::releaseVulkan() {
+    cancelHairShade();     // a hair's shading bake under way is for a model that is going
     stopTraced(QString()); // the Rendered mode's engine reads the scene's images: ended before they go
     // VR Mode first: its session holds swapchain images on the device, and its wait thread
     // must be gone before the renderer it renders through.
@@ -311,6 +320,7 @@ void VulkanWindow::releaseVulkan() {
     // drop from falling, an open bracket whose snapshot is of a figure that is gone. The pointer
     // state clears with them: a later press must start clean.
     const bool hadScene = m_renderer != nullptr;
+    storeViewFraming(); // (the view's framing lives on the renderer's camera while it is shown)
     m_ik = IkDragState{};
     m_pointer = PointerState{};
     m_lightDrag = LightDrag{}; // (a marker's drag; an open light EDIT stays — the lights are remembered, not the renderer's)
@@ -583,7 +593,11 @@ void VulkanWindow::renderFrame() {
     notifyJointTransform(); // the Transform tab follows whatever this frame is about to show
     notifyMaterialView();   // ... and the Materials tab (the selection, the zone, a material edit)
     notifyLights();         // ... and the Lights tab (the list, the selected light)
+    notifyCameras();        // ... and the Camera tab (the list, its camera, the one looked through)
     try {
+        // A fitted hair's shading follows its cut-outs, baked in the background: here, where every
+        // way a material changes ends up (the tab, a preset, a file, Undo, a project).
+        syncHairShade();
         const bool perfFrame = m_diag && (m_ik.dragging || m_ik.settling);
         const qint64 f0 = perfFrame ? m_diag->frameBegin() : 0;
         if (m_renderer->drawFrame()) {

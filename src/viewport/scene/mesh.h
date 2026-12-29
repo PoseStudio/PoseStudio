@@ -107,8 +107,8 @@ struct MaterialGpu {
     glm::vec4 transmission;      // x weight, y depth (stored: the viewport shader does not read it),
                                  //   z thin-walled (0/1), w index of refraction
     glm::vec4 transmissionColor; // rgb, w dispersion (stored: not read by the viewport shader)
-    glm::vec4 subsurface;        // rgb color, w radius scale (all four stored: not read by the
-                                 //   viewport shader — a render engine's, through renderexport)
+    glm::vec4 subsurface;        // rgb color (stored: not read by the viewport shader — a render
+                                 //   engine's, through renderexport), w = 1 where the mesh is HAIR
     glm::vec4 sheen;             // x weight, y roughness, z anisotropy rotation, w coat ior
     glm::vec4 sheenColor;        // rgb, w thin-film thickness
     glm::vec4 coatColor;         // rgb, w thin-film ior
@@ -221,6 +221,9 @@ public:
     /// lash/brow card, an older figure's eye-shell fade. Material-less passes can't honour the
     /// mask, so they skip such meshes (their solid card geometry is not the shape the user sees).
     bool hasOpacityMask() const { return m_hasOpacityMask; }
+    /// The mask is a soft GRADIENT, no shape with edges (an eye's occlusion shadow, a tear line):
+    /// such a zone blocks no light in the occlusion bake.
+    bool softMask() const { return m_softMask; }
     /// True for a MASKED CARD — a mesh whose shape is its opacity mask (hair, lashes, brows, a
     /// leaf), whatever else its material says: hair is often exported half transparent, or as a
     /// transmitting surface, to soften it in a photoreal render. The cartoon renderer draws these
@@ -282,6 +285,14 @@ public:
     /// what a hierarchical material preset addresses a zone by. Empty for other formats.
     const std::string& figureNode() const { return m_figureNode; }
     const std::string& figureNodeName() const { return m_figureNodeName; }
+    /// A wearable's zone that lies on her skin, a hair cap (MeshData::coversSkin: THE COVER).
+    bool coversSkin() const { return m_coversSkin; }
+    /// True for a zone of HAIR — the owning Model says so when it is built (THE HAIR's zones of
+    /// every kind: cards, chains, and a fitted hairstyle's loose fibres and solid parts). The
+    /// shader lights hair with no rim and bounds what it reflects (material.glsl's subsurface.w;
+    /// mesh.frag, HAIR GLINTS ARE BOUNDED): a fibre a tenth of a millimetre wide sparkled white.
+    bool isHair() const { return m_hair; }
+    void setHair(bool hair);
     /// THE MATERIALS TAB: the editable material values as they stand, the values the mesh was
     /// IMPORTED with (the tab's restore target), and which maps it carries now.
     const MaterialParams& material() const { return m_material; }
@@ -429,6 +440,10 @@ public:
     /// another length than the vertices is none, and the smoothing (which makes other vertices)
     /// drops it — the owning Model works it out again.
     void setOcclusionFactor(std::vector<float> factor);
+    /// THE BAKED OCCLUSION, MADE AGAIN (Model::rebakeOcclusion): one value per vertex of
+    /// cpuVertices() — a list of another length is ignored — uploaded with the factor above on
+    /// its own submit: THE CALLER HAS WAITED FOR THE DEVICE.
+    void setBakedOcclusion(const std::vector<float>& occlusion);
     const std::vector<float>& occlusionFactor() const { return m_aoFactor; }
     /// How many times the uploaded vertices have been replaced by others (the smoothing): what
     /// was worked out per vertex of an earlier geometry is told apart by it.
@@ -472,6 +487,8 @@ private:
     std::string                    m_name;              // the zone's name (MeshData::name)
     std::string                    m_figureNode;        // … the figure node it came with (MeshData::figureNode)
     std::string                    m_figureNodeName;
+    bool                           m_coversSkin = false; // (MeshData::coversSkin)
+    bool                           m_hair = false;       // see isHair()
     MaterialParams                 m_material;          // the values as they stand (see material())
     MaterialParams                 m_importedMaterial;  // … and as imported (the restore target)
     MaterialMaps                   m_maps;              // which maps the mesh carries now

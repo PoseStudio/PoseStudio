@@ -154,12 +154,15 @@ ViewportWidget::ViewportWidget(QWidget* parent) : QWidget(parent) {
     // where the Environment panel listens.
     connect(m_window, &VulkanWindow::lightingRestored, this, &ViewportWidget::lightingRestored);
     connect(m_window, &VulkanWindow::toonRestored, this, &ViewportWidget::toonRestored);
+    connect(m_window, &VulkanWindow::postRestored, this, &ViewportWidget::postRestored);
     // ... and likewise the selected joint's transform changing, for the Transform tab.
     connect(m_window, &VulkanWindow::jointTransformChanged, this, &ViewportWidget::jointTransformChanged);
     // ... and the Materials tab's view of the selected object changing.
     connect(m_window, &VulkanWindow::materialViewChanged, this, &ViewportWidget::materialViewChanged);
     // ... and the Lights tab's: the light objects, the selected light.
     connect(m_window, &VulkanWindow::lightsChanged, this, &ViewportWidget::lightsChanged);
+    // ... and the Camera tab's: the scene cameras, the tab's camera, the one looked through.
+    connect(m_window, &VulkanWindow::camerasChanged, this, &ViewportWidget::camerasChanged);
     // The scripted test's hooks (viewportwidget_testhooks.cpp): `uishot`, `ui`, `app`, `windowsize`.
     // Nothing but a running script emits their signals.
     if (m_window->scriptRunning()) {
@@ -328,6 +331,52 @@ void ViewportWidget::aimLightAtSubject(int index) {
     withWindow([index](VulkanWindow& w) { w.aimLightAtSubject(index); });
 }
 
+std::vector<SceneCamera> ViewportWidget::cameras() const {
+    return m_window ? m_window->cameras() : std::vector<SceneCamera>();
+}
+
+int ViewportWidget::shownCamera() const {
+    return m_window ? m_window->shownCamera() : -1;
+}
+
+void ViewportWidget::showCamera(int index) {
+    withWindow([index](VulkanWindow& w) { w.showCamera(index); });
+}
+
+int ViewportWidget::viewCamera() const {
+    return m_window ? m_window->viewCamera() : -1;
+}
+
+int ViewportWidget::addCamera() {
+    return m_window ? m_window->addCamera() : -1;
+}
+
+void ViewportWidget::removeCamera(int index) {
+    withWindow([index](VulkanWindow& w) { w.removeCamera(index); });
+}
+
+bool ViewportWidget::beginCameraEdit() {
+    return m_window && m_window->beginCameraEdit();
+}
+
+void ViewportWidget::setCamera(int index, const SceneCamera& camera) {
+    if (m_window) {
+        m_window->setCamera(index, camera);
+    }
+}
+
+void ViewportWidget::endCameraEdit() {
+    withWindow([](VulkanWindow& w) { w.endCameraEdit(); });
+}
+
+void ViewportWidget::aimCameraAtSubject(int index) {
+    withWindow([index](VulkanWindow& w) { w.aimCameraAtSubject(index); });
+}
+
+void ViewportWidget::focusCameraOnSubject(int index) {
+    withWindow([index](VulkanWindow& w) { w.focusCameraOnSubject(index); });
+}
+
 JointTransform ViewportWidget::jointTransform() const {
     return m_window ? m_window->jointTransform() : JointTransform{};
 }
@@ -459,6 +508,14 @@ void ViewportWidget::resetView() {
     withWindow([](VulkanWindow& w) { w.resetView(); });
 }
 
+void ViewportWidget::selectView(ViewPreset view, int camera) {
+    withWindow([view, camera](VulkanWindow& w) { w.selectView(view, camera); });
+}
+
+ViewChoice ViewportWidget::currentView() const {
+    return m_window ? m_window->currentView() : ViewChoice();
+}
+
 void ViewportWidget::setAxisView(AxisView view) {
     withWindow([view](VulkanWindow& w) { w.setAxisView(view); });
 }
@@ -531,6 +588,18 @@ void ViewportWidget::registerToonUndo(const ToonSettings& preEdit) {
     withWindow([&](VulkanWindow& w) { w.registerToonUndo(preEdit); });
 }
 
+PostSettings ViewportWidget::postSettings() const {
+    return m_window ? m_window->postSettings() : PostSettings();
+}
+
+void ViewportWidget::setPostSettings(const PostSettings& settings) {
+    withWindow([&](VulkanWindow& w) { w.setPostSettings(settings); });
+}
+
+void ViewportWidget::registerPostUndo(const PostSettings& preEdit) {
+    withWindow([&](VulkanWindow& w) { w.registerPostUndo(preEdit); });
+}
+
 bool ViewportWidget::renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error) {
     if (!m_window) {
         if (error != nullptr) {
@@ -571,18 +640,7 @@ void ViewportWidget::createStrip() {
     // Strip -> window, always through the facade methods so the menus, the keys and the strip
     // take one path (and the skeleton toggle announces itself once, via the signal below).
     connect(m_strip, &ViewportStrip::shadeModeSelected, this, &ViewportWidget::setShadeMode);
-    connect(m_strip, &ViewportStrip::viewSelected, this, [this](ViewPreset preset) {
-        switch (preset) {
-        case ViewPreset::Top:    setAxisView(AxisView::Top);    break;
-        case ViewPreset::Bottom: setAxisView(AxisView::Bottom); break;
-        case ViewPreset::Front:  setAxisView(AxisView::Front);  break;
-        case ViewPreset::Back:   setAxisView(AxisView::Back);   break;
-        case ViewPreset::Left:   setAxisView(AxisView::Left);   break;
-        case ViewPreset::Right:  setAxisView(AxisView::Right);  break;
-        case ViewPreset::Home:
-        case ViewPreset::Free:   resetView();                   break;
-        }
-    });
+    connect(m_strip, &ViewportStrip::viewSelected, this, &ViewportWidget::selectView);
     connect(m_strip, &ViewportStrip::homeClicked, this, &ViewportWidget::resetView);
     connect(m_strip, &ViewportStrip::groundClicked, this, &ViewportWidget::groundFigure);
     connect(m_strip, &ViewportStrip::skeletonToggled, this, &ViewportWidget::setShowSkeleton);
@@ -590,7 +648,18 @@ void ViewportWidget::createStrip() {
     // Window -> strip: the view caption follows the camera (keys, View menu, orbit), the shader
     // picker follows the shade mode, the badge follows the joint mouse mode, and the Skeleton
     // button follows the overlay state whoever changed it (the signal is the single source of truth).
-    connect(m_window, &VulkanWindow::viewPresetChanged, m_strip, &ViewportStrip::setViewPreset);
+    connect(m_window, &VulkanWindow::viewChanged, m_strip, &ViewportStrip::setView);
+    // ... and the View picker lists the scene's cameras, by their names (one entry each).
+    const auto listCameras = [this]() {
+        QStringList names;
+        for (const SceneCamera& camera : m_window->cameras()) {
+            names.push_back(QString::fromStdString(camera.name));
+        }
+        m_strip->setCameraNames(names);
+        const ViewChoice view = m_window->currentView();
+        m_strip->setView(view.view, view.camera);
+    };
+    connect(m_window, &VulkanWindow::camerasChanged, m_strip, listCameras);
     connect(m_window, &VulkanWindow::shadeModeChanged, m_strip, &ViewportStrip::setShadeMode);
     connect(m_window, &VulkanWindow::jointModalChanged, m_strip, &ViewportStrip::setJointModeBadge);
     // The Rendered mode: what it is doing under the strip's Render button; why it could not start.
@@ -598,6 +667,7 @@ void ViewportWidget::createStrip() {
     // The Cartoon Shaded mode: its cartoon maps in the making, on the same line (the strip gives
     // each mode a slot of its own: neither wipes the other's word).
     connect(m_window, &VulkanWindow::toonStatusChanged, m_strip, &ViewportStrip::setCartoonStatus);
+    connect(m_window, &VulkanWindow::hairShadeStatusChanged, m_strip, &ViewportStrip::setHairStatus);
     connect(m_window, &VulkanWindow::tracedModeFailed, this, [this](const QString& message) {
         if (m_window && m_window->scriptRunning()) {
             qInfo().noquote() << "[traced] the Rendered mode is not available:" << message;
@@ -619,7 +689,7 @@ void ViewportWidget::createStrip() {
     m_strip->setVrActive(m_window->vrModeActive());
     connect(this, &ViewportWidget::skeletonVisibilityChanged, m_strip,
             &ViewportStrip::setSkeletonChecked);
-    m_strip->setViewPreset(m_window->currentView());
+    listCameras();
     m_strip->setSkeletonChecked(m_window->showSkeleton());
 }
 

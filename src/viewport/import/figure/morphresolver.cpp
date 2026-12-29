@@ -208,14 +208,23 @@ struct Channel {
 
 // One reachable formula, compiled: where its result goes plus its operation program.
 struct CompiledFormula {
-    enum class Target { Channel, JointCenter, FigureScale };
+    enum class Target { Channel, JointCenter, FigureScale, NodeVisible };
     Target                  target = Target::Channel;
     int                     channel = -1; ///< Target::Channel.
-    std::string             bone;         ///< Target::JointCenter: the bone's id …
+    std::string             bone;         ///< Target::JointCenter / NodeVisible: the bone's id …
     int                     axis = 0;     ///< … and which of x/y/z.
     bool                    mult = false; ///< The "mult" stage: scales the channel instead of adding to it.
     std::vector<CompiledOp> ops;
 };
+
+// True for the property a formula names when it drives whether a NODE IS SHOWN: the node's
+// "Visible" channel, which the format keeps among the node's extra channels
+// ("extra/studio_node_channels/channels/Visible").
+bool isVisibleProperty(const std::string& property) {
+    static const std::string kTail = "channels/Visible";
+    return property.size() >= kTail.size() &&
+           property.compare(property.size() - kTail.size(), kTail.size(), kTail) == 0;
+}
 
 // Maps a channel property's trailing axis ("center_point/x" -> 0, ".../y" -> 1, ".../z" -> 2).
 int axisIndexOf(const std::string& property) {
@@ -552,6 +561,13 @@ private:
                         continue;
                     }
                     cf.target = CompiledFormula::Target::FigureScale;
+                } else if (isVisibleProperty(output.property)) {
+                    // A switch that SHOWS OR HIDES A PART: the formula drives a node's Visible
+                    // channel (a hairstyle's "hide the back hair", a garment's "hide the hood").
+                    // What the node's part is and what hiding it means is the importer's
+                    // (ResolvedShape::nodeVisibility).
+                    cf.target = CompiledFormula::Target::NodeVisible;
+                    cf.bone = output.decodedKey;
                 } else {
                     // end_point / orientation do not touch a translation-only bind (the orientation
                     // is read off the node); a bone's translation or rotation is a pose.
@@ -578,6 +594,7 @@ private:
                         cf.target == CompiledFormula::Target::Channel
                             ? m_channels[static_cast<std::size_t>(cf.channel)].id
                             : cf.target == CompiledFormula::Target::JointCenter ? cf.bone + " (its joint centre)"
+                            : cf.target == CompiledFormula::Target::NodeVisible ? cf.bone + " (whether it is shown)"
                                                                                : std::string("the figure's scale");
                     const std::string line = driven + ": a formula that drives it uses an operation this "
                                                       "importer does not know (" + unknownOp + ")";
@@ -661,6 +678,7 @@ private:
                 std::fill(product.begin(), product.end(), 1.0);
                 double             roundScale = 0.0;
                 JointCenterOffsets roundOffsets;
+                std::unordered_map<std::string, NodeVisibility> roundVisible;
                 for (const CompiledFormula& f : m_formulas) {
                     const double r = evalOperations(f.ops, values, stack);
                     switch (f.target) {
@@ -676,6 +694,13 @@ private:
                             break;
                         case CompiledFormula::Target::FigureScale:
                             roundScale += r;
+                            break;
+                        case CompiledFormula::Target::NodeVisible:
+                            if (f.mult) {
+                                roundVisible[f.bone].times *= static_cast<float>(r);
+                            } else {
+                                roundVisible[f.bone].plus += static_cast<float>(r);
+                            }
                             break;
                     }
                 }
@@ -700,6 +725,7 @@ private:
                 }
                 scale = roundScale;
                 out.jointCenterOffsets = std::move(roundOffsets);
+                out.nodeVisibility = std::move(roundVisible);
                 if (stable) {
                     return true;
                 }

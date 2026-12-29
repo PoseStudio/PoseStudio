@@ -28,9 +28,9 @@ expect uivisible.render.start.0 == 1
 expect uivalue.render.monitor.graph.0 == 0
 
 # ---- 2. THE TAB: GRAPHS, AND NO ROW OF BUTTONS ----------------------------------------------
-ui pick render.tabs 0 3
+ui pick render.tabs 0 4
 wait 30
-expect uivalue.render.tabs.0 == 3
+expect uivalue.render.tabs.0 == 4
 expect uicount.render.monitor.graph == 9
 expect uivisible.render.start.0 == 0
 expect uivisible.render.save.0 == 0
@@ -78,7 +78,7 @@ ui set render.samples 0 512
 ui click render.start 0
 wait 6
 expect renderactive == 1
-ui pick render.tabs 0 3
+ui pick render.tabs 0 4
 wait 30
 expect uivisible.render.start.0 == 0
 expect renderactive == 1
@@ -88,7 +88,7 @@ wait 30
 expect renderactive == 0
 # (Esc stopped the render; the window is still there, on the Performance tab.)
 expect uicount.render.monitor.panel == 1
-expect uivalue.render.tabs.0 == 3
+expect uivalue.render.tabs.0 == 4
 # (What the graphs show now begins a little before that render did.)
 uishot 05_stopped
 

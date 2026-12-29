@@ -621,6 +621,48 @@ int main(int argc, char** argv) {
               QStringLiteral("shadow %1  open %2").arg(dark.g, 0, 'f', 3).arg(openFloor.g, 0, 'f', 3));
     }
 
+    // MANY SEE-THROUGH SURFACES IN A ROW: a head of hair is thousands of cards whose clear parts
+    // lie one behind the other, and a ray that has crossed more of them than the engine allows
+    // ends BLACK (the hair of a render came out in black blotches where its cards are stacked,
+    // and a blond hair brown). Forty wholly clear sheets stand across the top of the picture,
+    // behind the spheres: the backdrop shows through them as if they were not there.
+    {
+        TestScene stacked;
+        Material  clear;
+        clear.name = "clear";
+        clear.baseColor[0] = clear.baseColor[1] = clear.baseColor[2] = 1.0f;
+        clear.opacity = 0.0f;
+        stacked.materials.push_back(clear);
+        SphereData   sheets;
+        constexpr int kSheets = 40;
+        for (int i = 0; i < kSheets; ++i) {
+            const float z = -2.0f - 0.02f * static_cast<float>(i);
+            const float corners[4][2] = {{-8.0f, 1.3f}, {8.0f, 1.3f}, {8.0f, 5.0f}, {-8.0f, 5.0f}};
+            const auto  base = static_cast<uint32_t>(sheets.positions.size() / 3);
+            for (const auto& c : corners) {
+                sheets.positions.insert(sheets.positions.end(), {c[0], c[1], z});
+                sheets.normals.insert(sheets.normals.end(), {0.0f, 0.0f, 1.0f});
+                sheets.uvs.insert(sheets.uvs.end(), {0.0f, 0.0f});
+                sheets.tangents.insert(sheets.tangents.end(), {1.0f, 0.0f, 0.0f, 1.0f});
+            }
+            sheets.indices.insert(sheets.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+        }
+        stacked.meshes.push_back(meshOf(sheets, "sheets", static_cast<int>(stacked.materials.size()) - 1));
+        stacked.scene.materials = stacked.materials.data();
+        stacked.scene.materialCount = static_cast<uint32_t>(stacked.materials.size());
+        stacked.scene.meshes = stacked.meshes.data();
+        stacked.scene.meshCount = static_cast<uint32_t>(stacked.meshes.size());
+        Settings quick = settings;
+        quick.samples = 16;
+        std::vector<float> image;
+        const State        s = render(engine, stacked.scene, quick, image, false);
+        const Pixel        through = meanAt(image, w, h, 6, 6);
+        check(s == State::Finished && std::abs(through.r - 0.10f) < 0.01f && std::abs(through.g - 0.20f) < 0.01f &&
+                  std::abs(through.b - 0.30f) < 0.01f,
+              "the backdrop shows through forty clear surfaces in a row",
+              QStringLiteral("%1 %2 %3 (the backdrop: 0.100 0.200 0.300)").arg(through.r, 0, 'f', 3).arg(through.g, 0, 'f', 3).arg(through.b, 0, 'f', 3));
+    }
+
     // A transparent background: the backdrop gone, alpha = coverage.
     {
         Settings alpha = settings;
@@ -1127,6 +1169,188 @@ int main(int argc, char** argv) {
               QStringLiteral("%1 %2 %3").arg(wideCorner.r, 0, 'f', 3).arg(wideCorner.g, 0, 'f', 3).arg(wideCorner.b, 0, 'f', 3));
         check(tileFiles() == filesBefore, "… and it leaves no tile file behind",
               QStringLiteral("%1 file(s) before, %2 after").arg(filesBefore).arg(tileFiles()));
+    }
+
+    // A REAL CAMERA'S LENS (the interface's versions 3 and 4): depth of field, a shift lens, a field
+    // of view given for the picture's larger side. Each is read against a picture made without it.
+    {
+        TestScene lens;
+        // The checkered sphere's own column: from the backdrop above it down to its middle the
+        // picture steps from dark blue to a sunlit sphere and across the checker's squares. The
+        // largest step between two rows (each the mean of nine pixels) is how SHARP that column is.
+        int cx = 0, cy = 0;
+        lens.project({-1.2f, 0.5f, 0.0f}, w, h, cx, cy);
+        const auto sharpness = [&](const std::vector<float>& image) {
+            float most = 0.0f;
+            float before = -1.0f;
+            for (int y = 2; y <= cy; ++y) {
+                float row = 0.0f;
+                for (int x = cx - 4; x <= cx + 4; ++x) {
+                    const Pixel q = meanAt(image, w, h, x, y, 0);
+                    row += q.r + q.g + q.b;
+                }
+                row /= 9.0f;
+                if (before >= 0.0f) {
+                    most = std::max(most, std::abs(row - before));
+                }
+                before = row;
+            }
+            return most;
+        };
+        // How far the sphere stands from the camera ALONG ITS VIEW: what a focus distance means.
+        const Vec3  back = normalized(lens.eye - lens.target);
+        const float sphereDepth = dot(lens.eye - Vec3{-1.2f, 0.5f, 0.0f}, back);
+
+        Settings more = settings;
+        more.samples = std::max(settings.samples, 96);
+        std::vector<float> pinhole, focused, unfocused;
+        const State        s0 = render(engine, lens.scene, more, pinhole, false);
+        lens.scene.camera.apertureRadius = 0.05f;
+        lens.scene.camera.focusDistance = sphereDepth;
+        const State s1 = render(engine, lens.scene, more, focused, false);
+        lens.scene.camera.focusDistance = 1.0f;
+        const State s2 = render(engine, lens.scene, more, unfocused, false);
+        lens.scene.camera.apertureRadius = 0.0f;
+        const float sharp = s0 == State::Finished ? sharpness(pinhole) : 0.0f;
+        const float held = s1 == State::Finished ? sharpness(focused) : 0.0f;
+        const float lost = s2 == State::Finished ? sharpness(unfocused) : 0.0f;
+        check(s1 == State::Finished && sharp > 0.2f && held > sharp * 0.6f, "an open lens focused on the sphere keeps it sharp",
+              QStringLiteral("largest step: no aperture %1, focused %2").arg(sharp, 0, 'f', 3).arg(held, 0, 'f', 3));
+        check(s2 == State::Finished && sharp > 0.2f && lost < sharp * 0.5f, "focused a metre from the camera, the sphere is blurred (depth of field)",
+              QStringLiteral("largest step: no aperture %1, out of focus %2").arg(sharp, 0, 'f', 3).arg(lost, 0, 'f', 3));
+
+        // A SHIFT LENS: + sees further right and higher, so the picture's content moves LEFT and
+        // DOWN by those shares of its width and height, and nothing else about it changes.
+        int gx = 0, gy = 0;
+        lens.project({0.0f + 0.2f, 0.5f + 0.2f, 0.42f}, w, h, gx, gy); // a point of the metal sphere
+        lens.scene.camera.shiftX = 0.20f;
+        lens.scene.camera.shiftY = 0.15f;
+        std::vector<float> shifted;
+        const State        s3 = render(engine, lens.scene, settings, shifted, false);
+        lens.scene.camera.shiftX = 0.0f;
+        lens.scene.camera.shiftY = 0.0f;
+        const int   sx = gx - static_cast<int>(std::lround(0.20f * w));
+        const int   sy = gy + static_cast<int>(std::lround(0.15f * h));
+        const Pixel goldThere = s3 == State::Finished ? meanAt(shifted, w, h, sx, sy) : Pixel{0, 0, 0, 0};
+        const Pixel goldWas = s3 == State::Finished ? meanAt(shifted, w, h, gx, gy) : Pixel{0, 0, 0, 0};
+        const Pixel thereBefore = s0 == State::Finished ? meanAt(pinhole, w, h, sx, sy) : Pixel{0, 0, 0, 0};
+        check(s3 == State::Finished && goldThere.r > goldThere.b * 1.5f && goldWas.b > goldWas.r && thereBefore.r < thereBefore.b * 1.3f,
+              "a shift lens moves the picture by its shares of the width and the height",
+              QStringLiteral("at %1,%2 now r %3 b %4 (before r %5 b %6); at %7,%8 now r %9 b %10")
+                  .arg(sx)
+                  .arg(sy)
+                  .arg(goldThere.r, 0, 'f', 3)
+                  .arg(goldThere.b, 0, 'f', 3)
+                  .arg(thereBefore.r, 0, 'f', 3)
+                  .arg(thereBefore.b, 0, 'f', 3)
+                  .arg(gx)
+                  .arg(gy)
+                  .arg(goldWas.r, 0, 'f', 3)
+                  .arg(goldWas.b, 0, 'f', 3));
+
+        // THE FIELD OF VIEW OF THE LARGER SIDE: a lens on a sensor frames the same whichever way
+        // the picture is turned, so the metal sphere is as many pixels wide in a landscape picture
+        // as in the same picture turned to portrait — and the camera's own fovY is not read.
+        const float larger = 0.9f;
+        lens.scene.camera.fovLargerSide = larger;
+        const auto goldWidth = [&](const Settings& size, State& ended) {
+            std::vector<float> image;
+            ended = render(engine, lens.scene, size, image, false);
+            if (ended != State::Finished) {
+                return 0;
+            }
+            // The sphere's middle is on the picture's centre column; its row by the camera's own rule.
+            const float keep = lens.fovY;
+            lens.fovY = cameraFovY(lens.scene.camera, size.width, size.height);
+            int mx = 0, my = 0;
+            lens.project({0.0f, 0.5f, 0.0f}, size.width, size.height, mx, my);
+            lens.fovY = keep;
+            const auto gold = [&](int x) {
+                if (x < 0 || x >= size.width) {
+                    return false;
+                }
+                const Pixel p = meanAt(image, size.width, size.height, x, my, 0);
+                return p.r > p.b * 1.3f;
+            };
+            int left = mx, right = mx;
+            while (gold(left - 1)) {
+                --left;
+            }
+            while (gold(right + 1)) {
+                ++right;
+            }
+            return gold(mx) ? right - left + 1 : 0;
+        };
+        Settings landscape = settings;
+        Settings portrait = settings;
+        portrait.width = settings.height;
+        portrait.height = settings.width;
+        State       endedLandscape = State::Failed, endedPortrait = State::Failed;
+        const int   wide = goldWidth(landscape, endedLandscape);
+        const int   tall = goldWidth(portrait, endedPortrait);
+        const float middleDepth = dot(lens.eye - Vec3{0.0f, 0.5f, 0.0f}, back);
+        const float expected = (2.0f * 0.5f / middleDepth) * (0.5f * static_cast<float>(std::max(w, h))) / std::tan(0.5f * larger);
+        lens.scene.camera.fovLargerSide = 0.0f;
+        check(endedLandscape == State::Finished && endedPortrait == State::Finished && std::abs(wide - expected) < 0.08f * expected &&
+                  std::abs(tall - expected) < 0.08f * expected && std::abs(wide - tall) <= 3,
+              "a field of view given for the larger side frames a landscape and a portrait picture alike",
+              QStringLiteral("the sphere is %1 px wide in landscape, %2 in portrait (expected %3)").arg(wide).arg(tall).arg(expected, 0, 'f', 1));
+
+        // AN ORTHOGRAPHIC CAMERA (the interface's version 4): its extent given for the picture's
+        // LARGER side, so the metal sphere — a metre across — is the same share of that side in a
+        // landscape and in a portrait picture, whatever its distance; and a shift moves an
+        // orthographic picture too.
+        const float extent = 4.0f; // metres along the larger side
+        lens.scene.camera.orthoLargerSide = extent;
+        const auto goldRun = [&](const Settings& size, int& middleColumn, State& ended) {
+            std::vector<float> image;
+            ended = render(engine, lens.scene, size, image, false);
+            middleColumn = -1;
+            if (ended != State::Finished) {
+                return 0;
+            }
+            const auto gold = [&](int x, int y) {
+                if (x < 0 || x >= size.width || y < 0 || y >= size.height) {
+                    return false;
+                }
+                const Pixel p = meanAt(image, size.width, size.height, x, y, 0);
+                return p.r > p.b * 1.3f;
+            };
+            // The widest run of gold on any row is the sphere's width (no perspective to project by).
+            int widest = 0;
+            for (int y = 0; y < size.height; ++y) {
+                int run = 0;
+                for (int x = 0; x <= size.width; ++x) {
+                    if (gold(x, y)) {
+                        ++run;
+                    } else {
+                        if (run > widest) {
+                            widest = run;
+                            middleColumn = x - run / 2 - 1;
+                        }
+                        run = 0;
+                    }
+                }
+            }
+            return widest;
+        };
+        int         columnLandscape = -1, columnPortrait = -1, columnShifted = -1;
+        const int   orthoWide = goldRun(landscape, columnLandscape, endedLandscape);
+        const int   orthoTall = goldRun(portrait, columnPortrait, endedPortrait);
+        const float orthoExpected = 1.0f / extent * static_cast<float>(std::max(w, h));
+        check(endedLandscape == State::Finished && endedPortrait == State::Finished && std::abs(orthoWide - orthoExpected) < 0.08f * orthoExpected &&
+                  std::abs(orthoTall - orthoExpected) < 0.08f * orthoExpected && std::abs(orthoWide - orthoTall) <= 3,
+              "an orthographic camera's extent is its larger side's: the sphere is as wide in a landscape and a portrait picture",
+              QStringLiteral("%1 px in landscape, %2 in portrait (expected %3)").arg(orthoWide).arg(orthoTall).arg(orthoExpected, 0, 'f', 1));
+        lens.scene.camera.shiftX = 0.20f;
+        State     endedShifted = State::Failed;
+        const int orthoShifted = goldRun(landscape, columnShifted, endedShifted);
+        lens.scene.camera.shiftX = 0.0f;
+        lens.scene.camera.orthoLargerSide = 0.0f;
+        check(endedShifted == State::Finished && std::abs(orthoShifted - orthoWide) <= 3 &&
+                  std::abs((columnLandscape - columnShifted) - 0.20f * static_cast<float>(w)) < 4.0f,
+              "… and a shift moves an orthographic picture by its share of the width",
+              QStringLiteral("the sphere's middle at column %1, shifted %2 (a fifth of %3 px)").arg(columnLandscape).arg(columnShifted).arg(w));
     }
 
     // A DEVICE THE ENGINE DOES NOT HAVE. The Render window stores a device's id, and the card may

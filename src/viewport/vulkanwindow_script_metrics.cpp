@@ -26,6 +26,8 @@
 #include "scene/model.h"
 #include "scene/scene.h"
 #include "smoothnormals.h" // the scripted `matfaceted`
+#include "figuredata.h"    // (FigureFitBasis: her scale, for the cover's reading)
+#include "wearablecover.h" // the scripted `haircover…`
 #include "vulkanwindow_script_detail.h"
 
 #include <QDir>
@@ -143,6 +145,7 @@ bool longestChildDirection(const Armature& arm, int bone, glm::vec3& direction) 
 /// "Metrics" table — the one list, kept there. Here a name goes to the family that owns it:
 ///   traced.*                          the Rendered mode       (scriptTracedMetric, vulkanwindow_traced.cpp)
 ///   toon.*                            the cartoon renderer    (scriptToonMetric, vulkanwindow_toon.cpp)
+///   post.*                            the post processing     (scriptPostMetric, vulkanwindow_post.cpp)
 ///   lamps, lampselected, lamp.*       the light objects       (scriptLampMetric, vulkanwindow_lights.cpp)
 ///   backdrop.*                        the image backdrop      (scriptBackdropMetric, vulkanwindow_backdrop.cpp)
 ///   light.*                           the Environment tab's dials, by their keys (lightingsettings.h's tables)
@@ -162,6 +165,10 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     // THE CARTOON RENDERER: toon.<key>, toon.<color>.<r|g|b>, toon.style … (scriptToonMetric).
     if (name.startsWith(QLatin1String("toon."), Qt::CaseInsensitive)) {
         return scriptToonMetric(name, value);
+    }
+    // THE POST PROCESSING: post.<key> (scriptPostMetric).
+    if (name.startsWith(QLatin1String("post."), Qt::CaseInsensitive)) {
+        return scriptPostMetric(name, value);
     }
     // THE IMAGE BACKDROP: backdrop.on / .image / .mode / .width / .height / .failed.
     if (name.startsWith(QLatin1String("backdrop."), Qt::CaseInsensitive)) {
@@ -197,6 +204,12 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     if (name.startsWith(QLatin1String("lamp"), Qt::CaseInsensitive)) {
         return scriptLampMetric(name, value);
     }
+    // THE SCENE CAMERAS AND THE VIEWS: cameras, camerashown, cameraview, camera.<n>.<field>,
+    // view, view.<quantity> (scriptCameraMetric).
+    if (name.startsWith(QLatin1String("camera"), Qt::CaseInsensitive) || name.compare(QLatin1String("view"), Qt::CaseInsensitive) == 0 ||
+        name.startsWith(QLatin1String("view."), Qt::CaseInsensitive)) {
+        return scriptCameraMetric(name, value);
+    }
     // Every other name belongs to one family — asked in turn; the last takes what is read off the figure.
     bool mine = false;
     bool known = scriptDocumentMetric(name, value, mine);
@@ -222,7 +235,7 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     return scriptFigureMetric(name, value);
 }
 
-/// THE HAIR (armaturehair.cpp): hairjoints, hairguides, hairfree, hairswing, hairswingmax, hairfloat, hairfloatmax, hairoff, hairoffmax,
+/// THE HAIR (armaturehair.cpp): hairjoints, hairguides, hairfree, hairropes, hairropeshung, hairriders, hairsolidriders, hairstray, hairswing, hairswingmax, hairfloat, hairfloatmax, hairoff, hairoffmax,
 /// hairdepth, hairfloor, hairmeshlow, hairmoving, hairshade, hairshadedeep — of the ACTIVE figure (the posing target, so a
 /// hair selected is read too) read TOGETHER with every piece attached to her: her own card hair
 /// or a VRM's chains are in her model, a hair preset fitted onto her is a model of its own.
@@ -257,6 +270,27 @@ bool VulkanWindow::scriptHairMetric(const QString& name, double& value, bool& mi
             }
         }
         value = static_cast<double>(key == QLatin1String("hairguides") ? guides : free);
+    } else if (key == QLatin1String("hairropes") || key == QLatin1String("hairropeshung")) {
+        // ... its ROPES (braids: hair bound into one body — a chain of the hairstyle's own bones, or
+        // a braid read from its own shape), and how many of them hang ...
+        int ropes = 0, hung = 0;
+        for (const Armature* arm : arms) {
+            for (const hair::Guide& g : arm->hairSim().guides()) {
+                ropes += g.rope ? 1 : 0;
+                hung += g.rope && g.free() ? 1 : 0;
+            }
+        }
+        value = static_cast<double>(key == QLatin1String("hairropes") ? ropes : hung);
+    } else if (key == QLatin1String("hairriders") || key == QLatin1String("hairsolidriders") || key == QLatin1String("hairstray")) {
+        // ... what rides hair that hangs — cards (flyaways, tufts) and solid pieces (beads, ties) —
+        // and the hair's vertices far from the head that hang from nothing (hair::Build) ...
+        int riders = 0, solid = 0, stray = 0;
+        for (const Armature* arm : arms) {
+            riders += arm->hairRiders();
+            solid += arm->hairSolidRiders();
+            stray += arm->hairStrayVertices();
+        }
+        value = static_cast<double>(key == QLatin1String("hairriders") ? riders : key == QLatin1String("hairsolidriders") ? solid : stray);
     } else if (key == QLatin1String("hairswing") || key == QLatin1String("hairswingmax")) {
         // ... how far its free nodes stand from where they would ride the head rigidly, mm, on
         // average and at most (0 with the hair off: it rides the head) ...
@@ -322,6 +356,57 @@ bool VulkanWindow::scriptHairMetric(const QString& name, double& value, bool& mi
         // ... whether the last pose that ARRIVED (an undo, a pose file, a reset) left the hair where
         // it lay (1) or put it at rest anew (0): Armature::reposeHair ...
         value = arms.front()->hairKeptAtLastJump() ? 1.0 : 0.0;
+    } else if (key.startsWith(QLatin1String("haircover"))) {
+        // ... THE COVER (import/figure/wearablecover.h), read on the skin AS DRAWN: her opaque,
+        // unmasked zones and every cap she wears (a zone that covers her skin), each posed by the
+        // vertex stage on the CPU (Model::bakePosedMesh: skin, correctives, soft-body fields), her
+        // skin read against the caps by the fit's own reading. haircover = the cap zones,
+        // haircoverunder = her skin's vertices under a cap, haircoverthrough = of them, those
+        // standing OUTSIDE it (her skin shows there), haircoverdeepest / haircovernearest = how
+        // far the worst of those stands out and the least gap under a cap, mm ...
+        Model* her = scene().modelOrNull(figure);
+        std::vector<glm::vec3> skin, skinNormals, cover;
+        std::vector<uint32_t>  coverTriangles;
+        int zones = 0;
+        Model::PosedMesh posed;
+        for (std::size_t i = 0; her && i < her->meshCount(); ++i) {
+            const Mesh& m = her->mesh(i);
+            if (m.isTransparent() || m.hasOpacityMask() || !her->bakePosedMesh(i, posed)) {
+                continue;
+            }
+            skin.insert(skin.end(), posed.positions.begin(), posed.positions.end());
+            skinNormals.insert(skinNormals.end(), posed.normals.begin(), posed.normals.end());
+        }
+        for (const int piece : scene().attachmentsOf(figure)) {
+            Model* worn = scene().modelOrNull(piece);
+            for (std::size_t i = 0; worn && i < worn->meshCount(); ++i) {
+                if (!worn->mesh(i).coversSkin() || !worn->bakePosedMesh(i, posed)) {
+                    continue;
+                }
+                ++zones;
+                const auto base = static_cast<uint32_t>(cover.size());
+                cover.insert(cover.end(), posed.positions.begin(), posed.positions.end());
+                for (const uint32_t index : posed.indices) {
+                    coverTriangles.push_back(base + index);
+                }
+            }
+        }
+        const float scale = her && her->fitBasis() ? her->fitBasis()->figureScale : 1.0f;
+        const CoverReading read = cover.empty() ? CoverReading{}
+                                                : readCover(skin, skinNormals, cover, coverTriangles, 0.01f * scale);
+        if (key == QLatin1String("haircover")) {
+            value = static_cast<double>(zones);
+        } else if (key == QLatin1String("haircoverunder")) {
+            value = static_cast<double>(read.under);
+        } else if (key == QLatin1String("haircoverthrough")) {
+            value = static_cast<double>(read.through);
+        } else if (key == QLatin1String("haircoverdeepest")) {
+            value = 1000.0 * static_cast<double>(read.deepest);
+        } else if (key == QLatin1String("haircovernearest")) {
+            value = 1000.0 * static_cast<double>(read.nearest);
+        } else {
+            return false;
+        }
     } else if (key == QLatin1String("hairdepth")) {
         // ... how much deeper than as modelled any of its nodes stands inside the body's skin, mm
         // (and, when it is a millimetre or more, which node it is: said in the log) ...
@@ -400,6 +485,11 @@ bool VulkanWindow::scriptDocumentMetric(const QString& name, double& value, bool
         value = isProjectDirty() ? 1.0 : 0.0;
         return true;
     }
+    if (name.compare(QLatin1String("hairshading"), Qt::CaseInsensitive) == 0) {
+        // 1 while a fitted hair's shading is being baked or waited for (VulkanWindow::syncHairShade).
+        value = hairShadePending() ? 1.0 : 0.0;
+        return true;
+    }
     if (name.compare(QLatin1String("wearables"), Qt::CaseInsensitive) == 0) {
         // The pieces (hair) attached to the figure being posed (0 without one: vulkanwindow_hair.cpp).
         const int index = m_renderer ? scene().activeFigureIndex() : -1;
@@ -438,6 +528,28 @@ bool VulkanWindow::scriptDocumentMetric(const QString& name, double& value, bool
     return false;
 }
 
+/// How much FINE DETAIL @p image holds: the root-mean-square step of brightness (the three
+/// colors' mean, in display levels) between a pixel and its right and lower neighbours. The same
+/// picture out of focus holds less — the SQUARE is what says so: a blurred edge is as many levels
+/// high as a sharp one, spread over more pixels, so the plain mean step of the two is the same.
+/// (`shot.detail`, `render.detail`.)
+static double pictureDetail(const QImage& image) {
+    const auto luma = [&](int x, int y) {
+        const QRgb p = image.pixel(x, y);
+        return (qRed(p) + qGreen(p) + qBlue(p)) / 3.0;
+    };
+    double sum = 0.0;
+    for (int y = 0; y + 1 < image.height(); ++y) {
+        for (int x = 0; x + 1 < image.width(); ++x) {
+            const double here = luma(x, y);
+            const double right = luma(x + 1, y) - here;
+            const double below = luma(x, y + 1) - here;
+            sum += right * right + below * below;
+        }
+    }
+    return std::sqrt(sum / (2.0 * (image.width() - 1) * (image.height() - 1)));
+}
+
 /// Pictures read as numbers: shot., matfile., maticon., render.
 bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool& mine) {
     IkScript&       s = *m_script;
@@ -458,6 +570,15 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
         if (what == QLatin1String("likeref")) {
             value = changeCorrelation(s.shotImage, s.shotReference, s.shotBase); // (see `shotbase`)
             return comparable(s.shotImage, s.shotReference) && comparable(s.shotImage, s.shotBase);
+        }
+        // shot.detail: how much fine detail the shot holds (pictureDetail: the Rendered mode's
+        // picture through a camera whose depth of field blurs it holds less).
+        if (what == QLatin1String("detail")) {
+            if (s.shotImage.width() < 2 || s.shotImage.height() < 2) {
+                return false;
+            }
+            value = pictureDetail(s.shotImage);
+            return true;
         }
         // shot.px.<r|g|b>.<x>.<y>: the shot at x, y percent of its width and height — the mean of
         // a 5 × 5 block, 8-bit display values (lum: the three channels' mean).
@@ -481,23 +602,32 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
             value = sum / 25.0;
             return true;
         }
+        // ... and their twins for a view in which nothing should be bright: `shot.brightest` and
+        // `shot.above.<n>` (a white glint or a flare on dark hair: tools/ikscripts/hair/fibres.txt).
         const bool    darkest = what == QLatin1String("darkest");
+        const bool    brightest = what == QLatin1String("brightest");
+        const bool    isBelow = what.startsWith(QLatin1String("below."));
+        const bool    isAbove = what.startsWith(QLatin1String("above."));
         bool          numbered = false;
-        const double  limit = what.startsWith(QLatin1String("below.")) ? what.mid(6).toDouble(&numbered) : 0.0;
-        if ((!darkest && !numbered) || s.shotImage.isNull()) {
+        const double  limit = (isBelow || isAbove) ? what.mid(6).toDouble(&numbered) : 0.0;
+        if ((!darkest && !brightest && !numbered) || s.shotImage.isNull()) {
             return false;
         }
         double least = 255.0;
+        double most = 0.0;
         double below = 0.0;
+        double above = 0.0;
         for (int y = 0; y < s.shotImage.height(); ++y) {
             const uchar* row = s.shotImage.constScanLine(y); // (RGB888: three bytes a pixel)
             for (int x = 0; x < s.shotImage.width(); ++x) {
                 const double brightness = (row[3 * x] + row[3 * x + 1] + row[3 * x + 2]) / 3.0;
                 least = std::min(least, brightness);
+                most = std::max(most, brightness);
                 below += brightness < limit ? 1.0 : 0.0;
+                above += brightness > limit ? 1.0 : 0.0;
             }
         }
-        value = darkest ? least : below;
+        value = darkest ? least : brightest ? most : isAbove ? above : below;
         return true;
     }
     // THE LAST `savematerial` / `applymaterial`: matfile.ok, matfile.embedded, matfile.missing,
@@ -601,6 +731,13 @@ bool VulkanWindow::scriptPictureMetric(const QString& name, double& value, bool&
                 }
             }
             value = most;
+        } else if (what == QLatin1String("detail")) {
+            // render.detail: how much FINE DETAIL the picture holds (pictureDetail). A picture out
+            // of focus (a camera's depth of field) holds less than the same one sharp.
+            if (s.renderImage.width() < 2 || s.renderImage.height() < 2) {
+                return false;
+            }
+            value = pictureDetail(s.renderImage);
         } else if (what == QLatin1String("seconds")) {
             value = s.renderSeconds;
         } else if (what == QLatin1String("mean")) {

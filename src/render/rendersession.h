@@ -143,6 +143,16 @@ public:
     /// Shaded mode draws it. Null for any other picture, and for a Cartoon render made without one.
     /// Not what Save writes.
     const QImage& comparisonImage() const { return m_comparison; }
+    /// THE PICTURE BEFORE ITS POST PROCESSING (the Post Processing tab's Compare): the render as
+    /// it is with every setting of that tab off — the camera's white balance and a fisheye's bend
+    /// kept (they are the camera's), no bloom, no AI Enhance pass — as the 8-bit picture the window
+    /// shows while Compare is held. hasUnprocessed(): there is one — a Cartoon render's, drawn
+    /// beside it (renderscene.h: CartoonPicture::unprocessed), or an engine's render that has
+    /// ended and is kept (canRelook), made from what is kept the first time it is asked for. It
+    /// does not depend on the post processing chosen, so a relook leaves it as it is. Not what
+    /// Save writes.
+    bool          hasUnprocessed() const;
+    const QImage& unprocessedImage() const;
 
     bool                     running() const { return m_running; }
     const renderapi::Status& status() const { return m_status; }
@@ -171,6 +181,20 @@ public:
     const QImage& backdropCoverage() const { return m_coverage; }
     bool          hasImage() const { return !m_image.isNull(); }
 
+    /// THE POST PROCESSING OF A FINISHED RENDER, CHANGED WITHOUT RENDERING AGAIN. The lens
+    /// effects, the bloom and the film grain (scene/postsettings.h) are applied to the engine's
+    /// finished picture, so an engine's render that has ended is given other settings from the
+    /// picture it keeps from before them: relook() makes the picture again under @p post — the
+    /// camera's white balance and a fisheye's bend as rendered — says imageChanged(), and hands
+    /// the new picture to the AI Enhance pass (whose results were of the old one, and go).
+    /// postSettings() is what the picture shown was made with. canRelook(): an engine's picture
+    /// that has ended and is kept (not a Cartoon picture, which the viewport's renderer draws
+    /// with its look in; not while a render runs; not where there was no room to keep it).
+    /// relook() is false where it cannot — the picture is then as it was.
+    bool                canRelook() const;
+    bool                relook(const PostSettings& post);
+    const PostSettings& postSettings() const { return m_post; }
+
     /// Saves the image: `.exr` the engine's LINEAR pixels (32-bit float, before the tonemap —
     /// for compositing and grading), anything else the picture as displayed (PNG, JPEG, …).
     bool save(const QString& path, QString* error = nullptr) const;
@@ -190,6 +214,14 @@ private:
     /// m_linear (premultiplied RGBA floats) as the 8-bit picture m_image, already of its size:
     /// through the display transform (@p tonemap: the ACES fit first), alpha kept or opaque.
     void makeDisplayPicture(bool tonemap, bool keepAlpha);
+    /// Bends m_coverage as the camera's lens bends the picture (refreshImage).
+    void bendCoverage();
+    /// m_linear, holding the picture as it is BEFORE the look, given m_look (the bloom made of
+    /// m_bloomSource), m_coverage made of m_coverageBase, and — unless @p displayMade says it
+    /// stands and the look changes nothing — the display picture made of it.
+    void applyLook(bool displayMade);
+    /// The close-up parts as the AI Enhance pass may use them: none under a lens that bends.
+    std::vector<RenderPart> partsForStage() const;
     /// The same for any linear picture @p linear of @p w × @p h into @p into (already of its size).
     /// With @p lightAsCoverage (a transparent Cartoon picture) light where nothing covers — a
     /// glow round the figure — is given the coverage it needs to be seen: see the definition.
@@ -208,6 +240,11 @@ private:
     renderapi::Status                  m_status;
     bool                               m_running = false;
     bool                               m_tonemap = true;
+    CameraLook                         m_look;            // the camera's white balance and the post processing, applied to an engine's picture (refreshImage)
+    PostSettings                       m_post;            // … the post processing it was made with (postSettings(), relook())
+    std::vector<float>                 m_base;            // an engine's picture before the look (relook() starts from it); empty: not kept
+    BloomSource                        m_bloomSource;     // … and what its bloom is made of (the engine's own picture, reduced)
+    QImage                             m_coverageBase;    // m_coverage before the lens bent it
     bool                               m_cartoon = false; // the picture is showPicture's
     int                                m_cartoonSupersample = 1;      // … drawn at this factor
     int                                m_cartoonSupersampleAsked = 1; // … where this one was asked for
@@ -215,6 +252,9 @@ private:
     std::vector<float>                 m_linear; // the picture's linear pixels: RGBA, row 0 = top
     QImage                             m_image;
     QImage                             m_comparison; // a Cartoon render's comparison (comparisonImage)
+    mutable QImage                     m_unprocessed;      // unprocessedImage(): a Cartoon render's, or an engine's made when first asked for
+    mutable bool                       m_unprocessedMade = false;    // … an engine's has been made of m_base (still null: no room for it)
+    bool                               m_unprocessedIsImage = false; // a Cartoon render drawn with no post processing is its own
     std::unique_ptr<SplatComposite>    m_composite; // a scene with Gaussian splats, while its render runs (splatcomposite.h)
     bool                               m_composited = false; // … and whether the picture has them composited in (kept after it)
     QImage                             m_coverage;           // backdropCoverage()

@@ -22,6 +22,7 @@ Every control in one place. "Viewport focus" means you have clicked in the 3D vi
 | Left-click | on a joint | Select the joint (and make its figure the active one). A click on the face selects the head; a click on the palm or the back of the hand selects the hand. |
 | Shift + left-click | on a joint | Add the joint to the selection, or take a selected joint out of it again. |
 | Shift + left-drag | on a selected joint | Move all the selected joints together, by the same amount; the body follows as in a plain drag. |
+| Left-drag | on empty space, in a flat view | Nothing: the flat views do not turn — middle-drag pans, the wheel zooms. |
 | Middle-drag | anywhere | Pan. |
 | Wheel | normally | Zoom. |
 | Wheel | during a left-drag of a joint | Move the grabbed point toward (scroll down) or away from (scroll up) the camera. |
@@ -34,11 +35,12 @@ Every control in one place. "Viewport focus" means you have clicked in the 3D vi
 | `1` / `Ctrl+1` | Front / Back view |
 | `3` / `Ctrl+3` | Right / Left view |
 | `7` / `Ctrl+7` | Top / Bottom view |
-| `9` | Flip the view 180° |
-| `5` | Home view (the default framing) |
+| `9` | Flip the view: the opposite side |
+| `5` | Perspective view, where you left it |
+| `Ctrl+5` | Reset the view you are in to its default (the strip's Home button) |
 | `.` | Frame the selected model |
 
-The keys work on the number row and on the numeric keypad. With NumLock off, the keypad's `End` / `PageDown` / `Home` / `PageUp` / `Clear` (5) / `Del` stand in for `1` / `3` / `7` / `9` / `5` / `.`. The axis views are orthographic; orbiting returns to perspective.
+The keys work on the number row and on the numeric keypad. With NumLock off, the keypad's `End` / `PageDown` / `Home` / `PageUp` / `Clear` (5) / `Del` stand in for `1` / `3` / `7` / `9` / `5` / `.`. The six flat views are orthographic and do not turn: they are panned and zoomed, and `9` takes one to its opposite view. Every view comes back where you left it; cameras are chosen in the strip's View list (see [Cameras](cameras.md)).
 
 ## Posing
 

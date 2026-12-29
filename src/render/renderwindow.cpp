@@ -158,9 +158,10 @@ RenderWindow::RenderWindow(QWidget* owner)
     outer->addWidget(m_split, 1);
     outer->addWidget(buildStatusBar());
 
-    // The tab shown last (the Cartoon tab once it is handed over: setCartoonPanel).
-    const Tab tab = static_cast<Tab>(renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Monitor)));
-    if (tab != Tab::Cartoon) {
+    // The tab shown last (the Cartoon and Post Processing tabs once they are handed over:
+    // setCartoonPanel, setPostPanel).
+    const Tab tab = static_cast<Tab>(renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Post)));
+    if (tab != Tab::Cartoon && tab != Tab::Post) {
         showTab(tab);
     }
     m_footer->setVisible(currentTab() != Tab::Monitor);
@@ -171,7 +172,17 @@ RenderWindow::RenderWindow(QWidget* owner)
     // a few dozen numbers read off the scene).
     m_stampPoll = new QTimer(this);
     m_stampPoll->setInterval(kStampPollMs);
-    connect(m_stampPoll, &QTimer::timeout, this, &RenderWindow::syncRenderButton);
+    connect(m_stampPoll, &QTimer::timeout, this, [this]() {
+        syncPostLook();
+        syncRenderButton();
+    });
+    // (A script's reading of the picture shown — `uivalue.render.picture.0`: the mean level,
+    // 0-255, of its four corners; see refreshPicture. Never shown.)
+    m_pictureProbe = new QWidget(this);
+    m_pictureProbe->setProperty("testId", QStringLiteral("render.picture"));
+    m_pictureProbe->setProperty("testValue", 0);
+    m_pictureProbe->setFixedSize(0, 0);
+    m_pictureProbe->hide();
     // … and a Cartoon render waiting for its maps asks how many are left (startCartoonRender).
     m_cartoonMapsPoll = new QTimer(this);
     m_cartoonMapsPoll->setInterval(kCartoonMapsPollMs);
@@ -305,6 +316,49 @@ void RenderWindow::setSources(Sources sources) {
     syncRenderButton();
 }
 
+bool RenderWindow::postPending() const {
+    return m_sources.postSettings && m_session.canRelook() && !(m_sources.postSettings() == m_session.postSettings());
+}
+
+bool RenderWindow::applyPostToRender() {
+    if (!m_sources.postSettings) {
+        return false;
+    }
+    if (m_session.relook(m_sources.postSettings())) {
+        return true;
+    }
+    // (No picture kept to make it from: the render shown is then one of other settings, and
+    // Render makes a new one.)
+    m_cyclesKeyOfRender.clear();
+    return false;
+}
+
+void RenderWindow::syncPostLook() {
+    if (busy() || !postPending() || m_stage->resultCount() > 0) {
+        return;
+    }
+    applyPostToRender();
+}
+
+QString RenderWindow::postKey() const {
+    QString key = QStringLiteral("|post");
+    if (m_sources.postSettings) {
+        const PostSettings post = m_sources.postSettings();
+        for (const PostField& field : kPostFields) {
+            key += QLatin1Char(':') + QString::number(static_cast<double>(post.*field.member), 'g', 6);
+        }
+        for (const PostColor& color : kPostColors) {
+            const glm::vec3& c = post.*color.member;
+            for (int i = 0; i < 3; ++i) {
+                key += QLatin1Char(':') + QString::number(static_cast<double>(c[i]), 'g', 6);
+            }
+        }
+        key += post.coloredGrain ? QStringLiteral(":c") : QStringLiteral(":m");
+        key += QLatin1Char(':') + QString::fromStdString(post.lutPath);
+    }
+    return key;
+}
+
 void RenderWindow::setCartoonPanel(QWidget* panel) {
     if (panel == nullptr || m_cartoonPanel != nullptr) {
         return;
@@ -318,8 +372,24 @@ void RenderWindow::setCartoonPanel(QWidget* panel) {
     }
     // The tab shown last, now that every tab is there (the constructor could not show the Cartoon
     // tab before it existed).
-    if (renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Monitor)) == static_cast<int>(Tab::Cartoon)) {
+    if (renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Post)) == static_cast<int>(Tab::Cartoon)) {
         showTab(Tab::Cartoon);
+    }
+}
+
+void RenderWindow::setPostPanel(QWidget* panel) {
+    if (panel == nullptr || m_postPanel != nullptr) {
+        return;
+    }
+    m_postPanel = panel;
+    {
+        // Before the Monitor, after the kinds of render (the Cartoon tab, handed over before or
+        // after this one, goes in at its own place: third).
+        const QSignalBlocker quiet(m_tabs);
+        m_tabs->insertTab(m_tabs->indexOf(m_monitor), panel, tr("Post Processing"));
+    }
+    if (renderprefs::number(Constants::PREF_RENDER_TAB, 0, 0, static_cast<int>(Tab::Post)) == static_cast<int>(Tab::Post)) {
+        showTab(Tab::Post);
     }
 }
 
@@ -329,6 +399,7 @@ QWidget* RenderWindow::pageOf(Tab tab) const {
     case Tab::Enhance: return m_enhance;
     case Tab::Cartoon: return m_cartoonPanel;
     case Tab::Monitor: return m_monitor;
+    case Tab::Post: return m_postPanel;
     }
     return nullptr;
 }
@@ -343,7 +414,7 @@ void RenderWindow::showTab(Tab tab) {
 
 RenderWindow::Tab RenderWindow::currentTab() const {
     const QWidget* const page = m_tabs != nullptr ? m_tabs->currentWidget() : nullptr;
-    for (const Tab tab : {Tab::Enhance, Tab::Cartoon, Tab::Monitor}) {
+    for (const Tab tab : {Tab::Enhance, Tab::Cartoon, Tab::Monitor, Tab::Post}) {
         if (page != nullptr && page == pageOf(tab)) {
             return tab;
         }
@@ -352,8 +423,14 @@ RenderWindow::Tab RenderWindow::currentTab() const {
 }
 
 RenderWindow::Engine RenderWindow::renderEngine() const {
-    // (The Cartoon tab's Render renders its settings; Render AI's pass is for a Cycles render.)
-    return currentTab() == Tab::Cartoon ? Engine::Cartoon : Engine::Cycles;
+    // (The Cartoon tab's Render renders its settings; Render AI's pass is for a Cycles render.
+    // The Post Processing tab's Render makes again the KIND of picture that is shown — its
+    // settings are every picture's — and a Cycles render where none is, if the copy has Cycles.)
+    switch (currentTab()) {
+    case Tab::Cartoon: return Engine::Cartoon;
+    case Tab::Post: return ((m_session.hasImage() && m_session.cartoon()) || !m_engineInstalled) ? Engine::Cartoon : Engine::Cycles;
+    default: return Engine::Cycles;
+    }
 }
 
 bool RenderWindow::busy() const {
@@ -403,11 +480,29 @@ void RenderWindow::startRender() {
     if (busy() || renderShown()) {
         return; // (the button is greyed meanwhile; F12 and Ctrl+Enter here do nothing either)
     }
+    // A CYCLES RENDER OF THE SCENE AS IT IS, shown with other post processing than the scene's
+    // now (the AI Enhance pass held results of it, so the change was not applied by itself:
+    // syncPostLook): Render gives it the post processing — no new render.
+    const auto cyclesRender = [this]() {
+        if (!m_session.cartoon() && m_session.status().state == renderapi::State::Finished && m_cyclesKeyOfRender == cyclesKey() &&
+            postPending() && applyPostToRender()) {
+            showStatus();
+            return;
+        }
+        startCyclesRender();
+    };
     switch (currentTab()) {
     case Tab::Enhance: startAiRender(); break;
     case Tab::Cartoon: startCartoonRender(); break;
-    case Tab::Cycles: startCyclesRender(); break;
+    case Tab::Cycles: cyclesRender(); break;
     case Tab::Monitor: break; // (it renders nothing: its tab has no Render button either)
+    case Tab::Post:
+        if (renderEngine() == Engine::Cartoon) {
+            startCartoonRender();
+        } else {
+            cyclesRender();
+        }
+        break;
     }
 }
 
@@ -499,7 +594,9 @@ void RenderWindow::startAiRender(int variations) {
     }
     // A finished Cycles render shown (the pass holds it) of the scene as it is, with the Cycles
     // tab's settings as they are: the pass runs on it.
-    if (m_stage->hasPicture() && !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey()) {
+    if (m_stage->hasPicture() && !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey() && (!postPending() || applyPostToRender())) {
+        // (… given the scene's post processing first, where that has changed since: the pass
+        // works on the picture with its post processing.)
         runEnhancePass(variations);
         showStatus();
         return;
@@ -813,13 +910,15 @@ QString RenderWindow::cartoonKey() const {
 
 QString RenderWindow::enhanceKeyFor(qint64 seed) const {
     return m_enhance->settingsKeyWithSeed(seed) +
-           (m_stage != nullptr && m_stage->runsInTilesNow() ? QStringLiteral("|tiles") : QStringLiteral("|whole"));
+           (m_stage != nullptr && m_stage->runsInTilesNow() ? QStringLiteral("|tiles") : QStringLiteral("|whole")) + postKey();
 }
 
 QString RenderWindow::enhanceKey() const {
     // (… and whether the pass would be made in tiles: "Full resolution" switched on a render too
     // small to tile is no other picture.)
-    return m_enhance->settingsKey() + (m_stage != nullptr && m_stage->runsInTilesNow() ? QStringLiteral("|tiles") : QStringLiteral("|whole"));
+    // (… and the scene's post processing: the pass works on the render with it.)
+    return m_enhance->settingsKey() + (m_stage != nullptr && m_stage->runsInTilesNow() ? QStringLiteral("|tiles") : QStringLiteral("|whole")) +
+           postKey();
 }
 
 void RenderWindow::showEvent(QShowEvent* event) {
@@ -829,6 +928,7 @@ void RenderWindow::showEvent(QShowEvent* event) {
     }
     QWidget::showEvent(event);
     m_stampPoll->start();
+    syncPostLook();
     syncRenderButton();
     syncMonitor();
 }

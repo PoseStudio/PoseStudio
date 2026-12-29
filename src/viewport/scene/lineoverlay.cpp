@@ -122,8 +122,12 @@ void emitFloorLine(LineWriter& out, const Camera& camera) {
     if (!camera.floorEdgeOn() || !out.fits(2)) {
         return;
     }
+    // The floor's line runs LEVEL, along the view's right — which is the picture's right only
+    // while the view is not rolled (an axis view turned on its own axis keeps its floor line on
+    // the floor).
     const glm::mat4 view = camera.view();
-    const glm::vec3 right(view[0][0], view[1][0], view[2][0]); // world-space screen right
+    const glm::vec3 right = camera.rollAngle() == 0.0f ? glm::vec3(view[0][0], view[1][0], view[2][0]) // world-space screen right
+                                                       : camera.levelRight();
     const glm::vec3 base(camera.target().x, 0.0f, camera.target().z);
     constexpr float kFloorLineHalfLength = 200.0f;
     const glm::vec3 floorLineGrey(kGridLineGrey);
@@ -272,6 +276,38 @@ void emitLightMarker(LineWriter& out, const SceneLight& light, bool selected, co
     }
 }
 
+/// ONE SCENE CAMERA'S MARKER (CameraMarker): the pyramid of what it sees, a marker's reach deep
+/// (the selected one's twice that), the picture's top marked; and for the selected camera its
+/// line of sight out to where it is focused, with a small cross there.
+void emitCameraMarker(LineWriter& out, const CameraMarker& camera, const MarkerScale& scale) {
+    const glm::vec3 col = camera.selected ? kUserPinColor : glm::vec3(0.55f, 0.78f, 1.0f);
+    const glm::vec3 c = camera.position;
+    const float     r = 0.3f * scale.radius(c);
+    // The picture's rectangle, a marker's reach ahead — never so wide that a wide lens fills the view.
+    const float     widest = std::max(std::max(camera.tanHalfWidth, camera.tanHalfHeight), 1.0e-3f);
+    const float     depth = (camera.selected ? 4.0f : 2.2f) * r / std::max(widest, 0.5f);
+    const glm::vec3 centre = c + camera.forward * depth;
+    const glm::vec3 hu = camera.right * (depth * camera.tanHalfWidth);
+    const glm::vec3 hv = camera.up * (depth * camera.tanHalfHeight);
+    const glm::vec3 corners[4] = {centre - hu - hv, centre + hu - hv, centre + hu + hv, centre - hu + hv};
+    for (int k = 0; k < 4; ++k) {
+        out.line(c, corners[k], col);
+        out.line(corners[k], corners[(k + 1) % 4], col);
+    }
+    // The picture's top: a small roof on its upper edge.
+    const glm::vec3 peak = centre + hv * 1.45f;
+    out.line(centre - hu * 0.45f + hv, peak, col);
+    out.line(peak, centre + hu * 0.45f + hv, col);
+    if (camera.selected) {
+        const glm::vec3 focus = c + camera.forward * camera.focusDistance;
+        const float     tick = 0.25f * scale.radius(focus);
+        out.line(centre, focus, col * 0.6f);
+        out.line(focus - camera.right * tick, focus + camera.right * tick, col);
+        out.line(focus - camera.up * tick, focus + camera.up * tick, col);
+        out.octahedron(c, 0.5f * r, col);
+    }
+}
+
 } // namespace
 
 LineOverlay::LineOverlay(VulkanContext& context, VkRenderPass renderPass,
@@ -339,6 +375,9 @@ void LineOverlay::record(VkCommandBuffer cmd, const Camera& camera, VkDescriptor
     }
     emitUserPins(out, models, scale, pinPointMark);
     emitPointers(out, m_pointerLines, scale);
+    for (const CameraMarker& marker : m_cameraMarkers) {
+        emitCameraMarker(out, marker, scale);
+    }
     for (std::size_t i = 0; i < lights.size(); ++i) {
         const bool selected = static_cast<int>(i) == selectedLight;
         if (selected) {

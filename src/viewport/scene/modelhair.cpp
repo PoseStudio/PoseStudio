@@ -12,6 +12,7 @@
 
 #include "armature.h"
 #include "envlever.h"
+#include "hairropes.h"
 #include "hairround.h"
 #include "ikrig.h"
 #include "modeldata.h"
@@ -46,12 +47,17 @@ struct HairZoneIn {
 /// at least, or the zone is no chain zone (a stray weight is no strand).
 constexpr std::size_t kChainZoneLeast = 8;
 
+/// POSESTUDIO_HAIR_NO_BONE_ROPES=1: no chain of a fitted hairstyle's own bones is read as a rope
+/// (findHairRopes) — a braid is loose hair, as before the ropes (the A/B).
+const bool kNoBoneRopes = pose::envSet("POSESTUDIO_HAIR_NO_BONE_ROPES");
+
 /// Per bone of @p data, 1 where it is in a chain the file hangs from the head (ModelSpringChain::
-/// fromHead): a bone of a strand of hair.
-std::vector<char> hairChainBonesOf(const ModelData& data) {
+/// fromHead): a bone of a strand of hair. With @p ropes false, a fitted hairstyle's ropes are left
+/// out (the chains of a file whose chains ARE its hair alone).
+std::vector<char> hairChainBonesOf(const ModelData& data, bool ropes = true) {
     std::vector<char> chainBone(data.bones.size(), 0);
     for (const ModelSpringChain& chain : data.springChains) {
-        if (!chain.fromHead) {
+        if (!chain.fromHead || (chain.rope && !ropes)) {
             continue;
         }
         for (const int b : chain.bones) {
@@ -120,7 +126,10 @@ std::vector<char> hairZonesOf(const ModelData& data) {
     // spring bones), the zones whose vertices those bones carry most — named for hair, or carried
     // by the chains for half their vertices or more (a zone of one strand). The file's chains are
     // its hair, and no zone of such a model is read as cards.
-    const std::vector<char> chainBone = hairChainBonesOf(data);
+    // (A fitted hairstyle's ROPES are another matter: braids beside loose hair. Its zones are read
+    // as ever — cards, or not — and the builder hangs what the ropes' bones carry from them:
+    // buildHairOf, MeshIn::cardsToo.)
+    const std::vector<char> chainBone = hairChainBonesOf(data, false);
     if (std::find(chainBone.begin(), chainBone.end(), 1) != chainBone.end()) {
         bool any = false;
         for (std::size_t m = 0; m < data.meshes.size(); ++m) {
@@ -284,9 +293,21 @@ HairRoundReport roundHairCards(ModelData& data) {
 std::vector<std::vector<hair::Binding>> buildHairOf(const ModelData& data, const std::vector<char>& hairZone, Armature& armature,
                                                     const std::vector<glm::vec3>* headSkin) {
     std::vector<std::vector<hair::Binding>> bindings(data.meshes.size());
+    // A fitted hairstyle with ROPES (findHairRopes): every zone of it is handed over with its bones,
+    // so that what a rope's bones carry hangs from the rope — a card zone's braid links (the zone is
+    // read as cards too), a solid zone's hair tie.
+    const bool ropes = std::any_of(data.springChains.begin(), data.springChains.end(),
+                                   [](const ModelSpringChain& c) { return c.fromHead && c.rope && !c.bones.empty(); });
     // (Only CARD and CHAIN zones are built: a fitted wearable's zone that is no cards — code 3 —
-    // keeps the skin its file gave it.)
-    const auto built = [&hairZone](std::size_t m) { return hairZone[m] == 1 || hairZone[m] == 2; };
+    // keeps the skin it was imported with: its file's, or, for a cap on her skin, hers — THE COVER;
+    // but for what a rope's bones carry of it.)
+    // (And a fitted wearable's zone that is no cards is handed over all the same, but for a cap on
+    // her skin: a BRAID modelled as a tube is read from its own shape, and a hair tie or a bead that
+    // sits on hair that hangs rides it — hairbraids.cpp. What the builder binds nothing of keeps
+    // its skin, as before.)
+    const auto built = [&hairZone, &data](std::size_t m) {
+        return hairZone[m] == 1 || hairZone[m] == 2 || (hairZone[m] == 3 && !data.meshes[m].coversSkin);
+    };
     bool       anyBuilt = false;
     for (std::size_t m = 0; m < data.meshes.size() && m < hairZone.size(); ++m) {
         anyBuilt = anyBuilt || built(m);
@@ -316,18 +337,20 @@ std::vector<std::vector<hair::Binding>> buildHairOf(const ModelData& data, const
         const MeshData& md = data.meshes[m];
         HairZoneIn&     z = zones.emplace_back();
         z.mesh = m;
+        const bool chained = hairZone[m] == 2 || ropes;
         for (const Vertex& v : md.vertices) {
             z.positions.push_back(v.pos);
             z.uvs.push_back(v.uv);
-            if (hairZone[m] == 2) {
+            if (chained) {
                 z.bones.push_back(v.joints);
                 z.weights.push_back(v.weights);
             }
         }
         hair::MeshIn mesh{&z.positions, &z.uvs, &md.indices};
-        if (hairZone[m] == 2) {
+        if (chained) {
             mesh.bones = &z.bones;
             mesh.weights = &z.weights;
+            mesh.cardsToo = hairZone[m] == 1;
         }
         in.meshes.push_back(mesh);
     }
@@ -353,6 +376,7 @@ std::vector<std::vector<hair::Binding>> buildHairOf(const ModelData& data, const
         if (last.hasTip) {
             c.joints.push_back(last.tip);
         }
+        c.rope = chain.rope;
         const int above = data.bones[static_cast<std::size_t>(c.bones.front())].parent;
         c.above = above >= 0 && static_cast<std::size_t>(above) < data.bones.size()
                       ? glm::vec3(data.bones[static_cast<std::size_t>(above)].bindGlobal[3])
@@ -366,12 +390,22 @@ std::vector<std::vector<hair::Binding>> buildHairOf(const ModelData& data, const
     if (build.jointCount > 0) {
         armature.setHair(build.guides, build.jointCount);
     }
+    armature.setHairReport(build.riders, build.solidRiders, build.strayVertices);
     handFloorFlesh(data, zones, build, armature);
     int freeGuides = 0;
     for (const hair::Guide& g : build.guides) {
         freeGuides += g.free() ? 1 : 0;
     }
-    if (build.chains > 0) {
+    int ropeGuides = 0, ropeFree = 0;
+    for (const hair::Guide& g : build.guides) {
+        ropeGuides += g.rope ? 1 : 0;
+        ropeFree += g.rope && g.free() ? 1 : 0;
+    }
+    if (ropeGuides > 0) {
+        std::fprintf(stderr, "[hair] %zu zone(s), %d cards in %zu locks and %d rope(s): %d hang (%d of them ropes; %d joints, %d free nodes), %d ride the head; longest %.0f mm\n",
+                     zones.size(), build.cards, build.guides.size() - static_cast<std::size_t>(ropeGuides), ropeGuides, freeGuides, ropeFree,
+                     build.jointCount, build.freeNodes, build.heldGuides, static_cast<double>(build.longest * 1000.0f));
+    } else if (build.chains > 0) {
         std::fprintf(stderr, "[hair] %zu zone(s) hang from %d of the file's chains: %d hang (%d joints, %d free nodes), %d ride the head; longest %.0f mm\n",
                      zones.size(), build.chains, freeGuides, build.jointCount, build.freeNodes, build.heldGuides,
                      static_cast<double>(build.longest * 1000.0f));
@@ -380,10 +414,74 @@ std::vector<std::vector<hair::Binding>> buildHairOf(const ModelData& data, const
                      zones.size(), build.cards, build.guides.size(), freeGuides, build.jointCount, build.freeNodes, build.heldGuides,
                      static_cast<double>(build.longest * 1000.0f));
     }
+    if (build.tubeRopes > 0) {
+        std::fprintf(stderr, "[hair] %d braid(s) read from their own shape (tubes): each hangs as a rope of its own\n", build.tubeRopes);
+    }
+    if (build.riders > 0 || build.solidRiders > 0) {
+        std::fprintf(stderr, "[hair] %d card(s) and %d solid piece(s) ride the hair they sit on (flyaways, tufts, beads, ties)\n", build.riders,
+                     build.solidRiders);
+    }
+    if (build.strayVertices > 0) {
+        std::fprintf(stderr, "[hair] %d vertices far from the head hang from nothing: they ride the head, or keep the skin their file gave them\n",
+                     build.strayVertices);
+    }
     if (build.rootsOwn > 0) {
         std::fprintf(stderr, "[hair] %d cards rooted by their own ends against their zone's vote\n", build.rootsOwn);
     }
     return bindings;
+}
+
+int findHairRopes(ModelData& data, std::size_t hostBones, float sizeScale) {
+    if (kNoHair || kNoBoneRopes || hostBones >= data.bones.size()) {
+        return 0;
+    }
+    hair::RopeInput in;
+    in.firstOwn = hostBones;
+    in.sizeScale = sizeScale;
+    for (const ModelBone& bone : data.bones) {
+        in.parent.push_back(bone.parent);
+        in.joint.push_back(glm::vec3(bone.bindGlobal[3]));
+        in.name.push_back(bone.name);
+    }
+    // Every zone's places and skin (the test holds pointers into these: reserved first).
+    struct Zone {
+        std::vector<glm::vec3>  positions;
+        std::vector<glm::uvec4> bones;
+        std::vector<glm::vec4>  weights;
+    };
+    std::vector<Zone> zones;
+    zones.reserve(data.meshes.size());
+    for (const MeshData& md : data.meshes) {
+        Zone& z = zones.emplace_back();
+        for (const Vertex& v : md.vertices) {
+            z.positions.push_back(v.pos);
+            z.bones.push_back(v.joints);
+            z.weights.push_back(v.weights);
+        }
+        hair::MeshIn mesh;
+        mesh.positions = &z.positions;
+        mesh.bones = &z.bones;
+        mesh.weights = &z.weights;
+        in.meshes.push_back(mesh);
+        in.meshNames.push_back(md.name);
+    }
+    const std::vector<hair::RopeChain> ropes = hair::findRopeChains(in);
+    float                              longest = 0.0f, widest = 0.0f;
+    for (const hair::RopeChain& rope : ropes) {
+        ModelSpringChain chain;
+        chain.name = data.bones[static_cast<std::size_t>(rope.bones.front())].name;
+        chain.bones = rope.bones;
+        chain.fromHead = true;
+        chain.rope = true;
+        data.springChains.push_back(std::move(chain));
+        longest = std::max(longest, rope.length);
+        widest = std::max(widest, rope.radius);
+    }
+    if (!ropes.empty()) {
+        std::fprintf(stderr, "[hair] %zu of the hairstyle's own chains of bones carry a braid: hung as ropes (the longest %.0f mm, the widest %.0f mm across)\n",
+                     ropes.size(), static_cast<double>(longest * 1000.0f), static_cast<double>(2.0f * widest * 1000.0f));
+    }
+    return static_cast<int>(ropes.size());
 }
 
 void keepSoftFieldsOffHair(const ModelData& data, const std::vector<char>& hairZone, std::vector<SoftBodyField>& softFields) {

@@ -1,6 +1,6 @@
 # Poses Step by Step
 
-Every pose below is made the same way: grab a part of the body and drag it where you want it. The recipes tell you *which* part to grab and *which way* to take it. Use the side view (`3`) for the up-and-down gestures, the front view (`1`) for sideways ones, and the Home view (`5`) for a three-quarter look; you can orbit at any time between drags. Every drag is one undo step, so experiment freely.
+Every pose below is made the same way: grab a part of the body and drag it where you want it. The recipes tell you *which* part to grab and *which way* to take it. Use the side view (`3`) for the up-and-down gestures, the front view (`1`) for sideways ones, and the Perspective view (`5`) for a three-quarter look; you can orbit at any time between drags. Every drag is one undo step, so experiment freely.
 
 Distances assume a standard-size adult figure; a small character needs proportionally smaller drags.
 

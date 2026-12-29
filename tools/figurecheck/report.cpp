@@ -64,6 +64,9 @@ int report(const std::string& preset, std::vector<std::string> roots) {
         std::printf("  morph %s weight %.4f deltas %zu\n", m.id.c_str(), static_cast<double>(m.weight),
                     m.deltas);
     }
+    for (const pose::ShapeReport::HiddenPart& part : fig.shape.hidden) {
+        std::printf("  hidden part %s polygons %zu\n", part.id.c_str(), part.polygons);
+    }
     for (const std::string& missing : fig.shape.missing) {
         std::printf("  MISSING %s\n", missing.c_str());
     }
@@ -165,6 +168,9 @@ int dump(const std::string& preset, std::vector<std::string> roots) {
     std::printf("shape %zu morphs, %d joints moved\n", fig.shape.applied.size(), fig.shape.jointsMoved);
     for (const pose::ShapeReport::Morph& m : fig.shape.applied) {
         std::printf("  morph %s weight %.9g deltas %zu\n", m.id.c_str(), static_cast<double>(m.weight), m.deltas);
+    }
+    for (const pose::ShapeReport::HiddenPart& part : fig.shape.hidden) {
+        std::printf("  hidden part %s polygons %zu\n", part.id.c_str(), part.polygons);
     }
     for (const std::string& missing : fig.shape.missing) {
         std::printf("  MISSING %s\n", missing.c_str());

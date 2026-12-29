@@ -20,19 +20,19 @@ The render is of the scene *as it was when you pressed Render*. The window is se
 
 ## The Render window
 
-The picture fills the left of the window. On the right, a column of tabs holds the settings, laid out as the main window's tabs are: **Cycles**, **AI Enhance**, **Cartoon** and **Performance**. The window opens on the tab you had in front last time, at the place and size you left it, with the divider between the picture and the tabs where you dragged it. Under the tabs, a footer holds the buttons that act on the picture itself, whichever tab is in front:
+The picture fills the left of the window. On the right, a column of tabs holds the settings, laid out as the main window's tabs are: **Cycles**, **AI Enhance**, **Cartoon**, **Post Processing** and **Performance**. The window opens on the tab you had in front last time, at the place and size you left it, with the divider between the picture and the tabs where you dragged it. Under the tabs, a footer holds the buttons that act on the picture itself, whichever tab is in front:
 
 | Button | What it does |
 | --- | --- |
-| **Render** | What it does follows the tab in front (`F12` in this window does the same): on the **Cycles** tab it makes a Cycles render of the scene as the viewport shows it now, with that tab's settings; on the **AI Enhance** tab it reads **Render AI** and runs [AI Enhance](#ai-enhance); on the **Cartoon** tab it reads **Render Cartoon** and makes a Cartoon render. It is greyed while anything renders — and once the picture it would make is the one shown: after a render has finished it stays greyed until you change the scene (a pose, a material, the lighting, the camera, the size of the viewport), change one of the tab's settings, or bring another tab to the front. Pointing at it says so. |
-| **Compare** | Hold to see what the picture is compared with: after AI Enhance, the render as it was before it; over a [Cartoon render](cartoon.md#making-a-cartoon-render), the same view as the viewport's PBR Shaded mode draws it. Holding the `C` key does the same. Greyed when there is nothing to compare with. |
+| **Render** | What it does follows the tab in front (`F12` in this window does the same): on the **Cycles** tab it makes a Cycles render of the scene as the viewport shows it now, with that tab's settings; on the **AI Enhance** tab it reads **Render AI** and runs [AI Enhance](#ai-enhance); on the **Cartoon** tab it reads **Render Cartoon** and makes a Cartoon render; on the **Post Processing** tab it makes again the kind of picture the window shows — a Cartoon render over a Cartoon picture, a Cycles render otherwise. It is greyed while anything renders — and once the picture it would make is the one shown: after a render has finished it stays greyed until you change the scene (a pose, a material, the lighting, the camera, the size of the viewport), change one of the tab's settings, or bring another tab to the front. Pointing at it says so. |
+| **Compare** | Hold to see what the picture is compared with: after AI Enhance, the render as it was before it; over a [Cartoon render](cartoon.md#making-a-cartoon-render), the same view as the viewport's PBR Shaded mode draws it; with the **Post Processing** tab in front, the render without its [post processing](#the-post-processing-tab). Holding the `C` key does the same. Greyed when there is nothing to compare with. |
 | **Save Image…** | Saves the picture (`Ctrl+S`). |
 
-The footer belongs to the three tabs that make a picture. With the **Performance** tab in front it is hidden — that tab only watches — and comes back with any other tab.
+The footer belongs to the four tabs that make or change a picture. With the **Performance** tab in front it is hidden — that tab only watches — and comes back with any other tab.
 
 `Esc` stops a render that is running and keeps the picture so far. While AI Enhance is working, `Esc` stops it, and the window shows what it showed before. With nothing running, `Esc` closes the window.
 
-`Ctrl+Z` and `Ctrl+Shift+Z` (or `Ctrl+Y`) in this window undo and redo in the scene, as they do in the main window: a change made on the Cartoon tab is taken back without leaving the window. A text box that has the keyboard keeps its own undo.
+`Ctrl+Z` and `Ctrl+Shift+Z` (or `Ctrl+Y`) in this window undo and redo in the scene, as they do in the main window: a change made on the Cartoon or the Post Processing tab is taken back without leaving the window. A text box that has the keyboard keeps its own undo.
 
 ### Looking at the picture
 
@@ -94,6 +94,108 @@ The [cartoon renderer](cartoon.md)'s settings: its style, shading, lines, eyes a
 
 A Cartoon render needs the scene's textures redrawn as cartoon maps. Where the viewport has not made them yet — the scene was never shown in the Cartoon Shaded mode, or a setting that redraws them has changed — the render makes them first, in the background: the status line counts them (*Making the cartoon maps: 3 of 12*), the window stays usable, and `Esc` stops the wait. Then the picture is drawn, in well under a second.
 
+### The Post Processing tab
+
+What is done to the finished picture, as a darkroom, a lens and a film would: **color adjustments**, **color grading**, **lens effects**, **bloom and glare**, **image enhancement** and **film grain**. The settings are the scene's — one set, whichever view or [camera](cameras.md) the picture is taken through — and they belong to the **rendered picture**: a Cycles render and a Cartoon render carry them, while the viewport shows the scene without them, in every shading mode, the Rendered mode included. To see a setting, render — a Cycles render in the window follows the tab at once (below). They are saved in a [project](project-files.md), every change is an undo step, and **File → New** puts them back.
+
+The tab is six groups, each of which **folds**: click a group's title to close or open it. Color Adjustments and Lens Effects start open; the tab remembers what you leave open. The small button at the top right of the tab has **Expand All**, **Collapse All** and **Restore Defaults**. The button beside a row returns that setting to its default; **Restore Defaults** at the bottom returns them all, as one undo step. A row that has nothing to act on is greyed — a vignette's shape while there is no vignette, a LUT's strength while no LUT is chosen.
+
+Everything at its default leaves the picture as it was drawn, except the bloom (below).
+
+**Compare.** With this tab in front, hold the footer's **Compare** button (or the `C` key) to see the render without its post processing — every setting of this tab off — and let go to see it with them again. The camera's white balance and a fisheye's bend stay, since they are the camera's (see [Cameras](cameras.md#white-balance--color)), and an AI Enhance picture is not what is compared: Compare shows the render itself. Nothing renders: a Cycles render's picture without post processing is made from the picture the window keeps, and a Cartoon render's is drawn beside it when it is made. The status line says *Compare: without post processing* while it is held.
+
+#### Color Adjustments
+
+| Setting | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Exposure** | −5 – 5 EV | 0 | The picture's exposure in stops, as a camera's: +1 is twice the light, −1 half. It works on the picture's light before the tone curve, so highlights roll off as they do when the scene itself is brighter. |
+| **Brightness** | −100 – 100 | 0 | How bright the picture looks: the middle tones lifted or lowered, with black and white staying where they are. |
+| **Contrast** | −100 – 100 | 0 | The difference between dark and light, about middle grey. |
+| **Highlights** | −100 – 100 | 0 | The bright regions alone, darker or brighter. Negative brings detail back into bright skin and walls. |
+| **Shadows** | −100 – 100 | 0 | The dark regions alone. Positive opens them up. |
+| **Whites** | −100 – 100 | 0 | The very brightest tones: where white is. Positive pushes bright tones to white. |
+| **Blacks** | −100 – 100 | 0 | The very darkest tones: where black is. Negative deepens them to black. |
+| **Saturation** | 0 – 200 | 100 | How strong every color is. 0 is a black-and-white picture. |
+| **Vibrance** | −100 – 100 | 0 | Saturation for the colors that have little of it: muted colors grow stronger while colors that are already strong are held back. |
+| **Hue** | −180° – 180° | 0° | Every color turned round the color wheel by that angle. |
+
+Highlights and Shadows reshape their part of the range without clipping; Whites and Blacks move the ends, and can clip.
+
+#### Color Grading
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Color LUT** | None | A color lookup table: a ready-made look, applied to the whole picture. The list holds PoseStudio's own stock looks — *Warm Film*, *Cool Film*, *Teal and Orange*, *Golden Hour*, *Vivid*, *Faded*, *Vintage*, *Cross Process*, *Bleach Bypass*, *Moonlight*, *Sepia*, *Black and White* and *Black and White Contrast* — and every `.cube` file in your library's `LUTs` folder. |
+| **LUT Strength** | 100 | How much of the LUT's look the picture takes: 0 is none, 100 all of it. |
+| **Shadow Tint** | white | A color added to the picture's shadows. |
+| **Midtone Tint** | white | A color added to its middle tones. |
+| **Highlight Tint** | white | A color added to its highlights. |
+
+Click a tint's swatch to choose its color. White — or any grey — adds none; the more saturated the color, the stronger the tint. A blue Shadow Tint with an orange Highlight Tint is the classic film look.
+
+**Your own LUTs.** The list ends with **Import LUT…** and **Open LUTs Folder**. Import LUT… takes a `.cube` file — the format most editing and grading programs export — copies it into `My PoseStudio Library/LUTs` and chooses it; a file you put into that folder yourself is in the list the next time it opens (sub-folders are fine). A LUT is expected to work on an ordinary display picture (sRGB in, sRGB out), which is what "look" LUTs are; a LUT made for a camera's log footage will look wrong. A project remembers its LUT by the file's place; if the file has moved, a table of the same name in the LUTs folders is used, and a LUT that cannot be found is listed as *(not found)* and does nothing.
+
+#### Lens Effects
+
+| Setting | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Lens Distortion** | −100 – 100 | 0 | The lens bending straight lines. Positive is barrel distortion — the middle swells, as through a wide lens; negative is pincushion — the corners are drawn out, as through a long one. The picture always fills the frame. |
+| **Chromatic Aberration** | 0 – 100 | 0 | The lens splitting colors: red and blue fringes along edges, growing toward the picture's corners. |
+| **Vignette Strength** | 0 – 100 | 0 | How dark the picture's corners go. |
+| **Vignette Radius** | 10 – 150 | 75 | How far from the middle the darkening sets in, as a share of the way to the corners. |
+| **Vignette Softness** | 1 – 100 | 50 | How gradually it darkens: low is a hard edge, high a falloff that begins near the middle. |
+| **Lens Softness** | 0 – 100 | 0 | A soft-focus lens: a glow laid over the sharp picture, as through a diffusion filter. A little goes a long way — try 15 to 30. |
+| **Lens Flare** | 0 – 100 | 0 | Ghosts and a halo from the brightest lights in the picture, mirrored through its middle. |
+
+**Lens Flare** shows only where something in the picture is clearly brighter than lit skin — a lamp or the sun in an environment backdrop, a glowing material, a strong highlight. A scene with nothing that bright in the frame has no flare, whatever the setting. The ghosts are simple ones: mirrored copies of the picture's bright lights, not a simulation of a particular lens.
+
+#### Bloom & Glare
+
+| Setting | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Bloom Strength** | 0 – 200 | 35 | How strongly the brightest parts of the picture glow into what is round them. 0 is no bloom. |
+| **Bloom Radius** | 25 – 800 | 100 | How far the glow reaches, in percent of its usual width. |
+| **Bloom Threshold** | 0 – 400 | 100 | How bright something has to be before it glows: 100 is white. Lower, and lit skin and pale walls begin to glow; higher, only lamps and strong highlights do. |
+| **Bloom Softness** | 0 – 100 | 50 | How gradually the glow sets in round the threshold. 0 is a hard threshold — what is over it glows, what is under it does not; higher lets things a little under it glow a little. |
+| **Bloom Tint** | — | white | The glow's color. White leaves it the color of the light it comes from. |
+| **Halation Strength** | 0 – 200 | 0 | Halation: the red-orange halo film shows round bright lights, where light has scattered back through the film. A second glow, from the same bright parts as the bloom. |
+| **Halation Radius** | 25 – 800 | 100 | How far the halo reaches. |
+| **Halation Tint** | — | orange-red | The halo's color. |
+
+**Bloom** at its defaults is the soft glow the PBR Shaded mode has always had; a Cycles render has the same one. The viewport's PBR Shaded and Rendered modes always show this default glow, whatever the settings here — the tab's bloom is the render's. It belongs to the photoreal pictures: the other shading modes draw none, and the [cartoon renderer](cartoon.md) has its own **Glow** instead — Bloom Tint and Halation are the photoreal pictures' too. Halation follows the bloom's Threshold and Softness, and works with the Bloom Strength at 0.
+
+#### Image Enhancement
+
+| Setting | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Sharpness** | 0 – 100 | 0 | Sharpens the picture: edges and fine detail drawn more crisply. |
+| **Sharpening Radius** | 0.5 – 3 | 1 | How wide an edge the sharpening works on, in pixels of a picture 1080 pixels high. Small for fine detail, larger for a bolder effect. |
+| **Clarity** | −100 – 100 | 0 | Contrast between each place and what is round it, in the middle tones: positive gives form and depth more punch, negative a soft, glowing look. |
+| **Texture** | −100 – 100 | 0 | Fine detail — skin texture, hair, fabric — brought out, or smoothed away below 0, without touching the picture's larger shapes. |
+| **Dehaze** | −100 – 100 | 0 | Takes an even veil of haze off the picture — darker, with deeper colors — or, below 0, lays one on. |
+
+Sharpness, Texture and Clarity leave a strong outline alone — the figure against a dark backdrop gets no dark or bright line round it — and work on the detail inside it. 20 to 50 is usually plenty.
+
+#### Film Grain
+
+| Setting | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Film Grain** | 0 – 100 | 0 | The grain of film: a fine, even noise over the picture, stronger in its bright parts and absent from black. 10 to 25 is a film look; more is a rough one. |
+| **Grain Size** | 1 – 4 | 1 | How coarse the grain is, in pixels of a picture 1080 pixels high. |
+| **Grain Roughness** | 0 – 100 | 50 | The grain's character: low is fine and even, with few strong grains; high is harsh and uneven. |
+| **Colored Grain** | off | off | Each color has a grain of its own, as color film has: the grain speckles in color where it is otherwise only lighter and darker. |
+
+Bloom, the enhancement's reach, the grain's size and the lens effects are measured against the picture's height, so a small preview and a large render of one scene look alike.
+
+**The order things are done in**: the lens bends the picture; sharpness, texture and clarity work on its detail and dehaze on its veil; flare, bloom and halation are added; then the grain, the vignette and the exposure; and last, on the picture as the screen shows it, the color adjustments, the tints and the LUT.
+
+**A finished Cycles render follows the tab.** With a Cycles render in the window, changing a setting here changes the picture shown at once, without rendering again — try a look, a grade, a grain on the render you have. The Render button stays greyed, since the render underneath is still the render it would make, and **Save Image…** saves the picture as you see it. Two cases wait for a button instead:
+
+- A **Cartoon** render has its post processing drawn in as it is made. Change a setting and the button comes alive: **Render Cartoon** makes the picture again, in well under a second.
+- While **AI Enhance** pictures of the render are kept, a change here leaves the picture shown alone and makes **Render** and **Render AI** live. AI Enhance works on the render *with* its post processing, so its pictures belong to the settings they were made at; pressing either button puts the new settings on the render (nothing is path traced again) and lets the old AI pictures go, and Render AI then runs AI Enhance on it.
+
+In a **transparent** render post processing changes the picture's colors and never its outline. A picture saved as OpenEXR holds the graded picture too. In a Cartoon render the image enhancement does not reach a [Gaussian splat scene](importing.md) (a Cycles render's does). Under Lens Distortion, AI Enhance leaves out its close-ups of the hands, the feet and the face.
+
 ### The Performance tab
 
 What the computer is doing while it renders, as graphs that run from right (*now*) to left. It is where to look when a render or AI Enhance is slower than it should be, or fails: nearly always the computer has run out of something, and this tab says of what.
@@ -140,6 +242,8 @@ The settings are remembered for the next time.
 
 The viewport and a render share the camera's **height**: what is at the top and the bottom of the viewport is at the top and the bottom of the picture. A size of another shape shows more to the sides, or less — a portrait size crops the sides of a wide viewport, a wider one adds to them. Frame for a portrait picture by keeping the figure in the middle of the viewport.
 
+Looking through one of your own [cameras](cameras.md), the picture is the camera's: its lens belongs to the picture's **longer side**, as on a real camera, so a portrait-shaped render shows top to bottom what a wide viewport showed side to side. See [Cameras and rendering](cameras.md#cameras-and-rendering).
+
 ### Samples and denoising
 
 With **Denoise** on, 64 to 256 samples are usually enough for a clean picture, and a close-up of skin or eyes is worth the higher end. Without it, grain shows until several hundred. Denoising runs once, at the end: the picture clears up in its last moment. A large picture (above about four million pixels, the 4K sizes) is rendered in tiles and then denoised as a whole, which takes a few seconds more; the status line says *Denoising* meanwhile.
@@ -155,13 +259,14 @@ PoseStudio starts on the fastest device it finds. If a render on the graphics ca
 
 ## What a render takes from the scene
 
-- **The camera**: the viewport's own view, perspective or one of the orthographic views.
+- **The camera**: the view the viewport is looking through — the Perspective view, one of the flat (orthographic) views as you turned it, or one of your [cameras](cameras.md), with its lens and projection, its shift, its **depth of field**, its exposure and its white balance.
 - **Every figure and model, as posed**, with the shapes the pose brings — the corrective shapes at bent joints, the Soft Body Physics tab's soft tissue, the flesh pressed together at a folded knee or elbow, the hair where it hangs and lies.
 - **The materials** as the [Materials](materials.md) tab shows them, with their texture maps and their [overlays](materials.md#overlays-tattoos-marks-and-makeup) — color, roughness, metal, the specular reflection, a top coat, sheen, thin film, glass and its tint, emission, cutouts, normal and bump maps, the texture tiling.
 - **Skin** scatters light under its surface, by the material's Translucency Weight and the Environment tab's **Subsurface** dial.
 - **The lighting**: the environment's panorama at its rotation and strength, the ambient fill, and the key light with its direction and intensity. **Exposure** and the **Tonemap** switch apply to the picture as they do to the viewport.
 - **Your lights**: every [light](lights.md) that is switched on — point, spot, area and sun — at its place, color and intensity, each casting shadows unless its **Casts shadows in a render** switch is off. The size of a source (a point or spot light's Radius, an area light's Width and Height, a sun's Size) is what makes its shadows soft.
 - **The backdrop**: the viewport's grey when the backdrop is off, the panorama when it is on, at the backdrop's brightness — or, in the **Image** mode, the picture, as the viewport frames it: see [A picture behind the figure](#a-picture-behind-the-figure) below.
+- **The post processing**: everything on the Render window's [Post Processing tab](#the-post-processing-tab) — the color adjustments and grading, the lens effects, the bloom and glare, the enhancement and the film grain. The viewport shows none of it.
 - **The floor**: with **Shadows** on, the floor shows the shadows that fall on it and nothing else, as in the viewport. The **Softness** dial is the key light's size: crisp shadows at 0, soft ones at 1.
 
 ## Where a render differs from the viewport
@@ -169,6 +274,7 @@ PoseStudio starts on the fastest device it finds. If a render on the graphics ca
 A path tracer has no shortcuts to turn up or down, so a few of the viewport's dials have nothing to act on:
 
 - The **shade mode** does not matter: a render is always the photoreal picture.
+- **Post processing** is the render's alone: the viewport shows the scene without the [Post Processing tab](#the-post-processing-tab)'s settings, with only the PBR Shaded mode's default glow.
 - **Shadows** are the real ones. The key light's shadow is as dark as the rest of the lighting leaves it, and as long as the light is low; the environment's own lights throw shadows too, and so does every light you placed — the PBR Shaded mode draws none for those. The shadow **Intensity** and **Reach** dials do not apply.
 - The **Specular** dial does not apply: reflections of the environment are as strong as its light.
 - The **Rim** light is not rendered.

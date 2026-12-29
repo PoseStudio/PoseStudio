@@ -144,6 +144,7 @@ private:
     VmaAllocator     m_allocator      = VK_NULL_HANDLE;
     VkSampleCountFlagBits m_sampleCount = VK_SAMPLE_COUNT_1_BIT; // MSAA level (see sampleCount())
     bool             m_supportsWireframe = false;        // fillModeNonSolid enabled (see supportsWireframe())
+    float            m_maxAnisotropy = 0.0f;             // the most anisotropy a model texture's sampler gets (0: the feature is off)
     bool             m_supportsIndependentBlend = false; // independentBlend enabled (see supportsIndependentBlend())
     bool             m_preferredDeviceUsed = false;      // see vrDeviceReady()
     bool             m_extraExtensionsEnabled = false;   // see vrDeviceReady()

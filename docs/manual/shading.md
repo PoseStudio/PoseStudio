@@ -20,7 +20,7 @@ Choose **Rendered** in the shading picker. The PBR picture stays for a moment wh
 
 It follows what you do:
 
-- **The camera.** Orbit, pan or zoom and the picture starts again from the new view — coarse for an instant, then sharpening.
+- **The camera.** Orbit, pan or zoom and the picture starts again from the new view — coarse for an instant, then sharpening. Looking through one of your [cameras](cameras.md), its **depth of field** is drawn here (and in no other shading mode): change the f-stop or the focus distance and the blur follows.
 - **The lighting.** Turn a dial on the Environment tab, choose another panorama, add a light or drag one around: the scene is relit where it stands. This is the quick way to place lights — move a lamp and watch its shadow move. A dial that a render does not read (the Specular dial, the rim light, the shadow's Intensity and Reach, the backdrop's Blur) leaves the picture as it is, and does not start it again.
 - **The scene.** While you pose — during a drag, while a dial is being turned, while a material value is being scrubbed — the viewport shows the **PBR Shaded** picture, so posing is as quick as ever and the joint you hold is tinted as usual. A moment after you let go, the traced picture of the new pose comes back. Importing or deleting a model does the same.
 
@@ -89,6 +89,8 @@ Hair, eyelashes, eyebrows and foliage are usually made of **cards**: flat strips
 - **Hair casts shadows through its strands**: onto her skin, onto the floor, onto its own inner layers and onto the scalp beneath it. Under the hair her skin is also in its shade from the environment's light, and the layers of hair shade each other.
 - **Hair reflects the environment fully**, as in a render. The measures that keep skin from looking wet in the viewport are not applied to cards, and cards get no rim light (it would light every strand as a streak).
 - The **floor grid** is drawn behind the hair, not over its soft edges.
+- **Hair made of single fibres** — flyaway strands modelled one by one, each thinner than a pixel — is lit as hair too: no rim light, and its glints are bounded, so a fibre seen edge-on does not flare. Such fibres are drawn as fine dotted lines where a render draws them smooth.
+- **A dense hairstyle's shading is made after it appears**: see [Fitting hair onto a figure](importing.md#fitting-hair-onto-a-figure).
 
 On a head of dark, curly hair the viewport's coverage matches a render's to a percent, and the hair's brightness comes within about 10-15 % of the render's, a little darker.
 
@@ -96,4 +98,4 @@ Where the hair is densest, a few pixels between strands can still show the scalp
 
 ## Anti-aliasing and the picture
 
-The viewport renders with multisample anti-aliasing (4× where the graphics card supports it) and in high dynamic range; the PBR mode's picture goes through subsurface scattering for skin, bloom for the brightest highlights and the ACES filmic tone mapper before it reaches the screen. The other modes skip that chain and show their colors directly. Rendering happens only when something changes, so an idle PoseStudio uses no graphics power — except in the **Rendered** mode, whose renderer goes on working until its picture is finished.
+The viewport renders with multisample anti-aliasing (4× where the graphics card supports it), filters model textures anisotropically (a surface seen at a slant keeps its detail), and works in high dynamic range; the PBR mode's picture goes through subsurface scattering for skin, bloom for the brightest highlights (always the default glow: a render's bloom, with the rest of its post processing, is set on the Render window's [Post Processing tab](rendering.md#the-post-processing-tab), which the viewport does not show) and the ACES filmic tone mapper before it reaches the screen. The other modes skip that chain and show their colors directly. Rendering happens only when something changes, so an idle PoseStudio uses no graphics power — except in the **Rendered** mode, whose renderer goes on working until its picture is finished.

@@ -1,0 +1,396 @@
+# POST PROCESSING IN A CYCLES RENDER, THE RENDERED MODE AND THE RENDER WINDOW (2026-12-28;
+# scene/postsettings.h, scene/cameralook.{h,cpp}, scene/colorlut.{h,cpp}, RenderSession::relook):
+# the color adjustments, the color grading (a LUT, three tints), the lens effects, the bloom and
+# halation, the image enhancement and the film grain are part of the finished render — and of it
+# alone: the viewport (the Rendered mode with it) shows none of them (section 1b) — and a finished
+# Cycles render FOLLOWS the Post Processing tab with no new render, its Compare showing the render
+# without them (section 6).
+#   POSESTUDIO_TEST_FIGURE=<figure> tools/ikscripts/run.sh tools/ikscripts/render/post.txt <out>
+# NOT run by run_all.sh (the subfolder): it needs a render engine. Each `shot` is the viewport's
+# frame (in <out>), each `render` the engine's picture of the same view (in <out>/render): LOOK
+# AT THE PAIRS — the viewport's frame read, from section 2 on, through the test hook
+# `postpreview on` (the viewport's composite, made to show the post processing as a render does:
+# the GPU's arithmetic beside the processor's). check_post.txt (the root folder) has the settings
+# themselves, the tab, undo and the project file; this script has what needs the engine.
+wait 20
+outlinestyle 5b87cc 0
+
+# --- 1. As made: the render's backdrop is the viewport's ---
+shot 01_viewport_default
+render 01_default 64
+expect render.ok == 1
+expect shot.px.lum.2.2 > 50
+expect render.px.lum.2.2 > 50
+
+# --- 1b. THE VIEWPORT SHOWS NONE OF IT (2026-12-28, the user: "Post Processing should only
+#         apply to the render view, not the viewport"): a vignette and a grey grade are in the
+#         render and not in the viewport's frame, nor in the Rendered mode's ---
+shotref
+post vignetteStrength 90
+post saturation 0
+wait 3
+shot 01b_viewport_unchanged
+expect shot.fromref < 0.5
+expect shot.px.lum.2.2 > 50
+render 01b_render_vignette 64
+expect render.ok == 1
+expect render.px.lum.2.2 < 30
+shade 1
+tracedwait
+expect traced.done == 1
+shot 01c_rendered_mode_unchanged
+expect shot.px.lum.2.2 > 50
+shade 0
+post reset
+wait 3
+postpreview on
+
+# --- 2. A vignette: the same dark corners in both ---
+post vignetteStrength 90
+shot 02_viewport_vignette
+render 02_vignette 64
+expect render.ok == 1
+expect shot.px.lum.2.2 < 30
+expect render.px.lum.2.2 < 30
+expect render.px.lum.50.50 > 80
+# Transparent: the vignette darkens the picture and is no part of its coverage; grain neither.
+post filmGrain 50
+render 03_transparent 64 transparent
+expect render.ok == 1
+expect render.px.a.2.2 == 0
+expect render.px.a.50.50 > 200
+post reset
+
+# --- 3. Barrel distortion fills the frame: her head stands higher in the frame, in both alike ---
+shot 04_viewport_plain
+expect shot.px.lum.50.5 < 75
+post distortion 100
+post chromaticAberration 60
+shot 05_viewport_barrel
+render 05_barrel 64
+expect render.ok == 1
+expect shot.px.lum.50.5 > 120
+expect render.px.lum.50.5 > 120
+post reset
+
+# --- 4. BLOOM: a figure made to glow, read beside her head. None, then a wide one — in the
+#        viewport, in the render, and in the Rendered mode ---
+select 0
+zones all
+material emissioncolor 1 0.9 0.8
+material emission 6
+wait 3
+post bloomStrength 0
+shot 06_viewport_no_bloom
+render 06_no_bloom 64
+expect render.ok == 1
+expect shot.px.lum.44.13 < 70
+expect render.px.lum.44.13 < 70
+post bloomStrength 150
+post bloomRadius 600
+shot 07_viewport_bloom
+render 07_bloom 64
+expect render.ok == 1
+expect shot.px.lum.44.13 > 75
+expect render.px.lum.44.13 > 75
+shade 1
+tracedwait
+expect traced.done == 1
+shot 08_rendered_mode_bloom
+expect shot.px.lum.44.13 > 75
+post bloomStrength 0
+wait 10
+tracedwait
+shot 09_rendered_mode_no_bloom
+expect shot.px.lum.44.13 < 70
+shade 0
+post reset
+matreset all
+wait 3
+
+# --- 5. FILM GRAIN over a flat Color backdrop: detail the plain render has not ---
+light backdropMode 4
+wait 3
+render 10_plain 64
+expect render.ok == 1
+expect render.detail < 5
+post filmGrain 60
+shot 11_viewport_grain
+render 11_grain 64
+expect render.ok == 1
+expect shot.detail > 8
+expect render.detail > 8
+post reset
+light backdropMode 0
+wait 3
+
+# --- 5b. COLOR ADJUSTMENTS: the same numbers in the viewport's frame and in the render (the
+#         backdrop at 2 % / 2 %, her skin at 50 % / 40 %; as made the two read 61 and 192 / 135) ---
+shot 20_viewport_default
+render 20_default 64
+expect render.ok == 1
+expect shot.px.r.50.40 > 185
+expect render.px.r.50.40 > 185
+expect shot.px.b.50.40 < 145
+expect render.px.b.50.40 < 145
+# A stop up with more contrast: the backdrop and her skin brighter, alike.
+post exposure 1
+post contrast 40
+shot 21_viewport_exposure
+render 21_exposure 64
+expect shot.px.lum.2.2 > 88
+expect shot.px.lum.2.2 < 100
+expect render.px.lum.2.2 > 88
+expect render.px.lum.2.2 < 100
+expect shot.px.r.50.40 > 228
+expect render.px.r.50.40 > 228
+post reset
+# No saturation: her skin is grey (red and blue meet), alike.
+post saturation 0
+shot 22_viewport_grey
+render 22_grey 64
+expect shot.px.r.50.40 < 172
+expect render.px.r.50.40 < 172
+expect shot.px.b.50.40 > 158
+expect render.px.b.50.40 > 158
+post reset
+# The four tonal ranges, vibrance and a hue shift together.
+post highlights -80
+post shadows 80
+post whites 40
+post blacks -40
+post vibrance 80
+post hue 30
+shot 23_viewport_tones
+render 23_tones 64
+expect shot.px.lum.2.2 > 68
+expect shot.px.lum.2.2 < 78
+expect render.px.lum.2.2 > 68
+expect render.px.lum.2.2 < 78
+expect shot.px.g.50.40 > 152
+expect render.px.g.50.40 > 152
+expect shot.px.b.50.40 < 100
+expect render.px.b.50.40 < 100
+post reset
+
+# --- 5c. COLOR GRADING: a stock LUT (by its name in the LUTs folders) and the three tints ---
+post lut Sepia
+expect post.lut == 1
+shot 24_viewport_sepia
+render 24_sepia 64
+expect shot.px.r.2.2 > 60
+expect render.px.r.2.2 > 60
+expect shot.px.b.2.2 < 48
+expect render.px.b.2.2 < 48
+post lut Teal and Orange
+post lutStrength 60
+shot 25_viewport_teal
+render 25_teal 64
+expect shot.px.r.2.2 < 47
+expect render.px.r.2.2 < 47
+expect shot.px.b.2.2 > 57
+expect render.px.b.2.2 > 57
+post reset
+post shadowTint 0.1 0.3 1.0
+post midtoneTint 1.0 0.9 0.8
+post highlightTint 1.0 0.6 0.2
+shot 26_viewport_tints
+render 26_tints 64
+expect shot.px.b.2.2 > 82
+expect render.px.b.2.2 > 82
+expect shot.px.r.2.2 < 53
+expect render.px.r.2.2 < 53
+expect shot.px.r.50.40 > 197
+expect render.px.r.50.40 > 197
+expect shot.px.b.50.40 < 125
+expect render.px.b.50.40 < 125
+post reset
+
+# --- 5d. IMAGE ENHANCEMENT: more detail sharpened, less softened (the viewport's frame has the
+#         grid in it, a render has not: each against its own plain picture, 7.5 and 2.5) ---
+post sharpness 100
+post texture 60
+post clarity 50
+shot 27_viewport_enhance
+render 27_enhance 64
+expect shot.detail > 10
+expect render.detail > 3.2
+post reset
+post texture -100
+post clarity -60
+shot 28_viewport_soften
+render 28_soften 64
+expect shot.detail < 6.5
+expect render.detail < 2.3
+post reset
+post dehaze 50
+shot 29_viewport_dehaze
+render 29_dehaze 64
+expect shot.px.lum.2.2 < 52
+expect render.px.lum.2.2 < 52
+post dehaze -60
+shot 30_viewport_haze
+render 30_haze 64
+expect shot.px.lum.2.2 > 160
+expect render.px.lum.2.2 > 160
+post reset
+
+# --- 5e. BLOOM TINT AND HALATION: the glow beside a glowing figure's head is blue with a blue
+#         Bloom Tint and red with the halation's own ---
+select 0
+zones all
+material emissioncolor 1 0.9 0.8
+material emission 6
+wait 3
+post bloomStrength 150
+post bloomRadius 500
+post bloomTint 0.2 0.4 1.0
+shot 31_viewport_bloomtint
+render 31_bloomtint 64
+expect shot.px.b.44.13 > 98
+expect render.px.b.44.13 > 98
+expect shot.px.r.44.13 < 80
+expect render.px.r.44.13 < 80
+post bloomStrength 0
+post halationStrength 150
+post halationRadius 500
+shot 32_viewport_halation
+render 32_halation 64
+expect shot.px.r.44.13 > 104
+expect render.px.r.44.13 > 104
+expect shot.px.b.44.13 < 72
+expect render.px.b.44.13 < 72
+post reset
+matreset all
+wait 3
+
+# --- 5f. GRAIN ROUGHNESS AND COLORED GRAIN over a flat Color backdrop: fine grain is faint,
+#         rough grain strong, in both alike ---
+light backdropMode 4
+wait 3
+post filmGrain 60
+post grainRoughness 0
+shot 34_viewport_grain_fine
+render 34_grain_fine 64
+expect shot.detail < 9.5
+expect render.detail < 9.5
+post grainRoughness 100
+shot 35_viewport_grain_rough
+render 35_grain_rough 64
+expect shot.detail > 14
+expect render.detail > 14
+post grainRoughness 50
+post coloredGrain 1
+post grainSize 2
+shot 36_viewport_grain_color
+render 36_grain_color 64
+expect render.ok == 1
+expect shot.detail > 2
+expect render.detail > 2
+post reset
+light backdropMode 0
+wait 3
+
+# --- 5g. A CARTOON RENDER and the RENDERED MODE are graded too; a transparent render keeps its
+#         coverage ---
+post lut Teal and Orange
+post contrast 30
+post shadowTint 0.2 0.3 1.0
+render 37_cartoon cartoon
+expect render.ok == 1
+expect render.px.b.2.2 > 80
+expect render.px.r.2.2 < 30
+render 38_cartoon_transparent cartoon transparent
+expect render.ok == 1
+expect render.px.a.2.2 == 0
+expect render.px.a.50.40 > 200
+render 39_cycles_transparent 64 transparent
+expect render.ok == 1
+expect render.px.a.2.2 == 0
+expect render.px.a.50.40 > 200
+shade 1
+tracedwait
+expect traced.done == 1
+shot 40_rendered_mode_graded
+expect shot.px.b.2.2 > 80
+expect shot.px.r.2.2 < 30
+shade 0
+post reset
+wait 3
+
+# --- 6. THE RENDER WINDOW: a finished Cycles render follows the Post Processing tab. The
+#        picture's corners (`uivalue.render.picture.0`: their mean brightness) go dark with a
+#        vignette and come back, and NOTHING RENDERS ---
+renderwindow start
+wait 60
+tracedwait 2400
+wait 300
+expect renderactive == 0
+expect uicount.render.picture == 1
+expect uivalue.render.picture.0 > 50
+expect uienabled.render.start.0 == 0
+ui pick render.tabs 0 3
+wait 5
+expect uivalue.render.tabs.0 == 3
+expect uienabled.render.start.0 == 0
+ui set post.field 13 100
+ui set post.field 14 50
+wait 30
+expect post.vignetteStrength == 100
+expect uivalue.render.picture.0 < 30
+expect renderactive == 0
+# (The render shown is still the render Render would make: greyed.)
+expect uienabled.render.start.0 == 0
+uishot 12_window_vignette
+# COMPARE ON THIS TAB: the render without its post processing, held and let go — and nothing renders.
+expect uienabled.render.enhance.compare.0 == 1
+ui call render.window 0 holdCompare 1
+wait 3
+expect uivalue.render.enhance.compare.0 == 1
+expect uivalue.render.picture.0 > 50
+expect renderactive == 0
+uishot 12b_window_compare
+ui call render.window 0 holdCompare 0
+wait 3
+expect uivalue.render.enhance.compare.0 == 0
+expect uivalue.render.picture.0 < 30
+ui set post.field 29 70
+ui set post.field 30 3
+ui set post.field 18 150
+ui set post.field 19 300
+wait 30
+expect renderactive == 0
+uishot 13_window_grain_bloom
+ui set post.field 11 80
+wait 30
+expect renderactive == 0
+uishot 14_window_distortion
+# Undo steps back through them, and the picture follows.
+undo
+wait 30
+expect post.distortion == 0
+ui click post.reset 0
+wait 30
+expect post.vignetteStrength == 0
+expect uivalue.render.picture.0 > 50
+expect renderactive == 0
+expect uienabled.render.start.0 == 0
+uishot 15_window_reset
+# On the Cycles tab too: the picture is the same picture, with the look of the moment. (Compare
+# there is the AI Enhance pass's, and there is no result to compare with.)
+ui pick render.tabs 0 0
+wait 3
+expect uienabled.render.enhance.compare.0 == 0
+post vignetteStrength 100
+post vignetteRadius 50
+wait 30
+expect uivalue.render.picture.0 < 30
+expect renderactive == 0
+expect uienabled.render.start.0 == 0
+post reset
+wait 30
+expect uivalue.render.picture.0 > 50
+# A change of the SCENE still asks for a render.
+orbit 10 0
+wait 30
+expect uienabled.render.start.0 == 1

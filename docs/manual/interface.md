@@ -12,7 +12,7 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 
 | Entry | What it does |
 | --- | --- |
-| New (`Ctrl+N`) | Resets the scene to a fresh launch: removes every model and every light you added, returns the camera to home, restores the startup lighting and HDRI, the Cartoon tab's defaults, the default shading mode and the skeleton overlay off, and clears the undo history. With unsaved changes it asks first: Save, Discard Changes or Cancel. |
+| New (`Ctrl+N`) | Resets the scene to a fresh launch: removes every model, light and camera you added, returns every view to its default, restores the startup lighting and HDRI, the Cartoon tab's defaults, the default shading mode and the skeleton overlay off, and clears the undo history. With unsaved changes it asks first: Save, Discard Changes or Cancel. |
 | Open… (`Ctrl+O`) | Opens a `.pss` project — the whole scene. See [Project Files](project-files.md). |
 | Open Recent | The projects you opened or saved last, the latest first (up to ten): choose one to open it. **Clear Recent Projects** empties the list; with none, the submenu says *No Recent Projects*. |
 | Save (`Ctrl+S`) / Save As… (`Ctrl+Shift+S`) | Saves the whole scene as a `.pss` project. See [Project Files](project-files.md). |
@@ -24,19 +24,20 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 | Load Pose… | Applies a `.pose` file to the active figure (undoable). |
 | Quit (`Ctrl+Q`) | Closes PoseStudio. With unsaved changes it asks first: Save, Discard Changes or Cancel. |
 
-**Edit** — the undo history, the pose utilities, adding lights, and the keys that turn a joint with the mouse. The greyed entries — Undo History, Copy and Paste — are placeholders for planned features.
+**Edit** — the undo history, the pose utilities, adding lights and cameras, and the keys that turn a joint with the mouse. The greyed entries — Undo History, Copy and Paste — are placeholders for planned features.
 
 | Entry | What it does |
 | --- | --- |
-| Undo (`Ctrl+Z`) / Redo (`Ctrl+Y` or `Ctrl+Shift+Z`) | One history for pose, lighting, material and light edits alike. See [Posing](posing.md#undo-and-redo). |
+| Undo (`Ctrl+Z`) / Redo (`Ctrl+Y` or `Ctrl+Shift+Z`) | One history for pose, lighting, material, light and camera edits alike. See [Posing](posing.md#undo-and-redo). |
 | Delete Selected Object | Removes the outlined model from the scene — or the selected light. The `Delete` key does the same while the viewport has focus. Deleting a model cannot be undone, and its own pose and material steps leave the undo history with it — every other step stays; deleting a light is an undo step. |
 | Add Light → Point Light / Spot Light / Area Light / Sun | Adds a light to the scene, two metres from the figure and aimed at it. See [Lights](lights.md). |
+| Add Camera | Adds a camera where the viewport is looking from, and looks through it. See [Cameras](cameras.md). |
 | Turn Joint with Mouse → Bend (`B`) / Side-Side (`S`) / Twist (`T`) | Turns the selected joint by moving the mouse; see [Posing](posing.md#turning-a-joint-with-the-mouse-b-s-t). |
 | Reset Selected Joint / Reset Limb / Reset Pose | Return the selected joint, the joint and everything below it, or the whole figure to the rest pose. The first two are greyed until a joint is selected, Reset Pose until there is a figure to pose. |
 | Mirror Pose / Mirror Limb to Other Side | Swap the pose's sides, or copy the selected limb's pose to the other side. Greyed the same way: Mirror Limb needs a selected joint, Mirror Pose a figure. |
 | Preferences | Opens the Preferences dialog. |
 
-**View** — Show Skeleton (the skeleton overlay), the camera views (each with a keyboard shortcut; see [Navigating the Viewport](navigation.md#the-camera-views)), and VR Mode with Recenter VR View (see [VR Mode](vr.md)).
+**View** — Show Skeleton (the skeleton overlay), the camera views — *Perspective View*, the six flat views, *Flip View*, *Reset View* and *Frame Selected*, each with a keyboard shortcut; see [Navigating the Viewport](navigation.md#the-camera-views) — and VR Mode with Recenter VR View (see [VR Mode](vr.md)). The scene's own cameras are in the strip's View list.
 
 **Render** — *Render Image* (`F12`) opens the Render window on its Cycles tab and makes a Cycles render of the scene as it is now; *Show Render Window* brings the window and its last picture back; *Cartoon Settings…* opens the window on its Cartoon tab, the cartoon renderer's settings. See [Rendering](rendering.md) and [Cartoon Rendering](cartoon.md).
 
@@ -53,9 +54,9 @@ A row of controls floats in the viewport's top-right corner. From left to right:
 | --- | --- |
 | **Render** (left of the shading picker) | Renders the scene: opens the Render window and starts the render, as **Render → Render Image** and `F12` do. See [Rendering](rendering.md). |
 | **Shading picker** (reads *PBR Shaded* by default) | Chooses how the scene is drawn — its second entry, **Rendered**, path traces the scene in the viewport. See [Shading and Display](shading.md). |
-| **View picker** (reads *Home View* by default) | Snaps the camera to a named view; reads *Perspective View* once you orbit away from one. |
+| **View picker** (reads *Perspective View* by default) | The View list: the Perspective view, the six flat views, and every [camera](cameras.md) in the scene. Each view comes back where you left it. See [The camera views](navigation.md#the-camera-views). |
 | **VR** (right of the view picker) | Enter or leave VR Mode — see [VR Mode](vr.md); lit in blue while the headset has the scene. The view picker's last entry, VR Mode, does the same, and `Esc` leaves. |
-| **Home** | Returns the camera to the default framing (also `5`). |
+| **Home** | Resets the view you are in to its default (also `Ctrl+5`, **View → Reset View**); the other views keep their places. |
 | **Ground** | Drops the active figure so its lowest point rests on the floor; landing on her feet, she absorbs the drop with her knees. With a prop or a Gaussian splat scene selected, it sets that object on the floor instead. See [Posing](posing.md#the-ground-button). |
 | **Skeleton** | Toggles the bone overlay. Joints can be grabbed with it on or off. |
 | **Selection** | Opens [Preferences → Selection](preferences.md#selection): the selection outline and the joint highlight, each switched on or off and given its color and opacity. |
@@ -64,7 +65,7 @@ While the mouse is turning a joint (`B`, `S` or `T` with a joint selected: see [
 
 ## The side panel
 
-The seven tabs sit on the panel's left edge.
+The eight tabs sit on the panel's left edge.
 
 - **Asset Manager** — a tree of your asset libraries, Favorites and Collections above a thumbnail grid, with a search field at the top. Double-clicking an asset opens it as what it is: a model or a figure is imported, a material goes on the selected surface, a pose onto the figure. See [The Asset Manager](asset-manager.md).
 - **Transform** — the figure's place and turn (or a selected object's, with its size), and the selected joint's rotation as three dials: Bend, Side-Side and Twist. See [The Transform tab](posing.md#the-transform-tab).
@@ -73,8 +74,9 @@ The seven tabs sit on the panel's left edge.
 - **Soft Body Physics** — the switches and dials for the breasts', the buttocks' and the thighs' motion — on and off, their softness, the breasts' bounce and how much they squash under a limb — the switch and amount for flesh pressing together at folded knees and elbows, and the switch, Style Hold, Weight and Sway for the hair. See [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab).
 - **Environment** — the lighting controls: the HDRI picker, the backdrop, exposure and tone, image-based lighting, the key light, shadows, and skin and rim accents. See [Lighting and Environment](environment.md).
 - **Lights** — the scene's light objects: point, spot, area and sun lights, added, placed and set. See [Lights](lights.md).
+- **Camera** — the scene's cameras: added, placed, and set like a real one — body and lens, focus and depth of field, exposure and white balance. See [Cameras](cameras.md).
 
-The cartoon renderer's settings are a tab of the **Render window**, beside its Cycles and AI Enhance tabs, laid out the same way: open them with **Render → Cartoon Settings…** (see [Cartoon Rendering](cartoon.md) and [The Render window](rendering.md#the-render-window)).
+The cartoon renderer's settings are a tab of the **Render window**, beside its Cycles and AI Enhance tabs, laid out the same way: open them with **Render → Cartoon Settings…** (see [Cartoon Rendering](cartoon.md) and [The Render window](rendering.md#the-render-window)). The picture's post processing — color adjustments and grading, lens effects, bloom and film grain, which a render carries and the viewport does not show — is the Render window's [Post Processing tab](rendering.md#the-post-processing-tab).
 
 Drag the divider between the tree and the grid inside the Asset Manager or the Materials Library to give either more room.
 

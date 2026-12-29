@@ -166,6 +166,9 @@ struct FigureMesh {
     /// moisture and her eyelash figure's — are told apart by it. Empty where not known.
     std::string           figureNode;
     std::string           figureNodeName;
+    /// A wearable's zone that COVERS her skin (a hair's scalp cap: wearablecover.h) — given a
+    /// margin over it and her skinning at the fit; false for every other zone.
+    bool                  coversSkin = false;
 };
 
 /// One skeleton joint. `parent` indexes into FigureData::bones (-1 for the figure root). `origin` is
@@ -218,6 +221,13 @@ struct ShapeReport {
     std::vector<Morph>       applied;         ///< The shape morphs baked into the cage, in bake order.
     std::vector<std::string> missing;         ///< Dialed or driven morphs that could not be applied: "<id>: <why>".
     int                      jointsMoved = 0; ///< Bones whose rest origin the morphs moved.
+    /// A part the preset HIDES (hidePartsOf, figureimporter.cpp): the node's id and how many of
+    /// the cage's polygons went with it.
+    struct HiddenPart {
+        std::string id;
+        std::size_t polygons = 0;
+    };
+    std::vector<HiddenPart> hidden; ///< The parts left out because the preset hides them, in the cage's group order.
 };
 
 /// WHAT A WEARABLE NEEDS OF THE FIGURE IT IS FITTED ONTO (FigureImporter::loadWearable), kept
@@ -234,10 +244,17 @@ struct ShapeReport {
 /// place it would have with no morph (the subdivision's own stencils carried over her morph deltas:
 /// Catmull-Clark is linear, so that IS the base figure's render surface). Native cm, before her
 /// scale and floor shift. Empty for an unmorphed figure.
+///
+/// Built for EVERY figure (an unmorphed one's `base` is its `morphed`): THE COVER
+/// (wearablecover.h) reads her skin's normals, weights and joint correctives at the spot a cap
+/// lies over, whether or not she has a shape of her own.
 struct FitSurface {
-    std::vector<glm::vec3> morphed;  ///< Per welded vertex: where her skin is (cm).
-    std::vector<glm::vec3> base;     ///< Per welded vertex: where the base figure's skin was (cm).
-    std::vector<uint32_t>  triangles; ///< Index triples into the two lists.
+    std::vector<glm::vec3>  morphed;  ///< Per welded vertex: where her skin is (cm).
+    std::vector<glm::vec3>  base;     ///< Per welded vertex: where the base figure's skin was (cm).
+    std::vector<uint32_t>   triangles; ///< Index triples into the lists.
+    std::vector<glm::vec3>  normals;  ///< Per welded vertex: her render normal there.
+    std::vector<glm::uvec4> joints;   ///< Per welded vertex: her skin's joints (indices into her bones) ...
+    std::vector<glm::vec4>  weights;  ///< ... and their weights.
     bool empty() const { return triangles.empty(); }
 };
 
@@ -255,6 +272,9 @@ struct FigureFitBasis {
     float                   floorShift = 0.0f;
     /// Her skin, morphed and as the base figure's, for the clearance keep (FitSurface).
     FitSurface              surface;
+    /// Her joint correctives, in the welded vertices' space (her subdivided cage's): THE COVER
+    /// carries the ones that move the skin under a cap onto the cap (wearablecover.h).
+    std::vector<PoseCorrective> correctives;
 };
 
 /// One imported figure: its per-zone meshes plus the skeleton and the pose correctives. The skin

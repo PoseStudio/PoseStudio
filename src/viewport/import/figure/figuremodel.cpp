@@ -136,6 +136,7 @@ ModelData toModelData(FigureData&& fig, FigureModelReport* report, const FigureF
         mesh.wearable = std::move(zone.wearable); // (a fitted wearable's zone: its file)
         mesh.figureNode = std::move(zone.figureNode);         // (whose zone: a material preset's address)
         mesh.figureNodeName = std::move(zone.figureNodeName);
+        mesh.coversSkin = zone.coversSkin; // (a wearable's cap: THE COVER, wearablecover.h)
         mesh.vertices = std::move(zone.vertices);
         mesh.indices = std::move(zone.indices);
         mesh.baseVertex = std::move(zone.baseVertex); // source base index per vertex (for correctives)

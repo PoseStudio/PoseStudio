@@ -77,6 +77,7 @@
 
 #include "hair.h"
 
+#include "check_braids.h"
 #include "checktool.h"
 
 #include <glm/glm.hpp>
@@ -2459,6 +2460,7 @@ int main(int argc, char** argv) {
     checkRounding();
     checkStrandsFlow();
     checkLongLocks();
+    checkBraids();
     checkCreepingHead();
     checkLeanKept();
 

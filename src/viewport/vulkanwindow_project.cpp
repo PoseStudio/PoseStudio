@@ -67,8 +67,17 @@ void VulkanWindow::resetScene(const QString& environment) {
     // 2. Every model + selection + active figure (the device-wait guard lives in the renderer,
     //    as for deleteModel).
     m_renderer->clearModels();
-    // 3. Camera → home framing (camera.reset + noteView(Home), the Home View / numpad 5 path).
-    resetView();
+    // 3. The views → Perspective, every view at its default framing (the new scene is looked at
+    //    as a fresh launch looks at it); the scene cameras go with the deferred state below.
+    endCameraEdit();
+    m_cameraEdit = false;
+    m_preEditCameras.clear();
+    m_view = ViewChoice{};
+    m_cameraPivotOf = -1;
+    m_shownCamera = -1;
+    for (int slot = 0; slot < kViewSlotCount; ++slot) {
+        m_viewFramings[static_cast<std::size_t>(slot)] = defaultViewFraming(static_cast<ViewPreset>(slot));
+    }
     // 4. Deferred state → startup defaults: shade mode, skeleton, lighting dials, the cartoon
     //    settings, the light objects, the environment path, the import queue and the pending
     //    pose all drop.
@@ -110,6 +119,9 @@ void VulkanWindow::resetScene(const QString& environment) {
     //    cartoon settings / an empty list of lights) — and no image backdrop.
     m_deferred.applyTo(*m_renderer);
     syncBackdropImage();
+    ++m_camerasRevision; // (no scene camera is left: the Camera tab is told by the frame's notify)
+    applyView();         // Perspective at its default, through the viewport's own lens
+    announceView();
     //    … and say so where the shade mode was another (the strip's picker mirrors the signal;
     //    the Rendered mode's engine stops with its row).
     if (m_announcedShadeMode != m_deferred.shadeMode) {
@@ -123,6 +135,8 @@ void VulkanWindow::resetScene(const QString& environment) {
     }
     //    … and the cartoon renderer's settings, back at their defaults: the Cartoon tab follows.
     emit toonRestored(m_deferred.toon);
+    //    … and the post processing likewise (applyView, above, pushed the look made of it).
+    emit postRestored(m_deferred.post);
     //    … and the Environment tab: its dials and its HDRI caption. Said HERE, so every caller —
     //    File → New, the scripted `new`, a project opened — leaves the tab in step (it used to be
     //    the shell's job, and a reset that did not come through the shell left the tab on the
@@ -248,6 +262,7 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
     out.environment.settings = m_deferred.lighting;
     out.lights = m_deferred.lights;
     out.toon = m_deferred.toon;
+    out.post = m_deferred.post;
 
     const Camera& cam = m_renderer->camera();
     out.camera.target = cam.target();
@@ -255,6 +270,24 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
     out.camera.pitch = cam.pitch();
     out.camera.distance = cam.distance();
     out.camera.ortho = cam.orthographic();
+
+    // THE SCENE CAMERAS and THE VIEWS: which view is looked through, and where each view that
+    // keeps a framing stands (the current one's off the renderer's camera, where it lives while
+    // it is shown).
+    out.cameras = m_deferred.cameras;
+    out.views.present = true;
+    out.views.camera = viewCamera();
+    out.views.current = out.views.camera >= 0 ? std::string("camera") : std::string(kViewKeys[std::max(viewSlot(m_view.view), 0)]);
+    for (int slot = 0; slot < kViewSlotCount; ++slot) {
+        const Camera::Framing framing = slot == viewSlot(m_view.view) ? cam.framing() : m_viewFramings[static_cast<std::size_t>(slot)];
+        ProjectViewFraming&   saved = out.views.framings[static_cast<std::size_t>(slot)];
+        saved.present = true;
+        saved.target = framing.target;
+        saved.yaw = framing.yaw;
+        saved.pitch = framing.pitch;
+        saved.distance = framing.distance;
+        saved.roll = framing.roll;
+    }
 
     // THE VIEW: the shade mode the viewport is in, by its picker row's name (ProjectView) — a
     // scene set up as a cartoon is opened as a cartoon.
@@ -524,6 +557,22 @@ int VulkanWindow::loadProjectFile(const QString& path,
     //    and the next scrub pushed those over the loaded ones.
     m_deferred.lighting = doc.environment.settings;
     m_deferred.toon = doc.toon; // (the cartoon renderer's settings: applied with the dials below)
+    m_deferred.post = clampedPostSettings(doc.post); // (the post processing: pushed with the look, when the view is applied below)
+    // A color LUT that is no longer where the file says is looked for by its file name among
+    // the LUTs the tab lists (both libraries); found nowhere, the scene opens without one.
+    if (!m_deferred.post.lutPath.empty()) {
+        const QString saved = QString::fromStdString(m_deferred.post.lutPath);
+        if (!QFileInfo::exists(saved)) {
+            const QString found = LibraryPaths::lutNamed(QFileInfo(saved).fileName());
+            if (!found.isEmpty()) {
+                qInfo() << "[project] the saved color LUT" << saved << "is not there; using" << found;
+                m_deferred.post.lutPath = found.toStdString();
+            } else {
+                qWarning() << "[project] the saved color LUT is missing; the scene opens without one:" << saved;
+                m_deferred.post.lutPath.clear();
+            }
+        }
+    }
     if (hdriFound) {
         m_deferred.environmentPath = savedHdri;
     }
@@ -558,15 +607,75 @@ int VulkanWindow::loadProjectFile(const QString& path,
     applyLights(doc.lights); // the light objects (the frame's notify tells the Lights tab)
     emit lightingRestored(m_deferred.lighting);
     emit toonRestored(m_deferred.toon);
+    emit postRestored(m_deferred.post);
     emit environmentRestored(m_deferred.environmentPath.isEmpty() ? defaultEnvironmentPath()
                                                                    : m_deferred.environmentPath);
     emit backdropImageRestored(m_deferred.backdropImagePath);
 
-    // 6. CAMERA — the saved framing (target + orbit angles + distance + projection).
-    m_renderer->camera().restoreFraming(doc.camera.target, doc.camera.yaw, doc.camera.pitch,
-                                       doc.camera.distance);
-    m_renderer->camera().setOrthographic(doc.camera.ortho);
-    noteView(ViewPreset::Free);
+    // 6. THE CAMERAS AND THE VIEWS. The scene cameras; then where each view stood and which one
+    //    was looked through (the `views` object). A project from before the views says one
+    //    framing and whether it was orthographic (the `camera` object): a perspective one is the
+    //    Perspective view's, an orthographic one the flat view its angles are nearest to.
+    m_deferred.cameras.clear();
+    for (const SceneCamera& camera : doc.cameras) {
+        m_deferred.cameras.push_back(clampedCamera(camera));
+    }
+    m_shownCamera = m_deferred.cameras.empty() ? -1 : 0;
+    ViewChoice choice;
+    if (doc.views.present) {
+        for (int slot = 0; slot < kViewSlotCount; ++slot) {
+            const ProjectViewFraming& saved = doc.views.framings[static_cast<std::size_t>(slot)];
+            if (!saved.present) {
+                continue;
+            }
+            Camera::Framing framing;
+            framing.target = saved.target;
+            framing.yaw = saved.yaw;
+            framing.pitch = saved.pitch;
+            framing.distance = saved.distance;
+            framing.roll = saved.roll;
+            m_viewFramings[static_cast<std::size_t>(slot)] = framing;
+        }
+        if (doc.views.current == "camera") {
+            if (doc.views.camera >= 0 && static_cast<std::size_t>(doc.views.camera) < m_deferred.cameras.size()) {
+                choice = ViewChoice{ViewPreset::Camera, doc.views.camera};
+                m_shownCamera = doc.views.camera;
+            }
+        } else {
+            for (int slot = 0; slot < kViewSlotCount; ++slot) {
+                if (doc.views.current == kViewKeys[slot]) {
+                    choice.view = static_cast<ViewPreset>(slot);
+                }
+            }
+        }
+    } else {
+        Camera::Framing framing;
+        framing.target = doc.camera.target;
+        framing.yaw = doc.camera.yaw;
+        framing.pitch = doc.camera.pitch;
+        framing.distance = doc.camera.distance;
+        if (doc.camera.ortho) {
+            float best = -2.0f;
+            const glm::vec3 looks(std::cos(framing.pitch) * std::sin(framing.yaw), std::sin(framing.pitch),
+                                  std::cos(framing.pitch) * std::cos(framing.yaw));
+            for (int slot = 1; slot < kViewSlotCount; ++slot) {
+                const Camera::Framing axis = defaultViewFraming(static_cast<ViewPreset>(slot));
+                const glm::vec3       from(std::cos(axis.pitch) * std::sin(axis.yaw), std::sin(axis.pitch),
+                                           std::cos(axis.pitch) * std::cos(axis.yaw));
+                const float           alike = glm::dot(looks, from);
+                if (alike > best) {
+                    best = alike;
+                    choice.view = static_cast<ViewPreset>(slot);
+                }
+            }
+        }
+        m_viewFramings[static_cast<std::size_t>(viewSlot(choice.view))] = framing;
+    }
+    m_view = choice;
+    m_cameraPivotOf = -1;
+    ++m_camerasRevision;
+    applyView();
+    announceView();
 
     // 7. THE VIEW — the shade mode the scene was saved in, by its name (ProjectView): a scene set
     //    up as a cartoon opens as a cartoon, where it used to open in PBR Shaded with its cartoon

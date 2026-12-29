@@ -179,7 +179,9 @@ void VulkanWindow::setEnvironmentFile(const QString& hdrPath) {
 
 void VulkanWindow::setLightingSettings(const LightingSettings& settings) {
     m_deferred.lighting = settings; // remembered so it applies before first expose / after a device loss
-    withRenderer([&settings](VulkanRenderer& r) { r.scene().setLightingSettings(settings); });
+    // (What the Scene shades with is the dials AS THE VIEW EXPOSES THEM: a scene camera looked
+    // through adds its own exposure — vulkanwindow_camera.cpp, viewLighting.)
+    withRenderer([this](VulkanRenderer&) { pushLighting(); });
     syncBackdropImage(); // (the backdrop's mode or Blur may have changed: vulkanwindow_backdrop.cpp)
 }
 

@@ -81,18 +81,19 @@ QPushButton* makeIconButton(QWidget* parent, const QString& objectName, const QS
     return button;
 }
 
-// The View picker's table: menu order, the preset each row selects, and the group separators.
-// The same table supplies the caption for a preset (setViewPreset), so the menu label and the
-// field label can't disagree. Free has no row — it is the detached "Perspective View" caption.
+// The View picker's FIXED rows: menu order, the preset each row selects, and the group
+// separators. The same table supplies the caption for a preset (setView), so the menu label and
+// the field label can't disagree. The scene's CAMERAS follow these rows, one entry each by name
+// (setCameraNames) — they are the scene's, not this table's.
 struct ViewEntry {
     const char* label;
     ViewPreset  preset;
     bool        separatorAfter;
 };
 constexpr ViewEntry kViewEntries[] = {
-    {"Home View", ViewPreset::Home, true},      {"Top View", ViewPreset::Top, false},
-    {"Bottom View", ViewPreset::Bottom, true},  {"Front View", ViewPreset::Front, false},
-    {"Back View", ViewPreset::Back, true},      {"Left View", ViewPreset::Left, false},
+    {"Perspective", ViewPreset::Perspective, true}, {"Top View", ViewPreset::Top, false},
+    {"Bottom View", ViewPreset::Bottom, true},      {"Front View", ViewPreset::Front, false},
+    {"Back View", ViewPreset::Back, true},          {"Left View", ViewPreset::Left, false},
     {"Right View", ViewPreset::Right, false},
 };
 constexpr int kViewEntryCount = static_cast<int>(sizeof(kViewEntries) / sizeof(kViewEntries[0]));
@@ -124,7 +125,7 @@ static const char* const kPickerNoops[] = {
     QT_TRANSLATE_NOOP("ViewportStrip", "Normals"),
     QT_TRANSLATE_NOOP("ViewportStrip", "UV Checker"),
     // View-picker names (kViewEntries above, 7 entries):
-    QT_TRANSLATE_NOOP("ViewportStrip", "Home View"),
+    QT_TRANSLATE_NOOP("ViewportStrip", "Perspective"),
     QT_TRANSLATE_NOOP("ViewportStrip", "Top View"),
     QT_TRANSLATE_NOOP("ViewportStrip", "Bottom View"),
     QT_TRANSLATE_NOOP("ViewportStrip", "Front View"),
@@ -183,23 +184,17 @@ ViewportStrip::ViewportStrip(QWidget* owner)
     connect(m_shaderPicker, &MenuPickerButton::currentChanged, this, &ViewportStrip::shadeModeSelected);
     row->addWidget(m_shaderPicker);
 
-    // The VIEW picker: the named camera views (the same ones the 1/3/7/5 keys reach), grouped by
-    // axis, plus Home. Its caption READS the current view — "Perspective View" once the user
-    // orbits away from a named one — via setViewPreset, so the keys, the View menu, and this
-    // picker all agree on where the camera is.
+    // The VIEW picker: the Perspective view, the six flat views (the same ones the 1/3/7 keys
+    // reach), grouped by axis, and under them every camera of the scene by name. Its caption
+    // READS the current view via setView, so the keys, the View menu, and this picker all agree
+    // on where the viewport is looking from.
     m_viewPicker = new MenuPickerButton(this);
     m_viewPicker->setObjectName(QStringLiteral("ViewPresetButton"));
     m_viewPicker->setToolTip(tr("Camera view"));
     m_viewPicker->setStyleSheet(MenuPickerButton::fieldStyle(QStringLiteral("ViewPresetButton"), 132));
-    QList<MenuPickerButton::Item> viewItems;
-    // Same single-source rule as the shader picker: the table owns the labels, kPickerNoops
-    // marks them for extraction.
-    for (const ViewEntry& entry : kViewEntries) {
-        viewItems.append({QCoreApplication::translate("ViewportStrip", entry.label),
-                          entry.separatorAfter, QString()});
-    }
-    m_viewPicker->setItems(viewItems);
+    m_viewPicker->setProperty("testId", QStringLiteral("viewport.view")); // (the scripted test's `ui pick`)
     m_viewPicker->setCaptionPrefix(captionPrefix);
+    rebuildViewItems();
     // The global QMenu::item padding is tight on the right (built for the long menu-bar
     // entries); these short labels need breathing room so the dropdown doesn't read as a
     // sliver, and the menu is at least as wide as its field, like a combo's popup.
@@ -207,7 +202,9 @@ ViewportStrip::ViewportStrip(QWidget* owner)
     m_viewPicker->pickerMenu()->setMinimumWidth(m_viewPicker->sizeHint().width());
     connect(m_viewPicker, &MenuPickerButton::currentChanged, this, [this](int index) {
         if (index >= 0 && index < kViewEntryCount) {
-            emit viewSelected(kViewEntries[index].preset);
+            emit viewSelected(kViewEntries[index].preset, -1);
+        } else if (index >= kViewEntryCount && index < kViewEntryCount + m_cameraNames.size()) {
+            emit viewSelected(ViewPreset::Camera, index - kViewEntryCount);
         }
     });
     // VR Mode, at the bottom of the view picker — off the camera views by a separator, since it
@@ -216,16 +213,18 @@ ViewportStrip::ViewportStrip(QWidget* owner)
     // It only ASKS (vrModeToggled): the check mark is put back and the real state arrives
     // through setVrActive once the headset has the scene — a start that cannot happen (no
     // headset) leaves it as it was.
-    m_viewPicker->pickerMenu()->addSeparator();
-    m_vrMenuAction = m_viewPicker->pickerMenu()->addAction(tr("VR Mode"));
+    // (A TRAILING action of the picker: kept under the views by every rebuild of the list — the
+    // cameras come and go.)
+    m_vrMenuAction = new QAction(tr("VR Mode"), this);
     m_vrMenuAction->setCheckable(true);
     connect(m_vrMenuAction, &QAction::triggered, this, [this](bool on) {
         m_vrMenuAction->setChecked(!on);
         emit vrModeToggled(on);
     });
+    m_viewPicker->setTrailingActions({m_vrMenuAction});
     row->addWidget(m_viewPicker);
 
-    // "Home": snap the camera back to the default perspective framing. "Ground": drop the figure
+    // "Home": the view it is pressed in back to that view's default. "Ground": drop the figure
     // onto the floor plane — its CURRENT pose's lowest point lands on y = 0 (a knee bend lifts
     // the feet off the floor; this puts them back). "Skeleton": toggle the skeleton overlay
     // (the joint→parent bone lines drawn over the figure) — a persistent on/off view control
@@ -257,7 +256,8 @@ ViewportStrip::ViewportStrip(QWidget* owner)
 
     m_homeButton = makeIconButton(this, QStringLiteral("ViewportHomeButton"),
                                   QStringLiteral(":/resources/icons/home.png"),
-                                  tr("Reset to the default view"), fieldHeight, false);
+                                  tr("Reset this view to its default position"), fieldHeight, false);
+    m_homeButton->setProperty("testId", QStringLiteral("viewport.home")); // (the scripted test's `ui click`)
     connect(m_homeButton, &QPushButton::clicked, this, &ViewportStrip::homeClicked);
     row->addWidget(m_homeButton);
 
@@ -329,14 +329,49 @@ void ViewportStrip::anchorTo(const QWidget* container) {
     move(topRight.x() - width() - margin, topRight.y() + margin);
 }
 
-void ViewportStrip::setViewPreset(ViewPreset view) {
+void ViewportStrip::rebuildViewItems() {
+    QList<MenuPickerButton::Item> viewItems;
+    // Same single-source rule as the shader picker: the table owns the fixed labels,
+    // kPickerNoops marks them for extraction. The cameras' names are the user's own.
+    for (int i = 0; i < kViewEntryCount; ++i) {
+        const ViewEntry& entry = kViewEntries[i];
+        // (The last fixed row closes its group only when cameras follow it.)
+        const bool separator = entry.separatorAfter || (i == kViewEntryCount - 1 && !m_cameraNames.isEmpty());
+        viewItems.append({QCoreApplication::translate("ViewportStrip", entry.label), separator, QString()});
+    }
+    for (const QString& name : std::as_const(m_cameraNames)) {
+        viewItems.append({name, false, tr("Look through this camera")});
+    }
+    m_viewPicker->setItems(viewItems);
+    setView(m_view, m_viewCamera);
+}
+
+void ViewportStrip::setCameraNames(const QStringList& names) {
+    if (names == m_cameraNames) {
+        return; // (told at every camera edit: the menu is rebuilt only when the names changed)
+    }
+    m_cameraNames = names;
+    rebuildViewItems();
+    adjustSize(); // (a long camera name widens the field)
+}
+
+void ViewportStrip::setView(ViewPreset view, int camera) {
+    m_view = view;
+    m_viewCamera = camera;
+    if (view == ViewPreset::Camera) {
+        if (camera >= 0 && camera < m_cameraNames.size()) {
+            m_viewPicker->setCurrentIndex(kViewEntryCount + camera);
+        } else {
+            m_viewPicker->setDetachedCaption(tr("Camera")); // (its name has not arrived yet)
+        }
+        return;
+    }
     for (int i = 0; i < kViewEntryCount; ++i) {
         if (kViewEntries[i].preset == view) {
             m_viewPicker->setCurrentIndex(i);
             return;
         }
     }
-    m_viewPicker->setDetachedCaption(tr("Perspective View")); // Free: no named view
 }
 
 void ViewportStrip::setShadeMode(int mode) {
@@ -375,10 +410,18 @@ void ViewportStrip::setCartoonStatus(const QString& text) {
     }
 }
 
+void ViewportStrip::setHairStatus(const QString& text) {
+    if (m_hairStatusText != text) {
+        m_hairStatusText = text;
+        showStatusLine();
+    }
+}
+
 void ViewportStrip::showStatusLine() {
     // (The Rendered mode's word first: see setRenderStatus for why the two cannot simply share
-    // one slot.)
-    const QString& text = m_renderStatusText.isEmpty() ? m_cartoonStatusText : m_renderStatusText;
+    // one slot. The hair's where neither mode has one.)
+    const QString& text = !m_renderStatusText.isEmpty() ? m_renderStatusText
+                          : !m_cartoonStatusText.isEmpty() ? m_cartoonStatusText : m_hairStatusText;
     const bool     was = m_renderStatus->isVisibleTo(this);
     m_renderStatus->setText(text);
     m_renderStatus->setVisible(!text.isEmpty());

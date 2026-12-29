@@ -35,6 +35,9 @@
 #include "viewportcolors.h"
 #include "vulkancontext.h"
 
+#include "bloompasses.h" // bloomHeightScale: a glow's width in a picture taller than the reference
+
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <memory>
@@ -96,6 +99,90 @@ inline ToonLines::Shaders toonShaders(ShaderLibrary& shaders, const VulkanContex
     return ToonLines::Shaders{shaders.get("fullscreen.vert"), shaders.get(toonEdgeShader(context)),
                               shaders.get("toonline.frag"), shaders.get("toonfeature.frag"),
                               shaders.get("toonthin.frag")};
+}
+
+/// The glow passes a look asks of a picture @p height pixels high (PostProcess::recordGlow): the
+/// bloom, the halation, or both, each as wide as its radius says in a picture of that height.
+inline PostProcess::Glow glowOf(const CameraLook& look, float height) {
+    const float       scale = bloomHeightScale(height);
+    PostProcess::Glow glow;
+    glow.threshold = look.bloomThreshold;
+    glow.knee = std::max(look.bloomKnee, 0.01f);
+    glow.bloom = look.blooms();
+    glow.bloomRadius = look.bloomRadius * scale;
+    glow.halation = look.halates();
+    glow.halationRadius = look.halationRadius * scale;
+    return glow;
+}
+
+/// THE PICTURE'S LOOK into a composite's options (CompositeOptions::whiteBalance / lens — the
+/// three vec4 composite.frag reads — and CompositeOptions::finish; scene/cameralook.h).
+/// @p glowRan: the picture's glow passes were recorded from this look (glowOf) — the bloom's tint
+/// and the halation are added only then; @p detailRan likewise for recordDetail and the image
+/// enhancement's clarity, texture and dehaze.
+inline void lookInto(PostProcess::CompositeOptions& options, const CameraLook& look, bool glowRan, bool detailRan) {
+    // (The exposure is a gain on the light like the white balance's: the two ride together.)
+    options.whiteBalance[0] = look.whiteBalance.r * look.exposure;
+    options.whiteBalance[1] = look.whiteBalance.g * look.exposure;
+    options.whiteBalance[2] = look.whiteBalance.b * look.exposure;
+    PostProcessFinish& finish = options.finish;
+    finish = PostProcessFinish();
+    if (look.grades()) {
+        const GradeTerms terms = gradeTermsOf(look);
+        finish.grade = true;
+        finish.gamma = terms.gamma;
+        finish.power = terms.power;
+        finish.saturation = terms.saturation;
+        finish.vibrance = terms.vibrance;
+        finish.shadows = terms.shadows;
+        finish.highlights = terms.highlights;
+        finish.whites = terms.whites;
+        finish.blacks = terms.blacks;
+        finish.turnsHue = terms.turnsHue;
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < 3; ++column) {
+                finish.hue[row * 3 + column] = terms.turnsHue ? terms.hue[row][column] : (row == column ? 1.0f : 0.0f);
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            finish.shadowTint[i] = terms.shadowTint[i];
+            finish.midtoneTint[i] = terms.midtoneTint[i];
+            finish.highlightTint[i] = terms.highlightTint[i];
+        }
+        finish.lutStrength = look.lut != nullptr ? look.lutStrength : 0.0f;
+    }
+    if (glowRan) {
+        finish.bloomTinted = look.blooms() && look.bloomTint != glm::vec3(1.0f);
+        finish.halation = look.halates();
+        for (int i = 0; i < 3; ++i) {
+            finish.bloomTint[i] = look.bloomTint[i];
+            finish.halationGain[i] = look.halationTint[i] * look.halation;
+        }
+    }
+    if (look.enhances()) {
+        finish.details = detailRan && look.details();
+        finish.sharpness = look.sharpness;
+        finish.sharpenRadius = look.sharpenRadius;
+        if (finish.details) {
+            finish.clarity = look.clarity;
+            finish.texture = look.texture;
+            finish.dehaze = look.dehaze;
+        }
+        finish.enhance = finish.sharpness > 0.0f || finish.details;
+    }
+    finish.grainPower = look.grainPower;
+    finish.grainColored = look.grainColored;
+    options.lens[0] = look.distortion;
+    options.lens[1] = look.chromatic;
+    options.lens[2] = look.fisheyeShare;
+    options.lens[3] = look.fisheyeSourceTan;
+    options.lens[4] = look.softness;
+    options.lens[5] = look.flare;
+    options.lens[6] = look.grain;
+    options.lens[7] = look.grainSize;
+    options.lens[8] = look.vignette;
+    options.lens[9] = look.vignetteRadius;
+    options.lens[10] = look.vignetteSoftness;
 }
 
 /// A fence created SIGNALLED — the state of "no frame of mine is in flight" a frame slot starts in.

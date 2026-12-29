@@ -72,6 +72,13 @@ void DragNumberBox::setScrubSpan(double span) {
     m_scrubSpan = std::max(0.0, span);
 }
 
+void DragNumberBox::setSuffix(const QString& suffix) {
+    if (suffix != m_suffix) {
+        m_suffix = suffix;
+        update();
+    }
+}
+
 void DragNumberBox::setFineStep(double step) {
     m_fineStep = std::max(0.0, step);
     update();
@@ -186,7 +193,7 @@ void DragNumberBox::paintEvent(QPaintEvent*) {
         text.setAlphaF(0.35f);
     }
     p.setPen(text);
-    p.drawText(rect(), Qt::AlignCenter, formattedValue());
+    p.drawText(rect(), Qt::AlignCenter, formattedValue() + m_suffix);
 }
 
 void DragNumberBox::mousePressEvent(QMouseEvent* event) {

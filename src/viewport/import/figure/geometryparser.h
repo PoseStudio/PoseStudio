@@ -34,6 +34,7 @@ struct GeometryData {
     /// One polygon: 3 (tri) or 4 (quad) vertex indices into `positions`, plus its material zone.
     struct Face {
         int                      material = 0;
+        int                      group    = -1; ///< Its face group (index into `faceGroups`), -1 where the file says none.
         int                      count    = 0; ///< 3 or 4.
         std::array<uint32_t, 4>  v{};
         /// The polygon's index in the source polylist — the key the UV set's seam overrides
@@ -45,6 +46,9 @@ struct GeometryData {
     std::vector<glm::vec3>   positions;
     std::vector<Face>        faces;
     std::vector<std::string> materialZones;   ///< polygon_material_groups (indexed by Face::material).
+    /// polygon_groups (indexed by Face::group): the FACE GROUPS, each named after the node — the
+    /// bone — whose part of the figure it is. What a hidden node hides (figureimporter.cpp).
+    std::vector<std::string> faceGroups;
     std::string              defaultUvSetUri; ///< URI of the UV-set file, or empty.
     /// True when the geometry declares a POPULATED graft (non-empty hidden_polys/vertex_pairs) —
     /// a surface replacement authored in exact correspondence with a specific target shape. The

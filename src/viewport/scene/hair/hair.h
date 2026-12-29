@@ -26,6 +26,13 @@
  *                       node's spread.
  *   hairchains.cpp      ... step 5: a file's own CHAINS of bones (a VRM avatar's spring bones)
  *                       made into guides, a chain each, and the vertices their bones carry bound.
+ *   hairropes.h/.cpp    ... step 5b: which of a fitted hairstyle's OWN chains of bones carry a
+ *                       BRAID (findRopeChains: a thin tube of hair about an unbranched chain) —
+ *                       handed to the builder as chains the hair hangs from, marked as ropes.
+ *   hairbraids.cpp      ... steps 1b and 6: braids read from their own SHAPE (tubeRopes: round,
+ *                       slender pieces, the strands of one braid and its pieces end to end made
+ *                       one, a guide each), and what RIDES the hair (beads, ties, tufts,
+ *                       flyaway strands).
  *   hairbuild_detail.h  ... what the builder's files share: a card, the grid of the head's skin
  *                       points, a place along a guide, the hold, the binding at a place, a node's
  *                       spread.
@@ -50,8 +57,8 @@
  * skin and the floor) and scene/armaturehairtrace.cpp (the traces, the scripted tests' measures);
  * scene/modelhair.{h,cpp} (the Model's: which zones are hair, the cards rounded and the build at
  * import, a zone's vertices bound to the hair); viewport/vulkanwindow_hair.cpp (fitting a hair
- * preset onto a figure, taking it off, undo); tools/hair/check_hair.cpp (the check:
- * PoseStudioHairCheck, CTest hair-check).
+ * preset onto a figure, taking it off, undo); tools/hair/check_hair.cpp with check_braids.cpp
+ * (the check: PoseStudioHairCheck, CTest hair-check).
  *
  * THE BUILD AND THE MOTION ARE COMPARED BYTE FOR BYTE between builds (PoseStudioHairCheck
  * --digest hashes the builder's output and every scenario's nodes, tick by tick): when a step is
@@ -103,11 +110,44 @@
  *      and the rest of the vertex stays the head's — up to kBindSlots joints a vertex: two of its
  *      chain's, one of a second chain's (hair between two strands), the head's.
  *
+ * BRAIDS, AND WHAT RIDES THE HAIR. Steps 1 to 4 are right for hair that GROWS FROM THE SCALP. A
+ * braid is hair bound into one body: its lower links grow from nothing, and read as loose hair
+ * each was a lock of its own whose root rides the head half a metre away (or, shorter than a
+ * hand, a lock that rides the head whole) — posed, the braid came apart piece by piece and its
+ * beads and ties stayed in the air. A braid is a ROPE (Guide::rope): one guide of its own, never
+ * grouped with its neighbours, every vertex of it bound where it lies along that guide.
+ *   5b. BONE ROPES (hairropes.h; the Model's findHairRopes). A fitted hairstyle's own unbranched
+ *      chain of bones whose vertices lie in a THIN TUBE about it is a braid's: handed in as a
+ *      chain (5) marked a rope. A hairstyle's other bones are posing handles on broad sheets of
+ *      hair and stay what they were.
+ *   1b. TUBE ROPES (hairbraids.cpp's tubeRopes, before the locks are grouped). A braid with no
+ *      bones is told by its SHAPE: a connected piece whose cross-section is round and that is
+ *      slender is a LINK; links wound round each other, or two copies of one tube, are one
+ *      STRAND; strands that continue each other end to end (a bead between them) are joined;
+ *      and what is then 15 cm long or more is a rope, rooted at its end by the head. Three rules,
+ *      each from a hairstyle that broke without it: links of very different thickness are never
+ *      one strand (a braid tucked under a scarf); two ends that meet ON THE SCALP are a parting,
+ *      never a continuation; and a rope that lies on the head for nearly all its length, or is
+ *      coiled by it (a scarf, a wrap, a braided crown), is the head's own and rides it whole.
+ *   6. RIDERS. A card that FLOATS — rooted well off the head's skin, or short and off it: a tuft
+ *      at a braid's end, a flyaway strand, a hair tie's cards — rides the nearest guide that
+ *      hangs there within reach (a lock's, a rope's, a chain's), and a guide is carried on
+ *      through a tuft that hangs from its tip. A small SOLID piece nothing has bound (a bead, a
+ *      ring, a tie), off the head and by a guide that hangs, rides that guide.
+ * A rope MOVES as one smooth, heavy body (hairsim_detail.h's kRopeStaticFriction): it is kept its
+ * own RADIUS from her skin (a thick plait rests on her at its surface, not sunk to its middle),
+ * slides where loose hair clings, and is held from folding sharply. Hair with no rope and
+ * nothing that floats is built and moved exactly as before (the check's digest).
+ *
  * KNOWN LIMITS OF WHAT IS BUILT AND MOVED: the locks pass through each other (nothing keeps one
  * out of another); a guide is its lock's MEAN, so a lock's cards stand 2 to 5 cm off it and are
  * kept out of the skin only as far as the guide's own margin does; the bend spring (below) reads
  * how MUCH a node is bent, not which way, so a lock pushed into bending the other way by as much
- * is at rest to it — the style spring, which reads places, is what brings it back.
+ * is at rest to it — the style spring, which reads places, is what brings it back. Of the braids:
+ * ropes pass through each other and through the locks; a tube shorter than 15 cm is no rope; a
+ * braid modelled as flat strips with no bones of its own is read as locks; a rope's root rides
+ * the head wherever it was modelled; and a bead or a tie further than 5 cm from every guide that
+ * hangs keeps the skin its file gave it.
  *
  * WHAT MOVES (Sim): the free nodes, as a chain under gravity — each node drawn toward its place
  * in the styled shape RE-HUNG (THE HANG, hairsubstep.cpp's 1a: past the part the head holds, each

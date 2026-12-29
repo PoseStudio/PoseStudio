@@ -644,3 +644,31 @@ ui key render.window 0 esc
 wait 5
 expect renderactive == 0
 expect uienabled.render.start.0 == 1
+
+# POST PROCESSING AND AN AI RESULT (2026-12-28; the Post Processing tab): the pass is given the
+# render WITH its post processing, so a result is of the settings it was made at. While results
+# are kept a change of the settings leaves the picture shown alone and makes Render AI live;
+# pressed, it puts the new look on the render (no Cycles render) and runs the pass again.
+ui pick render.tabs 0 1
+ui click render.start 0
+wait 500
+expect renderactive == 0
+expect uienabled.render.start.0 == 0
+expect uienabled.render.enhance.compare.0 == 1
+expect uivalue.render.picture.0 > 40
+post vignetteStrength 100
+post vignetteRadius 50
+wait 30
+expect renderactive == 0
+expect uivalue.render.picture.0 > 40
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+wait 300
+expect renderactive == 0
+expect uivalue.render.picture.0 < 30
+expect uienabled.render.start.0 == 0
+expect uienabled.render.enhance.compare.0 == 1
+uishot 11_ai_after_post
+post reset
+wait 30
+expect uienabled.render.start.0 == 1

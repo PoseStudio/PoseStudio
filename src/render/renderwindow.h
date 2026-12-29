@@ -133,14 +133,18 @@ public:
         std::function<std::uint64_t(bool cartoon)> renderStamp;
         /// Undo (@p redo false) or redo in the scene (ViewportWidget::undo / redo).
         std::function<void(bool redo)> undo;
+        /// The scene's post processing as it stands (ViewportWidget::postSettings): a finished
+        /// Cycles render shown is given it without rendering again (syncPostLook).
+        std::function<PostSettings()> postSettings;
     };
 
     /// WHAT RENDERS: Cycles — the path tracer, a plugin a copy may be without — or Cartoon — the
     /// viewport's own cartoon renderer, always there (the Cartoon tab's).
     enum class Engine { Cycles = 0, Cartoon = 1 };
-    /// The tabs, in their order on the window's tab column: the three kinds of render, then the
-    /// Monitor (which renders nothing).
-    enum class Tab { Cycles = 0, Enhance = 1, Cartoon = 2, Monitor = 3 };
+    /// The tabs. On the window's tab column they stand: the three kinds of render, the Post
+    /// Processing every picture wears, then the Monitor (which renders nothing). (The numbers are
+    /// what PREF_RENDER_TAB stores, not the tabs' places: a tab is found by its page, pageOf.)
+    enum class Tab { Cycles = 0, Enhance = 1, Cartoon = 2, Monitor = 3, Post = 4 };
 
     /// The process's Render window, created on first call (owned by @p owner), shown and raised.
     static RenderWindow* open(QWidget* owner);
@@ -152,6 +156,10 @@ public:
     /// made by the shell with the viewport it controls and handed over once — the window takes it
     /// as its third tab, before the Monitor (owned from then on). A second call changes nothing.
     void setCartoonPanel(QWidget* panel);
+    /// THE POST PROCESSING TAB'S CONTENT: the lens effects, bloom and film grain (properties/
+    /// postpanel.h), made by the shell with the viewport and handed over once — the window takes
+    /// it as the tab before the Monitor (owned from then on). A second call changes nothing.
+    void setPostPanel(QWidget* panel);
     /// Brings @p tab to the front of the tab column (Render → Cartoon Settings…; the scripts' `ui
     /// pick render.tabs 0 <n>` does the same through the tab widget itself).
     void showTab(Tab tab);
@@ -265,6 +273,22 @@ private:
     bool renderShown() const;
     /// The Render button alone: its caption by the tab in front, whether it is live, its tooltip.
     void syncRenderButton();
+    /// THE POST PROCESSING OF THE CYCLES RENDER SHOWN FOLLOWS THE SCENE'S: four times a second
+    /// (with the stamp) the scene's post processing is compared with what the finished render
+    /// shown was made with, and where they differ the render is made again from its kept picture
+    /// (RenderSession::relook) — no new render. Not while anything runs, and NOT while the AI
+    /// Enhance pass holds results: those were made of the picture as it is and are not thrown
+    /// away by a slider; the Render button goes live instead (postPending), and pressing it —
+    /// Render AI, or Render on the Cycles or the Post Processing tab — applies the settings
+    /// (applyPostToRender), which lets the results go.
+    void syncPostLook();
+    /// Whether the finished Cycles render shown was made with other post processing than the
+    /// scene's now (and could be given it).
+    bool postPending() const;
+    /// Gives the render shown the scene's post processing now. False where it could not.
+    bool applyPostToRender();
+    /// The scene's post processing as a key (part of the AI Enhance results' tags).
+    QString postKey() const;
     /// The footer's other buttons and the engine's name, by what is shown.
     void syncControls();
     /// The status line, the progress bar and the window's title — then syncControls.
@@ -272,11 +296,13 @@ private:
     QString renderStatus() const;  ///< the render's part of the status line
     QString enhanceStatus() const; ///< the AI Enhance pass's part ("" while it has nothing to say)
     void    showZoom();            ///< the zoom readout beside the status line
-    /// The session's picture — or, Compare held over a Cartoon render, its comparison — into the
-    /// picture area (none: the area's hint shows).
+    /// The session's picture — or, Compare held, what it is compared with: a Cartoon render's
+    /// comparison, the picture before its post processing — into the picture area (none: the
+    /// area's hint shows).
     void refreshPicture();
     /// What Compare would show now: 0 nothing, 1 a Cartoon render's comparison, 2 the Cycles
-    /// render before the AI Enhance pass.
+    /// render before the AI Enhance pass, 3 (on the Post Processing tab, and only there) the
+    /// picture before its post processing.
     int comparable() const;
 
     Sources       m_sources;
@@ -286,6 +312,7 @@ private:
     QString m_cyclesKeyOfRender;   // the Cycles render shown (or running) was made at this key ("": none)
     QString m_cartoonKeyOfPicture; // the Cartoon picture shown was made at this key
     QTimer* m_stampPoll = nullptr; // reads the scene's stamp while the window is shown
+    QWidget* m_pictureProbe = nullptr; // a script's reading of the picture shown (refreshPicture)
 
     // The parts.
     QSplitter*       m_split = nullptr;        // the picture | the tab column
@@ -296,6 +323,7 @@ private:
     CyclesPanel*     m_cycles = nullptr;
     EnhancePanel*    m_enhance = nullptr;
     QWidget*         m_cartoonPanel = nullptr; // (setCartoonPanel)
+    QWidget*         m_postPanel = nullptr;    // (setPostPanel)
     MonitorPanel*    m_monitor = nullptr;
     ResourceSampler* m_sampler = nullptr;      // the Monitor's readings (a thread of its own while it runs)
     QWidget*         m_footer = nullptr;       // Render, Compare, Save Image (hidden on the Performance tab)
@@ -317,6 +345,7 @@ private:
     bool    m_markedCycles = false;     // the Monitor's graphs have a Cycles render's start marked (its end is owed)
     bool    m_markedEnhance = false;    // … and the AI Enhance pass's
     bool    m_comparingCartoon = false; // Compare is held over a Cartoon render: its comparison is shown
+    bool    m_comparingPost = false;    // Compare is held on the Post Processing tab: the picture before it is shown
     bool    m_compareKeyHeld = false;   // … by the C key
 
     bool    m_engineInstalled = false;  // an engine library is there (asked once: a folder listing)

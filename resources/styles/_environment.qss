@@ -54,6 +54,22 @@ QWidget[propertyTab="true"] #PropertyHint { color: #8b9096; }
     font-weight: bold;
 }
 
+/* The Post Processing tab's heading row (the Render window): the tab's name, and the small
+ * button that opens or folds every group. */
+#PostPanel #PostHeading {
+    color: #e0e0e0;
+    font-size: 13px;
+    font-weight: bold;
+}
+#PostPanel #PostMenuButton {
+    border: none;
+    border-radius: 4px;
+    padding: 3px;
+    background: transparent;
+}
+#PostPanel #PostMenuButton:hover { background-color: #2d2e31; }
+#PostPanel #PostMenuButton::menu-indicator { image: none; }
+
 /* Collapsible sections (propertyrows::addCollapsibleGroup — the Materials tab's Base, Specular,
  * Coat …): a header button with an arrow over a body, framed like #PropertyGroup. */
 #PropertyCollapsible {
@@ -139,7 +155,7 @@ QWidget[propertyTab="true"] #PropertyHint { color: #8b9096; }
     font-weight: bold;
 }
 /* The Lights tab's name field: the app's input look. */
-#LightsPanel #LightNameEdit {
+#LightsPanel #LightNameEdit, #CameraPanel #LightNameEdit {
     background-color: #2a2b2d;
     color: #e0e0e0;
     border: 1px solid #4a4b4d;
@@ -148,8 +164,8 @@ QWidget[propertyTab="true"] #PropertyHint { color: #8b9096; }
     font-size: 12px;
     selection-background-color: #314D7A;
 }
-#LightsPanel #LightNameEdit:focus { border-color: #5b87cc; }
-#LightsPanel #LightNameEdit:disabled { color: #6f7073; border-color: #3a3b3d; }
+#LightsPanel #LightNameEdit:focus, #CameraPanel #LightNameEdit:focus { border-color: #5b87cc; }
+#LightsPanel #LightNameEdit:disabled, #CameraPanel #LightNameEdit:disabled { color: #6f7073; border-color: #3a3b3d; }
 
 /* A file field (the Environment tab's backdrop Picture: the chosen file's name, read only, beside
  * its Browse… button): the input look, its placeholder ("None") dimmed. */
@@ -343,4 +359,11 @@ QWidget[propertyTab="true"] QCheckBox:disabled { color: #6f7073; }
 #PropertyResetButton:disabled {
     color: #6f7073;
     border-color: #3a3b3d;
+}
+/* A small button that is a SWITCH (the Camera tab's Look Through): lit while it is on, as the
+ * viewport strip's Skeleton button is. */
+#PropertyResetButton:checked {
+    background-color: #314D7A;
+    border-color: #5b87cc;
+    color: #ffffff;
 }

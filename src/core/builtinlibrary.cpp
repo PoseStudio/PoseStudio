@@ -80,6 +80,10 @@ QString BuiltInLibrary::backdropDirectory() {
     return QDir(root()).filePath(QLatin1String(Constants::LIBRARY_BACKDROPS_DIRNAME));
 }
 
+QString BuiltInLibrary::lutDirectory() {
+    return QDir(root()).filePath(QLatin1String(Constants::LIBRARY_LUTS_DIRNAME));
+}
+
 bool BuiltInLibrary::isRoot(const QString& path) {
     return !path.isEmpty() && PathRules::samePath(path, root());
 }

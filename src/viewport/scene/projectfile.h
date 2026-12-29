@@ -28,12 +28,15 @@
 #include "posefile.h"          // PoseRows (the figure's pose snapshot rows)
 #include "lightingsettings.h"  // LightingSettings (the environment dials)
 #include "toonsettings.h"      // ToonSettings (the cartoon renderer)
+#include "postsettings.h"      // PostSettings (the post processing: lens effects, bloom, film grain)
 #include "materialjson.h"      // ProjectTexture, and the material's JSON codec (shared with materialfile.h)
 #include "materialparams.h"    // MaterialParams (the Materials tab's per-zone values)
 #include "scenelight.h"        // SceneLight (the light objects)
+#include "scenecamera.h"       // SceneCamera (the scene cameras)
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -162,16 +165,49 @@ struct ProjectView {
 std::string projectShadeModeName(int row);
 int         projectShadeModeRow(const std::string& name);
 
+/// THE VIEWS (the file's `views` object): which view the viewport looked through when the
+/// project was saved, and where each view that keeps a framing of its own stood — Perspective
+/// and the six flat views, by the keys below (the viewport's own, viewpreset.h, in its order).
+/// A file from before the views has none of it (present = false): it opens by its `camera`
+/// object alone, as it always did.
+inline constexpr int         kProjectViewCount = 7;
+inline constexpr const char* kProjectViewKeys[kProjectViewCount] = {"perspective", "top", "bottom", "front", "back", "left", "right"};
+struct ProjectViewFraming {
+    bool      present = false;          ///< The file says where this view stood.
+    glm::vec3 target{0.0f, 0.9f, 0.0f}; ///< The point it looks at.
+    float     yaw = 0.0f;               ///< Radians, as ProjectCamera's.
+    float     pitch = 0.0f;
+    float     distance = 2.6f;
+    float     roll = 0.0f;              ///< Radians, about the line of sight (a flat view turned on its own axis).
+};
+struct ProjectViews {
+    bool        present = false;         ///< The file carried the object.
+    std::string current = "perspective"; ///< A key of kProjectViewKeys, or "camera".
+    int         camera = -1;             ///< With "camera": which of the document's cameras.
+    std::array<ProjectViewFraming, kProjectViewCount> framings;
+};
+
 /// The whole `.pss` document: every figure in scene order, the environment, the light objects,
-/// the camera, the cartoon settings and the view.
+/// the scene cameras, the views, the cartoon settings and the view's shade mode.
 struct ProjectDocument {
     std::vector<ProjectFigure>  figures; ///< In scene order — the Nth entry becomes the Nth figure.
     ProjectEnvironment          environment;
     std::vector<SceneLight>     lights;  ///< The light objects (scenelight.h), in the order they were added.
+    /// THE FRAMING THE PICTURE WAS LEFT IN, as one orbit (target, angles, distance, projection):
+    /// all a file from before the views says of the viewport, and still written — a build from
+    /// before them opens a newer project looking where it was left.
     ProjectCamera               camera;
+    /// THE SCENE CAMERAS (scenecamera.h; the file's `cameras` array), in the order they were added.
+    std::vector<SceneCamera>    cameras;
+    /// Which view was looked through and where each view stood (the file's `views` object).
+    ProjectViews                views;
     /// THE CARTOON RENDERER's settings (toonsettings.h; the file's `cartoon` object: every value
     /// by its key, absent = the default — a project from before the renderer has none of it).
     ToonSettings                toon;
+    /// THE POST PROCESSING (postsettings.h; the file's `postProcessing` object: every value by
+    /// its key, absent = the default — a project from before it has none of it, and opens with
+    /// the viewport's bloom as it always was and nothing else).
+    PostSettings                post;
     /// How the scene was looked at: the shade mode (the file's `view` object; absent = nothing
     /// said, and the scene opens in the default mode).
     ProjectView                 view;

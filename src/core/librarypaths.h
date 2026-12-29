@@ -169,6 +169,23 @@ QList<HdriEntry> backdropEntries();
 /// how a backdrop a project names by a path that is no longer there is found again.
 QString backdropNamed(const QString& fileName);
 
+/// The color LUT folder inside the user library: <root>/LUTs (Constants::LIBRARY_LUTS_DIRNAME) —
+/// or the folder of that name the library already has, in whatever case. A path that may not
+/// exist yet: ensureLutDirectory() makes it (the Post Processing tab's Import LUT… copies a table
+/// there).
+QString lutDirectory();
+QString ensureLutDirectory(Create when = Create::Always);
+
+/// Every color LUT (a ".cube" file) under the built-in library's LUTs folder and then the
+/// user's own, in the order and with the categories hdriEntriesIn() gives panoramas (the same
+/// rules: categories by folder, a copy in the later folder left out). What the Post Processing
+/// tab's Color LUT list shows.
+QList<HdriEntry> lutEntries();
+
+/// The table of lutEntries() with this file name (case-insensitive), "" if there is none: how a
+/// LUT a project names by a path that is no longer there is found again.
+QString lutNamed(const QString& fileName);
+
 /// The startup/default panorama. An explicit override next to the executable wins — <appDir>/
 /// environment.hdr, then environment.exr (a developer/packaging lever for forcing one specific
 /// environment, checked before the libraries) — else the stock panorama by name wherever it

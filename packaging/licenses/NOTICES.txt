@@ -188,6 +188,11 @@ source's folder holds its license as license.txt:
     domain under CC0 1.0 Universal,
     https://creativecommons.org/publicdomain/zero/1.0/. Each was cropped
     and scaled for PoseStudio, landscape (01) and portrait (02).
+  LUTs\PoseStudio - color lookup tables (.cube) for the Render window's
+    Post Processing tab, made by PoseStudio's own tool from its own
+    formulas and dedicated to the public domain under CC0 1.0 Universal,
+    https://creativecommons.org/publicdomain/zero/1.0/. No table of
+    anybody else's is among them.
 The .psm material files themselves, and the icons of the Poly Haven
 materials and of Base Material, were made with PoseStudio for PoseStudio,
 and are dedicated to the public domain under CC0 1.0 Universal,

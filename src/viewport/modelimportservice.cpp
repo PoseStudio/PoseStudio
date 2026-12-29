@@ -84,6 +84,8 @@ void ModelImportService::uploadModelData(VulkanRenderer& renderer, ModelData& da
             figureOccluders = figure->opaqueBindTriangles(&figureOutward);
         }
     }
+    // (A wearable past the bake's ordinary size limit is left open here and baked after it is
+    // shown, in the background: Model::occlusionStale, VulkanWindow::syncHairShade.)
     bakeVertexAO(data, figureOccluders, figureOutward);
     lap("ambient occlusion");
     computeTangents(data);

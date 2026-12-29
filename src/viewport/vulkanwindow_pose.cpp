@@ -75,6 +75,7 @@ void VulkanWindow::closeSettlingEdits() {
     endJointTransformEdit(); // (the joint mouse mode's too: what it made is kept)
     endMaterialEdit();       // (a material scrub's bracket: what it set is kept)
     endLightEdit();          // (a light scrub's too)
+    endCameraEdit();         // (... and a camera's: a dial's, or a stretch of navigating through one)
 }
 
 void VulkanWindow::closeOpenPoseEdits() {

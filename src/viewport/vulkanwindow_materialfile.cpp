@@ -1010,10 +1010,13 @@ void VulkanWindow::scriptApplyMaterial(const QStringList& words) {
     // `applymaterial Metal - Gold.duf` and a path of folders with spaces both work), and what
     // follows it is the material's name (a MaterialX document: `applymaterial <file.mtlx>
     // [<material name>]`). With no such file the first word is the path, as before.
+    // `applymaterial $NAME`: the file an environment variable names (a content library's preset
+    // is vendor content, no test asset, so a script names none of its own: `fithair`'s rule).
     const auto located = [&s](const QString& name) { return s.runOrAssetPath(name); };
-    QString    path = located(words[1]);
+    const bool byVariable = words[1].startsWith(QLatin1Char('$'));
+    QString    path = byVariable ? qEnvironmentVariable(words[1].mid(1).toUtf8().constData()) : located(words[1]);
     int     pathWords = 1;
-    for (int count = static_cast<int>(words.size()) - 1; count > 1; --count) {
+    for (int count = static_cast<int>(words.size()) - 1; count > 1 && !byVariable; --count) {
         const QString candidate = located(words.mid(1, count).join(QLatin1Char(' ')));
         if (QFileInfo(candidate).isFile()) {
             path = candidate;

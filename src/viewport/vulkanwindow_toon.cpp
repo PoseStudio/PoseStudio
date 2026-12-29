@@ -571,11 +571,18 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
     QElapsedTimer               clock;
     VulkanRenderer::CartoonImage image;
     clock.start();
+    // THE PICTURE'S LOOK is a render's — the camera's share with the scene's post processing,
+    // which the viewport leaves out — and where the post processing changes anything in a Cartoon
+    // picture (anything but its defaults: the bloom is no part of one) the picture is drawn once
+    // more with it switched off, for the Render window's Compare on its Post Processing tab.
+    const CameraLook look = renderLook();
+    const CameraLook unprocessed = lookWithPost(look, postSettingsOff());
+    const bool       postApplied = !(m_deferred.post == PostSettings());
     try {
         // (With its COMPARISON, the same view as the PBR Shaded mode draws it: the Render window's
         // Compare shows it while held. One more draw, a few hundredths of a second to a few tenths.)
         if (!m_renderer->renderCartoon(static_cast<uint32_t>(width), static_cast<uint32_t>(height), cartoonSupersample(),
-                                       transparent, image, /*comparison=*/true)) {
+                                       transparent, image, /*comparison=*/true, &look, postApplied ? &unprocessed : nullptr)) {
             return fail(tr("There is nothing to render."));
         }
     } catch (const VulkanError& e) {
@@ -592,6 +599,8 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
     out.linear = std::move(image.rgba);
     out.comparison = std::move(image.comparison);
     out.comparisonTonemap = image.comparisonTonemap;
+    out.unprocessed = std::move(image.unprocessed);
+    out.postApplied = postApplied;
     requestUpdate(); // (the viewport's own frame again: its frame slot was the picture's meanwhile)
     return true;
 }

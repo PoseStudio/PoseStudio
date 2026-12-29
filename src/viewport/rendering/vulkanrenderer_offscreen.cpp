@@ -18,6 +18,7 @@
 #include "vulkanrenderer.h"
 
 #include "vulkanrenderer_detail.h"
+#include "scene/colorlut.h" // ColorLut (the color grading table the post chain is handed)
 
 #include "attachmentimage.h"
 #include "renderpassbuilder.h"
@@ -270,13 +271,26 @@ bool VulkanRenderer::renderSplatLayers(uint32_t width, uint32_t height, bool cut
 }
 
 bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out,
-                                   bool comparison) {
+                                   bool comparison, const CameraLook* look, const CameraLook* unprocessed) {
     if (width == 0 || height == 0) {
         return false;
     }
     // No frame is in flight while this runs: frame slot 0's camera block and pose buffers are this
     // picture's for its length, and the next frame writes its own again.
     vkDeviceWaitIdle(m_context.device());
+
+    // THE PICTURE'S LOOK: a render's where it is given (the post processing is part of a render's
+    // picture and no part of the viewport's), the viewport's put back afterwards. Only the member
+    // is swapped: the viewport's post chain keeps its own color LUT (the picture's chain is
+    // handed the picture's, renderCartoonAt).
+    struct LookState {
+        CameraLook& member;
+        CameraLook  kept;
+        ~LookState() { member = std::move(kept); }
+    } keepLook{m_cameraLook, m_cameraLook};
+    if (look != nullptr) {
+        m_cameraLook = *look;
+    }
 
     // The scene as a PICTURE in the cartoon mode, whatever the viewport shows — put back when the
     // picture is made (or could not be).
@@ -307,7 +321,7 @@ bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersam
     }
     for (;; --factor) {
         try {
-            renderCartoonAt(width, height, factor, transparent, comparison, out);
+            renderCartoonAt(width, height, factor, transparent, comparison, unprocessed, out);
             return true;
         } catch (const VulkanError&) {
             if (factor <= 1) {
@@ -319,7 +333,7 @@ bool VulkanRenderer::renderCartoon(uint32_t width, uint32_t height, int supersam
 }
 
 void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent,
-                                     bool comparison, CartoonImage& out) {
+                                     bool comparison, const CameraLook* unprocessed, CartoonImage& out) {
     const uint32_t   slot = 0;
     const uint32_t   factor = static_cast<uint32_t>(supersample);
     const VkExtent2D extent{width * factor, height * factor};
@@ -335,6 +349,9 @@ void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supers
     PictureTarget picture = makePictureTarget(m_context, extent);
     PostProcess   post(m_context, picture.pass.get(), postSources(target, *m_outlineMask), extent, postShaders(shaders));
     ToonLines     toon(m_context, post.targetPass(), toonSources(target, post), extent, toonShaders(shaders, m_context));
+    if (m_cameraLook.lut != nullptr) {
+        post.setLut(m_cameraLook.lut->rgb.data(), m_cameraLook.lut->size); // the look's color LUT, for this chain
+    }
 
     // The viewport's view through the picture's shape (the camera's height is the render's).
     Camera camera = m_camera;
@@ -381,6 +398,13 @@ void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supers
                 PostProcess::CompositeOptions options; // (no sRGB encode: the picture is read back linear)
                 target.photoUvScale(options.photoUvScale);
                 options.edgeMode = kSplatEdgeBlend ? target.coverageMode() : 0;
+                // The picture wears the look: the camera's white balance and the post
+                // processing's lens effects. (A transparent picture's coverage is the difference
+                // of two draws, so only what is linear in the backdrop is in them; the rest goes
+                // on the finished picture, below — as the film grain always does: drawn into the
+                // supersampled picture its grains would be averaged away.)
+                lookInto(options, transparent ? lookBeforeMatte(m_cameraLook) : lookWithoutGrain(m_cameraLook),
+                         photoGlow(), m_cameraLook.details());
                 const bool bloom = sceneBloom(true, options.bloomStrength);
                 post.recordComposite(cmd, tonemap, bloom, /*outlineWidthPx=*/0.0f, options);
                 vkCmdEndRenderPass(cmd);
@@ -415,6 +439,45 @@ void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supers
     out.height = height;
     out.supersample = supersample;
     averageDown(overBlack, overWhite, width, height, factor, out.rgba);
+    // The rest of the look on the finished picture (cameralook.h): the film grain, and on a
+    // transparent picture everything lookAfterMatte names, with a fisheye's surround as nothing
+    // rather than black.
+    // (@p tonemapped: the picture holds the scene's light and is shown through the tone map — the
+    // transparent comparison's; every other picture here holds the colors shown.)
+    const auto finishLook = [&](std::vector<float>& rgba, bool tonemapped) {
+        if (rgba.empty()) {
+            return;
+        }
+        applyCameraLook(rgba.data(), static_cast<int>(width), static_cast<int>(height),
+                        transparent ? lookAfterMatte(m_cameraLook) : lookGrainAlone(m_cameraLook), /*bendFisheye=*/true,
+                        /*bloom=*/nullptr, tonemapped);
+        if (transparent) {
+            clearLensSurround(rgba.data(), static_cast<int>(width), static_cast<int>(height), m_cameraLook, static_cast<int>(factor));
+        }
+    };
+    finishLook(out.rgba, /*tonemapped=*/false);
+
+    // 3b. THE PICTURE BEFORE POST PROCESSING (the Render window's Compare on its Post Processing
+    // tab): the same draws through @p unprocessed — the camera's white balance and fisheye, the
+    // post processing switched off — in the cartoon mode still, before the comparison changes it.
+    // The picture's chain keeps the look's color LUT: the unprocessed look has none, so the
+    // composite reads it at a strength of 0. A picture the device cannot draw costs the render
+    // nothing: it stands, with no such picture.
+    out.unprocessed.clear();
+    if (unprocessed != nullptr) {
+        CameraLook rendered = m_cameraLook;
+        m_cameraLook = *unprocessed;
+        try {
+            draws(/*tonemap=*/false, transparent ? &black : nullptr, &white);
+            readBack(overBlack, overWhite);
+            averageDown(overBlack, overWhite, width, height, factor, out.unprocessed);
+            finishLook(out.unprocessed, /*tonemapped=*/false);
+        } catch (const VulkanError&) {
+            vkDeviceWaitIdle(m_context.device());
+            out.unprocessed.clear();
+        }
+        m_cameraLook = std::move(rendered);
+    }
 
     // 4. THE COMPARISON (the Render window's Compare): the same view, targets and supersampling,
     // in the PBR Shaded mode — the viewport's photoreal picture of what was cartooned. In a submit
@@ -435,8 +498,10 @@ void VulkanRenderer::renderCartoonAt(uint32_t width, uint32_t height, int supers
             if (transparent) {
                 averageDownUntoned(overBlack, overWhite, width, height, factor, aces, out.comparison);
                 out.comparisonTonemap = aces;
+                finishLook(out.comparison, /*tonemapped=*/aces);
             } else {
                 averageDown(overBlack, nullptr, width, height, factor, out.comparison);
+                finishLook(out.comparison, /*tonemapped=*/false);
             }
         } catch (const VulkanError&) {
             vkDeviceWaitIdle(m_context.device());

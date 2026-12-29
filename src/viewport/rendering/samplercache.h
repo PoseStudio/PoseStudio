@@ -32,8 +32,8 @@
 
 namespace pose {
 
-/// The sampler parameters the engine varies. Everything else (anisotropy off — the feature isn't
-/// enabled on the device — unnormalized coordinates off, zero LOD bias) is fixed.
+/// The sampler parameters the engine varies. Everything else (unnormalized coordinates off, zero
+/// LOD bias) is fixed.
 struct SamplerDesc {
     VkFilter             filter = VK_FILTER_LINEAR;                      // mag + min
     VkSamplerMipmapMode  mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;   // irrelevant at maxLod 0
@@ -42,18 +42,23 @@ struct SamplerDesc {
     bool                 compare = false;
     VkCompareOp          compareOp = VK_COMPARE_OP_NEVER;
     float                maxLod = 0.0f;
+    /// ANISOTROPIC filtering, as far as the device goes (SamplerCache::setMaxAnisotropy; plain
+    /// trilinear on a device without the feature): a surface seen at a slant is read along its
+    /// long axis at the detail of its short one, where trilinear alone reads it at the long
+    /// axis's — blurred. For model textures.
+    bool                 anisotropic = false;
 
     bool operator==(const SamplerDesc& o) const {
         return filter == o.filter && mipmapMode == o.mipmapMode && addressMode == o.addressMode &&
                borderColor == o.borderColor && compare == o.compare && compareOp == o.compareOp &&
-               maxLod == o.maxLod;
+               maxLod == o.maxLod && anisotropic == o.anisotropic;
     }
 
     // --- The engine's presets -----------------------------------------------------------------
     /// Linear, clamp-to-edge, no mips: the screen-sized targets the post passes sample (HDR
     /// resolve, outline mask, bloom/SSS) and the single-level BRDF LUT.
     static SamplerDesc linearClamp();
-    /// Linear + trilinear mips, REPEAT: model textures (UV-wrapping material maps).
+    /// Linear + trilinear mips, REPEAT, anisotropic: model textures (UV-wrapping material maps).
     static SamplerDesc linearRepeatMipmapped();
     /// Linear + trilinear mips, clamp-to-edge: the prefiltered specular cubemap (mip = roughness).
     static SamplerDesc linearClampMipmapped();
@@ -73,6 +78,12 @@ class SamplerCache {
 public:
     explicit SamplerCache(VkDevice device) : m_device(device) {}
 
+    /// The most anisotropy a sampler that asks for it gets (VulkanContext, at device creation:
+    /// the device's limit, at most kMaxAnisotropy, where the samplerAnisotropy feature was
+    /// enabled; 0 = none, the default). Before the first get().
+    void setMaxAnisotropy(float most) { m_maxAnisotropy = most; }
+    static constexpr float kMaxAnisotropy = 16.0f;
+
     SamplerCache(const SamplerCache&) = delete;
     SamplerCache& operator=(const SamplerCache&) = delete;
 
@@ -81,6 +92,7 @@ public:
 
 private:
     VkDevice                                          m_device;
+    float                                             m_maxAnisotropy = 0.0f;
     std::vector<std::pair<SamplerDesc, UniqueSampler>> m_samplers; // a handful of entries: linear scan
 };
 

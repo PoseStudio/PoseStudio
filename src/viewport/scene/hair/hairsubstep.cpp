@@ -95,6 +95,14 @@ const bool kAirAbsolute = pose::envSet("POSESTUDIO_HAIR_AIR_ABSOLUTE") || kAirAs
 const bool kAirDragAll = pose::envSet("POSESTUDIO_HAIR_AIR_DRAG_ALL");
 const float kStaticFrictionUsed = kSlippery ? 0.6f : kStaticFriction;
 const float kSlidingFrictionUsed = kSlippery ? 0.4f : kSlidingFriction;
+/// A rope moved as a lock is — a lock's grip on the skin and a lock's fold limit
+/// (POSESTUDIO_HAIR_ROPE_AS_LOCK; kRopeStaticFriction's note) — and the rope's own numbers
+/// (POSESTUDIO_HAIR_ROPE_FRICTION: the static one, the sliding 0.6 of it; POSESTUDIO_HAIR_ROPE_BEND:
+/// radians per metre).
+const bool  kRopeAsLock = pose::envSet("POSESTUDIO_HAIR_ROPE_AS_LOCK");
+const float kRopeStaticUsed = pose::envNonEmptyOr("POSESTUDIO_HAIR_ROPE_FRICTION", kRopeStaticFriction);
+const float kRopeSlidingUsed = pose::envSet("POSESTUDIO_HAIR_ROPE_FRICTION") ? 0.6f * kRopeStaticUsed : kRopeSlidingFriction;
+const float kRopeBendUsed = pose::envNonEmptyOr("POSESTUDIO_HAIR_ROPE_BEND", kRopeMostBendPerMetre);
 /// ... no fold limit (POSESTUDIO_HAIR_NO_FOLD_LIMIT).
 const bool kNoFoldLimit = pose::envSet("POSESTUDIO_HAIR_NO_FOLD_LIMIT");
 /// ... no pinch: the margins kept in a crease of the skin narrower than they are
@@ -179,6 +187,8 @@ private:
     /// between the floor and the skin was pushed OUT of the skin by its own squash.)
     float marginHead(std::size_t n) const { return givenWay(headMargin[n], n); }
     float marginBody(std::size_t n) const { return givenWay(bodyMargin[n], n); }
+    /// Whether the guide is a ROPE and moves as one (a braid: kRopeStaticFriction's note).
+    bool isRope() const { return guide.rope && !kRopeAsLock; }
     float givenWay(float margin, std::size_t n) const { return margin > 0.0f || kSquashAllMargins ? margin * (1.0f - squash[n]) : margin; }
     /// Where follow-the-leader puts node @p n: at its segment's length from the node before it,
     /// toward where it stands — turned back to THE FOLD LIMIT if it turns further from the segment
@@ -640,7 +650,7 @@ glm::vec3 Sim::Substep::place(std::size_t n) const {
         const float     beforeLen = glm::length(before);
         if (beforeLen > 1.0e-9f) {
             const glm::vec3 was = before / beforeLen;
-            const float     most = std::min(kMostBend, kMostBendPerMetre * len);
+            const float     most = std::min(kMostBend, (isRope() ? kRopeBendUsed : kMostBendPerMetre) * len);
             const float     limit = std::min(kFoldMost, styleTurn[n - 1] + most);
             const float     c = glm::dot(was, dir);
             if (c < std::cos(limit)) {
@@ -725,10 +735,11 @@ void Sim::Substep::follow() {
                             const glm::vec3 slip = placed - x[n] - carried[n];
                             const glm::vec3 slipAcross = slip - normal[n] * glm::dot(slip, normal[n]);
                             const float     slipLen = glm::length(slipAcross);
-                            if (slipLen <= kStaticFrictionUsed * pushLen) {
+                            // (A ROPE slides where loose hair clings: kRopeStaticFriction's note.)
+                            if (slipLen <= (isRope() ? kRopeStaticUsed : kStaticFrictionUsed) * pushLen) {
                                 friction[n] = -slipAcross;
                             } else {
-                                friction[n] = -slipAcross * (kSlidingFrictionUsed * pushLen / slipLen);
+                                friction[n] = -slipAcross * ((isRope() ? kRopeSlidingUsed : kSlidingFrictionUsed) * pushLen / slipLen);
                             }
                             q += friction[n];
                         }

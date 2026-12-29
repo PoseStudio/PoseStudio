@@ -178,6 +178,28 @@ renderapi::Camera renderCamera(const Camera& camera) {
     std::copy(glm::value_ptr(cameraToWorld), glm::value_ptr(cameraToWorld) + 16, out.cameraToWorld);
     out.fovY = camera.fovY();
     out.orthoHeight = camera.orthographic() ? camera.orthographicHeight() : 0.0f;
+    // A scene camera's lens (Camera::setLens; the viewport's own views have none of it): the
+    // field of view of the picture's larger side — the render may have another shape than the
+    // viewport, and the engine fits the lens to its own picture —, the shift, and the aperture.
+    // An ORTHOGRAPHIC scene camera's picture is as wide, along its larger side, as that lens
+    // sees at the orbit's distance (its focus distance).
+    const bool sceneLens = camera.lensFit() == Camera::FovFit::LargerSide;
+    if (!camera.orthographic() && sceneLens) {
+        out.fovLargerSide = camera.lensFov();
+    } else if (camera.orthographic() && sceneLens) {
+        out.orthoLargerSide = 2.0f * camera.distance() * std::tan(0.5f * camera.lensFov());
+    }
+    if (!camera.orthographic() || sceneLens) {
+        out.shiftX = camera.shiftX();
+        out.shiftY = camera.shiftY();
+        const Camera::Aperture& aperture = camera.aperture();
+        out.apertureRadius = std::max(aperture.radius, 0.0f);
+        // (… measured from where the engine's camera starts: see `behind` above.)
+        out.focusDistance = std::max(aperture.focusDistance, 0.01f) + std::max(camera.orthoBehind(), 0.0f);
+        out.apertureBlades = aperture.blades;
+        out.apertureRotation = aperture.bladeRotation;
+        out.apertureRatio = std::max(aperture.ratio, 0.01f);
+    }
     return out;
 }
 

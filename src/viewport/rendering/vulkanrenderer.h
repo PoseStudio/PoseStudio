@@ -53,6 +53,7 @@
 #define VULKANRENDERER_H
 
 #include "camera.h"
+#include "cameralook.h"
 #include "decodedimage.h"
 #include "gpuframetimer.h"
 #include "selectionstyle.h"
@@ -168,6 +169,11 @@ public:
         /// scene's tonemap is on (`comparisonTonemap`). Empty where it was not asked for.
         std::vector<float> comparison;
         bool               comparisonTonemap = false;
+        /// THE PICTURE BEFORE POST PROCESSING (the Render window's Compare on its Post Processing
+        /// tab): the same cartoon picture drawn through the look renderCartoon's @p unprocessed
+        /// names, laid out and encoded as `rgba`. Empty where it was not asked for, or could not
+        /// be drawn.
+        std::vector<float> unprocessed;
     };
     /// Draws it, offscreen, through the viewport camera as a picture of @p width × @p height
     /// frames it (the camera's height kept), at @p supersample times that size each way and
@@ -181,8 +187,12 @@ public:
     /// scene is put into the cartoon mode and a clean frame for the picture's length and put
     /// back, whatever the outcome. @p comparison also draws CartoonImage::comparison (the PBR
     /// Shaded mode's picture of the same view: one more draw of the scene, in a submit of its own).
+    /// THE PICTURE'S LOOK is @p look where one is given — a render's: the camera's white balance
+    /// and fisheye with the scene's post processing, which the viewport's own look leaves out —
+    /// else the viewport's (cameraLook()); the viewport's is put back afterwards. @p unprocessed
+    /// also draws CartoonImage::unprocessed through that look (the post processing switched off).
     bool renderCartoon(uint32_t width, uint32_t height, int supersample, bool transparent, CartoonImage& out,
-                       bool comparison = false);
+                       bool comparison = false, const CameraLook* look = nullptr, const CameraLook* unprocessed = nullptr);
 
     /// Records the new physical-pixel size; the actual swapchain rebuild is deferred to
     /// the next drawFrame() so a burst of resize events coalesces into one rebuild.
@@ -221,6 +231,14 @@ public:
     /// highlight's to the Scene's camera block. Takes effect at the next frame; at an outline
     /// opacity of 0 the outline's mask pass is skipped altogether.
     void setSelectionStyle(const SelectionStyle& style);
+    /// THE PICTURE'S LOOK (scene/cameralook.h): the white balance and fisheye of the scene camera
+    /// the viewport looks through, and the scene's post processing — the lens effects, the film
+    /// grain and the bloom. The desktop's composite and a Cartoon render's draw the picture
+    /// through it (composite.frag); a VR eye and the mirror take its BLOOM alone. Until the
+    /// window has set one the look is a default one: nothing, and no bloom.
+    /// (A look with another color LUT uploads it: the device is made idle for that.)
+    void              setCameraLook(const CameraLook& look);
+    const CameraLook& cameraLook() const { return m_cameraLook; }
 
     /// Exposed so the window's input handlers can drive the view (orbit/pan/dolly).
     Camera& camera() { return m_camera; }
@@ -334,10 +352,14 @@ private:
                         bool floorShadow, VkDescriptorSet tracedSet = VK_NULL_HANDLE);
     /// renderCartoon at one supersampling factor (throws where the device cannot hold it).
     void renderCartoonAt(uint32_t width, uint32_t height, int supersample, bool transparent, bool comparison,
-                         CartoonImage& out);
+                         const CameraLook* unprocessed, CartoonImage& out);
     /// Whether this frame's composite adds the bloom target, and by how much: the PBR mode's
     /// bloom, or the cartoon renderer's Glow (recordScenePasses rendered it under the same rule).
     bool sceneBloom(bool postEffects, float& strength) const;
+    /// Whether the photoreal modes' GLOW passes run for a picture of the look (its bloom, its
+    /// halation, or both: PostProcess::recordGlow) — what recordScenePasses, the Rendered mode and
+    /// a composite's lookInto all go by.
+    bool photoGlow() const;
     /// THE RENDERED MODE's half of the frame graph, in place of recordScenePasses: the outline
     /// mask, then the HDR scene pass holding the path-traced picture and the line overlays over
     /// it, then the photo pass (no shadow map, no meshes, no grid, no subsurface blur, no bloom —
@@ -372,6 +394,7 @@ private:
     bool                             m_tracedShown = false; // see setTracedShown
     float                            m_uiScale = 1.0f; // see setUiScale
     SelectionStyle                   m_selectionStyle;  // see setSelectionStyle
+    CameraLook                       m_cameraLook;      // see setCameraLook
 
     // GPU timestamps (lastGpuTimings): a timer slot per desktop frame in flight and one for the
     // VR frame, each read back after its own fence.

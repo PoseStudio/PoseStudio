@@ -64,6 +64,12 @@ GeometryData parseGeometry(const nlohmann::json& g) {
         }
     }
 
+    if (const auto groupsIt = g.find("polygon_groups"); groupsIt != g.end()) {
+        for (const auto& s : valuesArray(*groupsIt)) {
+            out.faceGroups.push_back(s.is_string() ? s.get<std::string>() : std::string());
+        }
+    }
+
     const nlohmann::json& polys = valuesArray(*polyIt);
     const auto vertCount = static_cast<uint32_t>(out.positions.size());
     out.faces.reserve(polys.size());
@@ -79,6 +85,7 @@ GeometryData parseGeometry(const nlohmann::json& g) {
         // A material index that is no number: the face goes to zone 0, as one whose index names
         // no zone does (subdivision's zoneOf) — the polygon is part of the surface either way.
         f.material = p[1].is_number() ? p[1].get<int>() : 0;
+        f.group = p[0].is_number() ? p[0].get<int>() : -1;
         f.count = n;
         f.sourceIndex = polyIndex;
         bool valid = true;

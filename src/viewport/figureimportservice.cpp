@@ -15,7 +15,9 @@
 #include "import/figure/figureimporter.h"
 #include "import/figure/figuremodel.h" // toModelData: units, materials, the figure on the floor
 #include "rendering/vulkanrenderer.h"
+#include "ikrig.h"
 #include "scene/model.h"
+#include "scene/modelhair.h" // findHairRopes: a fitted hairstyle's braids
 #include "scene/scene.h"
 
 #include "figurecontentroots.h" // the content folders the user has located (core/)
@@ -191,6 +193,14 @@ void logShape(const ShapeReport& shape) {
     for (const std::string& missing : shape.missing) {
         qWarning().noquote() << "[figure] shape: NOT applied —" << QString::fromStdString(missing);
     }
+    if (!shape.hidden.empty()) {
+        // The parts the preset hides (a hairstyle's unused styles): left out, and said.
+        QStringList parts;
+        for (const ShapeReport::HiddenPart& part : shape.hidden) {
+            parts << QStringLiteral("%1 (%2 polygons)").arg(QString::fromStdString(part.id)).arg(part.polygons);
+        }
+        qInfo().noquote() << QStringLiteral("[figure] parts the file hides, left out: %1").arg(parts.join(QStringLiteral(", ")));
+    }
 }
 
 // One import attempt with a fixed set of content roots: roots -> FigureImporter::load ->
@@ -327,10 +337,22 @@ bool FigureImportService::attachInto(VulkanRenderer& renderer, const QString& pa
         FigureImporter importer;
         FigureData     wearable = importer.loadWearable(path.toStdString(), roots, *basis);
         progress.parsed();
+        if (!wearable.shape.hidden.empty()) {
+            QStringList parts;
+            for (const ShapeReport::HiddenPart& part : wearable.shape.hidden) {
+                parts << QStringLiteral("%1 (%2 polygons)").arg(QString::fromStdString(part.id)).arg(part.polygons);
+            }
+            qInfo().noquote() << QStringLiteral("[figure] parts the wearable's file hides, left out: %1")
+                                     .arg(parts.join(QStringLiteral(", ")));
+        }
         for (const std::string& skipped : wearable.skipped) {
             qWarning("[figure] left out of the wearable: %s", skipped.c_str());
         }
         ModelData data = toModelData(std::move(wearable), nullptr, basis.get());
+        // A BRAID's chain of bones is a rope the braid hangs from (scene/modelhair.h): found now,
+        // before the cards are rounded and the model made. (Her bones come first, in her order.)
+        const IkRig* rig = figure->armature().ikRig();
+        findHairRopes(data, basis->bones.size(), rig != nullptr ? rig->sizeScale() : 1.0f);
         // (A suffix of the import's LOG line, not interface text: never translated.)
         const QString counts = QStringLiteral(", %1 zones, fitted onto model %2").arg(data.meshes.size()).arg(figureIndex);
         ModelImportService::uploadModelData(renderer, data, progress, "hair ", path, counts, figureIndex);

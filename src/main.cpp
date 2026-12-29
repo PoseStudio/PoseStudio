@@ -23,6 +23,7 @@
 #include "menumanager.h"
 #include "materialpanel.h"
 #include "softbodypanel.h"
+#include "camerapanel.h"
 #include "lightspanel.h"
 #include "splashoverlay.h"
 #include "whatsnewdialog.h"
@@ -164,6 +165,8 @@ int main(int argc, char *argv[]) {
     sidePanel->addTab(environmentTab, QObject::tr("Environment"));
     // The Lights tab: the scene's light objects — point, spot, area and sun lights (see LightsPanel).
     sidePanel->addTab(new pose::LightsPanel(viewport), QObject::tr("Lights"));
+    // The Camera tab: the scene's cameras, each with a real camera's settings (see CameraPanel).
+    sidePanel->addTab(new pose::CameraPanel(viewport), QObject::tr("Camera"));
     // (The Cartoon tab — the cartoon renderer's settings — is the Render window's since
     // 2026-12-12: MenuManager::openRenderWindow hands it over.)
     // Developer lever: POSESTUDIO_TAB=<title> starts on that side tab (the scripted test's

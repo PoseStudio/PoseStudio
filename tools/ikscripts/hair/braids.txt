@@ -1,0 +1,128 @@
+# hair/braids.txt — BRAIDS: hair bound into ropes, fitted onto a figure.
+#
+# Run by run_extra.sh with
+#   POSESTUDIO_HAIR_BRAIDS         a hairstyle preset with braids that hang (plaits, box braids,
+#                                  dreadlocks: on chains of its own bones, or modelled as tubes)
+#   POSESTUDIO_HAIR_BRAIDS_FIGURE  the figure it was made for (optional: POSESTUDIO_TEST_FIGURE)
+# (vendor content, never a test asset: SKIPPED while the first is unset).
+#
+# What it holds: a braid hangs as a ROPE and stays whole. Until 2026-12-27 a braid fell apart when
+# she was posed: hair was hung from the HEAD — a lock's root rides the head, a short lock rides it
+# whole, a solid piece keeps its file's skin — and a braid is hair bound into one body that does
+# not grow from the scalp link by link. Its links were left in a trail in the air where the braid
+# had been, its beads, ties and end tufts with them. Now a braid is read as a rope — from the
+# hairstyle's own chain of bones (hair/hairropes.h) or from its own shape (hair/hairbraids.cpp) —
+# with a guide of its own, everything on it bound to it, and what sits on it riding it.
+#   hairropeshung  the ropes that hang
+#   hairstray      the hair's vertices more than 10 cm from the head that hang from NOTHING (they
+#                  ride the head, or keep their file's skin: what a braid that falls apart is made of)
+# POSESTUDIO_HAIR_NO_BONE_ROPES=1 POSESTUDIO_HAIR_NO_TUBE_ROPES=1 POSESTUDIO_HAIR_NO_RIDERS=1 is the
+# hair as before: the rope, stray and depth lines fail (on the two hairstyles they were set on:
+# 1,725 and 100,365 stray vertices, and 53 and 44 mm of hair inside her with the head tilted back).
+#
+# The shots are to LOOK at: every braid in one piece in every pose, hanging straight down or lying
+# on her, its beads and its end with it, nothing left in the air.
+
+wait 30
+jointstyle 5b87cc 0
+fithair $POSESTUDIO_HAIR_BRAIDS
+wait 90
+expect wearables == 1
+expect hairropeshung > 0
+expect hairstray < 50
+select -1
+view back
+closeup chestUpper 0.45
+shot 01_rest_back
+
+# 1. BOWED: the head, the neck and the chest forward — the braids hang down in front of her
+fk head 0 0 0
+dial forward 80
+fk neckUpper 0 0 0
+dial forward 80
+fk chestUpper 0 0 0
+dial forward 60
+wait 300
+expect hairmoving == 0
+expect hairdepth < 3
+select -1
+view right
+closeup chestUpper 0.45
+shot 02_bowed_side
+view back
+closeup chestUpper 0.45
+shot 03_bowed_back
+
+# 2. A DEEP BOW: the whole trunk forward — they hang past her head
+fk abdomenLower 0 0 0
+dial forward 100
+fk abdomenUpper 0 0 0
+dial forward 100
+fk chestLower 0 0 0
+dial forward 100
+wait 300
+expect hairdepth < 3
+select -1
+view right
+closeup chestUpper 0.6
+shot 04_deepbow_side
+view front
+orbit 35 10
+closeup chestUpper 0.6
+shot 05_deepbow_quarter
+
+# 3. THE HEAD BACK: the braids of the back hang clear of her, the others lie on her
+reset
+wait 200
+fk head 0 0 0
+dial forward -100
+fk neckUpper 0 0 0
+dial forward -100
+fk chestUpper 0 0 0
+dial forward -40
+wait 300
+expect hairmoving == 0
+expect hairdepth < 3
+select -1
+view right
+closeup chestUpper 0.45
+shot 06_back_side
+
+# 4. TO THE SIDE, and the head turned
+reset
+wait 200
+fk head 0 0 0
+dial side 100
+fk neckUpper 0 0 0
+dial side 100
+fk chestUpper 0 0 0
+dial side 100
+fk abdomenUpper 0 0 0
+dial side 100
+wait 300
+expect hairdepth < 3
+select -1
+view back
+closeup chestUpper 0.5
+shot 07_side_back
+fk head 0 0 0
+dial twist 100
+wait 240
+expect hairdepth < 3
+select -1
+view back
+orbit 40 10
+closeup chestUpper 0.5
+shot 08_side_turned
+
+# 5. BACK AS SHE WAS: the braids hang as modelled again
+reset
+wait 240
+expect hairmoving == 0
+expect hairdepth < 3
+expect hairstray < 50
+select -1
+view back
+closeup chestUpper 0.45
+shot 09_reset_back
+report END

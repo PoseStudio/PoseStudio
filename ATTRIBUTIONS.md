@@ -53,6 +53,12 @@ are photographs from [Wikimedia Commons](https://commons.wikimedia.org/) that th
 dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 Thanks to the photographers.
 
+The stock color LUTs (`LUTs/PoseStudio`: the `.cube` tables the Post Processing tab's Color LUT
+list offers) are PoseStudio's own: `tools/luts/make_stock_luts.py` writes each from a formula in
+that file, and they are dedicated to the public domain under
+[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). No table of anybody else's is
+among them.
+
 Each source's folder carries its license as `license.txt`. The `.psm` material files themselves,
 and the Poly Haven materials' icons, were made with PoseStudio for PoseStudio.
 

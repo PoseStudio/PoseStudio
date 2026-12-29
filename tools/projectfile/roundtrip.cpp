@@ -1274,6 +1274,294 @@ void checkView() {
           "view: a view that is no object rejects the file");
 }
 
+/// THE SCENE CAMERAS AND THE VIEWS (scene/scenecamera.h; ProjectDocument::cameras / ::views): a
+/// project carries every camera with all of its settings, which view the viewport showed, and
+/// where each of the seven built-in views stood — and a project from before them opens as it
+/// always did.
+void checkCameras() {
+    std::string error;
+
+    // A camera's every field, a default one, and the views: there and back.
+    ProjectDocument in = makeDoc();
+    pose::SceneCamera portrait;
+    portrait.name = "Portrait, 85 mm";
+    portrait.position = glm::vec3(-0.75f, 1.5f, 3.25f);
+    portrait.turnDeg = -12.5f;
+    portrait.tiltDeg = 4.25f;
+    portrait.rollDeg = 90.0f;
+    portrait.focalLengthMm = 85.0f;
+    portrait.sensorWidthMm = 23.6f;
+    portrait.shiftX = -0.125f;
+    portrait.shiftY = 0.25f;
+    portrait.clipNear = 0.125f;
+    portrait.clipFar = 250.0f;
+    portrait.depthOfField = true;
+    portrait.fStop = 1.4f;
+    portrait.focusDistance = 3.5f;
+    portrait.blades = 7;
+    portrait.bladeRotationDeg = 15.0f;
+    portrait.anamorphic = 1.5f;
+    portrait.exposureMode = pose::CameraExposure::Manual;
+    portrait.projection = pose::CameraProjection::Fisheye;
+    portrait.bladeCurvature = 0.75f;
+    portrait.temperatureK = 3200.0f;
+    portrait.tint = -0.25f;
+    portrait.shutterSpeed = 250.0f;
+    portrait.iso = 400.0f;
+    portrait.exposureCompensation = -0.5f;
+    pose::SceneCamera plain;
+    plain.name = "Camera 2";
+    in.cameras = {portrait, plain};
+    in.views.present = true;
+    in.views.current = "camera";
+    in.views.camera = 1;
+    for (int slot = 0; slot < pose::kProjectViewCount; ++slot) {
+        pose::ProjectViewFraming& f = in.views.framings[static_cast<std::size_t>(slot)];
+        f.present = true;
+        f.target = glm::vec3(0.25f * static_cast<float>(slot), 1.0f, -0.5f);
+        f.yaw = 0.125f * static_cast<float>(slot);
+        f.pitch = 0.0625f * static_cast<float>(slot);
+        f.distance = 2.0f + static_cast<float>(slot);
+        f.roll = -0.25f * static_cast<float>(slot);
+    }
+    ProjectDocument out;
+    const bool      written = pose::writeProjectFile(path("cameras.pss"), in);
+    const bool      read = written && pose::readProjectFile(path("cameras.pss"), out, error);
+    check(read && out.cameras.size() == 2 && out.cameras[0] == portrait && out.cameras[1] == plain,
+          "cameras: every setting of a camera comes back (placement, lens, projection, depth of field, exposure, white balance), and a default one, in order");
+    bool framingsBack = read && out.views.present && out.views.current == "camera" && out.views.camera == 1;
+    for (int slot = 0; framingsBack && slot < pose::kProjectViewCount; ++slot) {
+        const pose::ProjectViewFraming& a = in.views.framings[static_cast<std::size_t>(slot)];
+        const pose::ProjectViewFraming& b = out.views.framings[static_cast<std::size_t>(slot)];
+        framingsBack = b.present && vec3Equal(a.target, b.target) && a.yaw == b.yaw && a.pitch == b.pitch &&
+                       a.distance == b.distance && a.roll == b.roll;
+    }
+    check(framingsBack, "views: the view shown, the camera looked through and where each of the seven views stood come back");
+    check(read && out.figures.size() == in.figures.size() && out.lights == in.lights,
+          "cameras: ... and the rest of the document with them");
+    const std::string text = written ? fileBytes(path("cameras.pss")) : std::string();
+    check(text.find("\"cameras\"") != std::string::npos && text.find("\"views\"") != std::string::npos &&
+              text.find("\"focalLengthMm\"") != std::string::npos && text.find("\"perspective\"") != std::string::npos &&
+              text.find("\"version\": 1") != std::string::npos,
+          "cameras: the file names them under \"cameras\" and \"views\", and is still a version 1 document");
+
+    // A scene with no camera writes no list, and a project from before cameras reads as one
+    // with none and no remembered views (the opener then takes its `camera` as it always did).
+    const ProjectDocument bare = makeDoc();
+    check(bare.cameras.empty() && !bare.views.present && pose::writeProjectFile(path("nocameras.pss"), bare) &&
+              fileBytes(path("nocameras.pss")).find("\"cameras\"") == std::string::npos &&
+              fileBytes(path("nocameras.pss")).find("\"views\"") == std::string::npos,
+          "cameras: a document with none writes neither key");
+    ProjectDocument d = in;
+    check(pose::readProjectFile(path("nocameras.pss"), d, error) && d.cameras.empty() && !d.views.present,
+          "cameras: a file without them has no camera and no remembered views");
+    writeText(path("oldcamera.json"),
+              R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf"}],
+                  "camera":{"target":[0,1,0],"yaw":0.5,"pitch":0.25,"distance":3.0,"ortho":true}})");
+    d = in;
+    check(pose::readProjectFile(path("oldcamera.json"), d, error) && d.cameras.empty() && !d.views.present &&
+              d.camera.yaw == 0.5f && d.camera.distance == 3.0f && d.camera.ortho,
+          "cameras: a project from before them keeps its one framing, as it was read before");
+
+    // Defaults, numbers brought inside their limits, and keys of a later version read past.
+    writeText(path("camerasdefaults.json"),
+              R"({"format":"posestudio.project","version":1,
+                  "cameras":[{"name":"Wide","focalLengthMm":0.5,"fStop":900,"blades":2,"tiltDeg":120,"filmGrain":0.3},
+                             {"focalLengthMm":24.0,"blades":9}],
+                  "views":{"current":"front","front":{"roll":0.5},"isometric":{"yaw":1.0},"camera":0}})");
+    d = ProjectDocument();
+    const pose::SceneCamera fresh;
+    check(pose::readProjectFile(path("camerasdefaults.json"), d, error) && d.cameras.size() == 2 && d.cameras[0].name == "Wide" &&
+              d.cameras[0].focalLengthMm == pose::kCameraFocalMin && d.cameras[0].fStop == pose::kCameraFStopMax &&
+              d.cameras[0].blades == 0 && d.cameras[0].tiltDeg == 89.9f && d.cameras[0].sensorWidthMm == fresh.sensorWidthMm &&
+              d.cameras[0].position == fresh.position && d.cameras[1].focalLengthMm == 24.0f && d.cameras[1].blades == 9 &&
+              d.cameras[1].name.empty(),
+          "cameras: a missing value is the camera's default, one out of range is brought in, an unknown key is read past");
+    check(d.views.present && d.views.current == "front" && d.views.framings[3].present && d.views.framings[3].roll == 0.5f &&
+              d.views.framings[3].distance == pose::ProjectViewFraming().distance && !d.views.framings[0].present &&
+              !d.views.framings[1].present,
+          "views: a view the file says nothing of is not remembered, one it names keeps its defaults, an unknown view is read past");
+
+    // The choices are saved by their keys; a project from before the exposure modes said Manual
+    // with a switch; a key of a later version leaves the default; numbers are brought in.
+    check(text.find("\"exposureMode\": \"manual\"") != std::string::npos && text.find("\"projection\": \"fisheye\"") != std::string::npos &&
+              text.find("\"exposureMode\": \"automatic\"") != std::string::npos && text.find("\"manualExposure\"") == std::string::npos,
+          "cameras: the projection and the exposure mode are written by their names");
+    writeText(path("camerasmodes.json"),
+              R"({"format":"posestudio.project","version":1,
+                  "cameras":[{"name":"Old manual","manualExposure":true},
+                             {"name":"Old automatic","manualExposure":false},
+                             {"name":"Both","manualExposure":true,"exposureMode":"aperturePriority"},
+                             {"name":"Later","projection":"tiltshift","exposureMode":"shutterPriority","temperatureK":90000,
+                              "tint":-4,"distortion":7,"vignetteRadius":0,"lensFlare":2}]})");
+    // (The last three are the lens effects a camera carried for a day before they became the
+    // scene's post processing: keys this build reads past.)
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("camerasmodes.json"), d, error) && d.cameras.size() == 4 &&
+              d.cameras[0].exposureMode == pose::CameraExposure::Manual && d.cameras[1].exposureMode == pose::CameraExposure::Automatic &&
+              d.cameras[2].exposureMode == pose::CameraExposure::AperturePriority,
+          "cameras: a project from before the exposure modes opens Manual where its switch was on, and a named mode wins over the switch");
+    check(d.cameras.size() == 4 && d.cameras[3].projection == pose::CameraProjection::Perspective &&
+              d.cameras[3].exposureMode == pose::CameraExposure::Automatic && d.cameras[3].temperatureK == pose::kCameraTemperatureMax &&
+              d.cameras[3].tint == -1.0f,
+          "cameras: a projection or a mode this build does not know is the default one, and the white balance's numbers are brought inside their limits");
+    check(d.cameras.size() == 4 && pose::cameraExposureFactor(d.cameras[1]) == 1.0f && d.cameras[1].temperatureK == pose::kCameraDaylightK &&
+              d.cameras[1].tint == 0.0f,
+          "cameras: a camera saved before the white balance has none (daylight, no tint, a neutral exposure)");
+
+    // Malformed: the whole file is rejected, and the error says which camera and which value.
+    const auto has = [&](const char* part) { return error.find(part) != std::string::npos; };
+    const auto rejected = [&](const char* name, const char* body) {
+        writeText(path(name), std::string(R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf"}],)") + body + "}");
+        ProjectDocument bad = in;
+        error.clear();
+        return !pose::readProjectFile(path(name), bad, error) && bad.figures.empty() && bad.cameras.empty();
+    };
+    check(rejected("badcamera1.json", R"("cameras":[{"name":"A"},{"name":"B","focalLengthMm":"long"}])") &&
+              has("camera entry 2 of 2") && has("\"B\"") && has("\"focalLengthMm\""),
+          "cameras: a bad value rejects the file and names the camera's number, its name and the value");
+    check(rejected("badcamera2.json", R"("cameras":{"name":"A"})") && rejected("badcamera3.json", R"("cameras":["Camera 1"])") &&
+              rejected("badcamera4.json", R"("cameras":[{"name":7}])") && rejected("badcamera5.json", R"("cameras":[{"position":[1,2]}])") &&
+              rejected("badcamera6.json", R"("cameras":[{"focusDistance":1e39}])"),
+          "cameras: cameras that are no list, an entry that is no object, a name that is no text, a short position and a number beyond a float each reject the file");
+    check(rejected("badcamera7.json", R"("cameras":[{"projection":2}])") && has("\"projection\"") &&
+              rejected("badcamera8.json", R"("cameras":[{"exposureMode":true}])") && has("\"exposureMode\"") &&
+              rejected("badcamera9.json", R"("cameras":[{"manualExposure":"yes"}])") && rejected("badcamera10.json", R"("cameras":[{"temperatureK":"warm"}])"),
+          "cameras: a projection or an exposure mode that is no text, an old switch that is no switch and a temperature that is no number each reject the file");
+    check(rejected("badviews1.json", R"("views":{"front":{"roll":"upright"}})") && has("views") && has("\"front\"") && has("\"roll\""),
+          "views: a bad value rejects the file and names the view and the value");
+    check(rejected("badviews2.json", R"("views":[])") && rejected("badviews3.json", R"("views":{"current":3})") &&
+              rejected("badviews4.json", R"("views":{"top":[0,1,0]})") && rejected("badviews5.json", R"("views":{"camera":"second"})"),
+          "views: views that are no object, a current view that is no text, a view that is no object and a camera that is no number each reject the file");
+
+    // A camera that is no number is never written.
+    ProjectDocument broken = in;
+    broken.cameras[0].focalLengthMm = std::numeric_limits<float>::quiet_NaN();
+    std::string why;
+    check(!pose::writeProjectFile(path("nancamera.pss"), broken, &why) && !why.empty(),
+          "cameras: a camera with a value that is no number is not written, and the writer says why");
+}
+
+/// The post processing (postsettings.h): the lens effects, the bloom and the film grain are the
+/// scene's, saved as one object, each value by its key.
+void checkPostProcessing() {
+    std::string error;
+
+    // Every setting, there and back.
+    ProjectDocument in = makeDoc();
+    float           value = 0.03125f;
+    for (const pose::PostField& field : pose::kPostFields) {
+        // (A value inside every field's range that differs from field to field and from its default.)
+        in.post.*field.member = field.min + (field.max - field.min) * value;
+        value += 0.03125f;
+    }
+    // The colors (each its own), the grain's switch and the color LUT's file.
+    float shade = 0.125f;
+    for (const pose::PostColor& color : pose::kPostColors) {
+        in.post.*color.member = glm::vec3(shade, 1.0f - shade, 0.5f + shade * 0.25f);
+        shade += 0.125f;
+    }
+    in.post.coloredGrain = true;
+    in.post.lutPath = "D:/Looks/Warm Film.cube";
+    ProjectDocument out;
+    const bool      written = pose::writeProjectFile(path("post.pss"), in);
+    const bool      read = written && pose::readProjectFile(path("post.pss"), out, error);
+    bool            back = read;
+    bool            moved = true;
+    const pose::PostSettings fresh;
+    for (const pose::PostField& field : pose::kPostFields) {
+        back = back && out.post.*field.member == in.post.*field.member;
+        moved = moved && in.post.*field.member != fresh.*field.member;
+    }
+    check(back && moved, "post processing: every number comes back (the adjustments, the lens effects, the bloom, the enhancement, the grain)");
+    bool colorsBack = read;
+    bool colorsMoved = true;
+    for (const pose::PostColor& color : pose::kPostColors) {
+        colorsBack = colorsBack && out.post.*color.member == in.post.*color.member;
+        colorsMoved = colorsMoved && in.post.*color.member != fresh.*color.member;
+    }
+    check(colorsBack && colorsMoved, "post processing: the three tints, the bloom's and the halation's colors come back, each its own");
+    check(read && out.post.coloredGrain && out.post.lutPath == "D:/Looks/Warm Film.cube" && out.post == in.post,
+          "post processing: the colored grain's switch and the color LUT's file come back");
+    const std::string text = written ? fileBytes(path("post.pss")) : std::string();
+    check(text.find("\"lut\"") != std::string::npos && text.find("\"shadowTint\"") != std::string::npos &&
+              text.find("\"halationTint\"") != std::string::npos && text.find("\"coloredGrain\"") != std::string::npos &&
+              text.find("\"exposure\"") != std::string::npos && text.find("\"clarity\"") != std::string::npos,
+          "post processing: the file names the LUT, the colors, the switch and the new numbers by their keys");
+    {
+        // No LUT chosen: the file says nothing of one, and none is read.
+        ProjectDocument plain = makeDoc();
+        ProjectDocument plainOut = in;
+        const bool      ok = pose::writeProjectFile(path("postplain.pss"), plain) && pose::readProjectFile(path("postplain.pss"), plainOut, error);
+        check(ok && fileBytes(path("postplain.pss")).find("\"lut\"") == std::string::npos && plainOut.post.lutPath.empty() &&
+                  !plainOut.post.coloredGrain && plainOut.post == fresh,
+              "post processing: with no LUT chosen the file names none, and the defaults come back as the defaults");
+    }
+    check(text.find("\"postProcessing\"") != std::string::npos && text.find("\"bloomThreshold\"") != std::string::npos &&
+              text.find("\"grainSize\"") != std::string::npos && text.find("\"lensFlare\"") != std::string::npos,
+          "post processing: the file names them under \"postProcessing\", by the settings' own keys");
+    check(read && out.figures.size() == in.figures.size() && out.lights == in.lights, "post processing: ... and the rest of the document with them");
+
+    // A project from before it: the defaults (no lens effect, no grain, the bloom the viewport
+    // always had), whatever the document read into held.
+    writeText(path("nopost.json"), R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf"}]})");
+    ProjectDocument d = in;
+    bool            defaults = pose::readProjectFile(path("nopost.json"), d, error);
+    for (const pose::PostField& field : pose::kPostFields) {
+        defaults = defaults && d.post.*field.member == fresh.*field.member;
+    }
+    defaults = defaults && d.post == fresh && d.post.lutPath.empty() && !d.post.coloredGrain && d.post.shadowTint == glm::vec3(1.0f);
+    check(defaults && fresh.bloomStrength == 0.35f && fresh.filmGrain == 0.0f && fresh.distortion == 0.0f,
+          "post processing: a project that says nothing of it opens with the defaults");
+
+    // A missing value is the default, one out of range is brought in, an unknown key is read past.
+    writeText(path("postpartial.json"),
+              R"({"format":"posestudio.project","version":1,
+                  "postProcessing":{"filmGrain":7,"bloomRadius":-3,"distortion":-9,"vignetteStrength":0.5,"halation":0.25}})");
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("postpartial.json"), d, error) && d.post.filmGrain == 1.0f && d.post.bloomRadius == 0.25f &&
+              d.post.distortion == -1.0f && d.post.vignetteStrength == 0.5f && d.post.grainSize == fresh.grainSize &&
+              d.post.bloomStrength == fresh.bloomStrength && d.post.vignetteRadius == fresh.vignetteRadius,
+          "post processing: a missing value is the default, one out of range is brought in, an unknown key is read past");
+
+    // Malformed: the whole file is rejected, and the error says which value.
+    const auto has = [&](const char* part) { return error.find(part) != std::string::npos; };
+    const auto rejected = [&](const char* name, const char* body) {
+        writeText(path(name), std::string(R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf"}],)") + body + "}");
+        ProjectDocument bad = in;
+        error.clear();
+        return !pose::readProjectFile(path(name), bad, error) && bad.figures.empty();
+    };
+    check(rejected("badpost1.json", R"("postProcessing":{"bloomStrength":"strong"})") && has("postProcessing") && has("\"bloomStrength\""),
+          "post processing: a bad value rejects the file and names the value");
+    check(rejected("badpost5.json", R"("postProcessing":{"lut":7})") && has("\"lut\""),
+          "post processing: a LUT that is no file's path rejects the file and says so");
+    check(rejected("badpost6.json", R"("postProcessing":{"shadowTint":[1,0]})") && rejected("badpost7.json", R"("postProcessing":{"bloomTint":"blue"})") &&
+              rejected("badpost8.json", R"("postProcessing":{"coloredGrain":1})"),
+          "post processing: a color of two numbers, a color that is a word and a switch that is a number each reject the file");
+    {
+        // A color out of range is brought in; a project that names some of the new keys keeps the rest at their defaults.
+        writeText(path("postcolors.json"),
+                  R"({"format":"posestudio.project","version":1,
+                      "postProcessing":{"highlightTint":[4,-2,0.5],"exposure":99,"hue":-720,"lut":"C:/a b/Look.cube","coloredGrain":true}})");
+        ProjectDocument c;
+        check(pose::readProjectFile(path("postcolors.json"), c, error) && c.post.highlightTint == glm::vec3(1.0f, 0.0f, 0.5f) &&
+                  c.post.exposure == 5.0f && c.post.hue == -180.0f && c.post.lutPath == "C:/a b/Look.cube" && c.post.coloredGrain &&
+                  c.post.shadowTint == fresh.shadowTint && c.post.halationTint == fresh.halationTint && c.post.saturation == 1.0f,
+              "post processing: a color and a number out of range are brought in, and what is not named keeps its default");
+    }
+    check(rejected("badpost2.json", R"("postProcessing":[0.5])") && rejected("badpost3.json", R"("postProcessing":{"filmGrain":true})") &&
+              rejected("badpost4.json", R"("postProcessing":{"grainSize":1e39})"),
+          "post processing: settings that are no object, a switch where a number belongs and a number beyond a float each reject the file");
+
+    // A setting that is no number is never written.
+    ProjectDocument broken = in;
+    broken.post.bloomRadius = std::numeric_limits<float>::quiet_NaN();
+    std::string why;
+    check(!pose::writeProjectFile(path("nanpost.pss"), broken, &why) && !why.empty(),
+          "post processing: a setting that is no number is not written, and the writer says why");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1298,6 +1586,8 @@ int main(int argc, char** argv) {
         checkSaving();
         checkEveryMaterialValue();
         checkCartoonStyles();
+        checkCameras();
+        checkPostProcessing();
         checkView();
     } catch (const std::exception& e) {
         check(false, (std::string("the checks stopped: ") + e.what()).c_str());

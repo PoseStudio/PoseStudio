@@ -151,6 +151,23 @@ QString LibraryPaths::backdropDirectory() {
     return root.filePath(QLatin1String(Constants::LIBRARY_BACKDROPS_DIRNAME));
 }
 
+QString LibraryPaths::lutDirectory() {
+    const QDir        root(userLibraryRoot());
+    const QStringList folders = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    if (const QString folder = folderNamed(root, folders, Constants::LIBRARY_LUTS_DIRNAME); !folder.isEmpty()) {
+        return folder;
+    }
+    return root.filePath(QLatin1String(Constants::LIBRARY_LUTS_DIRNAME));
+}
+
+QString LibraryPaths::ensureLutDirectory(Create when) {
+    const QString dir = lutDirectory();
+    if (mayCreate(when)) {
+        QDir().mkpath(dir);
+    }
+    return dir;
+}
+
 QString LibraryPaths::materialsDirectory() {
     if (const QString lever = qEnvironmentVariable("POSESTUDIO_MATERIALS_DIR"); !lever.isEmpty()) {
         return cleanedPath(lever);
@@ -251,6 +268,24 @@ QString LibraryPaths::backdropNamed(const QString& fileName) {
         return {};
     }
     const QList<HdriEntry> entries = backdropEntries();
+    for (const HdriEntry& entry : entries) {
+        if (QFileInfo(entry.path).fileName().compare(fileName, Qt::CaseInsensitive) == 0) {
+            return entry.path;
+        }
+    }
+    return {};
+}
+
+QList<LibraryPaths::HdriEntry> LibraryPaths::lutEntries() {
+    return imageEntriesIn(QStringList{BuiltInLibrary::lutDirectory(), lutDirectory()},
+                          QStringList{QStringLiteral("*.cube")});
+}
+
+QString LibraryPaths::lutNamed(const QString& fileName) {
+    if (fileName.isEmpty()) {
+        return {};
+    }
+    const QList<HdriEntry> entries = lutEntries();
     for (const HdriEntry& entry : entries) {
         if (QFileInfo(entry.path).fileName().compare(fileName, Qt::CaseInsensitive) == 0) {
             return entry.path;

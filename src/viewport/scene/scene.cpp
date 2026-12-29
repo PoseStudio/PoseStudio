@@ -124,6 +124,7 @@ void Scene::setShowSkeleton(bool on) { m_lineOverlay->setShowSkeleton(on); }
 bool Scene::showSkeleton() const { return m_lineOverlay->showSkeleton(); }
 
 void Scene::setVrPointerLines(std::vector<PointerLine> lines) { m_lineOverlay->setPointerLines(std::move(lines)); }
+void Scene::setCameraMarkers(std::vector<CameraMarker> markers) { m_lineOverlay->setCameraMarkers(std::move(markers)); }
 
 bool Scene::addModel(const ModelData& data, int attachTo) {
     // (A model is attached to a FIGURE alone: one with a skeleton of its own that is attached to none.)

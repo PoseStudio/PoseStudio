@@ -90,6 +90,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <vector>
@@ -99,6 +100,20 @@ namespace posecycles {
 using namespace pose::renderapi;
 
 namespace {
+
+// How many see-through surfaces in a row a path may cross (see the integrator's set-up in
+// SceneBuilder::build). POSESTUDIO_CYCLES_TRANSPARENT_BOUNCES=<n> is the lever (16 = as it was).
+constexpr int kTransparentBounces = 256;
+int transparentBounces()
+{
+    if (const char* text = std::getenv("POSESTUDIO_CYCLES_TRANSPARENT_BOUNCES")) {
+        const int asked = std::atoi(text);
+        if (asked > 0) {
+            return std::clamp(asked, 1, 1024);
+        }
+    }
+    return kTransparentBounces;
+}
 
 // How far a height map's white stands over its black, in metres, at a bump strength of 1. The
 // viewport applies a bump map as a slope per TEXEL (mesh.frag's bumpSlope: 1.5 × the central
@@ -915,21 +930,37 @@ void buildCamera(ccl::Scene* scene, const Camera& in, const Settings& settings) 
     camera->set_matrix(ccl::make_transform(m[0], m[4], -m[8], m[12], m[1], m[5], -m[9], m[13], m[2], m[6], -m[10],
                                            m[14]));
     const float aspect = static_cast<float>(settings.width) / static_cast<float>(std::max(settings.height, 1));
-    if (in.orthoHeight > 0.0f) {
-        const float half = 0.5f * in.orthoHeight;
+    const float orthoHeight = cameraOrthoHeight(in, settings.width, settings.height);
+    if (orthoHeight > 0.0f) {
+        const float half = 0.5f * orthoHeight;
         camera->set_camera_type(ccl::CAMERA_ORTHOGRAPHIC);
-        camera->set_viewplane_left(-half * aspect);
-        camera->set_viewplane_right(half * aspect);
-        camera->set_viewplane_bottom(-half);
-        camera->set_viewplane_top(half);
+        // (A shift moves the view plane by shares of its own width and height.)
+        const float dx = 2.0f * half * aspect * in.shiftX;
+        const float dy = 2.0f * half * in.shiftY;
+        camera->set_viewplane_left(-half * aspect + dx);
+        camera->set_viewplane_right(half * aspect + dx);
+        camera->set_viewplane_bottom(-half + dy);
+        camera->set_viewplane_top(half + dy);
     } else {
         camera->set_camera_type(ccl::CAMERA_PERSPECTIVE);
-        camera->set_fov(in.fovY);
-        camera->set_viewplane_left(-aspect);
-        camera->set_viewplane_right(aspect);
-        camera->set_viewplane_bottom(-1.0f);
-        camera->set_viewplane_top(1.0f);
+        // (A real camera's lens is given along the picture's larger side: fitted to THIS picture.)
+        camera->set_fov(cameraFovY(in, settings.width, settings.height));
+        // A SHIFT LENS moves the view plane, by shares of its width (2 x aspect) and height (2).
+        const float dx = 2.0f * aspect * in.shiftX;
+        const float dy = 2.0f * in.shiftY;
+        camera->set_viewplane_left(-aspect + dx);
+        camera->set_viewplane_right(aspect + dx);
+        camera->set_viewplane_bottom(-1.0f + dy);
+        camera->set_viewplane_top(1.0f + dy);
     }
+    // DEPTH OF FIELD: the opening's radius (0 = a pinhole: everything sharp), what is sharp, and
+    // the opening's shape. (The viewport's own orthographic views are handed none.)
+    const bool dof = in.apertureRadius > 0.0f;
+    camera->set_aperturesize(dof ? in.apertureRadius : 0.0f);
+    camera->set_focaldistance(std::max(in.focusDistance, 0.01f));
+    camera->set_blades(dof && in.apertureBlades >= 3 ? static_cast<ccl::uint>(in.apertureBlades) : 0u);
+    camera->set_bladesrotation(in.apertureRotation);
+    camera->set_aperture_ratio(std::max(in.apertureRatio, 0.01f));
     camera->set_nearclip(std::max(in.nearClip, 1.0e-4f));
     camera->set_farclip(std::max(in.farClip, in.nearClip + 1.0f));
     camera->need_flags_update = true;
@@ -1062,7 +1093,12 @@ bool SceneBuilder::build(const Scene& in, const Settings& settings, std::string&
     integrator->set_max_diffuse_bounce(std::min(bounces, 4));
     integrator->set_max_glossy_bounce(std::min(bounces, 4));
     integrator->set_max_transmission_bounce(bounces);
-    integrator->set_transparent_max_bounce(std::max(bounces, 16));
+    // SEE-THROUGH SURFACES IN A ROW. A head of hair is thousands of strand cards lying on each
+    // other, and a ray through it crosses a card's clear texels dozens of times before it meets a
+    // strand; a path that runs out of these ends BLACK — at 16 (as it was) a layered hairstyle
+    // rendered as dark blotches wherever its cards are stacked, and a blond one came out brown.
+    // A clear crossing costs one intersection and no shading sample.
+    integrator->set_transparent_max_bounce(transparentBounces());
     integrator->set_caustics_refractive(false);
     integrator->set_use_adaptive_sampling(true);
     integrator->set_adaptive_threshold(0.01f);

@@ -1,0 +1,225 @@
+# A SCENE CAMERA IN A RENDER (scene/scenecamera.h, the Camera tab; the render interface's
+# versions 3 and 4): a render made while the viewport looks through a camera is that camera's picture —
+# its framing, its lens, its shift, its depth of field and its exposure.
+#   POSESTUDIO_TEST_FIGURE=<figure> tools/ikscripts/run.sh tools/ikscripts/render/camera.txt <out>
+# NOT run by run_all.sh (the subfolder): it needs a render engine. Each `shot` is the viewport's
+# frame (in <out>), each `render` the engine's picture of the same view (in <out>/render): LOOK
+# AT THE PAIRS. `render.detail` / `shot.detail` read how much fine detail a picture holds: the
+# same picture out of focus holds less. `probe` names a world point; `render.probe.lum` reads the
+# render where the VIEWPORT's camera sees it — so a render that frames, shifts or turns the
+# picture differently from the viewport reads the backdrop there.
+wait 20
+
+# --- 1. A camera made from the view frames what the view framed ---
+shot 01_viewport_perspective
+render 01_perspective 64
+expect render.ok == 1
+expect render.covered > 6
+camera add
+wait 5
+expect view == 7
+expect cameras == 1
+shot 02_viewport_camera
+render 02_camera 64
+expect render.ok == 1
+expect render.covered > 6
+
+# --- 2. A longer lens from the same place sees less, larger; a point of her head is where the
+#        viewport shows it (the forehead, lit skin, against the dark backdrop) ---
+camera aim 0
+camera 0 focal 100
+wait 5
+shot 03_viewport_100mm
+render 03_100mm 64
+expect render.ok == 1
+expect render.covered > 15
+probe 0 1.62 0.09
+expect render.probe.lum > 85
+
+# --- 3. A shifted lens: the picture moves, in the viewport and in the render alike ---
+camera 0 shifty 25
+wait 5
+shot 04_viewport_shift
+render 04_shift 64
+expect render.ok == 1
+probe 0 1.62 0.09
+expect render.probe.lum > 85
+camera 0 shiftx -30
+wait 5
+shot 05_viewport_shift_both
+render 05_shift_both 64
+expect render.ok == 1
+probe 0 1.62 0.09
+expect render.probe.lum > 85
+camera 0 shiftx 0
+camera 0 shifty 0
+
+# --- 4. DEPTH OF FIELD: focused on her the picture keeps its detail; focused half a metre from
+#        the lens she is a blur; switched off, sharp again whatever the focus distance ---
+render 06_sharp 128
+expect render.ok == 1
+expect render.detail > 2.2
+camera 0 dof 1
+camera 0 fstop 1.4
+camera focus 0
+wait 5
+render 07_dof_focused 128
+expect render.ok == 1
+expect render.detail > 2.0
+camera 0 focus 0.5
+wait 5
+render 08_dof_out_of_focus 128
+expect render.ok == 1
+expect render.detail < 1.5
+camera 0 blades 6
+camera 0 anamorphic 2
+render 09_dof_blades_anamorphic 128
+expect render.ok == 1
+camera 0 blades 0
+camera 0 anamorphic 1
+camera 0 dof 0
+wait 5
+render 10_dof_off_again 128
+expect render.ok == 1
+expect render.detail > 2.2
+
+# --- 5. EXPOSURE: two stops down is a darker figure on the same backdrop ---
+camera focus 0
+camera 0 compensation -2
+wait 5
+shot 11_viewport_two_stops_down
+render 11_two_stops_down 64
+expect render.ok == 1
+probe 0 1.62 0.09
+expect render.probe.lum < 100
+camera 0 compensation 0
+
+# --- 6. A PORTRAIT picture through the same lens: the lens is the longer side's, so she is in
+#        it from as far up to as far down as the wide viewport showed her side to side ---
+camera 0 focal 50
+camera aim 0
+wait 5
+shot 12_viewport_50mm
+render 12_landscape 64
+expect render.ok == 1
+expect render.covered > 0
+render 13_portrait 600 900 64
+expect render.ok == 1
+expect render.covered > 10
+
+# --- 7. THE RENDERED MODE draws the camera's depth of field, and follows it ---
+camera 0 focal 100
+camera aim 0
+shade 1
+wait 5
+tracedwait
+shot 14_rendered_sharp
+expect traced.shown == 1
+expect shot.detail > 2.2
+camera 0 dof 1
+camera 0 fstop 1.4
+camera 0 focus 0.5
+wait 5
+tracedwait
+shot 15_rendered_out_of_focus
+expect traced.shown == 1
+expect shot.detail < 1.9
+camera focus 0
+wait 5
+tracedwait
+shot 16_rendered_focused
+expect traced.shown == 1
+expect shot.detail > 2.0
+shade 0
+
+# --- 8. THE PICTURE'S LOOK IN A RENDER (scene/cameralook.h): the camera's white balance is the
+#        composite's in the viewport and the session's in a Cycles render (the same arithmetic on
+#        the processor): the plain backdrop reads the same in both. The scene's lens effects
+#        (`post`: the Render window's Post Processing tab; render/post.txt has the rest) are the
+#        RENDER's alone since 2026-12-28: the viewport shows none of them. `shot.px` /
+#        `render.px` read a place of the picture, in percent from its top left corner ---
+camera 0 dof 0
+camera 0 focal 50
+camera aim 0
+wait 5
+shot 17_viewport_neutral
+render 17_neutral 64
+expect render.ok == 1
+expect shot.px.r.4.4 > 50
+expect shot.px.b.4.4 < 80
+expect render.px.r.4.4 > 50
+expect render.px.b.4.4 < 80
+camera 0 temperature 3200
+wait 5
+shot 18_viewport_tungsten
+render 18_tungsten 64
+expect render.ok == 1
+expect shot.px.b.4.4 > 110
+expect shot.px.r.4.4 < 48
+expect render.px.b.4.4 > 110
+expect render.px.r.4.4 < 48
+camera 0 temperature 5500
+post vignetteStrength 80
+post vignetteRadius 50
+wait 5
+shot 19_viewport_vignette
+render 19_vignette 64
+expect render.ok == 1
+expect shot.px.lum.2.2 > 40
+expect render.px.lum.2.2 < 25
+expect shot.px.lum.50.4 > 25
+expect render.px.lum.50.4 > 25
+post reset
+post distortion 100
+post chromaticAberration 60
+wait 5
+shot 20_viewport_barrel
+render 20_barrel 64
+expect render.ok == 1
+post distortion 0
+post chromaticAberration 0
+
+# --- 9. THE PROJECTION TYPES in a render (the render interface's version 4): an orthographic
+#        camera frames by its focus distance and field of view, a fisheye is a circle of the
+#        scene where the lens is wider than the picture (a 16 mm one reaches the picture's
+#        sides and not its corners; an 8 mm one is a small circle in its middle) ---
+camera 0 projection orthographic
+wait 5
+shot 21_viewport_orthographic
+render 21_orthographic 64
+expect render.ok == 1
+expect render.covered > 2
+camera 0 projection fisheye
+camera 0 focal 16
+wait 5
+shot 22_viewport_fisheye_16mm
+render 22_fisheye_16mm 64
+expect render.ok == 1
+expect shot.px.lum.50.4 > 20
+expect render.px.lum.50.4 > 20
+expect render.px.lum.2.2 < 8
+camera 0 focal 8
+wait 5
+shot 23_viewport_fisheye_8mm
+render 23_fisheye_8mm 64
+expect render.ok == 1
+expect shot.px.lum.50.4 < 8
+expect render.px.lum.50.4 < 8
+expect render.px.lum.50.50 > 20
+
+# --- 10. A CARTOON render through the lens, and a TRANSPARENT one: outside a fisheye's circle
+#         there is no picture at all (coverage 0), and the vignette is no part of the coverage ---
+render 24_cartoon_fisheye cartoon
+expect render.ok == 1
+expect render.px.lum.2.2 < 8
+post vignetteStrength 60
+render 25_cartoon_fisheye_transparent cartoon transparent
+expect render.ok == 1
+expect render.px.a.2.2 == 0
+expect render.px.a.50.50 > 0
+render 26_fisheye_transparent 64 transparent
+expect render.ok == 1
+expect render.px.a.2.2 == 0
+post reset
+camera 0 projection perspective
+camera 0 focal 50

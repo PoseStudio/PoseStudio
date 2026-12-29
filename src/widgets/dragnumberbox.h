@@ -88,6 +88,9 @@ public:
     /// 0 = no fine scrub: a whole COUNT (subdivision levels, repeats), where Shift scrubs as
     /// usual and the value is shown to the box's own decimals alone.
     void setFineStep(double step);
+    /// A UNIT shown after the value (" EV", a degree sign): part of what the box PAINTS, never of
+    /// the text its type-in editor opens on or reads.
+    void setSuffix(const QString& suffix);
 
     double value() const { return m_value; }
     double minimum() const { return m_min; }
@@ -147,6 +150,7 @@ private:
     double m_origin = 0.0;
     double m_scrubSpan = 0.0;   // see setScrubSpan: 0 = a full-width sweep covers the whole range
     double m_fineStep = -1.0;   // see setFineStep: < 0 = a tenth of m_step, 0 = no fine scrub
+    QString m_suffix;           // see setSuffix
 
     // Scrub state. The drag is anchored: value = pressValue + (dx / width) * range (or the scrub
     // span), so overshooting a bound and dragging back retraces symmetrically.

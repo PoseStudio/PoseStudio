@@ -110,7 +110,7 @@ Choosing another style does not change these two. The setting is the scene's: wi
 | **Color Fill** | How much of the colors is kept. At 0 the surfaces are the paper's color and the picture is a **line drawing**; its shadows, if any, are drawn in the lines' ink. |
 | **Paper Color** | The paper a drawing is made on. |
 | **Paper background** | Makes the background the paper too. Off, it is the viewport's own background. |
-| **Glow** | A soft bloom around the brightest areas. |
+| **Glow** | A soft bloom around the brightest areas. (A cartoon picture's own: the [Post Processing tab](rendering.md#the-post-processing-tab)'s bloom is the photoreal pictures'. Its lens effects, color adjustments and film grain do show on a Cartoon render.) |
 
 ## Faces and features
 

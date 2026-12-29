@@ -3,7 +3,8 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file camera.h
- * @brief A simple orbit camera: yaw/pitch/distance around a target point.
+ * @brief The viewport's orbit camera: yaw/pitch/distance around a target point, a roll about
+ *        its line of sight, and a lens.
  *
  * Pure math — no Vulkan, no Qt — so it lives in scene/ rather than rendering/ and can
  * be unit-tested in isolation. The renderer asks it for a view-projection matrix each
@@ -40,8 +41,32 @@ public:
     /// its tracked off-centre frustum to the desktop's symmetric 50° one, and the stereo broke.
     void setViewportSize(float width, float height);
 
-    /// Restores the default framing (target/distance/yaw/pitch) — the "home" view the viewport
-    /// starts at. The projection is left alone: aspect/fov are viewport properties, not framing.
+    /// A FRAMING: where the orbit stands — its aim point, its two angles, its distance — and the
+    /// view's ROLL about its own line of sight. What a named view remembers when the viewport
+    /// leaves it, and is given back when it returns (VulkanWindow's view memory); the projection
+    /// (perspective or orthographic, the lens) is no part of it.
+    struct Framing {
+        glm::vec3 target{0.0f, 0.9f, 0.0f}; ///< (= kDefaultTargetHeight)
+        float     yaw = 0.0f;      ///< radians, about the world's up axis (0 = the eye at +Z)
+        float     pitch = 0.0f;    ///< radians above the horizon
+        float     distance = 2.6f; ///< (= kDefaultDistance)
+        float     roll = 0.0f;     ///< radians, about the line of sight (see setRoll())
+        bool operator==(const Framing& o) const {
+            return target == o.target && yaw == o.yaw && pitch == o.pitch && distance == o.distance && roll == o.roll;
+        }
+    };
+    /// The framing as it stands, and one put back (the pitch held inside its clamp, a distance of
+    /// nothing replaced by the default; an orthographic projection's extent follows).
+    Framing framing() const;
+    void    setFraming(const Framing& framing);
+    /// THE DEFAULT FRAMINGS — what the Home button returns a view to: the perspective view's
+    /// three-quarter look at a standing figure, and each axis view's square-on look at the same
+    /// point from the same distance, unrolled.
+    static Framing defaultFraming();
+    static Framing axisFraming(AxisView view);
+
+    /// Restores the default framing (target/distance/yaw/pitch, no roll) — the "home" view the
+    /// viewport starts at — in perspective. The lens is left alone.
     void reset();
 
     /// Restores an ABSOLUTE framing (the .pss load path puts back a saved camera): target + orbit
@@ -55,11 +80,19 @@ public:
     /// Move toward/away from the target. Positive @p amount zooms in.
     void dolly(float amount);
 
-    /// Slide the target (and eye) within the view plane.
+    /// Slide the target (and eye) within the view plane (along the picture's own right and up:
+    /// a rolled view pans the way it is seen).
     void pan(float deltaX, float deltaY);
 
-    /// Snaps the orbit to an axis-aligned view, keeping the target and distance, and switches
-    /// the projection to ORTHOGRAPHIC — a true elevation/plan drawing with no vanishing lines
+    /// ROLL: the view turned about its own line of sight — positive = the camera turned
+    /// clockwise as seen from behind it, so the picture turns counter-clockwise. A scene camera
+    /// carries it as its Roll (the viewport's own views keep none). The angle is kept in
+    /// (-pi, pi].
+    void  setRoll(float radians);
+    float rollAngle() const { return m_roll; }
+
+    /// Snaps the orbit to an axis-aligned view, keeping the target, the distance and the roll, and
+    /// switches the projection to ORTHOGRAPHIC — a true elevation/plan drawing with no vanishing lines
     /// (the floor is edge-on in the side views), the way a DCC's fixed side cameras work.
     void setAxisView(AxisView view);
 
@@ -74,8 +107,8 @@ public:
 
     /// Perspective (the default) or orthographic projection. The orthographic half-height is
     /// distance · tan(fov/2), so the framing at the target plane is identical across a switch
-    /// and dolly still zooms. Any orbit() switches back to perspective ("auto perspective":
-    /// an axis view is a locked drawing only until the user turns it).
+    /// and dolly still zooms. orbit() leaves the projection as it is: which view a turn belongs
+    /// to — an axis view does not turn at all and stays orthographic — is the caller's to say.
     void setOrthographic(bool on);
     /// The ORBIT camera's mode, as setOrthographic / setAxisView / orbit left it — what the view
     /// picker shows and a project saves. It says nothing of an EXPLICIT view (setExplicitView),
@@ -102,13 +135,47 @@ public:
     float viewportWidth() const { return m_viewportWidth; }
     float viewportHeight() const { return m_viewportHeight; }
 
+    /// THE LENS. The viewport's own views look through a fixed one (kDefaultFovY, measured up
+    /// the picture). A SCENE CAMERA's (scenecamera.h) is set here while the viewport looks through
+    /// it: a field of view measured along the picture's LARGER side (FovFit::LargerSide — a real
+    /// lens on a real sensor, the same whichever way the picture is turned), a lens SHIFT (the
+    /// frustum moved sideways and up by shares of the picture's width and height: + = sees
+    /// further right / higher, the picture's lines staying parallel), the clip planes, and the
+    /// APERTURE — which this camera only CARRIES, for a render engine (the rasterized picture is
+    /// sharp throughout). resetLens() is the viewport's own lens again.
+    enum class FovFit { Vertical, LargerSide };
+    struct Aperture {
+        float radius = 0.0f;        ///< metres; 0 = no depth of field
+        float focusDistance = 2.6f; ///< metres
+        int   blades = 0;           ///< 0 = round
+        float bladeRotation = 0.0f; ///< radians
+        float ratio = 1.0f;         ///< the blur's height over its width (an anamorphic lens: 2)
+        bool operator==(const Aperture& o) const {
+            return radius == o.radius && focusDistance == o.focusDistance && blades == o.blades &&
+                   bladeRotation == o.bladeRotation && ratio == o.ratio;
+        }
+    };
+    void setLens(float fovRadians, FovFit fit, float shiftX, float shiftY, float nearPlane, float farPlane);
+    void setAperture(const Aperture& aperture) { m_aperture = aperture; }
+    void resetLens();
+    const Aperture& aperture() const { return m_aperture; }
+    /// The field of view as the lens was given (setLens) and how it is fitted; the shift.
+    float  lensFov() const { return m_fovRadians; }
+    FovFit lensFit() const { return m_fovFit; }
+    float  shiftX() const { return m_shiftX; }
+    float  shiftY() const { return m_shiftY; }
+
     /// The lens, for a renderer that builds its own projection (a render engine's camera): the
-    /// vertical field of view, the clip planes, and an orthographic view's full height in world
-    /// units (2 · distance · tan(fov / 2) — rebuildProjection's own rule).
-    float fovY() const { return m_fovYRadians; }
+    /// VERTICAL field of view for the viewport as it is sized, the clip planes, and an
+    /// orthographic view's full height in world units (2 · distance · tan(fov / 2) —
+    /// rebuildProjection's own rule).
+    float fovY() const;
     float nearPlane() const { return m_nearPlane; }
     float farPlane() const { return m_farPlane; }
     float orthographicHeight() const;
+    /// The world direction that is LEVEL and to the right of the view, whatever the roll (the
+    /// floor's line in an orthographic side view runs along it).
+    glm::vec3 levelRight() const;
 
     /// ZOOMING AN ORTHOGRAPHIC VIEW IN MUST NOT CUT THE SUBJECT OPEN. In such a view the orbit
     /// distance is the ZOOM (the picture's half height is distance · tan(fov / 2)), so zooming in
@@ -164,6 +231,11 @@ public:
 private:
     void rebuildProjection();
 
+    /// The viewport's own lens: 50 degrees up the picture.
+    static inline const float kDefaultFovY = glm::radians(50.0f);
+    static constexpr float kDefaultNear = 0.05f;
+    static constexpr float kDefaultFar = 1000.0f;
+
     // Defaults framed for a standing figure imported at the origin (feet at y=0, ~1.8 units tall):
     // aim at mid-torso and sit close enough that the whole body loads centered in the view. Targeting
     // the floor/feet (y=0) at a larger distance is what left the figure high and pushed back in frame.
@@ -177,12 +249,17 @@ private:
     float m_distance = kDefaultDistance;
     float m_yaw = glm::radians(kDefaultYawDegrees);
     float m_pitch = glm::radians(kDefaultPitchDegrees);
-    float m_fovYRadians = glm::radians(50.0f);
+    float m_roll = 0.0f;                 // see setRoll()
+    float m_fovRadians = kDefaultFovY;   // the lens's field of view, measured as m_fovFit says
+    FovFit m_fovFit = FovFit::Vertical;
+    float m_shiftX = 0.0f;               // the lens shift (shares of the picture's width / height)
+    float m_shiftY = 0.0f;
+    Aperture m_aperture;                 // carried for a render engine (see THE LENS)
     float m_aspect = 1.0f;
     float m_viewportWidth = 1.0f;
     float m_viewportHeight = 1.0f;
-    float m_nearPlane = 0.05f;
-    float m_farPlane = 1000.0f;
+    float m_nearPlane = kDefaultNear;
+    float m_farPlane = kDefaultFar;
     bool  m_orthographic = false; // see setOrthographic(); the projection depends on m_distance then
     glm::mat4 m_projection = glm::mat4(1.0f);
 

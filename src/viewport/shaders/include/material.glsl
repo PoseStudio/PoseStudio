@@ -31,8 +31,8 @@ struct MaterialGpu {
     vec4 transmission;      // x weight, y depth (stored: no viewport shader reads it), z thin-walled
                             //   (0/1), w index of refraction
     vec4 transmissionColor; // rgb tint, w dispersion (stored: not read here)
-    vec4 subsurface;        // rgb color, w radius scale (all four stored: not read here — a render
-                            //   engine's)
+    vec4 subsurface;        // rgb color (stored: not read here — a render engine's), w = 1 where the
+                            //   mesh is HAIR (Mesh::isHair: no rim light, and its glints bounded)
     vec4 sheen;             // x weight, y roughness, z the anisotropy's rotation (radians), w coat ior
     vec4 sheenColor;        // rgb, w thin-film thickness
     vec4 coatColor;         // rgb, w thin-film ior

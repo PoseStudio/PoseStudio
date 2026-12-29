@@ -34,6 +34,8 @@
 
 #include <QColor>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -86,28 +88,19 @@ void VulkanWindow::scriptSayUiProblem(const char* command) {
 ScriptFlow VulkanWindow::scriptCameraCommand(const QString& cmd, const QStringList& w, const QString& /*line*/) {
     CommandWord      command(cmd, w);
     const WordNumber num{w};
-    if (command.is("view", 2)) {
-        const QString v = w[1].toLower();
-        static const QStringList kViews = {QStringLiteral("home"),  QStringLiteral("front"), QStringLiteral("back"), QStringLiteral("left"),
-                                           QStringLiteral("right"), QStringLiteral("top"),   QStringLiteral("bottom")};
-        if (!kViews.contains(v)) {
-            ++m_script->failures; // (it used to read as the front view, and the script went on in it)
-            say("[ikscript]   FAILED: view: unknown view '%s' (home | front | back | left | right | top | bottom)\n", qPrintable(w[1]));
-        } else if (v == QLatin1String("home")) {
-            resetView();
-        } else {
-            const AxisView axis = v == QLatin1String("back")     ? AxisView::Back
-                                  : v == QLatin1String("left")   ? AxisView::Left
-                                  : v == QLatin1String("right")  ? AxisView::Right
-                                  : v == QLatin1String("top")    ? AxisView::Top
-                                  : v == QLatin1String("bottom") ? AxisView::Bottom
-                                                                 : AxisView::Front;
-            setAxisView(axis);
-        }
-    } else if (command.is("orbit")) {
-        // orbit <yawDeg> <pitchDeg>: what an orbit drag does (and, like one, back to perspective)
-        m_renderer->camera().orbit(glm::radians(num(1)), glm::radians(num(2))); // (degrees in, radians to the camera)
-        requestUpdate();
+    if (command.is("view", 2) || command.is("orbit") || command.is("viewpick", 2) || command.is("viewhome") ||
+        command.is("viewflip") || command.is("viewdrag", 5) || command.is("viewwheel", 2)) {
+        // THE VIEWS (vulkanwindow_cameras.cpp, scriptView). `view <name>` and `orbit` are the
+        // tests' own way about, as they always were: an axis view entered KEEPING where the view
+        // before it looked, an orbit out of a flat view going to Perspective with what it showed.
+        // What a USER's hand does — a view picked (it comes back as it was left), the Home
+        // button, a drag — is `viewpick`, `viewhome`, `viewflip`, `viewdrag`, `viewwheel`.
+        scriptView(w);
+    } else if (command.is("camera", 2)) {
+        // camera add | remove <n> | show <n> | look <n> | aim <n> | focus <n> |
+        // settle | <n> <field> <value>: THE SCENE CAMERAS (the Camera tab), each as its control
+        // does it — see scriptCamera.
+        scriptCamera(w);
     } else if (command.is("frame")) {
         frameSelected();
     } else if (command.is("lookat", 5)) {
@@ -821,7 +814,8 @@ ScriptFlow VulkanWindow::scriptMaterialCommand(const QString& cmd, const QString
     } else if (command.is("zone", 2) || command.is("zones", 2)) {
         // zone <index|name>: a click on one material in the Materials tab's list (it alone
         // selected); zones <index|name> <index|name> …: several selected, the first the one the
-        // tab shows (the list's Shift / Ctrl clicks) — an edit then reaches every one of them.
+        // tab shows (the list's Shift / Ctrl clicks) — an edit then reaches every one of them;
+        // zones all: every material of the object (the list's Select All).
         const MaterialView view = materialView();
         const auto         indexOf = [&](const QString& word) {
             bool ok = false;
@@ -838,7 +832,11 @@ ScriptFlow VulkanWindow::scriptMaterialCommand(const QString& cmd, const QString
             return -1;
         };
         std::vector<int> zones;
-        for (int i = 1; i < w.size(); ++i) {
+        const bool       all = w.size() == 2 && w[1].compare(QLatin1String("all"), Qt::CaseInsensitive) == 0;
+        for (std::size_t i = 0; all && i < view.zones.size(); ++i) {
+            zones.push_back(static_cast<int>(i));
+        }
+        for (int i = 1; !all && i < w.size(); ++i) {
             if (const int index = indexOf(w[i]); index >= 0) {
                 zones.push_back(index);
             }
@@ -991,6 +989,32 @@ ScriptFlow VulkanWindow::scriptDocumentCommand(const QString& cmd, const QString
         closeSettlingEdits();
         say("[ikscript]   %s %s\n", qPrintable(file), fitHairFile(ImportFormats::absolutePath(file), /*showProgress=*/false) ? "fitted" : "was NOT fitted");
         requestUpdate();
+    } else if (command.is("hairshadewait")) {
+        // hairshadewait: with POSESTUDIO_HAIR_SHADE_BACKGROUND=1 (a fitted hair's shading baked
+        // in the background, as outside a script: syncHairShade), the application runs on until
+        // no bake is under way or waited for — three minutes at most, then a failure.
+        constexpr qint64 kBudgetMs = 180000;
+        QElapsedTimer    clock;
+        QEventLoop       loop;
+        QTimer           poll;
+        clock.start();
+        connect(&poll, &QTimer::timeout, &loop, [&]() {
+            requestUpdate(); // (the look for what waits is the frame's)
+            if (!hairShadePending() || clock.elapsed() >= kBudgetMs) {
+                loop.quit();
+            }
+        });
+        poll.start(50);
+        loop.exec();
+        if (!m_renderer || !m_script) {
+            return ScriptFlow::Next;
+        }
+        if (hairShadePending()) {
+            ++m_script->failures;
+            say("[ikscript]   HAIRSHADEWAIT FAILED: the hair's shading was still being baked after three minutes\n");
+        } else {
+            say("[ikscript]   the hair's shading stands\n");
+        }
     } else if (command.is("removehair")) {
         // removehair: the hair fitted onto the figure being posed taken off (the context menu's
         // Remove Hair; one undo entry).
@@ -1174,6 +1198,11 @@ ScriptFlow VulkanWindow::scriptPictureCommand(const QString& cmd, const QStringL
         if (m_renderer->scene().isCartoon()) {
             makeToonMapsNow();
         }
+        // (... and of a fitted hair as its cut-outs shade it: the bake the window makes in the
+        // background is made here and now — syncHairShade.)
+        if (!hairShadeInBackground()) {
+            m_renderer->scene().syncAttachedOcclusion();
+        }
         m_renderer->requestCapture();
         requestUpdate();
         // A window that is MINIMIZED (or hidden) draws no frame, and the shot would wait for
@@ -1260,6 +1289,14 @@ ScriptFlow VulkanWindow::scriptLightingCommand(const QString& cmd, const QString
         // paper <0|1> | pattern <0|1|2> | undo: THE CARTOON RENDERER's settings (the Cartoon
         // tab), as the tab sets them — see scriptToon.
         scriptToon(w);
+    } else if (command.is("post", 2)) {
+        // post <key> <value> | reset | undo: THE POST PROCESSING (the Render window's Post
+        // Processing tab), as the tab sets it — see scriptPost.
+        scriptPost(w);
+    } else if (command.is("postpreview", 2)) {
+        // postpreview on|off: whether the VIEWPORT previews the post processing (a test hook:
+        // it is the rendered picture's alone) — see scriptPostPreview.
+        scriptPostPreview(w);
     } else if (command.is("backdrop", 2)) {
         // backdrop <picture> | none: THE IMAGE BACKDROP's picture, picked as the Environment tab
         // picks it (and the Image mode with it) — see scriptBackdrop.

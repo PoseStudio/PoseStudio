@@ -30,6 +30,7 @@
 #include "figurescope.h"
 #include "figureutils.h"
 #include "followeraddons.h"
+#include "wearablecover.h"
 #include "geometryparser.h"
 #include "morphnameindex.h"
 #include "morphparser.h"
@@ -57,6 +58,134 @@
 namespace pose {
 
 namespace {
+
+// THE PARTS A PRESET HIDES. A figure's polygons are sorted into FACE GROUPS, each named after the
+// node — the bone — whose part of the figure it is, and the format shows or hides a part by that
+// node's "Visible" channel: set in the scene itself (a node's own channel), or DRIVEN by a dial of
+// the preset (a hairstyle's "hide the back hair", "hide the fringe": a switch whose formula takes
+// the node's Visible to nothing — ResolvedShape::nodeVisibility). A hairstyle commonly ships
+// several styles in one mesh and hides what the chosen style does not use; drawn with every part
+// shown it wore them all at once (an updo with its long back hair hanging down under it).
+//
+// A node is hidden when (its own Visible + what the formulas add) x what they multiply by is
+// under a half. Its face group's polygons are taken out of @p geo — before the subdivision, the
+// UV sets and the assembly, which key on each face's own source index and are indifferent to a
+// face that is not there; the cage's VERTICES stay (every index, weight and morph keeps its
+// place). The figure node itself is never hidden here (a figure saved hidden is still imported:
+// the user asked for it), and a node hides its own group alone, not its children's.
+// POSESTUDIO_FIGURE_SHOW_HIDDEN_PARTS=1 keeps every part (the import as it was).
+void hidePartsOf(const nlohmann::json& root, const nlohmann::json* figureNode, const ResolvedShape& shape,
+                 GeometryData& geo, ShapeReport& report) {
+    static const bool kShowAll = std::getenv("POSESTUDIO_FIGURE_SHOW_HIDDEN_PARTS") != nullptr;
+    if (kShowAll || geo.faceGroups.empty() || figureNode == nullptr) {
+        return;
+    }
+    const std::string figureId = stringOf(*figureNode, "id");
+    // The scene's nodes: each one's parent, the bone it instances (its url's fragment — a scene
+    // of several figures renames the node, "hip-1", and keeps the url), and its own Visible.
+    struct SceneNode {
+        std::string parent;
+        std::string bone;
+        double      visible = 1.0;
+    };
+    std::unordered_map<std::string, SceneNode> nodes;
+    const nlohmann::json* scene = childOf(&root, "scene");
+    const nlohmann::json* list = childOf(scene, "nodes");
+    if (list != nullptr && list->is_array()) {
+        for (const auto& n : *list) {
+            if (!n.is_object()) {
+                continue;
+            }
+            const std::string id = stringOf(n, "id");
+            if (id.empty()) {
+                continue;
+            }
+            SceneNode node;
+            const std::string parent = stringOf(n, "parent");
+            node.parent = urlDecode(!parent.empty() && parent[0] == '#' ? parent.substr(1) : parent);
+            const std::string url = stringOf(n, "url");
+            const std::size_t hash = url.rfind('#');
+            node.bone = hash == std::string::npos ? id : urlDecode(url.substr(hash + 1));
+            if (const auto extra = n.find("extra"); extra != n.end() && extra->is_array()) {
+                for (const auto& block : *extra) {
+                    const nlohmann::json* channels = childOf(&block, "channels");
+                    if (channels == nullptr || !channels->is_array()) {
+                        continue;
+                    }
+                    for (const auto& entry : *channels) {
+                        const nlohmann::json* channel = childOf(&entry, "channel");
+                        if (channel == nullptr || !channel->is_object() || stringOf(*channel, "id") != "Visible") {
+                            continue;
+                        }
+                        if (!numberOf(*channel, "current_value", node.visible)) {
+                            numberOf(*channel, "value", node.visible);
+                        }
+                    }
+                }
+            }
+            nodes.emplace(id, std::move(node));
+        }
+    }
+    // Is @p id a node of THIS figure (the figure node an ancestor of it)? Every node of a scene
+    // of one figure is; the walk is bounded against a parent loop in a damaged file.
+    const auto ofThisFigure = [&](const std::string& id) {
+        std::string at = id;
+        for (std::size_t step = 0; step <= nodes.size(); ++step) {
+            const auto it = nodes.find(at);
+            if (it == nodes.end()) {
+                return false;
+            }
+            if (it->second.parent == figureId) {
+                return true;
+            }
+            at = it->second.parent;
+        }
+        return false;
+    };
+    // Each bone's visibility: its node's own, with what the dials' formulas drive of it.
+    std::unordered_map<std::string, double> visible;
+    for (const auto& [id, node] : nodes) {
+        if (id != figureId && ofThisFigure(id)) {
+            visible[node.bone] = node.visible;
+        }
+    }
+    for (const auto& [bone, driven] : shape.nodeVisibility) {
+        if (bone == figureId || bone == stringOf(*figureNode, "name")) {
+            continue;
+        }
+        const auto   it = visible.find(bone);
+        const double own = it != visible.end() ? it->second : 1.0; // (a bone the scene does not list: shown)
+        visible[bone] = (own + static_cast<double>(driven.plus)) * static_cast<double>(driven.times);
+    }
+    std::vector<char>        hiddenGroup(geo.faceGroups.size(), 0);
+    std::vector<std::size_t> polygons(geo.faceGroups.size(), 0);
+    bool                     any = false;
+    for (std::size_t g = 0; g < geo.faceGroups.size(); ++g) {
+        const auto it = visible.find(geo.faceGroups[g]);
+        if (it != visible.end() && it->second < 0.5) {
+            hiddenGroup[g] = 1;
+            any = true;
+        }
+    }
+    if (!any) {
+        return;
+    }
+    const auto hiddenFace = [&](const GeometryData::Face& f) {
+        return f.group >= 0 && static_cast<std::size_t>(f.group) < hiddenGroup.size() &&
+               hiddenGroup[static_cast<std::size_t>(f.group)] != 0;
+    };
+    for (const GeometryData::Face& f : geo.faces) {
+        if (hiddenFace(f)) {
+            ++polygons[static_cast<std::size_t>(f.group)];
+        }
+    }
+    geo.faces.erase(std::remove_if(geo.faces.begin(), geo.faces.end(), hiddenFace), geo.faces.end());
+    for (std::size_t g = 0; g < geo.faceGroups.size(); ++g) {
+        if (hiddenGroup[g] != 0) {
+            report.hidden.push_back({geo.faceGroups[g], polygons[g]});
+        }
+    }
+}
 
 // Applies the preset's dialed shape morphs to the base vertices — this is what turns the generic
 // base figure into the specific character. A character rarely dials the shape morphs directly; it
@@ -244,6 +373,9 @@ FitSurface buildFitSurface(const SubdivisionResult& sub, std::size_t cageVertexC
     }
     surface.morphed.assign(sub.vertexCount, glm::vec3(0.0f));
     surface.base.assign(sub.vertexCount, glm::vec3(0.0f));
+    surface.normals.assign(sub.vertexCount, glm::vec3(0.0f));
+    surface.joints.assign(sub.vertexCount, glm::uvec4(0));
+    surface.weights.assign(sub.vertexCount, glm::vec4(1.0f, 0.0f, 0.0f, 0.0f));
     std::vector<uint8_t> placed(sub.vertexCount, 0);
     for (const FigureMesh& zone : meshes) {
         // (A hidden zone, a clear shell or a masked card is no skin a wearable keeps off: the
@@ -256,6 +388,9 @@ FitSurface buildFitSurface(const SubdivisionResult& sub, std::size_t cageVertexC
             if (b < sub.vertexCount && !placed[b]) {
                 surface.morphed[b] = zone.vertices[i].pos;
                 surface.base[b] = zone.vertices[i].pos - delta[b];
+                surface.normals[b] = zone.vertices[i].normal; // (whole-surface normals: a seam's copies agree)
+                surface.joints[b] = zone.vertices[i].joints;
+                surface.weights[b] = zone.vertices[i].weights;
                 placed[b] = 1;
             }
         }
@@ -567,6 +702,8 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     // one list for the walk and for the corrective scan's gates, made when the first asks.)
     MorphNameIndex      morphNames(resolver, scope.assetFile);
     const ResolvedShape shape = bakeDialedMorphs(root, resolver, presetDir, scope, morphNames, geo, out.shape);
+    // The parts the preset hides are left out (a hairstyle's unused styles: hidePartsOf).
+    hidePartsOf(root, figureNode, shape, geo, out.shape);
 
     // The UV set each material zone reads (the geometry's default, or the one its material names).
     ZoneUvSets uvSets;
@@ -649,12 +786,11 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
     // follower is, as a model of its own (FigureImporter::loadWearable), with no re-import of her.
     if (includeAddons) {
         AddonProjection projection = buildAddonProjection(geo, baseCagePositions, out.meshes);
-        // (Her skin as a surface, read off her own zones before the followers join them; an
-        // unmorphed figure needs none: a wearable keeps its clearance by construction there.)
-        FitSurface surface;
-        if (projection.anyDelta) {
-            surface = buildFitSurface(sub, geo.positions.size(), projection.cageDeltas, out.meshes);
-        }
+        // (Her skin as a surface, read off her own zones before the followers join them: for the
+        // clearance keep of a figure with a shape of her own, and for THE COVER of every figure —
+        // a cap needs its margin over the base figure's own skin too, and her skinning to move
+        // with it: wearablecover.h.)
+        FitSurface surface = buildFitSurface(sub, geo.positions.size(), projection.cageDeltas, out.meshes);
         mergePostLoadAddons(out, root, projection, baseCagePositions, resolver, presetDir);
         auto basis = std::make_shared<FigureFitBasis>();
         basis->surface = std::move(surface);
@@ -664,6 +800,7 @@ FigureData loadFigureFile(const std::string& path, UriResolver& resolver, bool i
         basis->anyDelta = projection.anyDelta;
         basis->bones = out.bones;
         basis->figureScale = out.figureScale;
+        basis->correctives = out.correctives; // (her own, on her subdivided cage: the cover's)
         out.fitBasis = std::move(basis);
     }
 
@@ -711,6 +848,8 @@ FigureData FigureImporter::loadWearable(const std::string& path, const std::vect
             for (FigureMesh& mesh : data.meshes) {
                 mesh.wearable = path;
             }
+            // (The parts the wearable's file hides were left out at its load: reported with the fit.)
+            out.shape.hidden.insert(out.shape.hidden.end(), data.shape.hidden.begin(), data.shape.hidden.end());
             // (A populated graft is a vendor's fit in place, as for a follower: not projected. A
             // wearable stands off her skin, so its follow is the SMOOTH one: followWearableShape.)
             if (basis.anyDelta && !data.graftPopulated) {
@@ -722,6 +861,11 @@ FigureData FigureImporter::loadWearable(const std::string& path, const std::vect
         } catch (const std::exception& e) {
             out.skipped.push_back(what + ": " + e.what());
         }
+    }
+    if (fitted) {
+        // THE COVER (wearablecover.h): a zone that lies on her skin — a cap — given a margin over
+        // it and her skinning at the spot it lies over, so that her skin never shows through it.
+        coverHerSkin(out, basis);
     }
     if (!fitted) {
         std::string why = "no part of the wearable " + path + " could be fitted";

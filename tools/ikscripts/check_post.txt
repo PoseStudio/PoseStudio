@@ -1,0 +1,747 @@
+# POST PROCESSING (2026-12-28; scene/postsettings.h, the Render window's Post Processing tab):
+# the color adjustments, the color grading, the lens effects, the bloom and halation, the image
+# enhancement and the film grain are the SCENE's — one set of settings, part of every render,
+# saved with the project, one undo step a gesture — and THE RENDERED PICTURE'S ALONE: the viewport
+# shows none of it (section 1b; since 2026-12-28), and the Post Processing tab's Compare shows the
+# render without it (section 8).
+#   POSESTUDIO_TEST_FIGURE=<figure> tools/ikscripts/run.sh tools/ikscripts/check_post.txt <out>
+# Needs no render engine (the renders here are Cartoon renders; render/post.txt has Cycles's).
+#
+# `post <key> <value>` sets a number in the tab's units (percent; exposure in stops, hue in
+# degrees, grainSize and sharpenRadius in pixels), `post <tint> <r> <g> <b>` a color (linear,
+# 0..1), `post coloredGrain <0|1>`, `post lut <file|name|none>` the color LUT (a file of the run's
+# folder, else a table of the LUTs folders by its name), `post reset` all of them back, `post
+# undo` registers the last `post` line as an undo entry (a gesture's end); `post.<key>` reads a
+# number, `post.<tint>.<r|g|b>` a color, `post.lut` whether a LUT is chosen and can be read.
+# The keys are the project file's. THE TAB: six groups that fold (`post.group` 0-5: Color
+# Adjustments, Color Grading, Lens Effects, Bloom & Glare, Image Enhancement, Film Grain); its
+# number rows are `post.field` in kPostFields' order, each with its restore `post.restore` —
+#    0 exposure        1 brightness      2 contrast          3 highlights       4 shadows
+#    5 whites          6 blacks          7 saturation        8 vibrance         9 hue
+#   10 lutStrength    11 distortion     12 chromaticAberration 13 vignetteStrength
+#   14 vignetteRadius 15 vignetteSoftness 16 lensSoftness   17 lensFlare
+#   18 bloomStrength  19 bloomRadius    20 bloomThreshold   21 bloomSoftness
+#   22 halationStrength 23 halationRadius 24 sharpness      25 sharpenRadius
+#   26 clarity        27 texture        28 dehaze           29 filmGrain
+#   30 grainSize      31 grainRoughness
+# — its swatches `post.color` 0-4 (shadowTint, midtoneTint, highlightTint, bloomTint,
+# halationTint; `ui call post.panel 0 setColorRgb <index * 16777216 + 0xRRGGBB>` is an accepted
+# pick), `post.lut` the LUT list, `post.coloredgrain` the checkbox, `post.reset` Restore Defaults.
+# `shot.px.<r|g|b|lum>.<x%>.<y%>` reads the last shot at a place; `shot.detail` how much fine
+# detail it holds (grain is detail).
+wait 20
+# (No selection outline in the pictures: the bloom's checks read the pixels beside the figure.)
+outlinestyle 5b87cc 0
+
+# --- 1. As made: no lens effect, no grain, the bloom the photoreal viewport always had ---
+expect post.distortion == 0
+expect post.chromaticAberration == 0
+expect post.vignetteStrength == 0
+expect post.vignetteRadius == 75
+expect post.vignetteSoftness == 50
+expect post.lensSoftness == 0
+expect post.lensFlare == 0
+expect post.bloomStrength == 35
+expect post.bloomRadius == 100
+expect post.bloomThreshold == 100
+expect post.filmGrain == 0
+expect post.grainSize == 1
+expect post.exposure == 0
+expect post.brightness == 0
+expect post.contrast == 0
+expect post.highlights == 0
+expect post.shadows == 0
+expect post.whites == 0
+expect post.blacks == 0
+expect post.saturation == 100
+expect post.vibrance == 0
+expect post.hue == 0
+expect post.lut == 0
+expect post.lutStrength == 100
+expect post.shadowTint.r == 1
+expect post.midtoneTint.g == 1
+expect post.highlightTint.b == 1
+expect post.bloomSoftness == 50
+expect post.bloomTint.b == 1
+expect post.halationStrength == 0
+expect post.halationRadius == 100
+expect post.halationTint.r == 1
+expect post.halationTint.b < 0.1
+expect post.sharpness == 0
+expect post.sharpenRadius == 1
+expect post.clarity == 0
+expect post.texture == 0
+expect post.dehaze == 0
+expect post.grainRoughness == 50
+expect post.coloredGrain == 0
+expect view.look == 0
+expect view.warps == 0
+shot 01_default
+expect shot.px.lum.2.2 > 50
+# (Her skin at 50 % / 40 %, for the color checks below: more red than blue.)
+expect shot.px.r.50.40 > 185
+expect shot.px.b.50.40 < 145
+
+# --- 1b. THE VIEWPORT SHOWS NONE OF IT (2026-12-28, the user: "Post Processing should only
+#         apply to the render view, not the viewport"): with a vignette, a bend, a grade and grain
+#         chosen the viewport draws the scene as it did — the same frame, to the level ---
+shotref
+post vignetteStrength 90
+post distortion 100
+post exposure 1
+post saturation 0
+post filmGrain 60
+expect view.look == 0
+expect view.warps == 0
+shot 01b_viewport_unchanged
+expect shot.fromref < 0.5
+expect shot.px.lum.2.2 > 50
+post reset
+# FROM HERE ON the post processing is read IN THE VIEWPORT'S OWN COMPOSITE — the passes a Cartoon
+# render is drawn by — through the test hook `postpreview on`, which has the viewport show it as
+# a render will (POSESTUDIO_POST_IN_VIEWPORT=1 is the same for a whole run).
+postpreview on
+
+# --- 2. A lens effect shows in EVERY view: Perspective, a flat view, a scene camera ---
+post vignetteStrength 90
+expect view.look == 1
+shot 02_vignette_perspective
+expect shot.px.lum.2.2 < 30
+expect shot.px.lum.50.6 > 40
+viewpick front
+shot 03_vignette_front
+expect shot.px.lum.2.2 < 30
+viewpick perspective
+camera add
+wait 5
+expect view == 7
+shot 04_vignette_camera
+expect shot.px.lum.2.2 < 30
+viewpick perspective
+camera remove 0
+expect cameras == 0
+# A smaller radius darkens further in; a harder edge leaves the middle alone.
+post vignetteRadius 30
+shot 05_vignette_small
+expect shot.px.lum.50.6 < 40
+post vignetteSoftness 5
+shot 06_vignette_hard
+expect shot.px.lum.50.50 > 100
+post reset
+expect post.vignetteStrength == 0
+expect post.vignetteRadius == 75
+expect view.look == 0
+# … and in every shading mode (Clay here).
+shade 6
+post vignetteStrength 90
+shot 07_vignette_clay
+expect shot.px.lum.2.2 < 30
+post reset
+shade 0
+
+# --- 3. Distortion bends the picture (a pick is then made where the pixel was bent from);
+#        chromatic aberration, softness and flare are part of the look ---
+post distortion 100
+expect view.warps == 1
+shot 08_barrel
+post distortion -100
+expect view.warps == 1
+shot 09_pincushion
+post distortion 0
+expect view.warps == 0
+post chromaticAberration 100
+expect view.look == 1
+shot 10_chromatic
+post chromaticAberration 0
+post lensSoftness 60
+shot 11_soft
+post lensSoftness 0
+expect view.look == 0
+
+# --- 3b. COLOR ADJUSTMENTS, in every shading mode. The backdrop reads 61 and her skin 192 / 135
+#         (red / blue) as made ---
+post exposure 1
+expect view.look == 1
+shot 30_exposure
+expect shot.px.lum.2.2 > 80
+expect shot.px.r.50.40 > 215
+post exposure -1
+shot 31_exposure_down
+expect shot.px.lum.2.2 < 45
+post reset
+post brightness 50
+shot 32_brightness
+expect shot.px.lum.2.2 > 75
+post reset
+# Contrast leaves middle grey and pushes what is darker down: the dark backdrop darker.
+post contrast 60
+shot 33_contrast
+expect shot.px.lum.2.2 < 52
+post reset
+# Shadows up lifts the dark backdrop and leaves her lit skin nearly alone; Highlights down takes
+# her skin down and leaves the backdrop.
+post shadows 100
+shot 34_shadows_up
+expect shot.px.lum.2.2 > 72
+expect shot.px.r.50.40 > 180
+post reset
+post highlights -100
+shot 35_highlights_down
+expect shot.px.r.50.40 < 180
+expect shot.px.lum.2.2 > 55
+post reset
+post blacks -100
+shot 36_blacks_down
+expect shot.px.lum.2.2 < 45
+post reset
+post whites 100
+shot 37_whites_up
+expect shot.px.r.50.40 > 200
+post reset
+# Saturation 0 is a grey picture: her skin's red and blue meet. Vibrance up colors it more.
+post saturation 0
+shot 38_grey
+expect shot.px.r.50.40 < 172
+expect shot.px.b.50.40 > 158
+post reset
+post vibrance 100
+shot 39_vibrance
+expect shot.px.b.50.40 < 128
+post reset
+# A hue shift of 120 degrees turns her skin green.
+post hue 120
+shot 40_hue
+expect shot.px.g.50.40 > 170
+expect shot.px.r.50.40 < 170
+post reset
+# … and in a stylized mode (Clay): the color adjustments are the picture's, whatever drew it.
+shade 6
+post exposure 1
+shot 41_exposure_clay
+expect shot.px.lum.2.2 > 80
+post reset
+shade 0
+
+# --- 3c. COLOR GRADING: a LUT by its name in the LUTs folders, its strength, a file that is
+#         not there, and the three tints ---
+post lut Sepia
+expect post.lut == 1
+expect view.look == 1
+shot 42_lut_sepia
+expect shot.px.r.2.2 > 60
+expect shot.px.b.2.2 < 48
+# Half the LUT: half way back to the plain backdrop's blue (66 as made).
+post lutStrength 50
+shot 43_lut_sepia_half
+expect shot.px.b.2.2 > 48
+expect shot.px.b.2.2 < 62
+post lutStrength 0
+shot 44_lut_sepia_none
+expect shot.px.b.2.2 > 62
+post lutStrength 100
+post lut Black and White
+expect post.lut == 1
+shot 45_lut_grey
+expect shot.px.r.50.40 < 180
+expect shot.px.b.50.40 > 150
+# A table that cannot be read is no LUT: the picture as it is.
+post lut no_such_table.cube
+expect post.lut == 0
+shot 46_lut_missing
+expect shot.px.r.50.40 > 185
+expect shot.px.b.50.40 < 145
+post lut none
+expect post.lut == 0
+post reset
+# A blue Shadow Tint blues the dark backdrop; an orange Highlight Tint warms her lit skin.
+post shadowTint 0.1 0.3 1.0
+expect post.shadowTint.b == 1
+shot 47_shadow_tint
+expect shot.px.b.2.2 > 80
+expect shot.px.r.2.2 < 58
+post reset
+post highlightTint 1.0 0.5 0.1
+shot 48_highlight_tint
+expect shot.px.b.50.40 < 122
+expect shot.px.lum.2.2 > 55
+post reset
+post midtoneTint 0.2 1.0 0.3
+shot 49_midtone_tint
+expect shot.px.g.50.40 > 172
+post reset
+
+# --- 3d. IMAGE ENHANCEMENT: sharpening and texture add fine detail, a negative texture takes it
+#         away; clarity is local contrast; dehaze darkens the haze's grey. Over the default view
+#         (the grid is detail too) ---
+shot 50_plain
+expect shot.detail > 6
+expect shot.detail < 9
+post sharpness 100
+shot 51_sharp
+expect shot.detail > 9.5
+post sharpenRadius 3
+shot 52_sharp_wide
+expect shot.detail > 9.5
+post reset
+post texture 100
+shot 53_texture
+expect shot.detail > 8.5
+post texture -100
+shot 54_texture_soft
+expect shot.detail < 6.5
+post reset
+# Clarity is contrast between a place and what is round it: her lit skin (162 as made) brighter
+# and the dark backdrop beside her head (61) darker — and the other way round below nothing.
+post clarity 100
+shot 55_clarity
+expect shot.px.lum.50.40 > 168
+expect shot.px.lum.47.13 < 56
+post clarity -100
+shot 56_clarity_soft
+expect shot.px.lum.50.40 < 157
+expect shot.px.lum.47.13 > 66
+post reset
+post dehaze 50
+shot 57_dehaze
+expect shot.px.lum.2.2 < 52
+post dehaze -60
+shot 58_haze
+expect shot.px.lum.2.2 > 150
+post reset
+
+# --- 4. BLOOM: what is brighter than the threshold glows into what is round it. A figure made
+#        to glow (an emission of 6), read just beside her head (47 % across at 13 % down is
+#        backdrop a hand's width from it; 44 % further out) ---
+select 0
+zones all
+material emissioncolor 1 0.9 0.8
+material emission 6
+wait 3
+post bloomStrength 0
+shot 12_glow_no_bloom
+expect shot.px.lum.47.13 < 70
+expect shot.px.lum.44.13 < 70
+post bloomStrength 150
+shot 13_glow_bloom
+expect shot.px.lum.47.13 > 75
+expect shot.px.lum.44.13 < 70
+# A larger radius carries it further.
+post bloomRadius 600
+shot 14_glow_bloom_wide
+expect shot.px.lum.44.13 > 75
+# A threshold over the light: no glow.
+post bloomThreshold 400
+shot 15_glow_over_threshold
+expect shot.px.lum.47.13 < 70
+expect shot.px.lum.44.13 < 70
+# The stylized modes draw no bloom (the Cartoon renderer has its Glow): Clay with the bloom asked.
+post bloomThreshold 0
+shade 6
+shot 16_clay_no_bloom
+expect shot.px.lum.44.13 < 70
+shade 0
+post reset
+# BLOOM TINT colors the glow; HALATION is a second, red glow of its own radius; a hard threshold
+# (Bloom Softness 0) glows less from what is only a little over it than a soft one.
+post bloomStrength 150
+post bloomRadius 500
+post bloomTint 0.2 0.4 1.0
+shot 16b_bloom_tint
+expect shot.px.b.44.13 > 98
+expect shot.px.r.44.13 < 80
+post bloomStrength 0
+post halationStrength 150
+post halationRadius 500
+shot 16c_halation
+expect shot.px.r.44.13 > 104
+expect shot.px.b.44.13 < 72
+post halationTint 0.1 1.0 0.2
+shot 16d_halation_green
+expect shot.px.g.44.13 > 100
+expect shot.px.r.44.13 < 80
+post reset
+matreset all
+wait 3
+
+# --- 5. FILM GRAIN is detail on the picture; a larger grain is a coarser one. Over a flat Color
+#        backdrop (no grid), so that the picture's own detail is small ---
+light backdropMode 4
+wait 3
+shot 17_plain
+expect shot.detail < 6
+post filmGrain 60
+shot 18_grain
+expect shot.detail > 8
+post grainSize 3
+shot 19_grain_coarse
+expect shot.detail > 3
+expect shot.detail < 8
+# The same grain every time: the picture is the same picture.
+shot 19b_grain_again
+# GRAIN ROUGHNESS: fine grain is faint, rough grain harsh. COLORED GRAIN speckles in color.
+post grainSize 1
+post grainRoughness 0
+shot 19c_grain_fine
+expect shot.detail < 9.5
+post grainRoughness 100
+shot 19d_grain_rough
+expect shot.detail > 14
+post grainRoughness 50
+post coloredGrain 1
+expect post.coloredGrain == 1
+shot 19e_grain_colored
+expect shot.detail > 4
+post reset
+expect post.coloredGrain == 0
+light backdropMode 0
+wait 3
+
+# --- 6. One undo step a gesture ---
+post vignetteStrength 50
+post undo
+expect post.vignetteStrength == 50
+undo
+expect post.vignetteStrength == 0
+expect view.look == 0
+redo
+expect post.vignetteStrength == 50
+undo
+expect post.vignetteStrength == 0
+
+# --- 7. THE TAB (the Render window's fourth: Cycles, AI Enhance, Cartoon, Post Processing,
+#        Performance): twelve rows, in the order of the keys ---
+renderwindow
+wait 30
+ui pick render.tabs 0 3
+wait 5
+expect uivalue.render.tabs.0 == 3
+expect uicount.post.panel == 1
+expect uicount.post.field == 32
+expect uicount.post.restore == 32
+expect uicount.post.group == 6
+expect uicount.post.color == 5
+expect uicount.post.colorrestore == 5
+expect uicount.post.lut == 1
+expect uicount.post.coloredgrain == 1
+expect uicount.post.menu == 1
+expect uivalue.post.field.18 == 35
+expect uivalue.post.field.19 == 100
+expect uivalue.post.field.30 == 1
+expect uivalue.post.field.0 == 0
+expect uivalue.post.field.7 == 100
+expect uivalue.post.field.10 == 100
+expect uivalue.post.field.21 == 50
+expect uivalue.post.field.31 == 50
+# THE GROUPS FOLD. As made Color Adjustments and Lens Effects are open, the others folded.
+expect uivisible.post.field.0 == 1
+expect uivisible.post.field.10 == 0
+expect uivisible.post.field.11 == 1
+expect uivisible.post.field.18 == 0
+expect uivisible.post.field.24 == 0
+expect uivisible.post.field.29 == 0
+ui click post.group 1
+wait 3
+expect uivisible.post.field.10 == 1
+expect uivisible.post.color.0 == 1
+expect uivisible.post.lut.0 == 1
+ui click post.group 0
+wait 3
+expect uivisible.post.field.0 == 0
+ui call post.panel 0 expandAll
+wait 3
+expect uivisible.post.field.0 == 1
+expect uivisible.post.field.18 == 1
+expect uivisible.post.field.24 == 1
+expect uivisible.post.field.29 == 1
+expect uivisible.post.coloredgrain.0 == 1
+uishot 20a_tab_all_open
+ui call post.panel 0 collapseAll
+wait 3
+expect uivisible.post.field.0 == 0
+expect uivisible.post.field.11 == 0
+expect uivisible.post.field.29 == 0
+uishot 20b_tab_all_folded
+ui click post.group 0
+ui click post.group 2
+wait 3
+expect uivisible.post.field.0 == 1
+expect uivisible.post.field.11 == 1
+# What a setting needs is greyed without it, in the new groups too: the LUT's strength without
+# a LUT, the halation's radius without halation, the sharpening's radius without sharpening,
+# the grain's roughness and color without grain.
+expect uienabled.post.field.10 == 0
+expect uienabled.post.field.23 == 0
+expect uienabled.post.field.25 == 0
+expect uienabled.post.field.31 == 0
+expect uienabled.post.coloredgrain.0 == 0
+expect uienabled.post.field.21 == 1
+ui pick post.lut 0 1
+wait 3
+expect post.lut == 1
+expect uivalue.post.lut.0 == 1
+expect uienabled.post.field.10 == 1
+shot 20c_lut_picked
+undo
+wait 3
+expect post.lut == 0
+expect uivalue.post.lut.0 == 0
+expect uienabled.post.field.10 == 0
+redo
+wait 3
+expect post.lut == 1
+ui click post.lutrestore 0
+wait 3
+expect post.lut == 0
+ui set post.field 22 50
+ui set post.field 24 40
+ui set post.field 29 30
+wait 3
+expect post.halationStrength == 50
+expect uienabled.post.field.23 == 1
+expect uienabled.post.field.25 == 1
+expect uienabled.post.field.31 == 1
+expect uienabled.post.coloredgrain.0 == 1
+ui check post.coloredgrain 0 1
+wait 3
+expect post.coloredGrain == 1
+undo
+wait 3
+expect post.coloredGrain == 0
+# Halation alone keeps the threshold's rows live (it glows from the same light) and greys the
+# bloom's own radius.
+ui set post.field 18 0
+wait 3
+expect uienabled.post.field.19 == 0
+expect uienabled.post.field.20 == 1
+expect uienabled.post.field.21 == 1
+# A swatch: an accepted pick is one undo step (the Shadow Tint made pure blue; the Bloom Tint
+# red), its restore button another.
+ui call post.panel 0 setColorRgb 255
+wait 3
+expect post.shadowTint.b == 1
+expect post.shadowTint.r == 0
+ui call post.panel 0 setColorRgb 67043328
+wait 3
+expect post.bloomTint.r == 1
+expect post.bloomTint.b == 0
+undo
+wait 3
+expect post.bloomTint.b == 1
+expect post.shadowTint.r == 0
+ui click post.colorrestore 0
+wait 3
+expect post.shadowTint.r == 1
+# The exposure's row is in stops, the hue's in degrees.
+ui set post.field 0 1.5
+ui set post.field 9 -45
+wait 3
+expect post.exposure == 1.5
+expect post.hue == -45
+ui click post.restore 0
+ui click post.restore 9
+wait 3
+expect post.exposure == 0
+expect post.hue == 0
+ui click post.reset 0
+wait 3
+expect post.halationStrength == 0
+expect post.sharpness == 0
+expect post.filmGrain == 0
+expect post.bloomStrength == 35
+expect view.look == 0
+# What a setting needs is greyed without it: the vignette's shape without a vignette, the
+# bloom's without a bloom, the grain's size without grain.
+expect uienabled.post.field.14 == 0
+expect uienabled.post.field.15 == 0
+expect uienabled.post.field.19 == 1
+expect uienabled.post.field.20 == 1
+expect uienabled.post.field.30 == 0
+uishot 20_tab
+ui set post.field 13 60
+ui set post.field 29 40
+ui set post.field 18 0
+wait 3
+expect post.vignetteStrength == 60
+expect post.filmGrain == 40
+expect post.bloomStrength == 0
+expect uienabled.post.field.14 == 1
+expect uienabled.post.field.15 == 1
+expect uienabled.post.field.19 == 0
+expect uienabled.post.field.20 == 0
+expect uienabled.post.field.30 == 1
+expect view.look == 1
+shot 21_set_in_the_tab
+expect shot.px.lum.2.2 < 45
+uishot 21_tab_set
+# Each is its own undo step, and the tab follows an undo.
+undo
+wait 3
+expect post.bloomStrength == 35
+expect uivalue.post.field.18 == 35
+expect post.filmGrain == 40
+undo
+undo
+wait 3
+expect post.filmGrain == 0
+expect post.vignetteStrength == 0
+expect uivalue.post.field.13 == 0
+redo
+wait 3
+expect post.vignetteStrength == 60
+expect uivalue.post.field.13 == 60
+# A scrub is one step.
+ui scrub post.field 11 30
+wait 3
+expect post.distortion > 20
+undo
+expect post.distortion == 0
+# A row's restore button, and Restore Defaults (one step, undone as one).
+ui set post.field 14 40
+ui click post.restore 14
+expect post.vignetteRadius == 75
+ui set post.field 29 30
+ui click post.reset 0
+wait 3
+expect post.vignetteStrength == 0
+expect post.filmGrain == 0
+expect uivalue.post.field.13 == 0
+undo
+wait 3
+expect post.vignetteStrength == 60
+expect post.filmGrain == 30
+ui click post.reset 0
+wait 3
+
+# --- 8. A CARTOON RENDER wears the post processing (drawn in by the renderer), and the Render
+#        button on this tab makes the kind of picture shown again when the settings change ---
+ui pick render.tabs 0 2
+ui click render.start 0
+toon wait
+wait 10
+expect renderactive == 0
+expect uivalue.render.picture.0 > 50
+ui pick render.tabs 0 3
+wait 5
+# (Shown, and current: greyed.)
+expect uienabled.render.start.0 == 0
+post vignetteStrength 100
+post vignetteRadius 50
+# (The window reads what a render would be made of four times a second.)
+wait 30
+# (A Cartoon picture has its look drawn in: it is no longer what Render would make.)
+expect uienabled.render.start.0 == 1
+expect uivalue.render.picture.0 > 50
+ui click render.start 0
+toon wait
+wait 30
+expect renderactive == 0
+expect uivalue.render.picture.0 < 25
+expect uienabled.render.start.0 == 0
+uishot 22_cartoon_vignette
+# COMPARE ON THIS TAB: the picture without its post processing (drawn beside it), held — the
+# button's own press — and let go. Nothing renders.
+expect uienabled.render.enhance.compare.0 == 1
+ui call render.window 0 holdCompare 1
+wait 3
+expect uivalue.render.enhance.compare.0 == 1
+expect uivalue.render.picture.0 > 50
+expect renderactive == 0
+uishot 22b_cartoon_compare
+ui call render.window 0 holdCompare 0
+wait 3
+expect uivalue.render.enhance.compare.0 == 0
+expect uivalue.render.picture.0 < 25
+# On the Cartoon tab Compare is that tab's own: the same view in PBR Shaded — drawn with the
+# render's post processing, so its corners are dark too.
+ui pick render.tabs 0 2
+wait 3
+ui call render.window 0 holdCompare 1
+wait 3
+expect uivalue.render.enhance.compare.0 == 1
+expect uivalue.render.picture.0 < 25
+ui call render.window 0 holdCompare 0
+wait 3
+ui pick render.tabs 0 3
+wait 3
+post reset
+wait 30
+expect uienabled.render.start.0 == 1
+ui key render.window 0 esc
+wait 3
+# The scripts' own Cartoon render: a vignette, and grain (finer than the picture's supersampling
+# would leave it had it been drawn into the samples).
+post vignetteStrength 90
+render 23_cartoon_vignette cartoon
+expect render.ok == 1
+expect render.px.lum.2.2 < 40
+post reset
+render 24_cartoon_plain cartoon
+expect render.ok == 1
+expect render.px.lum.2.2 > 50
+expect render.detail < 5
+post filmGrain 60
+render 25_cartoon_grain cartoon
+expect render.ok == 1
+expect render.detail > 6
+# Transparent: the vignette darkens the picture and is no part of its coverage.
+post reset
+post vignetteStrength 90
+render 26_cartoon_transparent cartoon transparent
+expect render.ok == 1
+expect render.px.a.2.2 == 0
+expect render.px.a.50.50 > 200
+post reset
+
+# --- 9. Saved with the project; File -> New puts the defaults back ---
+post vignetteStrength 45
+post bloomRadius 250
+post filmGrain 20
+post grainSize 2.5
+post exposure 0.5
+post saturation 120
+post hue -20
+post lut Sepia
+post lutStrength 70
+post shadowTint 0.2 0.4 1.0
+post halationStrength 60
+post halationTint 1.0 0.3 0.1
+post sharpness 30
+post clarity -25
+post grainRoughness 80
+post coloredGrain 1
+post undo
+saveproject post.pss
+new
+wait 5
+expect post.vignetteStrength == 0
+expect post.bloomRadius == 100
+expect post.filmGrain == 0
+expect post.exposure == 0
+expect post.lut == 0
+expect post.shadowTint.r == 1
+expect post.coloredGrain == 0
+expect view.look == 0
+openproject post.pss
+wait 20
+expect post.vignetteStrength == 45
+expect post.bloomRadius == 250
+expect post.filmGrain == 20
+expect post.grainSize == 2.5
+expect post.exposure == 0.5
+expect post.saturation == 120
+expect post.hue == -20
+expect post.lut == 1
+expect post.lutStrength == 70
+expect post.shadowTint.r > 0.19
+expect post.shadowTint.r < 0.21
+expect post.shadowTint.b == 1
+expect post.halationStrength == 60
+expect post.halationTint.g > 0.29
+expect post.halationTint.g < 0.31
+expect post.sharpness == 30
+expect post.clarity == -25
+expect post.grainRoughness == 80
+expect post.coloredGrain == 1
+expect view.look == 1
+shot 27_reopened
+expect shot.px.lum.2.2 < 55

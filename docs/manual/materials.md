@@ -240,7 +240,7 @@ Light passing *through* the material — glass, water, gems. The viewport shows 
 | Row | Range | What it does |
 | --- | --- | --- |
 | **Emission Color** | a color | The color the surface gives off. With an emission map it tints the map. |
-| **Emission** | 0 – 100 | How brightly the surface glows: 0 is none, 1 the color at the scene's full radiance, more for a lamp or a screen. Shown in the **PBR Shaded** mode, where a bright emission blooms. |
+| **Emission** | 0 – 100 | How brightly the surface glows: 0 is none, 1 the color at the scene's full radiance, more for a lamp or a screen. Shown in the **PBR Shaded** mode, where a bright emission blooms (a render's bloom is set on the Render window's [Post Processing tab](rendering.md#the-post-processing-tab)). |
 
 ### Geometry
 

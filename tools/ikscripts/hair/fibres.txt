@@ -1,0 +1,78 @@
+# hair/fibres.txt — HAIR MADE OF SINGLE FIBRES (flyaways, a shaved side's stubble: ribbons a
+# tenth of a millimetre wide with no opacity mask), fitted onto the test figure.
+#
+# Run by run_extra.sh on POSESTUDIO_TEST_FIGURE with
+#   POSESTUDIO_HAIR_FIBRES         a hairstyle preset that has such fibres
+#   POSESTUDIO_HAIR_FIBRES_LOOK    a material preset that gives it its maps
+#   POSESTUDIO_HAIR_FIBRES_LOOK_2  a material preset that makes it DARK (optional: the first again)
+# (vendor content, never a test asset: SKIPPED while the first two are unset).
+#
+# What it holds: on dark hair no fibre is lit grey or white. A fibre narrower than a pixel is
+# all edge, so the viewport's rim light lit every one of them as a grey-white sliver, and a
+# fibre seen at a grazing angle reflects the light many times over, which the bloom spread into
+# white squares (2026-12-23). A hair mesh has no rim and its glints are bounded (mesh.frag:
+# kHairGlintMost). It is read with HER hidden (`zones all`, the list's eye), so that nothing in
+# the frame but the hair, the backdrop and the grid's lines can be bright — her skin's own
+# highlights (a glint at the corner of the lips) are hers. POSESTUDIO_HAIR_LIT_AS_SKIN=1 is the
+# hair lit as before: the two gates fail (on the hairstyle they were set on: the neck's
+# brightest pixel 133 for 86, and 18 pixels over 150 from behind for none).
+#
+# And that A DENSE HAIRSTYLE IS SHADED: one past the size the fit's occlusion bake waits for
+# (aobaker.h: kAoMostTriangles), or whose cut-outs come from a material preset applied after the
+# fit, was drawn with no shading of its own and none on her head — pale and thin, her scalp lit
+# under it. Its shading is baked once its cut-outs stand (in the background outside a script; here
+# before the first shot: Model::occlusionStale), and her head under it lies in its shade
+# (`hairshade`: how many of her vertices it shades). POSESTUDIO_HAIR_NO_REBAKE=1 leaves the hair
+# as the fit shaded it: on such a hairstyle that gate fails.
+#
+# The two renders are to LOOK at beside their shots: the same hair, as dense, with no black
+# patches where many layers of hair lie over each other (the render engine follows a ray through
+# 256 clear surfaces; POSESTUDIO_CYCLES_TRANSPARENT_BOUNCES=16 is the old limit).
+
+wait 30
+jointstyle 5b87cc 0
+fithair $POSESTUDIO_HAIR_FIBRES
+wait 60
+expect wearables == 1
+select 1
+applymaterial $POSESTUDIO_HAIR_FIBRES_LOOK
+expect matfile.ok == 1
+wait 10
+applymaterial $POSESTUDIO_HAIR_FIBRES_LOOK_2
+expect matfile.ok == 1
+wait 20
+
+# 1. THE HAIR ALONE (she is hidden): the flyaways by the neck, and the hair from behind
+select 0
+zones all
+material hidden 1
+select -1
+view left
+closeup neckUpper 0.10
+shot 01_hair_alone_neck
+expect shot.brightest < 110
+view back
+orbit 30 10
+closeup head 0.12
+shot 02_hair_alone_behind
+expect shot.above.150 < 5
+undo
+select -1
+expect hairshading == 0
+expect hairshade > 2000
+
+# 2. ON HER, each view beside its render: to look at
+view left
+closeup neckUpper 0.10
+shot 03_neck_left
+view front
+orbit -35 10
+closeup head 0.20
+shot 04_front_quarter
+render 04_front_quarter 1000 740 128
+expect render.ok == 1
+view left
+closeup head 0.20
+shot 05_left
+render 05_left 1000 740 128
+expect render.ok == 1

@@ -17,7 +17,9 @@
 # edit, her pose and place, and clean; a second hairstyle replaces the first; Remove Hair and its
 # Undo and Redo; and a bow lets the hair fall forward, where it comes to rest. Throughout, the hair
 # SHADES HER SKIN under it (hairshade: how many of her vertices; hairshadedeep: the deepest factor),
-# and the shade goes with the hair and comes back with it.
+# and the shade goes with the hair and comes back with it; and its CAP HIDES HER SKIN (THE COVER,
+# import/figure/wearablecover.h: haircoverthrough, none of her skin as drawn through the cap, at rest
+# and in the bow; haircovernearest, the least gap under it, mm).
 #
 # The model indices: she is model 0, the hair is model 1 (a piece is added after its figure).
 wait 30
@@ -40,6 +42,9 @@ expect hairmoving == 0
 expect hairdepth < 3
 expect hairshade > 1000
 expect hairshadedeep < 0.5
+expect haircover == 1
+expect haircoverthrough == 0
+expect haircovernearest > 0.3
 expect selectionattached == 0
 select 0
 expect figure.x > 29
@@ -157,6 +162,8 @@ expect wearables == 1
 expect hairguides > 0
 expect hairmoving == 0
 expect hairshade > 1000
+expect haircoverthrough == 0
+expect haircovernearest > 0.3
 select 0
 expect figure.x > 29
 expect euler.lShldr.z < -25
@@ -194,6 +201,7 @@ release
 wait 60
 expect hairmoving == 0
 expect hairdepth < 3
+expect haircoverthrough == 0
 # (THE HANG, 2026-12-19: in a bow the long hair that nothing holds hangs — 6 degrees from it.)
 expect hairfloat < 12
 # (HAIR FALLS STRAIGHT DOWN, 2026-12-21: the locks that hang as modelled stand 8 degrees from

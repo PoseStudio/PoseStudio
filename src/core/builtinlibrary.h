@@ -91,6 +91,10 @@ QString materialsDirectory();
 /// (Backdrops/Wikimedia Commons/<Category>/...), as the Asset Manager's tree shows it.
 QString backdropDirectory();
 
+/// The stock color LUTs: <root>/LUTs (Constants::LIBRARY_LUTS_DIRNAME). A pure path, which may
+/// not exist. Its first level names where the tables come from (LUTs/PoseStudio/...).
+QString lutDirectory();
+
 /// True if @p path is the built-in library's folder itself (any case, either separator).
 bool isRoot(const QString& path);
 

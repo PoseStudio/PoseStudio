@@ -21,6 +21,7 @@ SamplerDesc SamplerDesc::linearRepeatMipmapped() {
     d.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     d.addressMode = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     d.maxLod = VK_LOD_CLAMP_NONE;
+    d.anisotropic = true;
     return d;
 }
 
@@ -62,7 +63,9 @@ VkSampler SamplerCache::get(const SamplerDesc& desc) {
     info.addressModeU = desc.addressMode;
     info.addressModeV = desc.addressMode;
     info.addressModeW = desc.addressMode;
-    info.anisotropyEnable = VK_FALSE; // the samplerAnisotropy feature isn't enabled on the device
+    const bool anisotropic = desc.anisotropic && !desc.compare && m_maxAnisotropy > 1.0f;
+    info.anisotropyEnable = anisotropic ? VK_TRUE : VK_FALSE;
+    info.maxAnisotropy = anisotropic ? m_maxAnisotropy : 1.0f;
     info.compareEnable = desc.compare ? VK_TRUE : VK_FALSE;
     info.compareOp = desc.compareOp;
     info.minLod = 0.0f;

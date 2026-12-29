@@ -62,12 +62,17 @@
 #include "scene/model.h"
 #include "scene/scene.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QElapsedTimer>
+#include <QFutureWatcher>
+#include <QTimer>
+#include <QtConcurrent>
 #include <QFile>
 #include <QFileInfo>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -403,6 +408,147 @@ void VulkanWindow::pushAttachmentsUndo(int figure, std::vector<ProjectAttachment
     m_redoStack.clear();
     requestUpdate();
     markProjectDirty();
+}
+
+// ---- a fitted hair's shading, baked in the background (syncHairShade) -------------------------
+
+namespace {
+/// How long an attached model's cut-outs must have stood before its shading is baked for them:
+/// a preset sets a hairstyle's masks zone by zone, and a bake begun at the first would be thrown
+/// away at the second.
+constexpr qint64 kHairShadeStandMs = 600;
+} // namespace
+
+bool VulkanWindow::hairShadeInBackground() const {
+    // A scripted run bakes on the spot before its shots (the `shot` command) — unless it is run
+    // to exercise this very path (POSESTUDIO_HAIR_SHADE_BACKGROUND=1, with `hairshadewait`).
+    static const bool inScripts = qEnvironmentVariableIsSet("POSESTUDIO_HAIR_SHADE_BACKGROUND");
+    return !m_script || inScripts;
+}
+
+bool VulkanWindow::hairShadePending() const {
+    return m_renderer && (m_hairShade.watcher != nullptr || scene().attachedOcclusionStale());
+}
+
+void VulkanWindow::syncHairShade() {
+    if (!m_renderer || !hairShadeInBackground()) {
+        return;
+    }
+    Scene&     sc = scene();
+    HairShade& hs = m_hairShade;
+    if (hs.watcher != nullptr) {
+        // One is under way: not worth finishing if its model has gone or its cut-outs changed.
+        const Model* model = sc.modelOfSerial(hs.serial);
+        if (model == nullptr || !model->occlusionBakeCurrent(*hs.bake)) {
+            hs.cancel->store(true);
+        }
+        return;
+    }
+    Model* model = sc.staleAttachedModel();
+    if (model == nullptr) {
+        hs.seenSerial = 0;
+        return;
+    }
+    const std::string wants = model->occlusionWants();
+    if (hs.failedSerial == model->serial() && hs.failedWants == wants) {
+        return; // (it could not be made for these cut-outs: not tried at every frame)
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (hs.seenSerial != model->serial() || hs.seenWants != wants) {
+        hs.seenSerial = model->serial();
+        hs.seenWants = wants;
+        hs.seenAtMs = now;
+    }
+    const qint64 stood = now - hs.seenAtMs;
+    if (stood < kHairShadeStandMs || m_materialEdit) {
+        // Not yet: look again once they have stood (rendering is event-driven — no frame comes
+        // by itself).
+        if (hs.wake == nullptr) {
+            hs.wake = new QTimer(this);
+            hs.wake->setSingleShot(true);
+            connect(hs.wake, &QTimer::timeout, this, [this] { requestUpdate(); });
+        }
+        if (!hs.wake->isActive()) {
+            hs.wake->start(static_cast<int>(std::max<qint64>(kHairShadeStandMs - stood, 100)));
+        }
+        return;
+    }
+    std::shared_ptr<ModelOcclusionBake> bake = model->beginOcclusionBake();
+    if (!bake) {
+        return;
+    }
+    hs.serial = model->serial();
+    hs.bake = bake;
+    hs.cancel = std::make_shared<std::atomic<bool>>(false);
+    auto* watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] { finishHairShade(watcher); });
+    hs.watcher = watcher;
+    // The worker reads the snapshot alone (Model::runOcclusionBake touches no Model); both
+    // shared pointers keep what it reads alive whatever happens to the window meanwhile.
+    watcher->setFuture(QtConcurrent::run([bake, cancel = hs.cancel]() -> bool {
+        try {
+            Model::runOcclusionBake(*bake, cancel.get());
+            return true;
+        } catch (...) {
+            return false; // (out of memory on a very large hairstyle: left as it is)
+        }
+    }));
+    qInfo().noquote() << "[hair] its shading is being baked in the background";
+    emit hairShadeStatusChanged(tr("Shading the hair…"));
+}
+
+void VulkanWindow::finishHairShade(QObject* finished) {
+    HairShade& hs = m_hairShade;
+    auto*      watcher = static_cast<QFutureWatcher<bool>*>(finished);
+    if (finished != hs.watcher) {
+        watcher->deleteLater(); // (one that was cancelled and let go of: cancelHairShade)
+        return;
+    }
+    const bool                                made = watcher->result();
+    const std::shared_ptr<ModelOcclusionBake> bake = std::move(hs.bake);
+    const std::uint64_t                       serial = hs.serial;
+    const bool                                cancelled = hs.cancel && hs.cancel->load();
+    hs.watcher = nullptr;
+    hs.bake.reset();
+    hs.cancel.reset();
+    hs.serial = 0;
+    watcher->deleteLater();
+    emit hairShadeStatusChanged(QString());
+    if (!m_renderer) {
+        return;
+    }
+    try {
+        if (!made && !cancelled) {
+            hs.failedSerial = serial;
+            hs.failedWants = hs.seenWants;
+            qWarning().noquote() << "[hair] its shading could not be baked (too large for the memory there is)";
+        } else if (made && bake) {
+            scene().applyOcclusionBake(serial, *bake); // (false: the model went or changed since — the next frame asks again)
+        }
+    } catch (const VulkanError& e) {
+        failDevice("hair shading", e);
+        return;
+    }
+    requestUpdate(); // the frame that shows it — and the look for the next model that waits
+}
+
+void VulkanWindow::cancelHairShade() {
+    HairShade& hs = m_hairShade;
+    if (hs.cancel) {
+        hs.cancel->store(true);
+    }
+    if (hs.watcher != nullptr) {
+        hs.watcher = nullptr; // (its finished signal then finds it let go of: finishHairShade)
+        emit hairShadeStatusChanged(QString());
+    }
+    hs.bake.reset();
+    hs.cancel.reset();
+    hs.serial = 0;
+    hs.seenSerial = 0;
+    hs.failedSerial = 0;
+    if (hs.wake != nullptr) {
+        hs.wake->stop();
+    }
 }
 
 } // namespace pose

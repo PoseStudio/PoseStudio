@@ -171,6 +171,16 @@ constexpr float kFriction = 30.0f;
 /// edges it lay over: laid down at a style hold of 0, it never came to rest.)
 constexpr float kStaticFriction = 1.0f;
 constexpr float kSlidingFriction = 0.7f;
+/// A ROPE (Guide::rope: a braid) SLIDES where loose hair clings: it is one smooth, heavy body, and
+/// the grip that lets limp hair lie where it is laid held a braid in whatever loop its way down
+/// had left it — bowed, two of a test hairstyle's five braids stood curled into rings at the nape,
+/// held there on her back by friction, and hung straight with none.
+constexpr float kRopeStaticFriction = 0.25f;
+constexpr float kRopeSlidingFriction = 0.15f;
+/// ... and does not KINK: the most a rope's segment may stand turned from its styled bend, per
+/// metre of its length (30 degrees for a 2 cm segment: a curl no tighter than 4 cm across its
+/// middle) — half a lock's.
+constexpr float kRopeMostBendPerMetre = 26.0f;
 /// How far a node's cards' reach below it may stand under the line the floor keeps it up by before
 /// the line comes down to it (m). The reach is read once a tick from the lock as it lay when the
 /// tick began, and the line rises to it at once; read at every substep from the lock as it moved,

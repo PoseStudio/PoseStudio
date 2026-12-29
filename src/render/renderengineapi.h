@@ -39,9 +39,10 @@
 #ifndef RENDERENGINEAPI_H
 #define RENDERENGINEAPI_H
 
+#include <cmath>
 #include <cstdint>
 
-#define POSESTUDIO_RENDER_API_VERSION 2
+#define POSESTUDIO_RENDER_API_VERSION 4
 
 /// The one symbol an engine library exports (resolved by name): see CreateEngineFn below.
 #define POSESTUDIO_RENDER_ENGINE_ENTRY "posestudio_create_render_engine"
@@ -216,7 +217,53 @@ struct Camera {
     float orthoHeight = 0.0f; ///< > 0: ORTHOGRAPHIC, the view volume's full height in metres
     float nearClip = 0.05f;
     float farClip = 1000.0f;
+
+    // --- A REAL CAMERA'S LENS (version 3; all neutral at their defaults) ---
+    /// > 0: the field of view of the picture's LARGER side (a lens on a sensor: the same
+    /// whichever way the picture is turned) — the vertical one is then derived from the picture's
+    /// own shape (cameraFovY below) and @ref fovY is not read. 0: @ref fovY as it is.
+    float fovLargerSide = 0.0f;
+    /// A shift lens: the picture moved sideways and up by these shares of its width and height
+    /// (+ = sees further right / higher), its perspective unchanged. (An orthographic view's too.)
+    float shiftX = 0.0f;
+    float shiftY = 0.0f;
+    /// DEPTH OF FIELD: the lens opening's radius in metres (0 = everything sharp), the distance
+    /// to what is sharp, the aperture's blades (0 = round) and their rotation (radians), and the
+    /// blur's height over its width (an anamorphic lens: 2). (An orthographic view's too.)
+    float   apertureRadius = 0.0f;
+    float   focusDistance = 2.6f;
+    int32_t apertureBlades = 0;
+    float   apertureRotation = 0.0f;
+    float   apertureRatio = 1.0f;
+
+    // --- AN ORTHOGRAPHIC CAMERA (version 4) ---
+    /// > 0: ORTHOGRAPHIC, the view volume's extent along the picture's LARGER side, in metres (an
+    /// orthographic scene camera: as wide as its lens sees at its focus distance, whichever way
+    /// the picture is turned) — the height is then derived from the picture's own shape
+    /// (cameraOrthoHeight below) and @ref orthoHeight is not read.
+    float orthoLargerSide = 0.0f;
 };
+
+/// The full HEIGHT, in metres, of an orthographic @p camera's view volume in a picture of
+/// @p width x @p height pixels — 0 for a perspective one.
+inline float cameraOrthoHeight(const Camera& camera, int width, int height) {
+    if (!(camera.orthoLargerSide > 0.0f)) {
+        return camera.orthoHeight > 0.0f ? camera.orthoHeight : 0.0f;
+    }
+    const float aspect = static_cast<float>(width > 0 ? width : 1) / static_cast<float>(height > 0 ? height : 1);
+    return aspect > 1.0f ? camera.orthoLargerSide / aspect : camera.orthoLargerSide;
+}
+
+/// The VERTICAL field of view @p camera has in a picture of @p width x @p height pixels: its own
+/// fovY, or the one its larger-side field of view comes to in a picture of that shape.
+inline float cameraFovY(const Camera& camera, int width, int height) {
+    if (!(camera.fovLargerSide > 0.0f)) {
+        return camera.fovY;
+    }
+    const float aspect = static_cast<float>(width > 0 ? width : 1) / static_cast<float>(height > 0 ? height : 1);
+    const float t = std::tan(0.5f * camera.fovLargerSide);
+    return 2.0f * std::atan(aspect > 1.0f ? t / aspect : t);
+}
 
 enum class LightType : int32_t {
     Sun = 0, ///< a distant light: the viewport's key light, and a light object of that kind

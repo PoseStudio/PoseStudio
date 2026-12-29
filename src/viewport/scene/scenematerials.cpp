@@ -208,6 +208,46 @@ bool Scene::syncSmoothing(int model) {
     return m->applySmoothing();
 }
 
+Model* Scene::staleAttachedModel() const {
+    for (const auto& model : m_models) {
+        if (model && model->occlusionStale()) {
+            return model.get();
+        }
+    }
+    return nullptr;
+}
+
+Model* Scene::modelOfSerial(std::uint64_t serial) const {
+    for (const auto& model : m_models) {
+        if (model && model->serial() == serial) {
+            return model.get();
+        }
+    }
+    return nullptr;
+}
+
+bool Scene::applyOcclusionBake(std::uint64_t serial, const ModelOcclusionBake& bake) {
+    Model* model = modelOfSerial(serial);
+    if (model == nullptr || !model->occlusionBakeCurrent(bake)) {
+        return false;
+    }
+    vkDeviceWaitIdle(m_context.device()); // (vertex buffers a frame in flight may still draw from)
+    return model->applyOcclusionBake(bake);
+}
+
+bool Scene::syncAttachedOcclusion() {
+    bool any = false;
+    for (const auto& model : m_models) {
+        if (model && model->occlusionStale()) {
+            if (!any) {
+                vkDeviceWaitIdle(m_context.device()); // (vertex buffers a frame in flight may still draw from)
+            }
+            any = model->rebakeOcclusion() || any;
+        }
+    }
+    return any;
+}
+
 std::vector<MaterialParams> Scene::captureMaterials(int model) const {
     const Model* m = modelOrNull(model);
     return m != nullptr ? m->captureMaterials() : std::vector<MaterialParams>();

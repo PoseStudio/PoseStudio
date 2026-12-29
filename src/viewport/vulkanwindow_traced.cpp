@@ -113,10 +113,12 @@ struct LightingSignature {
 struct CameraSignature {
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};
+    Camera::Aperture aperture; // a scene camera's depth of field, which the projection does not hold
     int       width = 0;
     int       height = 0;
     bool operator==(const CameraSignature& o) const {
-        return view == o.view && projection == o.projection && width == o.width && height == o.height;
+        return view == o.view && projection == o.projection && aperture == o.aperture && width == o.width &&
+               height == o.height;
     }
 };
 
@@ -387,6 +389,7 @@ void VulkanWindow::tracedReadNow(const QSize& pixels, TracedNow& now) {
     CameraSignature& cameraNow = now.camera;
     cameraNow.view = m_renderer->camera().view();
     cameraNow.projection = m_renderer->camera().projection();
+    cameraNow.aperture = m_renderer->camera().aperture();
     cameraNow.width = pixels.width();
     cameraNow.height = pixels.height();
     now.pixels = pixels;

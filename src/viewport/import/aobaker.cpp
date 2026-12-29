@@ -43,7 +43,13 @@ constexpr float kCardRayEpsilon = 0.0005f;
 // skin: no self-intersection to guard against, and a strand lying a millimetre off her scalp
 // blocks its light.
 constexpr float kShadeRayEpsilon = 0.0002f;
-constexpr std::size_t kMaxOccluderTriangles = 600000; // beyond this, skip the bake (import time)
+// THE BAKE'S SIZE LIMIT is its caller's (aobaker.h: kAoMostTriangles, kAoMostWearableTriangles);
+// POSESTUDIO_AO_MOST_TRIANGLES=<n> is the limit for every bake of the run (600000: a fitted
+// hair's as it was until 2026-12-23).
+std::size_t limitOf(std::size_t asked) {
+    static const int lever = envIntOr("POSESTUDIO_AO_MOST_TRIANGLES", 0);
+    return lever > 0 ? static_cast<std::size_t>(lever) : asked;
+}
 constexpr int   kBvhLeafSize = 4;
 
 /// THE BAKE'S COST (2026-12-20): a ray through a head of hair crosses dozens of cards before it
@@ -259,8 +265,9 @@ public:
             } else if (top + 2 <= static_cast<int>(sizeof(stack) / sizeof(stack[0]))) {
                 // A full stack silently drops both children (slight under-occlusion). Safe by
                 // construction: the median split halves a range exactly, so the tree is
-                // ⌈log2(cap/leafSize)⌉ ≈ 18 levels deep at the 600k-triangle cap and the
-                // traversal holds one pending sibling per level — about 19 entries of the 64.
+                // ⌈log2(limit/leafSize)⌉ ≈ 20 levels deep at the largest limit a caller asks for
+                // (kAoMostWearableTriangles) and the traversal holds one pending sibling per
+                // level — about 21 entries of the 64.
                 // THE NEARER CHILD FIRST (the one the ray comes to first along the split's axis is
                 // put on the stack last): its hit shortens the ray before the further one is
                 // asked, which is then mostly passed over whole. The nearest hit is the same in
@@ -524,9 +531,9 @@ public:
     std::unique_ptr<SolidMasks>  masks;
 };
 
-std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data) {
+std::shared_ptr<const AoCaster> makeAoCaster(const ModelData& data, std::size_t mostTriangles) {
     const std::size_t count = castingTriangleCount(data);
-    if (count == 0 || count > kMaxOccluderTriangles) {
+    if (count == 0 || count > limitOf(mostTriangles)) {
         return nullptr;
     }
     std::vector<Triangle>       tris;
@@ -579,14 +586,20 @@ std::vector<float> aoOpenness(const AoCaster& caster, const std::vector<glm::vec
     return open;
 }
 
-void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders, const std::vector<glm::vec3>& extraOutward) {
+void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders, const std::vector<glm::vec3>& extraOutward,
+                  std::size_t mostTriangles, const std::atomic<bool>* cancel) {
+    data.occlusionBaked = false;
     // Occluders: every triangle of the meshes that block light — opaque ones (castsOcclusion) and
     // cards through their masks (cardMask) — across the model, and the extra ones handed over.
     //
     // Check the cap BEFORE materializing anything: a 50M-triangle OBJ would otherwise push
     // ~1.8 GB into `tris` only to throw it away at the cap check.
     std::size_t occluderTriangles = extraOccluders.size() / 3 + castingTriangleCount(data);
-    if (occluderTriangles == 0 || occluderTriangles > kMaxOccluderTriangles) {
+    if (occluderTriangles == 0 || occluderTriangles > limitOf(mostTriangles)) {
+        static const bool traceSkipped = envSet("POSESTUDIO_AO_TRACE");
+        if (traceSkipped && occluderTriangles > 0) {
+            std::fprintf(stderr, "[ao] NOT baked: %zu occluder triangles, over the limit of %zu\n", occluderTriangles, limitOf(mostTriangles));
+        }
         return; // nothing to occlude, or huge model: leave every vertex fully lit vs stalling
     }
     std::vector<Triangle> tris;
@@ -607,7 +620,9 @@ void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders,
     SolidMasks masks; // (the cards' masks as the rays read them: for as long as the tree is)
     collectCasting(data, tris, masks);
     const Bvh bvh(std::move(tris));
-    const std::vector<glm::vec3> hemisphere = cosineHemisphere(kSamples);
+    // (A bake past the ordinary size limit casts half the rays a vertex — kAoFewerRays: every
+    // bake the ordinary limit lets through is ray for ray what it was.)
+    const std::vector<glm::vec3> hemisphere = cosineHemisphere(occluderTriangles > kAoMostTriangles ? kSamples / 2 : kSamples);
 
     // One vertex's bake: it reads the tree and writes its own `ao`, nothing else. A CARD's vertex
     // takes the more open of its two sides (see the header).
@@ -644,11 +659,18 @@ void bakeVertexAO(ModelData& data, const std::vector<glm::vec3>& extraOccluders,
         }
     }
     parallelFor(static_cast<int>(blocks.size()), [&](int b) {
+        if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) {
+            return; // (given up: the blocks left are passed over)
+        }
         const Block& block = blocks[static_cast<std::size_t>(b)];
         for (std::size_t i = 0; i < block.count; ++i) {
             bakeVertex(block.mesh->vertices[block.first + i], block.card);
         }
     });
+    if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) {
+        return;
+    }
+    data.occlusionBaked = true;
     // The vertices added between two of the file's (MeshData::between): the two's, blended.
     for (MeshData& mesh : data.meshes) {
         const std::size_t baked = bakedVertexCount(mesh);

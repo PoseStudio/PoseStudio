@@ -48,12 +48,17 @@
  *                                   on the scene: each surface on the zone of that name of the
  *                                   object (or figure node) it is for, one undo step.
  *   - vulkanwindow_lights.cpp       the light objects: the list as an undoable edit, a marker's drag.
+ *   - vulkanwindow_cameras.cpp      the scene cameras: the list as an undoable edit, the camera the
+ *                                   viewport looks through and what navigating does to it.
  *   - vulkanwindow_render.cpp       the scene captured for a render engine (captureRenderScene).
  *   - vulkanwindow_traced.cpp       the Rendered shade mode: the render engine's picture kept in
  *                                   step with the camera, the lighting and the scene.
  *   - vulkanwindow_toon.cpp         the cartoon renderer: its settings (remembered, undoable), the
  *                                   cartoon maps made in the background, a Cartoon render, the
  *                                   scripts' `toon`.
+ *   - vulkanwindow_post.cpp         the post processing (lens effects, bloom, film grain): its
+ *                                   settings (remembered, undoable), the picture's look pushed to
+ *                                   the renderer, the scripts' `post`.
  *   - vulkanwindow_backdrop.cpp     the image backdrop: its picture (decoded and blurred off the
  *                                   GUI thread), its undo entry, the scripts' `backdrop`.
  *   - vulkanwindow_vr.cpp           VR Mode: the OpenXR session (vr/) — its state machine, the
@@ -91,6 +96,9 @@
 #include "scene/jointtransform.h"   // JointTransform (the Transform tab's view of the selected joint)
 #include "scene/lightingsettings.h" // stored by value; applied to the renderer once it exists
 #include "scene/scenelight.h"       // SceneLight (the light objects: the Lights tab)
+#include "scene/cameralook.h"       // CameraLook (the camera's white balance and the post processing, on the picture)
+#include "scene/postsettings.h"     // PostSettings (the post processing: stored by value, like the lighting)
+#include "scene/scenecamera.h"      // SceneCamera (the scene cameras: the Camera tab)
 #include "scene/materialparams.h"  // MaterialView / MaterialParams (the Materials tab's view of the selected object)
 #include "scene/projectfile.h"      // ProjectDocument (the .pss save/load state)
 #include "scene/shademode.h"        // kDefaultShadeMode
@@ -106,6 +114,7 @@
 #include <glm/glm.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -138,6 +147,7 @@ struct DisplaceSettings;     // how a zone displaces in a render (scene/meshdisp
 struct OverlayImage;         // a decoded overlay image, cropped (scene/overlaycompositor.h)
 enum class OverlayImageKind; // … and what it is read as
 class Model;
+struct ModelOcclusionBake;   // a fitted hair's occlusion bake, snapshot to result (scene/model.h)
 class Scene;
 class VulkanContext;
 class VulkanError;
@@ -357,6 +367,37 @@ public:
     /// from where it stands. One undo entry (or the open bracket's).
     void aimLightAtSubject(int index);
 
+    /// THE SCENE CAMERAS (scene/scenecamera.h; vulkanwindow_cameras.cpp; the Camera tab): real
+    /// cameras the user adds — each a place, a direction and a lens — and may LOOK THROUGH (each
+    /// is an entry of the View picker: selectView(ViewPreset::Camera, index)). cameras() is the
+    /// list as it stands, shownCamera() the one the Camera tab shows (-1 with none), viewCamera()
+    /// the one the viewport looks through (-1 in any other view); camerasChanged says when to
+    /// re-read any of them.
+    std::vector<SceneCamera> cameras() const;
+    int                      shownCamera() const;
+    void                     showCamera(int index);
+    int                      viewCamera() const;
+    /// Adds a camera — standing where the view stands and seeing what it sees (stepped back
+    /// along the view as its lens needs to keep the subject's size; a copy of the camera looked
+    /// through, when one is) — named "Camera N", shows it in the tab and looks through it.
+    /// Returns its index. One undo entry.
+    int addCamera();
+    /// Removes camera @p index (the viewport, looking through it, returns to Perspective). One
+    /// undo entry.
+    void removeCamera(int index);
+    /// A camera edit, as ONE undoable edit however many values it passes through (a scrub of a
+    /// dial): begin (refused while a drag owns the pose), any number of setCamera, end — a no-op
+    /// when nothing changed. A set without a begin opens the bracket itself; every other edit
+    /// closes an open one (closeSettlingEdits).
+    bool beginCameraEdit();
+    void setCamera(int index, const SceneCamera& camera);
+    void endCameraEdit();
+    /// Turns camera @p index to look at the subject (the active figure, else the whole scene)
+    /// from where it stands and focuses on it; focusCameraOnSubject sets the focus distance
+    /// alone. Each one undo entry (or the open bracket's).
+    void aimCameraAtSubject(int index);
+    void focusCameraOnSubject(int index);
+
     /// A SAVED MATERIAL (scene/materialfile.h; vulkanwindow_materialfile.cpp). saveMaterialFile
     /// writes the selected zone's material — its values and the files of its maps — to the `.psm`
     /// file @p path. With @p copyTextures the maps are COLLECTED beside it (assets/assetstore.h:
@@ -485,20 +526,27 @@ public:
     void setSelectionOutline(const QColor& color, float opacity);
     void setJointHighlight(const QColor& color, float opacity);
 
-    /// Restores the camera's default framing (the viewport's Home button). No-op before the
-    /// renderer exists — the camera is created with that framing, so there'd be nothing to undo.
-    void resetView();
-
-    /// Camera hotkeys in Blender's numpad convention (View menu + the keys in keyPressEvent):
-    /// snap to an axis-aligned view, flip to the opposite side (180° about the up axis), or
-    /// frame the selected object (everything, with no selection). No-ops before the renderer
-    /// exists.
-    void setAxisView(AxisView view);
-    void flipView();
-    void frameSelected();
-
-    /// Which named view the camera is in (see ViewPreset) — the View picker's label.
-    ViewPreset currentView() const { return m_viewPreset; }
+    /// THE VIEWS (viewpreset.h; vulkanwindow_camera.cpp). The viewport looks through ONE view at
+    /// a time — Perspective, one of the six flat (orthographic) views, or a scene camera — and
+    /// EACH VIEW REMEMBERS WHERE IT STANDS: leaving a view keeps its framing (where it looks,
+    /// how close, how it is turned), and returning to it puts that framing back. Perspective
+    /// orbits; a flat view pans, zooms and TURNS ON ITS OWN AXIS (it never becomes a perspective
+    /// view); a camera's framing is the camera itself.
+    ///
+    /// selectView enters a view (@p camera is the scene camera's index for ViewPreset::Camera,
+    /// ignored otherwise); setAxisView is selectView by the Camera class's name for a flat view.
+    /// resetView is the HOME button: the CURRENT view back to its default position (a camera:
+    /// back to the default three-quarter look at the subject, as one undoable edit). flipView is
+    /// the view from the opposite side: Perspective and a camera turn half round the point they
+    /// look at; Top / Bottom, Front / Back and Left / Right change places, carrying where they
+    /// look. frameSelected re-aims the current view at the
+    /// selected object (everything, with none). All remembered before the renderer exists.
+    void       selectView(ViewPreset view, int camera = -1);
+    void       setAxisView(AxisView view);
+    void       resetView();
+    void       flipView();
+    void       frameSelected();
+    ViewChoice currentView() const { return m_view; }
 
     /// Drops the posable figure onto the ground plane (the overlay's ground button): translates it
     /// so the current pose's lowest point rests at y = 0. A figure ABOVE the floor FALLS there —
@@ -555,6 +603,17 @@ public:
     /// Pushes a cartoon-settings undo entry: @p preEdit is what they were before a committed
     /// gesture of the Cartoon tab. Undoing it emits toonRestored so the tab follows.
     void registerToonUndo(const ToonSettings& preEdit);
+
+    // --- THE POST PROCESSING (vulkanwindow_post.cpp; scene/postsettings.h; the Render window's
+    //     Post Processing tab) ---------------------------------------------------------------
+    /// Applies the post processing — the lens effects, the bloom and the film grain every view
+    /// of the viewport shows and every render wears. Remembered and applied once the renderer
+    /// exists if it isn't built yet. Registers no undo itself.
+    void                setPostSettings(const PostSettings& settings);
+    const PostSettings& postSettings() const { return m_deferred.post; }
+    /// Pushes a post-processing undo entry: @p preEdit is what the settings were before a
+    /// committed gesture of the tab. Undoing it emits postRestored so the tab follows.
+    void registerPostUndo(const PostSettings& preEdit);
     /// A CARTOON RENDER: the scene as the cartoon renderer draws it, whatever mode the viewport
     /// shows, as a picture of @p width × @p height pixels through the viewport's camera — drawn
     /// offscreen by the viewport's own renderer (VulkanRenderer::renderCartoon), supersampled,
@@ -599,13 +658,24 @@ signals:
     /// tab — an undo or redo, a project opened, File → New, a script: already applied; the tab
     /// listens (via ViewportWidget) to sync its widgets.
     void toonRestored(const ToonSettings& settings);
+    /// Emitted when the post processing was set by something other than its tab — an undo or
+    /// redo, a project opened, File → New, a script: already applied; the tab listens (via
+    /// ViewportWidget) to sync its widgets.
+    void postRestored(const PostSettings& settings);
     /// What the Cartoon Shaded mode is doing in the background, for the strip's status line:
     /// "Cartoon maps: 3 of 12" while its cartoon maps are being made (announceToonMaps); "" once
     /// none is pending, and in every other shade mode.
     void toonStatusChanged(const QString& text);
-    /// Emitted whenever the camera enters or leaves a named view (an axis view, Home, a flip, or
-    /// an orbit drag away from one) — the View picker's button follows it.
-    void viewPresetChanged(ViewPreset view);
+    /// What a fitted hair's shading is doing in the background, for the same status line:
+    /// "Shading the hair…" while its occlusion is being baked (syncHairShade), "" otherwise.
+    void hairShadeStatusChanged(const QString& text);
+    /// Emitted whenever the viewport looks through another view (see selectView) — the View
+    /// picker's button follows it. @p camera is the scene camera's index (ViewPreset::Camera), else -1.
+    void viewChanged(pose::ViewPreset view, int camera);
+    /// Emitted when cameras(), shownCamera() or viewCamera() has changed by ANY means — the
+    /// Camera tab, navigating while looking through a camera, undo, a project opened, File → New
+    /// (notifyCameras, from the rendered frame).
+    void camerasChanged();
     /// Emitted when the joint mouse mode turns on (@p kind 0/1/2 = Bend / Side-Side / Twist, a
     /// JointDialKind: moving the mouse turns that dial of the selected joint) and when it ends
     /// (-1). The viewport strip shows a badge for the duration.
@@ -700,6 +770,13 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    /// THE POINTER UNDER A LENS THAT BENDS THE PICTURE (a scene camera's distortion or fisheye:
+    /// scene/cameralook.h). Every pick and drag reads the pointer against the UNBENT camera, so a
+    /// real pointer's place is first taken to where the picture under it was read FROM. True —
+    /// with the place — only for an event that came from the system while such a lens is on (a
+    /// script's own events are aimed by the unbent camera already) and only where the lens shows
+    /// anything (over a fisheye's dark surround the place is left as it is).
+    bool pointerUnbent(const QEvent* event, const QPointF& position, QPointF& unbent) const;
     void keyPressEvent(QKeyEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
 
@@ -759,7 +836,9 @@ private:
         bool             showSkeleton = false;
         LightingSettings lighting;        // the live dials (also what undo restores from)
         ToonSettings     toon;            // the cartoon renderer's settings (scene/toonsettings.h)
+        PostSettings     post;            // the post processing (scene/postsettings.h): a render's look, renderLook
         std::vector<SceneLight> lights;   // the light objects (scene/scenelight.h)
+        std::vector<SceneCamera> cameras; // the scene cameras (scene/scenecamera.h)
         QString          environmentPath; // chosen HDRI (empty = the default at init)
         QString          backdropImagePath; // the image backdrop's picture ("" = none): vulkanwindow_backdrop.cpp
         std::vector<PendingImport> imports; // in request order
@@ -784,6 +863,10 @@ private:
     QString          m_shaderDir;
     bool             m_initialized = false;
     bool             m_deviceFailed = false; // init/frame/upload threw; don't spam retries
+    // The viewport previews the scene's post processing (pushCameraLook): a test hook only — the
+    // scripts' `postpreview on`, POSESTUDIO_POST_IN_VIEWPORT=1. Off: the post processing is the
+    // rendered picture's alone.
+    bool             m_postInViewport = qEnvironmentVariableIsSet("POSESTUDIO_POST_IN_VIEWPORT");
 
     std::unique_ptr<VulkanContext>  m_context;
     std::unique_ptr<VulkanRenderer> m_renderer;
@@ -902,8 +985,43 @@ private:
     // Camera (vulkanwindow_camera.cpp)
     // =========================================================================================
 
-    /// Records the named view the camera is now in and emits viewPresetChanged if it changed.
-    void noteView(ViewPreset view);
+    /// The default framing of a view — what the Home button returns it to.
+    static Camera::Framing defaultViewFraming(ViewPreset view);
+    /// Keeps the renderer's camera's framing as the CURRENT view's remembered one (a flat view's
+    /// or Perspective's; a scene camera's framing is the camera, kept by cameraNavigated).
+    void storeViewFraming();
+    /// Puts the current view onto the renderer's camera: its remembered framing and projection,
+    /// or the scene camera's place and lens; then the lighting as that view exposes it
+    /// (pushLighting) and the camera markers. No-op before the renderer exists.
+    void applyView();
+    /// Enters @p choice. @p carried, when given, is the framing the view is entered WITH (it
+    /// replaces the view's remembered one): a flip carries where the view looks to the other
+    /// side, and the scripted tests' `view` keeps the framing as it always did.
+    void enterView(ViewChoice choice, const Camera::Framing* carried = nullptr);
+    /// Emits viewChanged if the view announced last is no longer the current one.
+    void announceView();
+    /// The viewport's camera was moved by the user (orbit, roll, pan, dolly, frame, flip): a
+    /// scene camera looked through takes the new place (cameraNavigated), any other view counts
+    /// as a camera change (noteCameraChange).
+    void viewNavigated();
+    /// The lighting dials as the current view EXPOSES them — the Environment tab's own, with a
+    /// scene camera's exposure on top while the viewport looks through one — and the push of
+    /// them to the Scene (which the viewport shades with and a render reads).
+    LightingSettings viewLighting() const;
+    void             pushLighting();
+    /// THE VIEWPORT'S LOOK, made and handed to the renderer (vulkanwindow_post.cpp;
+    /// scene/cameralook.h): the white balance and fisheye of the scene camera the viewport looks
+    /// through — none for the viewport's own views. THE POST PROCESSING IS NO PART OF IT: it is
+    /// the rendered picture's alone (renderLook), and the viewport keeps the bloom it always had
+    /// (the post processing's defaults) — unless the scripts' `postpreview on` (or
+    /// POSESTUDIO_POST_IN_VIEWPORT=1) asks it to preview the scene's, the same composite a
+    /// Cartoon render is drawn through. Called wherever either changes (applyView,
+    /// setPostSettings). No-op before the renderer exists.
+    void pushCameraLook();
+    /// THE RENDERED PICTURE'S LOOK: the camera's share as the viewport's, with the scene's post
+    /// processing — what a capture hands the Render window (RenderSceneHolder::View::look) and
+    /// what a Cartoon render is drawn through.
+    CameraLook renderLook() const;
     /// Marks the project dirty for a camera move — ONLY when the "camera changes count as unsaved"
     /// preference is on (default off: framing is saved into the document, but fiddling with the
     /// view must not trip the close/New prompt). Every camera gesture funnels through this.
@@ -915,7 +1033,12 @@ private:
     /// Projects a world point to window coordinates (false if behind the camera).
     bool projectToScreen(const glm::vec3& world, QPointF& out) const;
 
-    ViewPreset m_viewPreset = ViewPreset::Home; // the camera starts at its default framing
+    ViewChoice m_view;          // what the viewport looks through (Perspective at first)
+    ViewChoice m_announcedView; // ... as viewChanged last said
+    /// Each view's remembered framing (viewSlot: Perspective and the six flat views). The
+    /// CURRENT view's entry is stale while the view is shown — the renderer's camera is the
+    /// truth then, and storeViewFraming writes it back on the way out.
+    std::array<Camera::Framing, kViewSlotCount> m_viewFramings;
 
     // =========================================================================================
     // Full-body IK drag, ground fall (vulkanwindow_ik.cpp)
@@ -1260,13 +1383,14 @@ private:
     // The undo stack (vulkanwindow_undo.cpp)
     // =========================================================================================
 
-    // One committed, undoable edit. A single stack holds all six kinds — a pose, the lighting
-    // dials, an object's materials, the light objects, the cartoon settings, what a figure wears —
+    // One committed, undoable edit. A single stack holds every kind — a pose, the lighting
+    // dials, an object's materials, the light objects, the cartoon settings, what a figure wears,
+    // the scene cameras, the post processing —
     // so undo walks them together, in the order the user made them. Joint PIN toggles are pose edits too: the
     // snapshot carries the pins ("@pin:" rows), so undoing a pin or a drag restores the pins of
     // that moment. Every entry is an ABSOLUTE snapshot of what it replaces, never a delta.
     struct UndoEntry {
-        enum class Kind { Pose, Lighting, Material, Lights, Toon, Attachments };
+        enum class Kind { Pose, Lighting, Material, Lights, Toon, Attachments, Cameras, Post };
         Kind             kind = Kind::Pose;
         PoseSnapshot     pose;        // the pre-edit pose  (kind == Pose)
         int              figure = -1; // which model the pose / materials / attachments belong to (kind == Pose / Material / Attachments)
@@ -1279,7 +1403,11 @@ private:
         QString          backdropImage; // ... and the image backdrop's picture then (kind == Lighting)
         std::vector<MaterialParams> materials; // the pre-edit zone materials, in mesh order (kind == Material)
         std::vector<SceneLight>     lights;    // the pre-edit light objects (kind == Lights)
+        std::vector<SceneCamera>    cameras;   // the pre-edit scene cameras (kind == Cameras)
+        int                         cameraShown = -1;  // ... the camera the tab showed then (kind == Cameras)
+        int                         cameraLooked = -1; // ... and the one the viewport looked through (-1: none)
         ToonSettings                toon;      // the pre-edit cartoon settings (kind == Toon)
+        PostSettings                post;      // the pre-edit post processing (kind == Post)
         /// Entries of ONE action that touched several objects (a material preset put on a figure
         /// and the hair she wears) share a group number; undo and redo step over a group at once.
         /// 0 = an entry of its own.
@@ -1294,7 +1422,8 @@ private:
     void swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoEntry>& to);
 
     // Each committed edit pushes its pre-edit state where the edit is made: commitPoseUndo,
-    // registerLightingUndo, commitMaterialUndo, pushLightUndo, registerToonUndo.
+    // registerLightingUndo, commitMaterialUndo, pushLightUndo, pushCameraUndo, registerToonUndo,
+    // registerPostUndo.
     std::vector<UndoEntry> m_undoStack;
     std::vector<UndoEntry> m_redoStack;
     /// The next UndoEntry::group handed out (1 and up).
@@ -1555,6 +1684,44 @@ private:
     std::uint64_t           m_announcedLightsRevision = 0; // see notifyLights
 
     // =========================================================================================
+    // The scene cameras (vulkanwindow_cameras.cpp): the list, its edit bracket, the camera looked through
+    // =========================================================================================
+
+    /// Emits camerasChanged if the list, the tab's camera or the camera looked through moved
+    /// since it was last announced. Called where notifyLights is: every rendered frame.
+    void notifyCameras();
+    /// Sets the list (remembered in m_deferred): a view through a camera that is gone falls
+    /// back to Perspective, the tab's camera is kept inside the list, the view is applied again
+    /// (the camera looked through may be the one that changed) and the markers follow.
+    void applyCameras(std::vector<SceneCamera> cameras);
+    /// Pushes @p before — the list as an edit found it — as one undo entry; marks the document dirty.
+    void pushCameraUndo(const std::vector<SceneCamera>& before);
+    /// THE CAMERA LOOKED THROUGH FOLLOWS THE VIEWPORT: after the user orbits, pans, dollies or
+    /// rolls the view, the scene camera takes the place and direction the viewport's camera now
+    /// has — as an edit whose bracket a short timer closes, so one stretch of navigating is one
+    /// undo entry (see the .cpp).
+    void cameraNavigated();
+    /// Sets @p camera where the renderer's camera stands — from @p framing seen through the
+    /// viewport's own lens of vertical half angle @p viewHalfFov (0 = no step back: the camera
+    /// is put exactly where the framing's eye is).
+    void placeCameraAtFraming(SceneCamera& camera, const Camera::Framing& framing, float viewHalfFov) const;
+    /// The scene cameras' markers handed to the Scene: every camera but the one looked through,
+    /// the tab's drawn as the selected one.
+    void syncCameraMarkers();
+
+    int                      m_shownCamera = -1;  // the Camera tab's camera
+    bool                     m_cameraEdit = false; // beginCameraEdit .. endCameraEdit is open
+    std::vector<SceneCamera> m_preEditCameras;    // the list as the open edit found it
+    std::uint64_t            m_camerasRevision = 1; // bumped with the list, the tab's camera and the view
+    std::uint64_t            m_announcedCamerasRevision = 0; // see notifyCameras
+    /// THE ORBIT'S PIVOT while the viewport looks through a camera: how far ahead of camera
+    /// m_cameraPivotOf the point lies that an orbit turns about and a dolly approaches (the
+    /// camera's focus distance when the view is entered; the navigation's own from then on).
+    float                    m_cameraPivot = 0.0f;
+    int                      m_cameraPivotOf = -1;
+    QTimer*                  m_cameraNavTimer = nullptr; // closes the navigation's edit bracket
+
+    // =========================================================================================
     // The cartoon renderer (vulkanwindow_toon.cpp): the cartoon maps, made off the GUI thread
     // =========================================================================================
 
@@ -1636,11 +1803,14 @@ private:
         bool                          backdropShown = false;
         glm::mat4                     view{1.0f};
         glm::mat4                     projection{1.0f};
+        Camera::Aperture              aperture; // a scene camera's depth of field (a Cycles render draws it)
+        CameraLook                    look;     // … and its white balance and a fisheye's bend (the camera's share of the look: scene/cameralook.h)
         int                           width = 0;
         int                           height = 0;
         ToonSettings                  toon;
-        std::uint64_t                 sceneStamp = 0; // moved on when anything but the cartoon settings changed
-        std::uint64_t                 toonStamp = 0;  // … when the cartoon settings did
+        PostSettings                  post;           // the post processing (a Cartoon picture has it drawn in)
+        std::uint64_t                 sceneStamp = 0; // moved on when anything but the cartoon settings and the post processing changed
+        std::uint64_t                 toonStamp = 0;  // … when the cartoon settings or the post processing did
         bool                          read = false;   // read at least once
     };
     RenderStampState m_renderStamp;
@@ -1737,6 +1907,43 @@ private:
     /// read of the file, where the caller has asked already (the file is not read again for it).
     struct WearableInfo;
     bool fitHairFile(const QString& path, bool showProgress, const WearableInfo* known = nullptr);
+    /// A FITTED HAIR'S SHADING IS BAKED IN THE BACKGROUND (2026-12-23; Model::occlusionStale).
+    /// A hair's baked occlusion — its own self-shade and its shade on her head — is made at the
+    /// fit where the hair is small enough to wait for (aobaker.h: kAoMostTriangles) and from
+    /// the masks its file has. A DENSE hairstyle (over a million triangles of fibres and cards)
+    /// was passed over and drawn with no shading at all — it read thin and pale, her scalp lit
+    /// under it — and a hairstyle whose cut-outs come from a material preset applied AFTER the
+    /// fit kept a bake made for solid quads. syncHairShade() (every frame, cheap while nothing
+    /// is stale): once an attached model's cut-outs have stood kHairShadeStandMs with no
+    /// material edit open, its bake is snapshotted here and cast on a worker (seconds; most of a
+    /// minute for the densest), the status line saying so; finishHairShade() takes it in if the
+    /// model still is what was snapshotted, and asks for the frame that shows it. A bake whose
+    /// model went or whose cut-outs changed meanwhile is cancelled (and made again for what
+    /// stands). A SCRIPTED RUN bakes on the spot before each `shot` instead
+    /// (Scene::syncAttachedOcclusion): a shot must not depend on a worker's speed.
+    void syncHairShade();
+    void finishHairShade(QObject* watcher);
+    /// Whether this run bakes in the background (always, but for a scripted run without
+    /// POSESTUDIO_HAIR_SHADE_BACKGROUND=1), and whether a bake is under way or waited for (the
+    /// scripts' `hairshading`, and what `hairshadewait` waits out).
+    bool hairShadeInBackground() const;
+    bool hairShadePending() const;
+    /// Ends a bake under way without taking it (the renderer going; exit): the worker is told
+    /// to stop and its result is dropped when it lands.
+    void cancelHairShade();
+    struct HairShade {
+        QObject*                            watcher = nullptr; ///< the bake under way (a QFutureWatcher), null = none
+        std::uint64_t                       serial = 0;        ///< ... of which model (Model::serial)
+        std::shared_ptr<ModelOcclusionBake> bake;              ///< ... its snapshot and result
+        std::shared_ptr<std::atomic<bool>>  cancel;            ///< ... told to stop
+        std::uint64_t                       seenSerial = 0;    ///< the stale model last seen, and what it wanted
+        std::string                         seenWants;
+        qint64                              seenAtMs = 0;      ///< ... since when
+        std::uint64_t                       failedSerial = 0;  ///< a bake that could not be made: not tried again
+        std::string                         failedWants;       ///< for the same cut-outs
+        QTimer*                             wake = nullptr;    ///< the frame asked for once the cut-outs have stood
+    };
+    HairShade m_hairShade;
     /// Takes every piece attached to the figure at @p index off her (the context menu's "Remove
     /// Hair", the scripts' `removehair`; asked of a piece, its figure's). One undo entry. True when
     /// the scene changed.
@@ -1844,8 +2051,14 @@ private:
     void scriptBackdrop(const QStringList& words, const QString& line); ///< `backdrop`: the image backdrop's picture (vulkanwindow_backdrop.cpp).
     bool scriptBackdropMetric(const QString& name, double& value) const; ///< `backdrop.on`, `.image`, `.mode`, `.width`, `.height`, `.failed`.
     bool scriptToonMetric(const QString& name, double& value) const; ///< `toon.<key>`, `toon.<color>.<r|g|b>`, `toon.style` …
+    void scriptPost(const QStringList& words);   ///< `post`: the post processing, set as its tab sets it (vulkanwindow_post.cpp).
+    void scriptPostPreview(const QStringList& words); ///< `postpreview on|off`: the viewport previews it (a test hook).
+    bool scriptPostMetric(const QString& name, double& value) const; ///< `post.<key>`.
     void scriptRenderCartoon(const QStringList& words); ///< `render <name> cartoon …`: a Cartoon render, saved (vulkanwindow_toon.cpp).
     bool scriptLampMetric(const QString& name, double& value) const; ///< `lamps`, `lampselected`, `lamp.<n>.<field>`.
+    void scriptCamera(const QStringList& words);  ///< `camera`: the scene cameras, driven as the Camera tab drives them (vulkanwindow_cameras.cpp).
+    bool scriptCameraMetric(const QString& name, double& value) const; ///< `cameras`, `camerashown`, `cameraview`, `camera.<n>.<field>`, `view`, `view.<quantity>`.
+    void scriptView(const QStringList& words);    ///< `view`, `viewpick`, `viewhome`, `viewflip`, `viewdrag`, `viewwheel` (vulkanwindow_cameras.cpp).
     /// A number `expect` can assert on (vulkanwindow_script_metrics.cpp): false for a name nothing
     /// knows. It hands the name to the family that owns it — each sets @p mine false for a name
     /// that is not its own; the figure's family takes whatever the others left.

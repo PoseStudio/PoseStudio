@@ -73,6 +73,10 @@ layout(push_constant) uniform Push {
 } pc;
 
 MaterialGpu surf; // this draw's material (set in main)
+
+// The most radiance (linear, before the exposure) a HAIR surface reflects — its specular sum: the
+// key light's lobes, the environment's, the coat's (see HAIR GLINTS ARE BOUNDED in shade()).
+const float kHairGlintMost = 0.2;
 bool gTransmitShaded = false; // a transmission draw (kinds 4 / 5) answered by the PBR branch (see main)
 
 layout(set = 1, binding = 0) uniform sampler2D uDiffuse;   // sRGB color map (white 1x1 fallback)
@@ -896,6 +900,19 @@ void shade() {
             specSum += irradiance * (1.0 / PI) * shColor * shE * specScale * ao;
         }
 
+        // HAIR GLINTS ARE BOUNDED (subsurface.w: the mesh is hair — material.glsl). A hairstyle's
+        // loose fibres are real geometry a tenth of a millimetre wide, and its cards are strips
+        // seen edge-on everywhere inside the hair: at a grazing view the microfacet lobe's value
+        // on such a strip runs to twenty times the light's (its 1 / n.v), over an area no wider
+        // than a fraction of a pixel. A path tracer averages that over its samples into a faint
+        // sheen; a rasterizer shades the one sample that lands on the strip, and the pixel came
+        // out white — single sparkling pixels all over the hair, each spread by the bloom into a
+        // square flare. What hair reflects is held to kHairGlintMost of radiance.
+        bool hairSurface = surf.subsurface.w > 0.5;
+        if (hairSurface) {
+            specSum = min(specSum, vec3(kHairGlintMost));
+        }
+
         // The Specular Only view: everything the MATERIAL reflects — the key light's
         // GGX lobes, the environment's split-sum specular, the top coat — and nothing else (no
         // diffuse, and no rim, which is a light rather than a material property). Highlight
@@ -924,6 +941,12 @@ void shade() {
         // stringy and see-through where a render (which has no rim) has a dark, soft mass.
         rimEdge = 0.0;
 #endif
+        // ... NOR ON ANY HAIR (2026-12-23): a hairstyle's loose fibres are no cards — thin
+        // geometry, drawn blended — and the rim lit each one as a grey-white sliver beside the
+        // neck, where a render has a faint dark strand.
+        if (hairSurface) {
+            rimEdge = 0.0;
+        }
         specSum += cam.rimColor.rgb * rimEdge * rimInt * ao; // no rim glow inside cavities
 
         // TRANSMISSION (transmission.x weight, .w the index, .z thin-walled, transmissionColor the
@@ -1015,6 +1038,9 @@ void shade() {
 #ifdef MESH_CUTOUT
     rimEdge = 0.0; // (a masked card has no silhouette of its own to rim: see the PBR branch)
 #endif
+    if (surf.subsurface.w > 0.5) {
+        rimEdge = 0.0; // (nor has a hair fibre: see the PBR branch)
+    }
 
     vec3 lighting = cam.ambient.rgb + cam.lightColor.rgb * ndlWrap + cam.fillColor.rgb * fillNdl * 0.5;
     vec3 color = albedo * (lighting + cam.lightColor.rgb * sss) + specular

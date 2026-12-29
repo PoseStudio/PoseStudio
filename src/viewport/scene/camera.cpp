@@ -36,12 +36,99 @@ void Camera::setViewportSize(float width, float height) {
     rebuildProjection();
 }
 
+Camera::Framing Camera::defaultFraming() {
+    Framing home;
+    home.yaw = glm::radians(kDefaultYawDegrees);
+    home.pitch = glm::radians(kDefaultPitchDegrees);
+    return home;
+}
+
+Camera::Framing Camera::axisFraming(AxisView view) {
+    // position() puts the eye at target + (sin yaw, ·, cos yaw): yaw 0 is +Z (front), +90° is
+    // +X (right). The vertical views sit AT the pitch clamp: the eye leans a hair toward +Z (Top,
+    // yaw 0) or -Z (Bottom, yaw 180°), which is what puts the scene's front at the bottom of the
+    // screen in both.
+    Framing f;
+    switch (view) {
+    case AxisView::Front:  f.yaw = 0.0f;        f.pitch = 0.0f;      break;
+    case AxisView::Back:   f.yaw = kPi;         f.pitch = 0.0f;      break;
+    case AxisView::Right:  f.yaw = 0.5f * kPi;  f.pitch = 0.0f;      break;
+    case AxisView::Left:   f.yaw = -0.5f * kPi; f.pitch = 0.0f;      break;
+    case AxisView::Top:    f.yaw = 0.0f;        f.pitch = kMaxPitch; break;
+    case AxisView::Bottom: f.yaw = kPi;         f.pitch = kMinPitch; break;
+    }
+    return f;
+}
+
+Camera::Framing Camera::framing() const {
+    Framing f;
+    f.target = m_target;
+    f.yaw = m_yaw;
+    f.pitch = m_pitch;
+    f.distance = m_distance;
+    f.roll = m_roll;
+    return f;
+}
+
+void Camera::setFraming(const Framing& framing) {
+    m_target = framing.target;
+    m_yaw = framing.yaw;
+    m_pitch = std::clamp(framing.pitch, kMinPitch, kMaxPitch);
+    m_distance = framing.distance > 0.0f ? framing.distance : kDefaultDistance;
+    setRoll(framing.roll);
+    if (m_orthographic) {
+        rebuildProjection(); // the orthographic extent follows the distance
+    }
+}
+
 void Camera::reset() {
     m_target = glm::vec3(0.0f, kDefaultTargetHeight, 0.0f);
     m_distance = kDefaultDistance;
     m_yaw = glm::radians(kDefaultYawDegrees);
     m_pitch = glm::radians(kDefaultPitchDegrees);
+    m_roll = 0.0f;
     setOrthographic(false); // the home view is the perspective three-quarter framing
+}
+
+void Camera::setRoll(float radians) {
+    if (!std::isfinite(radians)) {
+        radians = 0.0f;
+    }
+    // Kept in (-pi, pi]: a view turned round and round does not count its turns.
+    radians = std::remainder(radians, 2.0f * kPi);
+    m_roll = radians <= -kPi ? radians + 2.0f * kPi : radians;
+}
+
+void Camera::setLens(float fovRadians, FovFit fit, float shiftX, float shiftY, float nearPlane, float farPlane) {
+    m_fovRadians = std::clamp(fovRadians, 0.002f, 3.0f);
+    m_fovFit = fit;
+    m_shiftX = shiftX;
+    m_shiftY = shiftY;
+    m_nearPlane = std::max(nearPlane, 1.0e-4f);
+    m_farPlane = std::max(farPlane, m_nearPlane + 0.01f);
+    if (!m_explicit) {
+        rebuildProjection();
+    }
+}
+
+void Camera::resetLens() {
+    m_aperture = Aperture();
+    if (m_fovRadians == kDefaultFovY && m_fovFit == FovFit::Vertical && m_shiftX == 0.0f && m_shiftY == 0.0f &&
+        m_nearPlane == kDefaultNear && m_farPlane == kDefaultFar) {
+        return; // (the viewport's own lens already: the projection stands, bit for bit)
+    }
+    setLens(kDefaultFovY, FovFit::Vertical, 0.0f, 0.0f, kDefaultNear, kDefaultFar);
+}
+
+float Camera::fovY() const {
+    if (m_fovFit == FovFit::Vertical || m_aspect <= 1.0f) {
+        return m_fovRadians; // (a portrait picture's larger side IS its height)
+    }
+    return 2.0f * std::atan(std::tan(0.5f * m_fovRadians) / m_aspect);
+}
+
+glm::vec3 Camera::levelRight() const {
+    return glm::vec3(std::cos(m_yaw), 0.0f, -std::sin(m_yaw));
 }
 
 void Camera::restoreFraming(const glm::vec3& target, float yaw, float pitch, float distance) {
@@ -59,7 +146,6 @@ void Camera::orbit(float deltaYaw, float deltaPitch) {
     m_explicit = false; // an orbit gesture returns the camera to its orbit framing
     m_yaw += deltaYaw;
     m_pitch = std::clamp(m_pitch + deltaPitch, kMinPitch, kMaxPitch);
-    setOrthographic(false); // auto perspective: turning an axis view unlocks it
     if (wasExplicit) {
         // The explicit projection goes with the explicit view (setOrthographic rebuilds only
         // on a change, and an explicit camera is usually perspective already).
@@ -87,25 +173,24 @@ void Camera::setOrthographic(bool on) {
 void Camera::pan(float deltaX, float deltaY) {
     const glm::vec3 eye = position();
     const glm::vec3 forward = glm::normalize(m_target - eye);
-    const glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
-    const glm::vec3 up = glm::cross(right, forward);
+    glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
+    glm::vec3 up = glm::cross(right, forward);
+    if (m_roll != 0.0f) {
+        // The PICTURE's right and up (view() turns the picture by the roll).
+        const float     c = std::cos(m_roll);
+        const float     s = std::sin(m_roll);
+        const glm::vec3 levelRight = right;
+        right = c * levelRight - s * up;
+        up = s * levelRight + c * up;
+    }
     // Scale pan by distance so dragging covers a consistent fraction of the view.
     m_target += (-right * deltaX + up * deltaY) * m_distance;
 }
 
 void Camera::setAxisView(AxisView view) {
-    // position() puts the eye at target + (sin yaw, ·, cos yaw): yaw 0 is +Z (front), +90° is
-    // +X (right). The vertical views sit AT the pitch clamp: the eye leans a hair toward +Z (Top,
-    // yaw 0) or -Z (Bottom, yaw 180°), which is what puts the scene's front at the bottom of the
-    // screen in both — and lets a following orbit drag continue smoothly from the clamp.
-    switch (view) {
-    case AxisView::Front:  m_yaw = 0.0f;        m_pitch = 0.0f;      break;
-    case AxisView::Back:   m_yaw = kPi;         m_pitch = 0.0f;      break;
-    case AxisView::Right:  m_yaw = 0.5f * kPi;  m_pitch = 0.0f;      break;
-    case AxisView::Left:   m_yaw = -0.5f * kPi; m_pitch = 0.0f;      break;
-    case AxisView::Top:    m_yaw = 0.0f;        m_pitch = kMaxPitch; break;
-    case AxisView::Bottom: m_yaw = kPi;         m_pitch = kMinPitch; break;
-    }
+    const Framing axis = axisFraming(view); // (the angles alone: the target, distance and roll stay)
+    m_yaw = axis.yaw;
+    m_pitch = axis.pitch;
     setOrthographic(true);
 }
 
@@ -118,7 +203,7 @@ void Camera::frame(const glm::vec3& center, float radius) {
     // The sphere must fit the view's NARROWER field: the vertical fov, or the horizontal one
     // (tan(h/2) = aspect · tan(v/2)) on a tall viewport. A 5% margin keeps it off the edges.
     // The same distance frames the orthographic view: its half-height is distance · tan(fov/2).
-    const float halfV = 0.5f * m_fovYRadians;
+    const float halfV = 0.5f * fovY();
     const float halfH = std::atan(std::tan(halfV) * m_aspect);
     const float half = std::min(halfV, halfH);
     m_distance = std::max(0.05f, 1.05f * radius / std::sin(half));
@@ -151,7 +236,13 @@ glm::mat4 Camera::view() const {
     if (m_explicit) {
         return m_explicitView;
     }
-    return glm::lookAt(position(), m_target, glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::mat4 level = glm::lookAt(position(), m_target, glm::vec3(0.0f, 1.0f, 0.0f));
+    if (m_roll == 0.0f) {
+        return level;
+    }
+    // The camera turned clockwise about its line of sight (it looks down its -Z): the picture
+    // turns counter-clockwise by as much.
+    return glm::rotate(glm::mat4(1.0f), m_roll, glm::vec3(0.0f, 0.0f, 1.0f)) * level;
 }
 
 Ray Camera::screenPointToRay(float px, float py, float viewportWidth, float viewportHeight) const {
@@ -190,7 +281,7 @@ float Camera::orthoBehind() const {
 }
 
 float Camera::orthographicHeight() const {
-    return 2.0f * m_distance * std::tan(0.5f * m_fovYRadians);
+    return 2.0f * m_distance * std::tan(0.5f * fovY());
 }
 
 void Camera::rebuildProjection() {
@@ -200,7 +291,7 @@ void Camera::rebuildProjection() {
     if (m_orthographic) {
         // The extent that the perspective frustum has AT the target plane, so what sits at the
         // target keeps its on-screen size across a projection switch and dolly still zooms.
-        const float halfH = m_distance * std::tan(0.5f * m_fovYRadians);
+        const float halfH = m_distance * std::tan(0.5f * fovY());
         const float halfW = halfH * m_aspect;
         // The near plane never comes closer to the target than kOrthoNearReach (camera.h):
         // zoomed in past that, it lies orthoBehind() BEHIND the eye plane, so that zooming in
@@ -209,9 +300,25 @@ void Camera::rebuildProjection() {
         // always was.)
         m_projection = glm::ortho(-halfW, halfW, -halfH, halfH, m_nearPlane - orthoBehind(), m_farPlane);
     } else {
-        m_projection = glm::perspective(m_fovYRadians, m_aspect, m_nearPlane, m_farPlane);
+        m_projection = glm::perspective(fovY(), m_aspect, m_nearPlane, m_farPlane);
     }
+    if (m_shiftX != 0.0f || m_shiftY != 0.0f) {
+        // THE LENS SHIFT: the frustum moved by shares of the picture's width and height, the eye
+        // and the picture plane where they were. In clip space that is a constant added to x/w
+        // and y/w (-2 · shift: what was at +shift of the picture is at its middle now) — carried
+        // by the z column of a perspective matrix (w = -z) and the last column of a parallel one.
+        if (m_orthographic) {
+            m_projection[3][0] = -2.0f * m_shiftX;
+            m_projection[3][1] = -2.0f * m_shiftY;
+        } else {
+            m_projection[2][0] = 2.0f * m_shiftX;
+            m_projection[2][1] = 2.0f * m_shiftY;
+        }
+    }
+    // Vulkan's clip-space Y: the whole y row negated (the shift's term with it).
     m_projection[1][1] *= -1.0f;
+    m_projection[2][1] *= -1.0f;
+    m_projection[3][1] *= -1.0f;
 }
 
 } // namespace pose

@@ -16,6 +16,7 @@
 #ifndef RENDERSCENE_H
 #define RENDERSCENE_H
 
+#include "cameralook.h" // CameraLook: a scene camera's white balance and lens, as a render applies them
 #include "renderengineapi.h"
 #include "renderparts.h"
 
@@ -64,6 +65,14 @@ struct CartoonPicture {
     /// transparent engine render is (VulkanRenderer::CartoonImage says when). Empty: none.
     std::vector<float> comparison;
     bool               comparisonTonemap = false;
+    /// THE PICTURE BEFORE POST PROCESSING, which the Render window's Compare shows on the Post
+    /// Processing tab: the same Cartoon render drawn with the post processing switched off
+    /// (scene/postsettings.h: postSettingsOff) — the camera's white balance and fisheye kept.
+    /// Laid out and encoded as `linear`. Empty with `postApplied` false: the post processing
+    /// changed nothing in this picture (it is at its defaults: the bloom is no part of a Cartoon
+    /// render), and `linear` is that picture; empty with it true: none could be drawn.
+    std::vector<float> unprocessed;
+    bool               postApplied = false;
 };
 
 class RenderSceneHolder {
@@ -75,12 +84,20 @@ public:
 
     /// How the viewport shows this scene — what a render is given so that it comes out as the
     /// viewport's picture, path traced: the Exposure dial (a multiplier on the image), whether
-    /// the filmic tonemap is on, and the viewport's size in pixels (a render's default size).
+    /// the filmic tonemap is on, the viewport's size in pixels (a render's default size), and
+    /// THE CAMERA'S LOOK — the white balance and lens effects of the scene camera the viewport
+    /// looks through (scene/cameralook.h; none through a view of the viewport's own), which the
+    /// session applies to the engine's finished picture as the viewport's composite applies it
+    /// to its own.
     struct View {
-        float exposure = 1.0f;
-        bool  tonemap = true;
-        int   width = 0;
-        int   height = 0;
+        float      exposure = 1.0f;
+        bool       tonemap = true;
+        int        width = 0;
+        int        height = 0;
+        CameraLook look;
+        /// The scene's post processing as captured (what `look` was made with: scene/postsettings.h).
+        /// A finished render is given another without rendering again (RenderSession::relook).
+        PostSettings post;
     };
     virtual View view() const = 0;
 

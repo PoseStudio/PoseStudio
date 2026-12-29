@@ -44,6 +44,8 @@ struct CameraFrame {
     bool  ortho = false;
     float scaleX = 1.0f; ///< NDC x per camera-space unit (at distance 1 in perspective)
     float scaleY = 1.0f;
+    float shiftX = 0.0f; ///< a shift lens's move of the picture, in NDC
+    float shiftY = 0.0f;
     float nearClip = 0.05f;
 };
 
@@ -57,15 +59,21 @@ CameraFrame frameOf(const renderapi::Camera& camera, int width, int height) {
         f.eye[i] = m[12 + i];
     }
     const float aspect = static_cast<float>(width) / static_cast<float>(std::max(1, height));
-    f.ortho = camera.orthoHeight > 0.0f;
+    const float orthoHeight = renderapi::cameraOrthoHeight(camera, width, height);
+    f.ortho = orthoHeight > 0.0f;
     if (f.ortho) {
-        const float half = 0.5f * camera.orthoHeight;
+        const float half = 0.5f * orthoHeight;
         f.scaleX = 1.0f / (half * aspect);
         f.scaleY = 1.0f / half;
+        f.shiftX = 2.0f * camera.shiftX;
+        f.shiftY = 2.0f * camera.shiftY;
     } else {
-        const float t = std::tan(0.5f * camera.fovY);
+        const float t = std::tan(0.5f * renderapi::cameraFovY(camera, width, height));
         f.scaleX = 1.0f / (t * aspect);
         f.scaleY = 1.0f / t;
+        // (A shift lens: the picture's middle looks that far off the camera's axis.)
+        f.shiftX = 2.0f * camera.shiftX;
+        f.shiftY = 2.0f * camera.shiftY;
     }
     f.nearClip = std::max(1e-4f, camera.nearClip);
     return f;
@@ -83,12 +91,12 @@ Projected project(const CameraFrame& f, const float* p, int width, int height) {
     float nx = 0.0f;
     float ny = 0.0f;
     if (f.ortho) {
-        nx = cx * f.scaleX;
-        ny = cy * f.scaleY;
+        nx = cx * f.scaleX - f.shiftX;
+        ny = cy * f.scaleY - f.shiftY;
         out.nearness = -distance;
     } else {
-        nx = cx * f.scaleX / distance;
-        ny = cy * f.scaleY / distance;
+        nx = cx * f.scaleX / distance - f.shiftX;
+        ny = cy * f.scaleY / distance - f.shiftY;
         out.nearness = 1.0f / distance;
     }
     out.x = (nx + 1.0f) * 0.5f * static_cast<float>(width);

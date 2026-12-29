@@ -52,6 +52,22 @@ struct LineVertex {
 /// A pointer drawn by the overlay — a VR controller's ray (VR Mode, vulkanwindow_vr.cpp): the
 /// segment @p from -> @p to in @p color, with a small marker at @p to when @p marker (the ray's
 /// end on a joint, a model or the floor). Set per frame; empty outside VR Mode.
+/// ONE SCENE CAMERA'S MARKER (scenecamera.h; the window hands them over, every camera but the
+/// one the viewport looks through): where the camera stands and what it sees, as the open end of
+/// its view — a pyramid from the camera through the corners of its picture, a tick on the
+/// picture's top edge. The selected one (the Camera tab's) is drawn in the selection color with
+/// its line of sight out to its focus distance.
+struct CameraMarker {
+    glm::vec3 position{0.0f};
+    glm::vec3 forward{0.0f, 0.0f, -1.0f}; ///< The way it looks (unit).
+    glm::vec3 right{1.0f, 0.0f, 0.0f};    ///< The picture's right and up (unit; the camera's roll is in them).
+    glm::vec3 up{0.0f, 1.0f, 0.0f};
+    float     tanHalfWidth = 0.36f;       ///< The tangents of the picture's half angles.
+    float     tanHalfHeight = 0.24f;
+    float     focusDistance = 0.0f;       ///< Metres along the line of sight.
+    bool      selected = false;
+};
+
 struct PointerLine {
     glm::vec3 from{0.0f};
     glm::vec3 to{0.0f};
@@ -78,6 +94,8 @@ public:
     bool showSkeleton() const { return m_showSkeleton; }
     /// The pointer lines to draw from now on (VR Mode's controller rays; empty = none).
     void setPointerLines(std::vector<PointerLine> lines) { m_pointerLines = std::move(lines); }
+    /// The scene cameras' markers to draw from now on (empty = none).
+    void setCameraMarkers(std::vector<CameraMarker> markers) { m_cameraMarkers = std::move(markers); }
 
     /// Emits this frame's lines into frame slot @p frameIndex's buffer and draws them (nothing
     /// is recorded when there are none). @p cameraSet is this frame's set-0 descriptor;
@@ -102,6 +120,7 @@ private:
     std::vector<VulkanBuffer>       m_vertexBuffers;
     bool                            m_showSkeleton = false;
     std::vector<PointerLine>        m_pointerLines; // see setPointerLines
+    std::vector<CameraMarker>       m_cameraMarkers; // see setCameraMarkers
 };
 
 } // namespace pose

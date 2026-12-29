@@ -210,6 +210,9 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/hair/haircards.cpp      # ... a zone read as hair: its cards (connected pieces) and their centrelines
     src/viewport/scene/hair/hairbuild.cpp      # ... the locks, a guide per lock, where each vertex goes along its guide
     src/viewport/scene/hair/hairchains.cpp     # ... hair a file hangs from chains of bones of its own (a VRM avatar's spring bones): a guide per chain
+    src/viewport/scene/hair/hairropes.h        # ROPES, the interface: which of a fitted hairstyle's own chains of bones carry a braid
+    src/viewport/scene/hair/hairropes.cpp      # ... each unbranched chain of own bones, what it carries, and whether that is a thin tube
+    src/viewport/scene/hair/hairbraids.cpp     # ... braids read from their own shape (tubes, end to end, wound strands), and what rides the hair (beads, ties, tufts)
     src/viewport/scene/hair/hairsim.h          # MOVING, the interface: the Sim, its settings, the collision it is handed
     src/viewport/scene/hair/hairsim_detail.h   # ... every constant of the motion, with its reason
     src/viewport/scene/hair/hairsim.cpp        # ... the Sim's life: setup, the style hold, a tick, the floor's line, rest and sleep
@@ -312,6 +315,8 @@ posestudio_engine_library(posestudio_figureimport STATIC
     src/viewport/import/figure/scenematerials.h
     src/viewport/import/figure/followeraddons.cpp  # post-load follower addons: find / fit / merge
     src/viewport/import/figure/followeraddons.h
+    src/viewport/import/figure/wearablecover.cpp   # THE COVER: a wearable's cap kept over her skin, with her skinning
+    src/viewport/import/figure/wearablecover.h
     src/viewport/import/figure/figureimporter.cpp
     src/viewport/import/figure/figureimporter.h
     src/viewport/import/figure/figuremodel.cpp     # FigureData -> ModelData: the unit scale, the materials, the figure on the floor
@@ -479,10 +484,14 @@ add_executable(
     src/properties/editbracket.h         # ... and the undo bracket of the tabs that own a settings struct (Environment, Cartoon)
     src/properties/softbodypanel.cpp     # the Soft Body Physics tab: the switches and dials of the breasts, the buttocks, the thighs and the knee / elbow folds
     src/properties/softbodypanel.h
+    src/properties/camerapanel.cpp       # the Camera tab: the scene's cameras (lens, depth of field, exposure, placement)
+    src/properties/camerapanel.h
     src/properties/lightspanel.cpp       # the Lights tab: the scene's light objects (point / spot / area / sun)
     src/properties/lightspanel.h
     src/properties/toonpanel.cpp         # the Cartoon tab: the cartoon renderer's style, shading, lines and paper
     src/properties/toonpanel.h
+    src/properties/postpanel.cpp         # the Render window's Post Processing tab: lens effects, bloom, film grain
+    src/properties/postpanel.h
 
     # --- Production rendering (the Render window; the engine itself is a plugin: engines/cycles) ---
     src/render/renderengineapi.h          # THE ENGINE INTERFACE: the plain-data contract with an engine library
@@ -573,7 +582,8 @@ add_executable(
     src/viewport/projectstate.h
     src/viewport/vulkanwindow_environment.cpp # the HDRI: default path, off-thread IBL bake, lighting dials
     src/viewport/vulkanwindow_input.cpp   # mouse/wheel/key routing + the object context menu
-    src/viewport/vulkanwindow_camera.cpp  # named views, Blender-convention view hotkeys
+    src/viewport/vulkanwindow_camera.cpp  # the views: Perspective, the six flat views, a scene camera; each remembers where it stands
+    src/viewport/vulkanwindow_cameras.cpp # the scene cameras: the list as an undoable edit, navigation through one, the scripts' `camera`
     src/viewport/vulkanwindow_ik.cpp      # the FBIK drag loop, the ground fall
     src/viewport/vulkanwindow_pose.cpp    # pose utilities, pins, pose files, delete, the dials + mouse mode
     src/viewport/vulkanwindow_undo.cpp    # the undo / redo stack: every kind of edit applied (swapUndoEntry)
@@ -586,6 +596,7 @@ add_executable(
     src/viewport/vulkanwindow_lights.cpp  # the light objects: the list as an undoable edit, a marker's drag
     src/viewport/vulkanwindow_traced.cpp  # the Rendered mode: the render engine's picture kept in step with the scene
     src/viewport/vulkanwindow_toon.cpp    # the cartoon renderer: its settings as an undoable edit, a Cartoon render
+    src/viewport/vulkanwindow_post.cpp    # the post processing: its settings as an undoable edit, the picture's look pushed
     src/viewport/vulkanwindow_backdrop.cpp # the image backdrop: its picture, decoded off the GUI thread, its undo entry
     src/viewport/rendersnapshot.h         # that capture: the description and the storage behind it
     src/viewport/vulkanwindow_bench.cpp   # POSESTUDIO_IK_PERF / _BENCH diagnostics
@@ -630,6 +641,7 @@ add_executable(
     src/viewport/stb_impl.cpp             # single TU that compiles stb_image's implementation
     src/viewport/tinyexr_impl.cpp         # single TU that compiles tinyexr's implementation
     # Layer-free utilities (pure std) shared by rendering/, scene/, import/ and the services:
+    src/viewport/util/bloompasses.h       # a bloom's blur passes for a radius, and its width in a tall picture (std-only)
     src/viewport/util/parallelfor.h       # index-parallel loop for CPU bakes (IBL prefilter, corrective subdivision), over the process's one pool of worker threads
     src/viewport/util/colorcurves.h       # the sRGB curve both ways and the ACES tonemap fit, once
     src/viewport/util/asciilower.h        # ASCII lower-casing (file extensions and names)
@@ -806,6 +818,12 @@ add_executable(
     src/viewport/scene/meshdisplace.cpp  # DISPLACEMENT: a posed mesh subdivided and moved by its displacement map, for a render
     src/viewport/scene/meshdisplace.h
     src/viewport/scene/uvtransform.h     # a material's UV transform on the CPU (displacement, the built-in material ball)
+    src/viewport/scene/scenecamera.h     # a scene camera (placement, lens, depth of field, exposure) and its shared rules
+    src/viewport/scene/cameralook.cpp    # THE CAMERA'S LOOK: white balance and lens effects on a finished picture (Qt-free)
+    src/viewport/scene/cameralook.h
+    src/viewport/scene/postsettings.h    # THE POST PROCESSING's settings: color, grading, lens effects, bloom, enhancement, grain (header-only)
+    src/viewport/scene/colorlut.cpp      # a color grading LUT: the .cube reader, the lookup, the cache (Qt-free)
+    src/viewport/scene/colorlut.h
     src/viewport/scene/scenelight.h      # a light object (point / spot / area / sun) and its shared rules
     src/viewport/scene/renderexport.cpp  # material / camera / lighting translated for a render engine
     src/viewport/scene/renderexport.h

@@ -422,6 +422,8 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderLightingOnly() {
     const QSize             pixels = pixelExtent();
     snapshot->viewSettings.exposure = lighting.exposure;
     snapshot->viewSettings.tonemap = lighting.tonemap;
+    snapshot->viewSettings.look = renderLook(); // the camera's white balance and lens, and the post processing
+    snapshot->viewSettings.post = m_deferred.post;
     snapshot->viewSettings.width = pixels.width();
     snapshot->viewSettings.height = pixels.height();
     snapshot->description.camera = renderCamera(m_renderer->camera());
@@ -449,11 +451,18 @@ std::uint64_t VulkanWindow::renderStamp(bool cartoon) {
         }
     }
     const QSize pixels = pixelExtent();
-    const bool  sceneSame = s.read && models == s.models && live.modelsRevision() == s.modelsRevision &&
+    // THE POST PROCESSING IS NO PART OF THE SCENE'S STAMP: a finished Cycles render is given
+    // other settings without rendering again (RenderSession::relook), so only the camera's share
+    // of the look — its white balance, a fisheye's bend — makes such a render stale. A Cartoon
+    // picture has its look drawn in by the renderer: the cartoon stamp moves with the post
+    // processing (below).
+    const CameraLook cameraShare = lookWithPost(m_renderer->cameraLook(), PostSettings());
+    const bool       sceneSame = s.read && models == s.models && live.modelsRevision() == s.modelsRevision &&
                            live.lightingSettings() == s.lighting && live.lights() == s.lights &&
                            m_appliedEnvironmentPath == s.environment && m_appliedEnvironmentScale == s.environmentScale &&
                            m_deferred.backdropImagePath == s.backdrop && m_renderer->frameBackdropShown() == s.backdropShown &&
                            m_renderer->camera().view() == s.view && m_renderer->camera().projection() == s.projection &&
+                           m_renderer->camera().aperture() == s.aperture && cameraShare == s.look &&
                            pixels.width() == s.width && pixels.height() == s.height;
     if (!sceneSame) {
         s.models = std::move(models);
@@ -466,12 +475,15 @@ std::uint64_t VulkanWindow::renderStamp(bool cartoon) {
         s.backdropShown = m_renderer->frameBackdropShown();
         s.view = m_renderer->camera().view();
         s.projection = m_renderer->camera().projection();
+        s.aperture = m_renderer->camera().aperture();
+        s.look = cameraShare;
         s.width = pixels.width();
         s.height = pixels.height();
         ++s.sceneStamp;
     }
-    if (!s.read || !(m_deferred.toon == s.toon)) {
+    if (!s.read || !(m_deferred.toon == s.toon) || !(m_deferred.post == s.post)) {
         s.toon = m_deferred.toon;
+        s.post = m_deferred.post;
         ++s.toonStamp;
     }
     s.read = true;
@@ -741,6 +753,8 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
     const QSize pixels = pixelExtent();
     snapshot->viewSettings.exposure = lighting.exposure;
     snapshot->viewSettings.tonemap = lighting.tonemap;
+    snapshot->viewSettings.look = renderLook(); // the camera's white balance and lens, and the post processing
+    snapshot->viewSettings.post = m_deferred.post;
     snapshot->viewSettings.width = pixels.width();
     snapshot->viewSettings.height = pixels.height();
 

@@ -27,6 +27,7 @@
 
 #include "viewpreset.h"
 
+#include <QStringList>
 #include <QWidget>
 
 class QAction;
@@ -53,8 +54,12 @@ public:
     void anchorTo(const QWidget* container);
 
 public slots:
-    /// Mirrors the camera's current named view in the View picker's caption (no signal back).
-    void setViewPreset(ViewPreset view);
+    /// Mirrors the view the viewport is in — a fixed view, or the scene camera @p camera it
+    /// looks through — in the View picker's caption (no signal back).
+    void setView(ViewPreset view, int camera);
+    /// The scene's cameras, by name, in their order: each is one more entry of the View picker,
+    /// under the fixed views.
+    void setCameraNames(const QStringList& names);
     /// Mirrors the window's shade mode in the shader picker (no signal back — setCurrentIndex
     /// never re-fires currentChanged), the same pattern as setViewPreset.
     void setShadeMode(int mode);
@@ -75,6 +80,10 @@ public slots:
     /// neither.
     void setRenderStatus(const QString& text);
     void setCartoonStatus(const QString& text);
+    /// The same line's third tenant: a fitted hair's shading being baked in the background
+    /// ("Shading the hair…"; VulkanWindow::hairShadeStatusChanged). Shown where neither mode has
+    /// a word of its own.
+    void setHairStatus(const QString& text);
     /// Whether VR Mode is on: the VR button lights up and the view picker's VR Mode entry is
     /// checked. The real state, from the viewport — the controls only ASK (vrModeToggled).
     void setVrActive(bool on);
@@ -82,8 +91,8 @@ public slots:
 signals:
     /// The user picked a shading mode: a row of scene/shademode.h's table.
     void shadeModeSelected(int mode);
-    /// The user picked a named view (Home included; Free is never picked).
-    void viewSelected(ViewPreset view);
+    /// The user picked a view: a fixed one, or (ViewPreset::Camera) the scene camera @p camera.
+    void viewSelected(ViewPreset view, int camera);
     void homeClicked();
     void groundClicked();
     /// The user toggled the Skeleton button (not emitted by setSkeletonChecked).
@@ -100,12 +109,19 @@ signals:
 private:
     /// Puts the status line in step with its two tenants' texts (see setRenderStatus).
     void showStatusLine();
+    /// The View picker's entries made anew: the fixed views, then the cameras.
+    void rebuildViewItems();
+
+    QStringList       m_cameraNames;                   // the scene's cameras, as the View picker lists them
+    ViewPreset        m_view = ViewPreset::Perspective; // the view shown as current …
+    int               m_viewCamera = -1;                // … and the camera, for ViewPreset::Camera
 
     QString           m_renderStatusText;  // the Rendered mode's word for the status line ("" = none)
     QString           m_cartoonStatusText; // the Cartoon Shaded mode's (its cartoon maps in the making)
+    QString           m_hairStatusText;    // a fitted hair's shading in the making
     MenuPickerButton* m_shaderPicker = nullptr;  // "#ShaderModeButton"
     MenuPickerButton* m_viewPicker = nullptr;    // "#ViewPresetButton"
-    QPushButton*      m_homeButton = nullptr;    // resets the camera to default framing
+    QPushButton*      m_homeButton = nullptr;    // resets the current view to its default
     QPushButton*      m_groundButton = nullptr;  // drops the figure — or a selected prop — onto the floor plane
     QPushButton*      m_skeletonButton = nullptr; // toggles the skeleton overlay (checkable)
     QPushButton*      m_renderButton = nullptr;    // Render -> Render Image (F12), left of the shader picker

@@ -721,6 +721,17 @@ public:
     /// the skin's fields the hair keeps out of); measures each node's margin from the skin at bind.
     void setHair(const std::vector<hair::Guide>& guides, int jointCount);
     bool hasHair() const { return m_hair.jointCount() > 0; }
+    /// What the hair's build reported beside its guides (hair::Build; the scripts' `hairriders`,
+    /// `hairsolidriders`, `hairstray`): the cards and the solid pieces that ride hair that hangs,
+    /// and the hair's vertices far from the head that hang from nothing.
+    void setHairReport(int riders, int solidRiders, int strayVertices) {
+        m_hairRiders = riders;
+        m_hairSolidRiders = solidRiders;
+        m_hairStrayVertices = strayVertices;
+    }
+    int hairRiders() const { return m_hairRiders; }
+    int hairSolidRiders() const { return m_hairSolidRiders; }
+    int hairStrayVertices() const { return m_hairStrayVertices; }
     /// The hair's simulation, as it stands (the scripts' metrics read it).
     const hair::Sim& hairSim() const { return m_hair; }
     /// The skin transform of joint @p j (model space): a bone's (poseGlobal · inverseBind) or,
@@ -2230,6 +2241,9 @@ private:
     glm::mat4 m_hairDrawnHead{1.0f};        ///< The head as the last frame drew the hair (noteHairDrawn) ...
     bool      m_hairDrawnSinceStep = false; ///< ... and whether one was drawn since the hair's last step.
     bool      m_hairDynamic = false;        ///< A tick sequence of the hair runs (between ticks).
+    int       m_hairRiders = 0;             ///< hair::Build::riders (the report: setHairReport).
+    int       m_hairSolidRiders = 0;        ///< hair::Build::solidRiders.
+    int       m_hairStrayVertices = 0;      ///< hair::Build::strayVertices.
     bool      m_hairAtRest = false;         ///< The hair lies where it CAME TO REST: settled, or its last sequence ended still (not stopped in mid-swing, nor as modelled).
     bool      m_hairKeptAtJump = false;     ///< hairKeptAtLastJump.
     bool      m_hairSettingOn = false;      ///< The hair's switch, Style Hold and Weight as the hair was last put at rest under

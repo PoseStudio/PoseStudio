@@ -28,6 +28,9 @@
 #include <QPushButton>
 #include <QTabWidget>
 
+#include <algorithm>
+#include <cmath>
+
 namespace pose {
 
 namespace {
@@ -57,15 +60,17 @@ bool RenderWindow::renderShown() const {
         // pass's picture shown was made with the AI Enhance tab's settings as they are.
         // (The result shown is any of THE RESULTS kept — the strip's pick — tagged with the key it
         // was asked at: EnhanceStage::currentTag.)
-        return !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey() && m_stage->state() == EnhanceStage::State::Done &&
-               m_stage->showsEnhanced() && m_stage->currentTag() == enhanceKey();
+        return !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey() && !postPending() &&
+               m_stage->state() == EnhanceStage::State::Done && m_stage->showsEnhanced() && m_stage->currentTag() == enhanceKey();
     }
     if (renderEngine() == Engine::Cartoon) {
         return m_session.cartoon() && m_cartoonKeyOfPicture == cartoonKey();
     }
     // (A Cycles render the AI Enhance pass was run on is still that render: the Cycles tab's
-    // Render would make it again. Compare shows it as it was.)
-    return !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey();
+    // Render would make it again. Compare shows it as it was. One shown with other post
+    // processing than the scene's now — held back for the pass's results, syncPostLook — is not
+    // what Render would make: Render gives it the post processing.)
+    return !m_session.cartoon() && m_cyclesKeyOfRender == cyclesKey() && !postPending();
 }
 
 void RenderWindow::syncRenderButton() {
@@ -104,6 +109,16 @@ void RenderWindow::syncRenderButton() {
                                 : tr("This copy of PoseStudio has no Cycles render engine. The Cartoon tab renders without "
                                      "one.");
         break;
+    case Tab::Post:
+        if (renderEngine() == Engine::Cartoon) {
+            caption = tr("Render Cartoon");
+            tip = tr("Render the scene as a cartoon picture again, with this tab's post processing (F12).");
+        } else {
+            caption = tr("Render");
+            tip = tr("Render the scene with Cycles and this tab's post processing (F12). A finished Cycles render "
+                     "takes a change of this tab at once, without rendering again.");
+        }
+        break;
     case Tab::Monitor:
         // (The Monitor renders nothing: the footer is hidden while it is in front.)
         caption = tr("Render");
@@ -134,6 +149,12 @@ void RenderWindow::syncRenderButton() {
 // =============================================================================================
 
 int RenderWindow::comparable() const {
+    // ON THE POST PROCESSING TAB Compare compares what that tab does: the picture as it would be
+    // with every setting of it off (RenderSession::unprocessedImage) — a Cycles render's or a
+    // Cartoon render's alike. On the other tabs, what they make.
+    if (currentTab() == Tab::Post) {
+        return m_session.hasUnprocessed() ? 3 : 0;
+    }
     if (m_session.cartoon()) {
         return (!m_session.running() && !m_session.comparisonImage().isNull()) ? 1 : 0;
     }
@@ -144,22 +165,53 @@ void RenderWindow::holdCompare(int held) {
     const bool on = held != 0;
     // Over a Cartoon render its comparison is the window's to show; over a Cycles render the AI
     // Enhance pass shows the render's own picture (the stage's compare). A let-go ends both.
-    const bool cartoon = comparable() == 1;
-    m_stage->setComparing(on && !m_session.cartoon());
-    if (m_comparingCartoon != (on && cartoon)) {
+    // On the Post Processing tab, the picture before its post processing is the window's to show.
+    const int  compare = comparable();
+    const bool cartoon = compare == 1;
+    const bool post = compare == 3;
+    m_stage->setComparing(on && compare == 2);
+    if (m_comparingCartoon != (on && cartoon) || m_comparingPost != (on && post)) {
         m_comparingCartoon = on && cartoon;
+        m_comparingPost = on && post;
         refreshPicture();
     }
     // (For a script's `uivalue.render.enhance.compare.0`: 1 while the comparison is what is shown.)
-    m_compare->setProperty("testValue", (m_comparingCartoon || m_stage->comparing()) ? 1 : 0);
+    m_compare->setProperty("testValue", (m_comparingCartoon || m_comparingPost || m_stage->comparing()) ? 1 : 0);
     showStatus();
 }
 
 void RenderWindow::refreshPicture() {
     // (Compare held over a Cartoon render: its comparison — the session's image() is the pass's
     // own business for a Cycles render, where the stage shows the render's own picture.)
-    const bool comparison = m_comparingCartoon && comparable() == 1;
-    m_view->setImage(comparison ? m_session.comparisonImage() : m_session.image(), m_session.options().transparent);
+    const int     compare = comparable();
+    const bool    comparison = m_comparingCartoon && compare == 1;
+    const bool    unprocessed = m_comparingPost && compare == 3;
+    const QImage& shown = comparison    ? m_session.comparisonImage()
+                          : unprocessed ? m_session.unprocessedImage()
+                                        : m_session.image();
+    m_view->setImage(shown, m_session.options().transparent);
+    // A SCRIPT'S READING of the picture shown (`uivalue.render.picture.0`): the mean level, 0-255
+    // in hundredths, of its four corners (a twelfth of each side) — what a vignette darkens.
+    if (m_pictureProbe != nullptr) {
+        double sum = 0.0;
+        qint64 count = 0;
+        if (!shown.isNull() && shown.format() == QImage::Format_RGBA8888) {
+            const int cw = std::max(shown.width() / 12, 1);
+            const int ch = std::max(shown.height() / 12, 1);
+            for (int corner = 0; corner < 4; ++corner) {
+                const int x0 = (corner % 2 == 0) ? 0 : shown.width() - cw;
+                const int y0 = (corner / 2 == 0) ? 0 : shown.height() - ch;
+                for (int y = y0; y < y0 + ch; ++y) {
+                    const uchar* row = shown.constScanLine(y) + 4 * x0;
+                    for (int x = 0; x < cw; ++x, row += 4) {
+                        sum += 0.2126 * row[0] + 0.7152 * row[1] + 0.0722 * row[2];
+                    }
+                }
+                count += static_cast<qint64>(cw) * ch;
+            }
+        }
+        m_pictureProbe->setProperty("testValue", count > 0 ? std::round(100.0 * sum / static_cast<double>(count)) / 100.0 : 0.0);
+    }
 }
 
 void RenderWindow::showZoom() {
@@ -180,14 +232,21 @@ void RenderWindow::syncControls() {
         compare == 1   ? tr("Hold (or hold the C key) to see the same view as the viewport's PBR Shaded mode draws it, the "
                             "photoreal picture of what was cartooned")
         : compare == 2 ? tr("Hold (or hold the C key) to see the render as it was before the AI Enhance pass")
+        : compare == 3 ? tr("Hold (or hold the C key) to see the render as it is without its post processing: every setting "
+                            "of this tab off, the camera's white balance kept")
+        : currentTab() == Tab::Post
+            ? tr("Hold to see the render without its post processing, once there is a render that has ended in the window.")
         : (m_session.cartoon() && m_session.hasImage())
             ? tr("This Cartoon render has no picture to compare with: the graphics card could not draw the photoreal "
                  "picture beside it at this size.")
             : tr("Hold to compare, once there is something to compare with: a Cartoon render with the photoreal picture "
                  "of the same view, an AI Enhance picture with the render before the pass."));
-    if (m_comparingCartoon && compare != 1) {
-        m_comparingCartoon = false; // (the picture it compared is gone: a render started, or another shown)
-        m_compare->setProperty("testValue", m_stage->comparing() ? 1 : 0);
+    if ((m_comparingCartoon && compare != 1) || (m_comparingPost && compare != 3)) {
+        // (The picture it compared is gone — a render started, or another shown — or the tab that
+        // compared it is no longer in front.)
+        m_comparingCartoon = m_comparingCartoon && compare == 1;
+        m_comparingPost = m_comparingPost && compare == 3;
+        m_compare->setProperty("testValue", (m_comparingCartoon || m_comparingPost || m_stage->comparing()) ? 1 : 0);
         refreshPicture();
     }
     // The engine named at the right of the status line is the engine of WHAT IS SHOWN — the render
@@ -260,6 +319,9 @@ QString RenderWindow::renderStatus() const {
             if (m_comparingCartoon) {
                 text += dot() + tr("Compare: the same view in PBR Shaded");
             }
+            if (m_comparingPost) {
+                text += dot() + tr("Compare: without post processing");
+            }
             break;
         }
         text = tr("Finished in %1   ·   %2 × %3   ·   %4 samples")
@@ -267,9 +329,15 @@ QString RenderWindow::renderStatus() const {
                    .arg(m_session.options().width)
                    .arg(m_session.options().height)
                    .arg(m_session.options().samples);
+        if (m_comparingPost) {
+            text += dot() + tr("Compare: without post processing");
+        }
         break;
     case renderapi::State::Cancelled:
         text = tr("Stopped at sample %1 of %2").arg(status.sample).arg(status.samples);
+        if (m_comparingPost) {
+            text += dot() + tr("Compare: without post processing");
+        }
         break;
     case renderapi::State::Failed:
         text = tr("The render failed: %1").arg(QString::fromUtf8(status.error));

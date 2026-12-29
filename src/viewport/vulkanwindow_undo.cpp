@@ -105,6 +105,28 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
         // The light objects back to the snapshot (the frame's notify tells the Lights tab).
         counter.lights = m_deferred.lights;
         applyLights(entry.lights);
+    } else if (entry.kind == UndoEntry::Kind::Cameras) {
+        // The scene cameras back to the snapshot, and with them the camera the tab showed. A
+        // viewport that is looking through a camera looks through the one it looked through
+        // then (Perspective, if it looked through none: the camera it is in may be the one this
+        // step takes away); in any other view it stays where it is.
+        counter.cameras = m_deferred.cameras;
+        counter.cameraShown = shownCamera();
+        counter.cameraLooked = viewCamera();
+        m_shownCamera = entry.cameraShown;
+        if (m_view.view == ViewPreset::Camera) {
+            const bool there = entry.cameraLooked >= 0 && static_cast<std::size_t>(entry.cameraLooked) < entry.cameras.size();
+            if (m_view.camera != entry.cameraLooked) {
+                m_cameraPivotOf = -1;
+            }
+            m_view.camera = there ? entry.cameraLooked : -1; // (-1: applyCameras returns the viewport to Perspective)
+        }
+        applyCameras(entry.cameras);
+        announceView();
+    } else if (entry.kind == UndoEntry::Kind::Post) {
+        counter.post = m_deferred.post; // the current post processing
+        setPostSettings(entry.post);
+        emit postRestored(m_deferred.post); // its tab syncs its widgets
     } else if (entry.kind == UndoEntry::Kind::Toon) {
         counter.toon = m_deferred.toon; // the current cartoon settings
         setToonSettings(entry.toon);
