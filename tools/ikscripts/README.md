@@ -52,17 +52,17 @@ the asset generators) are run with `$PYTHON` where it is set, else `python` wher
 Python 3, else `python3`. What the three runners share is `_common.sh`, which each sources.
 
 `run_extra.sh` runs the scripts of the SUBFOLDERS — `materials/`, `library/`, `softbody/`,
-`splats/`, `render/` — which `run_all.sh` leaves out because each needs a scene or assets of its
+`splats/`, `render/`, `hair/` — which `run_all.sh` leaves out because each needs a scene or assets of its
 own:
 
 ```
-POSESTUDIO_TEST_FIGURE=<figure preset> tools/ikscripts/run_extra.sh out [materials|library|softbody|splats|render ...]
+POSESTUDIO_TEST_FIGURE=<figure preset> tools/ikscripts/run_extra.sh out [materials|library|softbody|splats|render|hair ...]
 ```
 
 It first MAKES THE SYNTHETIC ASSETS — the generators under `tools/materials`, `tools/assets` and
 `tools/splat`, into `<out>/assets`, `<out>/assets_smoothing` and `<out>/assets_library`, once per
 output folder (each generator leaves a marker when it has ended well; no vendor content; Python
-with Pillow) — and then starts every script of the groups named (all five when none is) ON THE
+with Pillow) — and then starts every script of the groups named (all six when none is) ON THE
 SCENE AND WITH THE ENVIRONMENT ITS ROW NAMES in the script's own table, `scene_of`: the figure or
 one synthetic file, the assets folder, the side tab to open on. Each script runs in
 `<out>/<group>_<script>` (with `run.sh`'s output beside it as `<group>_<script>.runlog`); one line
@@ -109,7 +109,7 @@ or the assets its row there names):
 | `gallery_side.txt` | Trunk gestures from the side: chest and head nudged back, bows, the chest-walk, the hip hinge, a crouch, a hand reach. |
 | `gallery_mixed.txt` | Sideways chest pull and hip sway (front), kneel, sit, the pinned seat, a bow with a posed arm, and both hands PINNED under a chest drag — the hands asserted still (`moved.lHand` under 0.1 mm), sideways and pulled straight up, where she must stay on the floor. |
 | `gallery_limbs.txt` | Hand across the body, elbow, knee raise, foot slide, stride, lunge, foot lifted behind, lifted by the hand. |
-| `gallery_perspective.txt` | The Home and three-quarter views a user poses in: hips, chest, head, hand and foot drags where "down" on screen is down and toward the camera. |
+| `gallery_perspective.txt` | The Perspective and three-quarter views a user poses in: hips, chest, head, hand and foot drags where "down" on screen is down and toward the camera. |
 | `gallery_floor.txt` | Floor poses from several drags each: toward all fours, a kneel sat back on the heels, a sit reclined by the chest, a sit with a leg stretched out, a sit LAID DOWN on her back and sat up again — with the SKIN's height over the floor, the pelvis's pitch and the worst single-tick move asserted, and the sat-up pose shot from the FRONT as well: a drag in the sagittal plane must leave her symmetric (the pelvis bone's twist and side bend are asserted), and legs folded to one side do not show from the side. |
 | `gallery_group.txt` | Several joints dragged together (THE GROUP): both hands raised, pushed forward and brought down, both knees pushed forward — through `sclick` / `spress` — with the selection's bookkeeping asserted (a Shift+click on a member removes it, a plain click selects one joint alone). |
 | `session_poses.txt` | Whole poses built from several drags in a row (a walk, a sit with a hand to the knee, a high reach, picking something up), shot from a three-quarter view. |

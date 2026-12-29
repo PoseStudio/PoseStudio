@@ -60,7 +60,8 @@ that file, and they are dedicated to the public domain under
 among them.
 
 Each source's folder carries its license as `license.txt`. The `.psm` material files themselves,
-and the Poly Haven materials' icons, were made with PoseStudio for PoseStudio.
+and the icons of the Base Material and the Poly Haven materials, were made with PoseStudio for
+PoseStudio and are CC0.
 
 ## Third-Party Libraries
 
@@ -115,6 +116,7 @@ portable zip include it; a build from source has it when configured with
 | [ggml](https://github.com/ggml-org/ggml) | The tensor library under it, with its Vulkan backend (compiled against the Khronos Vulkan headers, Apache 2.0) | MIT |
 | [Darts-clone](https://github.com/s-yata/darts-clone), [Oniguruma](https://github.com/kkos/oniguruma), [utf8proc](https://github.com/JuliaStrings/utf8proc), [zip](https://github.com/kuba--/zip) | Text tokenizing and model file reading, as stable-diffusion.cpp carries them | BSD 2-Clause, BSD 2-Clause, MIT (with the Unicode data license), MIT |
 | [stb_image_resize2](https://github.com/nothings/stb_image_resize) | Scaling pictures to and from the model's size | MIT or public domain |
+| nlohmann/json, miniz, stb (stb_image, stb_image_write) | The helper's messages, and reading and writing its pictures | As listed above |
 
 No model ships with PoseStudio. The standard model (FLUX.2 klein 4B, its text encoder and its
 image decoder, all three under the Apache License 2.0) is downloaded only when the user asks for
@@ -127,8 +129,8 @@ license; its
 lists them. PoseStudio builds it with every optional feature off, so the parts that come with
 those features (OpenSubdiv, MaterialX, the texture tools) are not in the build.
 
-The release package also ships the Qt runtime (with the ICU, Mesa software-OpenGL and Direct3D
-shader-compiler libraries Qt's deployment tool puts beside it), the Microsoft Visual C++ runtime
+The release package also ships the Qt runtime (with the ICU and Mesa software-OpenGL
+libraries Qt's deployment tool puts beside it), the Microsoft Visual C++ runtime
 and the Khronos Vulkan loader next to the executable. Their license texts, those of every library
 compiled into the executable (LightUSD's bundled code and the OpenXR loader's JsonCpp included)
 and the icons' are in the package's `licenses/` folder, indexed by `NOTICES.txt`; in the

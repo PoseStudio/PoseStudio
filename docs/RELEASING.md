@@ -12,7 +12,7 @@ This describes how downloadable Windows builds are produced and published. The s
    git push origin v0.3.9
    ```
 
-3. **Watch the [Actions tab](https://github.com/PoseStudio/PoseStudio/actions)** — the *Build Release* workflow takes about 35 minutes when the render engine's build is in its cache, and over an hour when it is not (0.5.0: 66 minutes for the manual run that filled the cache, 36 for the tag's run; 0.5.1, whose tag's run restored that cache: 28.5) (see *The render engine* below: run the workflow by hand on `main` before tagging, and the tag's run finds the engine built). When it finishes, the release is live on the [releases page](https://github.com/PoseStudio/PoseStudio/releases) with:
+3. **Watch the [Actions tab](https://github.com/PoseStudio/PoseStudio/actions)** — the *Build Release* workflow takes about 25-50 minutes when both caches — the render engine's and the AI Enhance helper's — are restored, and over an hour when they are not (0.5.0: 66 minutes for the manual run that filled the cache, 36 for the tag's run; 0.5.1, whose tag's run restored that cache: 28.5; 0.6.1's tag run, both caches restored: 47) (see *The render engine* below: run the workflow by hand on `main` before tagging, and the tag's run finds the engine built). When it finishes, the release is live on the [releases page](https://github.com/PoseStudio/PoseStudio/releases) with:
    - `PoseStudio-x.y.z-Windows-Setup.exe` — the Inno Setup installer (per-user, no admin needed)
    - `PoseStudio-x.y.z-Windows-Portable.zip` — the same build as a no-install folder
    - `SHA256SUMS.txt` — checksums for both
@@ -164,8 +164,9 @@ the first release that has AI Enhance:
   (`build/_deps/enhance-build/**/*.lib`) and stable-diffusion.cpp's `thirdparty/README.md` for a
   library that is new or gone.
 
-A copy built WITHOUT the helper still works: the AI Enhance tab is greyed with the line *This copy of
-PoseStudio was built without the AI Enhance engine.*, and everything else is as it was.
+A copy built WITHOUT the helper still works: the AI Enhance tab is greyed, the Render AI button's
+tooltip says *This copy of PoseStudio was built without the AI Enhance engine.*, and everything else is
+as it was.
 
 ## The install-ping signing key
 
@@ -189,7 +190,7 @@ The app sends an anonymous install ping on every launch (`src/core/installping.h
 
 **Where it goes on install.** With the application: `{app}\Built-In` (`%LOCALAPPDATA%\Programs\PoseStudio\Built-In` for the per-user installer), and the `Built-In` folder of the portable zip — the same five folders inside, `Reflex`, `Materials`, `HDRIs`, `Backdrops`, `LUTs`. Not into the user's Documents — `My PoseStudio Library` is the user's own and starts empty; the application lists the stock content and the user's together.
 
-**Mind the size.** The content is binary — pictures — and git keeps every version of a binary file whole: replacing a picture adds its full size to the repository for good. Keep stock pictures optimized before they are committed (the set is about 180 MB), and prefer adding to it over re-saving what is there. GitHub rejects a single file over 100 MB and recommends keeping a repository under about 1 GB; if the stock content ever outgrows that — whole figures with their textures — move the big folders to Git LFS or to a repository of their own at that point. Keep it to content whose license allows redistribution with no strings (CC0, but for the Physically Based materials' preview pictures, CC BY 4.0 and credited), put the source's license beside it as `license.txt`, and note a new source in `ATTRIBUTIONS.md`, `packaging/licenses/NOTICES.txt` and the README's credits. Trace every picture to its source page and read the license there, not the file's embedded notes; and keep a picture's colors when stripping its metadata (convert a non-sRGB picture to sRGB first: the application reads every picture as sRGB).
+**Mind the size.** The content is binary — pictures — and git keeps every version of a binary file whole: replacing a picture adds its full size to the repository for good. Keep stock pictures optimized before they are committed (the set is about 260 MB), and prefer adding to it over re-saving what is there. GitHub rejects a single file over 100 MB and recommends keeping a repository under about 1 GB; if the stock content ever outgrows that — whole figures with their textures — move the big folders to Git LFS or to a repository of their own at that point. Keep it to content whose license allows redistribution with no strings (CC0, but for the Physically Based materials' preview pictures, CC BY 4.0 and credited), put the source's license beside it as `license.txt`, and note a new source in `ATTRIBUTIONS.md`, `packaging/licenses/NOTICES.txt` and the README's credits. Trace every picture to its source page and read the license there, not the file's embedded notes; and keep a picture's colors when stripping its metadata (convert a non-sRGB picture to sRGB first: the application reads every picture as sRGB).
 
 (Up to 0.4.4 the stock content was the HDRIs alone, kept out of the repository as a zip on the `stock-content-v1` pre-release, which the workflow downloaded and the installer copied into the user's Documents. That release stays where it is so old tags still build; nothing reads it any more.)
 

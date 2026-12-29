@@ -46,7 +46,7 @@ SplashOverlay::SplashOverlay(QWidget *parent)
 
     // Downscale from the source resolution here (once) rather than letting Qt
     // stretch the raw pixmap at paint time, which would look blurry.
-    QPixmap originalPixmap(":/resources/splash_screen.png");
+    QPixmap originalPixmap(":/resources/splash_screen_02.png");
     QPixmap scaledPixmap = originalPixmap.scaled(
         targetWidth, targetHeight, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 
@@ -61,8 +61,10 @@ SplashOverlay::SplashOverlay(QWidget *parent)
 
     // Live version number, overlaid just to the left of "BLUEPRINT" baked into the
     // artwork, so it doesn't need to be re-baked into the image on every release.
-    // Coordinates were measured against splash_screen.png's native art (BLUEPRINT
-    // spans roughly x:1042-1147, y:90-119 out of 1200x900) and scaled to match here.
+    // Coordinates were measured against the splash art's native size (BLUEPRINT spans
+    // roughly x:1042-1147, y:90-119 out of 1200x900) and scaled to match here. A new
+    // splash picture must keep that size and its text panel where it is (splash_screen_02.png
+    // has the first picture's panel pixel for pixel), or these numbers move with it.
     const qreal artScale = scaledPixmap.width() / qreal(originalPixmap.width());
     QLabel *versionLabel = new QLabel(QString::fromLatin1(Constants::APP_VERSION), imageLabel);
     versionLabel->setObjectName("SplashVersionLabel");

@@ -8,7 +8,7 @@ it ships in a package. There are four kinds of thing here:
 | **Check tools** | one folder each (table below) | by CTest, in seconds, with no window and no graphics device | "does this part of the engine still give the answers we wrote down?" |
 | **The IK harness** | `ikharness/` | by CTest (its unit phases always; its figure phases with a skeleton dump) | "does a drag on the real posing loop still end where it ended?" |
 | **In-app scripted runs** | `ikscripts/` | by hand or `run_all.sh`, in the real application | "does it still LOOK right?" — pictures, and numbers read off the running app |
-| **Generators** | `assets/`, `materials/`, `splat/` | by hand, once | the stand-in content the scripted runs load |
+| **Generators** | `assets/`, `materials/`, `luts/`, `splat/`, `enhance/`, `projectfile/` | by hand, once | the stand-in content the scripted runs load |
 
 Numbers come from the first two, pictures from the third. A change to posing, shading or import
 is not finished on numbers alone: read `ikscripts/README.md`.
@@ -118,7 +118,7 @@ the character sweep under `ikharness/sweep/`.
 pictures of the viewport and assert on numbers read off the running program. `run.sh` runs one
 and lays its pictures out on a contact sheet; `run_all.sh` runs the folder as a suite and
 compares every picture with a reference; `run_extra.sh` runs the scripts of the subfolders
-(materials, library, soft body, splats, render), making the stand-in content they load with the
+(materials, library, soft body, splats, render, hair), making the stand-in content they load with the
 generators below. They need a figure preset of your own (figures are not in the repository) and
 a graphics device. `ikscripts/README.md` is the command reference.
 `vr/validate_vr.ps1` does the same for VR Mode under the Vulkan validation layer, with a headset
@@ -127,7 +127,8 @@ connected.
 ## The generators
 
 Python scripts that write the stand-in content the scripted runs load — nothing here is
-anyone's product, and their output is not committed:
+anyone's product, and their output is not committed, except the two stock generators', which
+write into `resources/assets`:
 
 | Script | Writes | Read by |
 | --- | --- | --- |
@@ -138,6 +139,8 @@ anyone's product, and their output is not committed:
 | `luts/make_stock_luts.py` | the stock color LUTs of the built-in library: thirteen `.cube` tables (25 points a side), each from a formula in the script, and their `license.txt` (CC0). `python tools/luts/make_stock_luts.py [<folder>] [--size N]` | — (its output is `resources/assets/LUTs/PoseStudio`; `check_post.txt` and `render/post.txt` pick *Sepia*, *Teal and Orange* and *Black and White* by name) |
 | `splat/make_test_scene.py` | a small synthetic Gaussian splat scene | `ikscripts/render/splats.txt`, `ikscripts/splats/*.txt` |
 | `splat/make_test_capture.py` | a large synthetic capture of a standing person, for timing | performance runs by hand |
+| `enhance/make_standin_models.py` | stand-in AI Enhance models (a description and files of a few bytes) that the test helper `PoseStudioEnhanceFake` runs | `ikscripts/render/enhance.txt` |
+| `projectfile/make_backdrop_projects.py` | project files of the Image backdrop whose picture has moved, is missing, or was never chosen | `ikscripts/render/backdrop.txt` |
 
 ## Writing a check
 

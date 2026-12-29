@@ -50,13 +50,6 @@ https://www.mesa3d.org - shipped with Qt as a fallback for systems without
 OpenGL drivers. MIT license: Mesa-LICENSE.txt.
 
 
-Microsoft Direct3D shader compiler (D3DCompiler_47.dll)
-------------------------------------------------------
-A component of the Microsoft Windows SDK, shipped with Qt and redistributed
-under the Microsoft Software License Terms for the Windows SDK, which permit
-its distribution with applications.
-
-
 Microsoft Visual C++ runtime (msvcp140*.dll, vcruntime140*.dll)
 ---------------------------------------------------------------
 The Visual C++ runtime libraries that PoseStudio and Qt are built against,

@@ -36,6 +36,7 @@ here, pictures there. A posing change is run here on every rig, and then looked 
 | `realphases_arm.cpp` | the arms, lifting her off the floor |
 | `realphases_floor.cpp` | crouches, live contacts, the kneel family, sitting |
 | `realphases_legs.cpp` | self-collision, the feet, knee and elbow drags, pelvis drags |
+| `realphases_matrix.cpp` | the touch matrix: every part brought to every other, read by one skin-gap measure |
 | `realphases_skin.cpp` | the skin shell: parts dragged, pinned or joined against each other |
 | `realphases_tied.cpp` | wrists and ankles joined at once (seven gestures, with the solver's work a tick), and held drags that must come to rest |
 | `realphases_touch.cpp` | the arm laid on the trunk's own skin (the back, the belly, the upper chest), and — the only phases run with the soft body's breasts on — a limb pressing on a breast |

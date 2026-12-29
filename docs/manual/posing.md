@@ -15,7 +15,7 @@ Move the pointer over the figure and **press the left button on the part you wan
 - A click on a **finger** or a **toe** takes hold of that digit, at the point you clicked. See [Fingers and toes](#fingers-and-toes).
 - Joints stay clickable whether the [skeleton overlay](shading.md#the-skeleton-overlay) is on or off. Turn it on to see exactly where they are. A click just outside the body still takes the nearest joint, as long as nothing is in front of it.
 
-A left press that finds no joint orbits the camera instead, and a plain click selects or deselects the model.
+A left press that finds no joint orbits the camera instead (in a flat view it does nothing: drag with the middle button to pan, roll the wheel to zoom), and a plain click selects or deselects the model.
 
 ## Dragging: full-body IK
 
@@ -279,7 +279,7 @@ Pins are left alone by all five. On the Edit menu an entry is greyed while it ha
 
 ## Undo and redo
 
-**Edit → Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Y`, or `Ctrl+Shift+Z`) walk one history of everything you changed: each drag, each rotation, each dial change on the Transform tab, each pin toggle, each utility, each drop to the ground and each pose file loaded — and each lighting change on the Environment tab, each [material](materials.md#undo-and-projects) edit and each change to a [light](lights.md). An entry is recorded when a gesture ends, so a long drag is one step. Deleting a model cannot be undone, and that model's own steps — its poses, its material edits — leave the history with it; everything else stays, so a lighting change made before the delete can still be undone. Deleting a light is an undo step like any other change to it.
+**Edit → Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Y`, or `Ctrl+Shift+Z`) walk one history of everything you changed: each drag, each rotation, each dial change on the Transform tab, each pin toggle, each utility, each drop to the ground and each pose file loaded — and each lighting change on the Environment tab, each [material](materials.md#undo-and-projects) edit, each change to a [light](lights.md) or a [camera](cameras.md), each change on the Render window's Cartoon and Post Processing tabs, and each hair fitted, replaced or removed. An entry is recorded when a gesture ends, so a long drag is one step. Deleting a model cannot be undone, and that model's own steps — its poses, its material edits — leave the history with it; everything else stays, so a lighting change made before the delete can still be undone. Deleting a light is an undo step like any other change to it.
 
 ## Several figures
 

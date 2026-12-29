@@ -15,7 +15,10 @@ and, last, how many ran and how many failed.
   translation, a transform and a material override (every value, a chosen and a cleared texture
   slot, three overlays, the smoothing, Flip Normal), a second figure at its defaults, an
   environment with every lighting dial off its default, four lights, the cartoon renderer's
-  settings and a camera — is written, read back and compared value for value, bit for bit.
+  settings and a camera — is written, read back and compared value for value, bit for bit. It
+  also carries joined pins, a figure's fitted hair with its material edits, a hidden material and
+  the backdrops; the scene cameras with every view's place, and the post processing, have checks
+  of their own (below).
 - **Rejections.** Bad JSON, a wrong format marker, a higher version and a missing file are
   refused; a file with no sections reads as the defaults.
 - **Errors that say where.** A malformed value is refused with the entry's number and name and
@@ -40,6 +43,12 @@ and, last, how many ran and how many failed.
 - **The cartoon settings.** Every value through a round trip, absent = the defaults, a value out
   of its range brought into it; every style found as itself, inside the settings' ranges, and
   kept through a file; the ink and the paper grey at Saturation 0.
+- **The cameras and the views.** Every camera's fields through a round trip, values brought within
+  their limits, the view that was being looked through and every view's place; a project from
+  before the views opens by its one camera framing.
+- **The post processing.** Every value, the five tint colors, the colored grain and the LUT's path
+  through a round trip, absent = the defaults, a value out of range brought into it, an unknown
+  key passed over; a malformed value rejects the file, naming it.
 - **Every value of a material.** A zone with every field, color, layer switch and texture slot
   off its default (the material's own tables are walked: `tools/common/materialvalues.h`, shared
   with the material file's check) comes back value for value, every key it wrote is recorded as
@@ -75,7 +84,7 @@ a path of the machine it runs on.
 
 It compiles only the codecs — `scene/projectfile.cpp` and `scene/posefile.cpp` with what a
 project's document is made of: the material's own codec and name tables (`materialjson.cpp`,
-`materialparams.cpp`) and the cartoon settings (`toonsettings.cpp`), over the header-only GLM and
+`materialparams.cpp`, `materialoverlay.cpp`) and the cartoon settings (`toonsettings.cpp`), over the header-only GLM and
 nlohmann/json — no Qt, no Vulkan — so it runs anywhere the app builds. It is declared in
 `cmake/Tools.cmake` and registered with CTest:
 

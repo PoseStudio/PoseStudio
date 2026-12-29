@@ -53,14 +53,14 @@ engines/enhance/             the AI Enhance helper process (built apart, started
 ### The main window
 
 `main.cpp` builds a `QMainWindow` holding a horizontal splitter: the viewport on one side, a
-`QTabWidget` of seven tabs on the other — *Asset Manager*, *Transform*, *Materials*, *Materials
-Library*, *Soft Body Physics*, *Environment*, *Lights*. The two library tabs are the same class
-built twice (`AssetManagerWidget`, told apart by an `AssetManagerScope`); the other five are one
+`QTabWidget` of eight tabs on the other — *Asset Manager*, *Transform*, *Materials*, *Materials
+Library*, *Soft Body Physics*, *Environment*, *Lights*, *Camera*. The two library tabs are the same class
+built twice (`AssetManagerWidget`, told apart by an `AssetManagerScope`); the other six are one
 panel class each in `src/properties/`. The menu bar (`MenuManager`) opens the three separate
 windows: Preferences (`PreferencesDialog`), the User Manual (`HelpWindow`) and the Render window
 (`RenderWindow`). The Render window is laid out as the main window is — the picture, and a tab
-column on the right (*Cycles*, *AI Enhance*, *Cartoon* — the tab in front is the engine the
-footer's Render button uses) built from the same `propertyrows`
+column on the right (*Cycles*, *AI Enhance*, *Cartoon*, *Post Processing*, *Performance* — the tab
+in front decides what the footer's Render button makes) built from the same `propertyrows`
 builders; its *Cartoon* tab is `ToonPanel` (`src/properties/toonpanel`), which `MenuManager::
 openRenderWindow` makes with the viewport and hands over (`RenderWindow::setCartoonPanel`), since
 the Render window knows nothing of the viewport: everything it needs of the scene — a capture for
@@ -185,6 +185,7 @@ The exceptions are few and each is fenced:
 | The environment (image-based lighting) bake | a `QtConcurrent` worker (`vulkanwindow_environment.cpp`) | applied on the GUI thread; a request id discards a bake that was overtaken |
 | The cartoon maps | `QtConcurrent` workers (`vulkanwindow_toon.cpp`) | bound on the GUI thread as each lands |
 | The backdrop picture's decode and blur | a `QtConcurrent` worker (`vulkanwindow_backdrop.cpp`) | uploaded on the GUI thread; one job at a time, a scrub's steps coalesced |
+| A fitted hair's occlusion bake (and its shade on her skin) | a `QtConcurrent` worker (`vulkanwindow_hair.cpp`) | applied on the GUI thread; cancelled when the hair or its cut-outs change |
 | Thumbnail decoding, folder classification | `QtConcurrent` workers (`AssetThumbnailLoader`, `AssetFolderProxyModel`) | a generation counter discards stale results |
 | Waiting for the headset's next frame (VR Mode) | a `std::thread` (`vulkanwindow_vr.cpp`) | posts a call to the GUI thread, one frame at a time |
 | The splat draw order in VR Mode | a `std::thread` (`scene/splatcloud_sort.cpp`) | the frame draws the last order that landed |
@@ -222,7 +223,7 @@ preferences while they are constructed:
 3. `initializeDatabase()` and `PreferencesManager::instance().loadFromDatabase()`. **A new
    service that a widget reads in its constructor is initialized here**, not lazily.
 4. The main window, `DocumentActions`, `MenuManager::setupMenus()`, the `ViewportWidget`, the
-   seven tabs, and the signal connections between them.
+   eight tabs, and the signal connections between them.
 5. `show()`; the files named on the command line (each opened as a double-click in a library tab
    would open it, through `AssetManagerWidget::openWithinApp`); the install ping and the update
    check, a few seconds in.
@@ -277,10 +278,11 @@ beside it, rename / move / delete, `.zip` packages), `AssetScriptLink` (a conten
 read as the link it is, never run), and the tree and grid's delegates, drag controller and
 thumbnail loader. `assetpaths.h` and `assetnodeids.h` hold the module's shared vocabulary.
 
-**`src/properties/` — the seven property tabs**, one class each: `TransformPanel`, `MaterialPanel`
+**`src/properties/` — the property tabs**, one class each: `TransformPanel`, `MaterialPanel`
 (several `.cpp` files, with `MaterialList` for its list of the object's materials — their selection and
 eyes — and `OverlayStack` for its overlays), `SoftBodyPanel`, `EnvironmentPanel`
-(with `HdriSelector`), `LightsPanel`, `CameraPanel` (the Camera tab: the scene's cameras), `ToonPanel` (the Cartoon tab). They are built from shared
+(with `HdriSelector`), `LightsPanel`, `CameraPanel` (the Camera tab: the scene's cameras), and for the Render window `ToonPanel` (its
+Cartoon tab) and `PostPanel` (its Post Processing tab). They are built from shared
 parts — `propertyrows.{h,cpp}` (the scroll column, groups, scrub rows, restore buttons, the label
 column), `colorswatch.{h,cpp}` (the color row and its dialog), `editbracket.h` (one undo entry a
 gesture) — and talk to the engine only through `ViewportWidget`.
@@ -483,7 +485,7 @@ in the file whose concern it is, with its declaration under that file's banner.*
 
 | Class | Its files | Where the map is | Notes for an addition |
 | --- | --- | --- | --- |
-| `VulkanWindow` | `vulkanwindow.cpp` (lifecycle) and `vulkanwindow_<concern>.cpp`: `_input`, `_camera`, `_ik`, `_pose`, `_undo`, `_project`, `_environment`, `_materials`, `_materialfile`, `_lights`, `_backdrop`, `_hair`, `_render`, `_traced`, `_toon`, `_vr`, `_bench`, `_script*` | the file comment of `vulkanwindow.h` | Input handlers only *route*; the gesture lives in the concern's file. A script command or metric that drives a single feature is defined in that feature's file. |
+| `VulkanWindow` | `vulkanwindow.cpp` (lifecycle) and `vulkanwindow_<concern>.cpp`: `_input`, `_camera`, `_cameras`, `_ik`, `_pose`, `_undo`, `_project`, `_environment`, `_materials`, `_materialfile`, `_materialpreset`, `_lights`, `_backdrop`, `_hair`, `_render`, `_traced`, `_toon`, `_post`, `_vr`, `_bench`, `_script*` | the file comment of `vulkanwindow.h` | Input handlers only *route*; the gesture lives in the concern's file. A script command or metric that drives a single feature is defined in that feature's file. |
 | `Armature` | `armature.cpp` and `armature<part>.cpp` — structure, selection, the joined pins and their movable pin points (`armaturejoinedpins.cpp`), dials, the IK drag's lifecycle (`armatureik.cpp`), the per-tick solve (`armatureiksolve*.cpp`), the post-steps (`armatureikhang*.cpp`, `armatureikhead.cpp`), the soft body (`armaturesoftbody.cpp` and its parts) | the file comment of `armature.h`; the solve's stages in the file comment of `armatureiksolve.cpp` | Functions are grouped by defining file, **data by lifetime** (each banner says when its members are valid and who resets them). A new solve stage is a member function called from `solveIk` in order; a value two stages share goes into `IkSolveScratch` (`armatureiksolvestate.h`); a number goes into `armatureiksolvetuning.h` with its reason. |
 | `IkRig` | `ikrig.cpp` (build), `ikrigstructure.cpp`, `ikrigvolumes.cpp`, `ikrigskin.cpp`, `ikrigdrag.cpp`, `ikrigpolicy.cpp`, `ikrigstepping.cpp`, `ikrigcontacts.cpp`, over `ikrig_constants.h` | the file comment of `scene/ik/ikrig.h` | A new function goes under its file's banner; a new data member at the **end** of the data. |
 | `hair::Sim` | `scene/hair/hairsim.cpp` (its life: setup, the style hold, a tick, rest and sleep), `hairsubstep.cpp` (one substep: the stages of `Sim::Substep`), `hairframes.cpp` (the chain's frames, the cards' reach, the joints), over `hairsim_detail.h` | the file comment of `scene/hair/hair.h`; a tick's parts in `hairsim.cpp`'s, a substep's stages in `hairsubstep.cpp`'s | A new stage of the substep is a member of `Sim::Substep`, called in its order from `Sim::substep`; a constant goes into `hairsim_detail.h` with its reason, an A/B lever into the one file that reads it. A move meant to change nothing leaves `PoseStudioHairCheck --digest` as it was. |

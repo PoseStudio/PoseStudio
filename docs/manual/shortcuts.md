@@ -26,7 +26,7 @@ Every control in one place. "Viewport focus" means you have clicked in the 3D vi
 | Middle-drag | anywhere | Pan. |
 | Wheel | normally | Zoom. |
 | Wheel | during a left-drag of a joint | Move the grabbed point toward (scroll down) or away from (scroll up) the camera. |
-| Right-click | on a model or joint | The context menu: pin / unpin, reset joint or limb, mirror limb, delete — and Remove Hair on a figure wearing fitted hair, or on the hair. |
+| Right-click | on a model or joint | The context menu: pin / unpin, pin together, unpin all, reset joint, limb or pose, mirror limb, delete — and Remove Hair on a figure wearing fitted hair, or on the hair. |
 
 ## Camera
 
@@ -61,7 +61,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | `Ctrl+Z` | | Undo |
 | `Ctrl+Y` or `Ctrl+Shift+Z` | | Redo |
 
-`B`, `S` and `T` work whichever panel has the keyboard focus (they are the keys of **Edit → Turn Joint with Mouse**); `P` and `Delete` need the viewport to have it. Edit → Reset Selected Joint, Reset Limb, Reset Pose, Mirror Pose and Mirror Limb to Other Side have no keys; they are on the Edit menu and (the per-joint ones) on the joint's context menu.
+`B`, `S` and `T` work whichever panel has the keyboard focus (they are the keys of **Edit → Turn Joint with Mouse**); `P` and `Delete` need the viewport to have it. Edit → Reset Selected Joint, Reset Limb, Reset Pose, Mirror Pose and Mirror Limb to Other Side have no keys; they are on the Edit menu and (the per-joint ones, and Reset Pose) on the joint's context menu.
 
 ## Application
 
@@ -196,7 +196,7 @@ The [Asset Manager](#asset-manager)'s keys and gestures all work here. In additi
 | `+`, `-` | Zoom in and out in steps |
 | Right-click the picture | Copy Image, Save Image…, Zoom to Fit, Actual Size |
 | Drag across **Samples** | Change it in steps of 8; `Shift` + drag in single steps; click to type |
-| Click a tab at the window's right | Show the Cycles, AI Enhance or Cartoon settings |
+| Click a tab at the window's right | Show the Cycles, AI Enhance, Cartoon, Post Processing or Performance tab |
 
 ## This manual
 

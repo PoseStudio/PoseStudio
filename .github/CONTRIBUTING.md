@@ -95,8 +95,8 @@ Before creating bug reports, please check the existing issues list to see if the
      right to use will, in the native figure format or as FBX, glTF / GLB, VRM or USD
      (`check_rigged.txt` is the import-and-pose check for any such file). The galleries'
      numeric gates are sized for the reference figure, so on another body read the pictures
-     and compare before with after. `run_extra.sh` runs the material, library, soft-body, splat
-     and render scripts, and makes the stand-in assets they load with the repository's own
+     and compare before with after. `run_extra.sh` runs the material, library, soft-body, splat,
+     render and hair scripts, and makes the stand-in assets they load with the repository's own
      generators — no outside content but the figure.
 3. If you've changed APIs or user-facing features, update the documentation: the user manual
    in `docs/manual/` (a user-visible change is not finished until the manual says so; the

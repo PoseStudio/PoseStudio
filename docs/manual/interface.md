@@ -1,6 +1,6 @@
 # The Interface
 
-PoseStudio has one main window: a menu bar, the 3D viewport with its floating control strip, and a side panel with seven tabs. Everything else — Preferences, the manual, the import progress dialogs — opens on top of it.
+PoseStudio has one main window: a menu bar, the 3D viewport with its floating control strip, and a side panel with eight tabs. Everything else — Preferences, the manual, the import progress dialogs — opens on top of it.
 
 ## The main window
 
@@ -12,7 +12,7 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 
 | Entry | What it does |
 | --- | --- |
-| New (`Ctrl+N`) | Resets the scene to a fresh launch: removes every model, light and camera you added, returns every view to its default, restores the startup lighting and HDRI, the Cartoon tab's defaults, the default shading mode and the skeleton overlay off, and clears the undo history. With unsaved changes it asks first: Save, Discard Changes or Cancel. |
+| New (`Ctrl+N`) | Resets the scene to a fresh launch: removes every model, light and camera you added, returns every view to its default, restores the startup lighting and HDRI, the Cartoon and Post Processing tabs' defaults, the default shading mode and the skeleton overlay off, and clears the undo history. With unsaved changes it asks first: Save, Discard Changes or Cancel. |
 | Open… (`Ctrl+O`) | Opens a `.pss` project — the whole scene. See [Project Files](project-files.md). |
 | Open Recent | The projects you opened or saved last, the latest first (up to ten): choose one to open it. **Clear Recent Projects** empties the list; with none, the submenu says *No Recent Projects*. |
 | Save (`Ctrl+S`) / Save As… (`Ctrl+Shift+S`) | Saves the whole scene as a `.pss` project. See [Project Files](project-files.md). |
@@ -28,7 +28,7 @@ The viewport sits on the left and the side panel on the right, separated by a dr
 
 | Entry | What it does |
 | --- | --- |
-| Undo (`Ctrl+Z`) / Redo (`Ctrl+Y` or `Ctrl+Shift+Z`) | One history for pose, lighting, material, light and camera edits alike. See [Posing](posing.md#undo-and-redo). |
+| Undo (`Ctrl+Z`) / Redo (`Ctrl+Y` or `Ctrl+Shift+Z`) | One history for pose, lighting, material, light, camera, Cartoon, Post Processing and hair edits alike. See [Posing](posing.md#undo-and-redo). |
 | Delete Selected Object | Removes the outlined model from the scene — or the selected light. The `Delete` key does the same while the viewport has focus. Deleting a model cannot be undone, and its own pose and material steps leave the undo history with it — every other step stays; deleting a light is an undo step. |
 | Add Light → Point Light / Spot Light / Area Light / Sun | Adds a light to the scene, two metres from the figure and aimed at it. See [Lights](lights.md). |
 | Add Camera | Adds a camera where the viewport is looking from, and looks through it. See [Cameras](cameras.md). |

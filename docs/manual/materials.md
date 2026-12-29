@@ -312,7 +312,7 @@ A small tiling normal map layered over the surface — a skin's pores, a cloth's
 
 ### Tiling
 
-The material's UV repeat and shift, applied to every one of its maps together. Opens by itself for a material whose material tiles.
+The material's UV repeat and shift, applied to every one of its maps together. Opens by itself for a material whose maps are tiled, shifted or turned.
 
 | Row | Range | What it does |
 | --- | --- | --- |
