@@ -144,6 +144,12 @@ void VulkanRenderer::drawVrFrame(const VrEyeView views[2], const VkFramebuffer e
         explicit BackdropHold(bool& h) : held(h) { held = true; }
         ~BackdropHold() { held = false; }
     } backdropHold(m_backdropHeld);
+    // Nor a camera's headlamp (headlamp.h): the headset's eyes are no scene camera.
+    struct HeadlampHold {
+        Scene& scene;
+        explicit HeadlampHold(Scene& s) : scene(s) { scene.setHeadlampHeld(true); }
+        ~HeadlampHold() { scene.setHeadlampHeld(false); }
+    } headlampHold(*m_scene);
     for (int eye = 1; eye >= 0; --eye) {
         Camera eyeCamera;
         // The eye's viewport size FIRST — the splats' focal lengths are read off the projection

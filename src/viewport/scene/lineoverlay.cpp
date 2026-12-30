@@ -140,7 +140,7 @@ void emitFloorLine(LineWriter& out, const Camera& camera) {
 /// planted. The skeleton is hidden by default — joints are grabbed directly on the figure — and
 /// stays pickable regardless: picking (Scene::selectBoneAt) is independent of what is drawn here.
 void emitSkeleton(LineWriter& out, const Model& fig, bool showSkeleton, const MarkerScale& scale) {
-    if (fig.boneCount() == 0) {
+    if (fig.boneCount() == 0 || fig.hiddenInViewport()) { // (hidden in the Scene panel: no overlay of hers)
         return;
     }
     const int selected = fig.highlightBone();
@@ -171,7 +171,7 @@ void emitUserPins(LineWriter& out, const std::vector<std::unique_ptr<Model>>& mo
                   const PinPointRef& mark) {
     for (std::size_t m = 0; m < models.size(); ++m) {
         const std::unique_ptr<Model>& anyFig = models[m];
-        if (!anyFig->isFigure()) {
+        if (!anyFig->isFigure() || anyFig->hiddenInViewport()) {
             continue;
         }
         for (std::size_t i = 0; i < anyFig->boneCount(); ++i) {
@@ -210,6 +210,27 @@ void emitPointers(LineWriter& out, const std::vector<PointerLine>& pointers, con
             out.octahedron(pointer.to, 0.25f * scale.radius(pointer.to), pointer.color);
         }
     }
+}
+
+/// A NULL'S MARKER (Model::isNull): its three axes through its origin, as its transform has
+/// them — so its turn and its scale show — with a small diamond where they cross; violet, the
+/// selected one's in the pin orange. Its size is the null's own (Model::kNullHalfSize, scaled
+/// with it), not the screen's: it is a place in the scene, and the box a click finds it by is
+/// that size too.
+void emitNullMarker(LineWriter& out, const Model& model, bool selected) {
+    if (!out.fits(30)) {
+        return;
+    }
+    const glm::vec3  col = selected ? kUserPinColor : glm::vec3(0.47f, 0.38f, 0.75f);
+    const glm::mat4& transform = model.transform();
+    const glm::vec3  c = glm::vec3(transform[3]);
+    float            reach = 0.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        const glm::vec3 arm = glm::vec3(transform[axis]) * Model::kNullHalfSize;
+        out.line(c - arm, c + arm, col);
+        reach = std::max(reach, glm::length(arm));
+    }
+    out.octahedron(c, 0.25f * reach, col);
 }
 
 /// ONE LIGHT OBJECT'S MARKER (scenelight.h): the light where it stands, drawn as what it is — a
@@ -276,9 +297,104 @@ void emitLightMarker(LineWriter& out, const SceneLight& light, bool selected, co
     }
 }
 
+/// A camera's HEADLAMP, as a light bulb standing over the camera (CameraMarker::headlamp): a glass
+/// of two crossed rings — a ball from any side — on a screw base of two short bars; lit, five rays
+/// round its top. Upright in the camera's own frame, over the camera's eye; @p r is the marker's
+/// reach (the pyramid is two to four of them deep), and the bulb some three of them tall, so that
+/// it reads at a glance.
+void emitHeadlampBulb(LineWriter& out, const CameraMarker& camera, float r) {
+    if (camera.headlamp == 0) {
+        return;
+    }
+    const bool      lit = camera.headlamp == 1;
+    const glm::vec3 col = lit ? glm::vec3(1.0f, 0.86f, 0.35f) : glm::vec3(0.45f); // (the lights' yellow; switched off: grey)
+    const float     glass = 1.1f * r;
+    const glm::vec3 base = camera.position + camera.up * (1.4f * r) - camera.forward * (0.5f * r);
+    const glm::vec3 centre = base + camera.up * (0.7f * r + glass);
+    out.ring(centre, camera.right, camera.up, glass, col, 16);
+    out.ring(centre, camera.forward, camera.up, glass, col, 16);
+    // The neck down to the base, and the base's two bars.
+    const float neck = 0.45f * glass;
+    out.line(centre - camera.up * glass + camera.right * neck, base + camera.right * neck, col);
+    out.line(centre - camera.up * glass - camera.right * neck, base - camera.right * neck, col);
+    out.line(base - camera.right * neck, base + camera.right * neck, col);
+    const glm::vec3 lower = base - camera.up * (0.35f * r);
+    out.line(lower - camera.right * (0.7f * neck), lower + camera.right * (0.7f * neck), col);
+    if (!lit) {
+        return;
+    }
+    for (int k = 0; k < 5; ++k) {
+        const float     a = 3.14159265f * (0.1f + 0.2f * static_cast<float>(k)); // 18 … 162 degrees over its top
+        const glm::vec3 d = camera.right * std::cos(a) + camera.up * std::sin(a);
+        out.line(centre + d * (glass * 1.35f), centre + d * (glass * 1.95f), col);
+    }
+}
+
+/// A plane square to the selected camera's line of sight @p at metres out, as wide as its picture
+/// is there: a rectangle, and with @p grid the lines that cross it in thirds (the focus plane).
+void emitCameraPlane(LineWriter& out, const CameraMarker& camera, float at, const glm::vec3& col, bool grid) {
+    const float     reach = camera.orthographic ? camera.focusDistance : at; // (an orthographic picture: one width)
+    const glm::vec3 centre = camera.position + camera.forward * at;
+    const glm::vec3 hu = camera.right * (reach * camera.tanHalfWidth);
+    const glm::vec3 hv = camera.up * (reach * camera.tanHalfHeight);
+    const glm::vec3 corners[4] = {centre - hu - hv, centre + hu - hv, centre + hu + hv, centre - hu + hv};
+    for (int k = 0; k < 4; ++k) {
+        out.line(corners[k], corners[(k + 1) % 4], col);
+    }
+    if (grid) {
+        for (int k = 1; k <= 2; ++k) {
+            const float s = -1.0f + 2.0f * static_cast<float>(k) / 3.0f;
+            out.line(centre + hu * s - hv, centre + hu * s + hv, col * 0.7f);
+            out.line(centre - hu + hv * s, centre + hu + hv * s, col * 0.7f);
+        }
+    }
+}
+
+/// The selected camera's DEPTH OF FIELD (CameraMarker): the four edges of its field of view from
+/// the camera out to the far limit of what is sharp — on, dotted, to three times the focus
+/// distance where that limit is infinity — the near and far limits as planes, and the focus plane
+/// between them as a plane crossed in thirds.
+void emitDepthOfField(LineWriter& out, const CameraMarker& camera, const glm::vec3& col) {
+    const float focus = std::max(camera.focusDistance, 1.0e-3f);
+    const float nearLimit = std::clamp(camera.dofNear, 0.0f, focus);
+    const bool  endless = camera.dofFar <= 0.0f;
+    const float farLimit = endless ? 3.0f * focus : std::max(camera.dofFar, focus);
+    const glm::vec3 dim = col * 0.55f;
+    const auto      corner = [&](float at, int k) {
+        const float reach = camera.orthographic ? focus : at;
+        const float sx = (k == 1 || k == 2) ? 1.0f : -1.0f;
+        const float sy = k >= 2 ? 1.0f : -1.0f;
+        return camera.position + camera.forward * at + camera.right * (sx * reach * camera.tanHalfWidth) +
+               camera.up * (sy * reach * camera.tanHalfHeight);
+    };
+    for (int k = 0; k < 4; ++k) {
+        const glm::vec3 from = camera.orthographic ? corner(0.0f, k) : camera.position;
+        if (!endless) {
+            out.line(from, corner(farLimit, k), dim);
+            continue;
+        }
+        // To the focus solid; beyond it, dotted: the sharp zone runs on to infinity.
+        out.line(from, corner(focus, k), dim);
+        constexpr int kDots = 8;
+        for (int d = 0; d < kDots; ++d) {
+            const float a = focus + (farLimit - focus) * (static_cast<float>(2 * d) / (2.0f * kDots));
+            const float b = focus + (farLimit - focus) * (static_cast<float>(2 * d + 1) / (2.0f * kDots));
+            out.line(corner(a, k), corner(b, k), dim);
+        }
+    }
+    if (nearLimit > 1.0e-3f) {
+        emitCameraPlane(out, camera, nearLimit, dim, false);
+    }
+    if (!endless) {
+        emitCameraPlane(out, camera, farLimit, dim, false);
+    }
+    emitCameraPlane(out, camera, focus, col, true);
+}
+
 /// ONE SCENE CAMERA'S MARKER (CameraMarker): the pyramid of what it sees, a marker's reach deep
-/// (the selected one's twice that), the picture's top marked; and for the selected camera its
-/// line of sight out to where it is focused, with a small cross there.
+/// (the selected one's twice that), the picture's top marked, its headlamp's bulb; and for the
+/// selected camera its line of sight out to where it is focused — with a small cross there, or
+/// with its depth of field on, the planes of its depth of field (emitDepthOfField).
 void emitCameraMarker(LineWriter& out, const CameraMarker& camera, const MarkerScale& scale) {
     const glm::vec3 col = camera.selected ? kUserPinColor : glm::vec3(0.55f, 0.78f, 1.0f);
     const glm::vec3 c = camera.position;
@@ -298,12 +414,17 @@ void emitCameraMarker(LineWriter& out, const CameraMarker& camera, const MarkerS
     const glm::vec3 peak = centre + hv * 1.45f;
     out.line(centre - hu * 0.45f + hv, peak, col);
     out.line(peak, centre + hu * 0.45f + hv, col);
+    emitHeadlampBulb(out, camera, r);
     if (camera.selected) {
-        const glm::vec3 focus = c + camera.forward * camera.focusDistance;
-        const float     tick = 0.25f * scale.radius(focus);
-        out.line(centre, focus, col * 0.6f);
-        out.line(focus - camera.right * tick, focus + camera.right * tick, col);
-        out.line(focus - camera.up * tick, focus + camera.up * tick, col);
+        if (camera.depthOfField) {
+            emitDepthOfField(out, camera, col);
+        } else {
+            const glm::vec3 focus = c + camera.forward * camera.focusDistance;
+            const float     tick = 0.25f * scale.radius(focus);
+            out.line(centre, focus, col * 0.6f);
+            out.line(focus - camera.right * tick, focus + camera.right * tick, col);
+            out.line(focus - camera.up * tick, focus + camera.up * tick, col);
+        }
         out.octahedron(c, 0.5f * r, col);
     }
 }
@@ -356,8 +477,9 @@ LineOverlay::~LineOverlay() = default;
 
 void LineOverlay::record(VkCommandBuffer cmd, const Camera& camera, VkDescriptorSet cameraSet,
                          const std::vector<std::unique_ptr<Model>>& models,
-                         const Model* activeFigure, const std::vector<SceneLight>& lights,
-                         int selectedLight, const PinPointRef& pinPointMark, uint32_t frameIndex) {
+                         const Model* activeFigure, const Model* selectedModel,
+                         const std::vector<SceneLight>& lights, int selectedLight,
+                         const PinPointRef& pinPointMark, uint32_t frameIndex) {
     VulkanBuffer& lineBuffer = m_vertexBuffers[frameIndex];
     const MarkerScale scale{camera.position(), camera.projectionIsOrthographic(), camera.distance()};
     const bool        lightSelected = selectedLight >= 0 && static_cast<std::size_t>(selectedLight) < lights.size();
@@ -375,11 +497,19 @@ void LineOverlay::record(VkCommandBuffer cmd, const Camera& camera, VkDescriptor
     }
     emitUserPins(out, models, scale, pinPointMark);
     emitPointers(out, m_pointerLines, scale);
+    for (const std::unique_ptr<Model>& model : models) {
+        if (model->isNull() && !model->hiddenInViewport()) { // (hidden in the Scene panel: no marker)
+            emitNullMarker(out, *model, model.get() == selectedModel);
+        }
+    }
     for (const CameraMarker& marker : m_cameraMarkers) {
         emitCameraMarker(out, marker, scale);
     }
     for (std::size_t i = 0; i < lights.size(); ++i) {
         const bool selected = static_cast<int>(i) == selectedLight;
+        if (lights[i].outline.hiddenViewport) {
+            continue; // hidden in the Scene panel: no marker (and no light: lightShines)
+        }
         if (selected) {
             out.capacity = kMaxOverlayVerts; // its reserved room, and whatever is left after it
         }

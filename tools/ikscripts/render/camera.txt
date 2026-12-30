@@ -223,3 +223,62 @@ expect render.px.a.2.2 == 0
 post reset
 camera 0 projection perspective
 camera 0 focal 50
+
+# --- 11. THE HEADLAMP in a render (scene/headlamp.h; the render interface's version 5): the
+#         camera's light along its line of sight, traced as the scene's lights are, and the
+#         Rendered mode follows it (its specular and shadow shares are render-engine-check's:
+#         skin shows little of a frontal light's highlight). A camera is made with its headlamp
+#         off; set to Automatic with the key light off, it lights the scene ---
+camera aim 0
+camera 0 headlamp auto
+light keyIntensity 0
+wait 5
+expect view.headlamp == 1
+shot 27_viewport_headlamp
+render 27_headlamp 64
+expect render.ok == 1
+expect render.px.lum.50.40 > 122
+renderref
+camera 0 headlamp off
+wait 5
+expect view.headlamp == 0
+shot 28_viewport_headlamp_off
+render 28_headlamp_off 64
+expect render.ok == 1
+expect render.fromref > 1
+expect render.px.lum.50.40 < 118
+camera 0 headlamp auto
+camera 0 headlampcolor 1 0.35 0.1
+wait 5
+shot 29_viewport_headlamp_orange
+render 29_headlamp_orange 64
+expect render.ok == 1
+expect render.px.b.50.40 < 92
+expect render.px.r.50.40 > 155
+camera 0 headlampcolor 1 1 1
+# A warm headlamp: white gel at 2500 K (scene/colortemperature.h) — redder and far less blue than
+# the white headlamp, whose red the orange gel above kept (165) and whose blue it cut to 82.
+camera 0 headlamptemperature 2500
+wait 5
+expect camera.0.headlamptemperature == 2500
+render 29b_headlamp_warm 64
+expect render.ok == 1
+expect render.px.r.50.40 > 172
+expect render.px.b.50.40 < 100
+camera 0 headlamptemperature 5500
+# The Rendered mode: lit by the headlamp, then not.
+shade 1
+wait 5
+tracedwait
+shot 30_rendered_headlamp
+expect traced.shown == 1
+shotref
+camera 0 headlamp off
+wait 5
+tracedwait
+shot 31_rendered_headlamp_off
+expect traced.shown == 1
+expect shot.fromref > 1
+shade 0
+camera 0 headlamp auto
+light keyIntensity 1.25

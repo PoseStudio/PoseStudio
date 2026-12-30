@@ -95,12 +95,10 @@ QString AssetTreeView::updateAssetDropHighlight(const QPoint &globalPos) {
     if (viewport()->rect().contains(vp)) {
         const QModelIndex idx = indexAt(vp);
         if (idx.isValid()) {
-            // A Collection node, the Collections header (drops there spawn a new top-level
-            // collection, same as "New Collection" from the asset context menu) or the Favorites
-            // root can receive an asset. Search Results, separators and physical folders never do.
+            // The Favorites row or one of its folders (a Collection node) can receive an asset.
+            // Search Results, separators and physical folders never do.
             const QString role = idx.data(Qt::UserRole).toString();
-            if (role == AssetNode::FAVORITES_ROOT || role == AssetNode::COLLECTIONS_ROOT
-                || AssetNode::isCollection(role)) {
+            if (role == AssetNode::FAVORITES_ROOT || AssetNode::isCollection(role)) {
                 target = idx;
                 result = role;
             }
@@ -112,9 +110,8 @@ QString AssetTreeView::updateAssetDropHighlight(const QPoint &globalPos) {
         viewport()->update();
     }
 
-    // Spring-load: dwell over a collapsed node (any expandable collection-tree node, including the
-    // Collections header, not just valid drop targets) auto-expands it so the user can reach a
-    // child. The node under the cursor drives this even when it isn't itself a droppable target.
+    // Spring-load: dwell over a collapsed node (the Favorites row or any of its expandable folders)
+    // auto-expands it so the user can reach a child. The node under the cursor drives this even when it isn't itself a droppable target.
     const QModelIndex hovered = viewport()->rect().contains(vp) ? indexAt(vp) : QModelIndex();
     scheduleAutoExpand(hovered);
 
@@ -122,12 +119,12 @@ QString AssetTreeView::updateAssetDropHighlight(const QPoint &globalPos) {
 }
 
 void AssetTreeView::scheduleAutoExpand(const QModelIndex &index) {
-    // Spring-loading is scoped to the Collections subtree (where sub-collections, the only nodes
-    // worth drilling toward for an asset drop, live) plus the Collections header. Physical library
-    // folders, Search Results and Favorites are never asset destinations, so auto-expanding them
-    // mid-drag would just churn the tree (and needlessly lazy-load folder children).
+    // Spring-loading is scoped to the Favorites row and its folders (the only nodes worth
+    // drilling toward for an asset drop). Physical library folders and Search Results are never
+    // asset destinations, so auto-expanding them mid-drag would just churn the tree (and
+    // needlessly lazy-load folder children).
     const QString role = index.isValid() ? index.data(Qt::UserRole).toString() : QString();
-    const bool inCollectionsTree = (role == AssetNode::COLLECTIONS_ROOT || AssetNode::isCollection(role));
+    const bool inCollectionsTree = (role == AssetNode::FAVORITES_ROOT || AssetNode::isCollection(role));
     const bool expandable = inCollectionsTree && model() && model()->hasChildren(index)
                             && !isExpanded(index);
 

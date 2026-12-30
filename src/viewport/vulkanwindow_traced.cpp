@@ -104,10 +104,13 @@ struct SceneSignature {
 struct LightingSignature {
     LightingSettings        dials; // (as a render reads them: renderLightingDials)
     std::vector<SceneLight> lights;
+    Headlamp                headlamp;                    // the camera's headlamp (headlamp.h) …
+    glm::vec3               headlampToward{0.0f, 0.0f, 1.0f}; // … and the way to it, while it is lit
     QString                 environment;
     float                   environmentScale = 1.0f;
     bool operator==(const LightingSignature& o) const {
-        return dials == o.dials && lights == o.lights && environment == o.environment && environmentScale == o.environmentScale;
+        return dials == o.dials && lights == o.lights && headlamp == o.headlamp && headlampToward == o.headlampToward &&
+               environment == o.environment && environmentScale == o.environmentScale;
     }
 };
 struct CameraSignature {
@@ -370,8 +373,8 @@ void VulkanWindow::tracedReadNow(const QSize& pixels, TracedNow& now) {
     SceneSignature& sceneNow = now.scene;
     for (std::size_t i = 0; i < live.modelCount(); ++i) {
         const Model* model = live.modelAt(i);
-        if (model == nullptr || model->splats() != nullptr) {
-            continue; // (a splat scene is not in a path-traced picture)
+        if (model == nullptr || model->splats() != nullptr || model->hiddenInViewport()) {
+            continue; // (a splat scene is not in a path-traced picture; nor what the Scene panel hides)
         }
         sceneNow.models.push_back({model, model->armature().skinVersion(), model->materialRevision(), model->transform()});
     }
@@ -384,6 +387,10 @@ void VulkanWindow::tracedReadNow(const QSize& pixels, TracedNow& now) {
     // picture, and must not send it back to its first sample. renderexport.h: renderLightingDials.)
     lightingNow.dials = renderLightingDials(live.lightingSettings());
     lightingNow.lights = live.lights();
+    // (The headlamp shines along the line of sight, so while it is lit a camera move is a
+    // lighting update too: tracedSendLightingOrCamera sends both in one tick.)
+    lightingNow.headlamp = live.headlamp();
+    lightingNow.headlampToward = live.headlamp().lit ? headlampToward(m_renderer->camera().view()) : glm::vec3(0.0f, 0.0f, 1.0f);
     lightingNow.environment = m_appliedEnvironmentPath;
     lightingNow.environmentScale = m_appliedEnvironmentScale;
     CameraSignature& cameraNow = now.camera;
@@ -547,7 +554,10 @@ void VulkanWindow::tracedSendLightingOrCamera(const TracedNow& now) {
                 t.mark("a lighting update");
             }
         }
-    } else if (caughtUp && !(now.camera == t.sentCamera)) {
+    }
+    // (In the SAME tick as a lighting update where both changed — a camera that carries its
+    // headlamp moves its light with it — so that the picture shown waits for one round, not two.)
+    if (caughtUp && !(now.camera == t.sentCamera)) {
         renderapi::Scene cameraOnly;
         cameraOnly.camera = renderCamera(m_renderer->camera());
         if (engine->update(cameraOnly, tracedSettings(t.deviceId, now.pixels, now.exposure, now.scene.overBackdrop), renderapi::kUpdateCamera) != 0) {

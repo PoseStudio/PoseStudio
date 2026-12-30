@@ -75,15 +75,30 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | `Ctrl+Q` | Quit |
 | `F12` | Render → Render Image — a Cycles render of the scene as it is now, in the Render window on its Cycles tab; in the Render window itself, what its Render button does (nothing while the Performance tab is in front) |
 
+## Scene panel
+
+| Key or gesture | Action |
+| --- | --- |
+| Click a row | Select the figure, object, light, camera or joint it stands for |
+| `Ctrl` + click a row | Add the row to the selection, or take it out |
+| `Shift` + click a row | Select every row from the one clicked last to this one (`Ctrl` + `Shift`: add them) |
+| `Ctrl+A` | Select every row that is showing |
+| Double-click a name, or `F2` | Rename the row |
+| Click the eye / the picture | Hide or show it in the viewport / leave it out of or include it in renders — on a selected row, for every selected row |
+| Drag a row | Move it, and the other selected rows with it: an object onto a collection or beside another object, a collection before or after another collection |
+| `Esc` while dragging | Drop the drag; nothing moves |
+| `Delete` | Delete the selected rows (a collection's contents move into the first collection) |
+| Right-click | The row's menu: see [The Scene Panel](scene-panel.md#the-right-click-menu) |
+
 ## Asset Manager
 
 | Key | Action |
 | --- | --- |
 | `Enter` in the search field | Search |
-| `F2` on a collection | Rename it |
+| `F2` on a folder of the Favorites | Rename it |
 | Double-click an asset | Import it (a model, a figure, a Gaussian splat scene), put it on the selected material (a saved or MaterialX material, a shader preset), put each of its surfaces on its material (a material preset), apply it to the figure (a `.pose` file), open it (a `.pss` project), make it the environment (an `.hdr` or `.exr` panorama), follow it (a script link), or open it with its application |
 | Double-click a folder | Open the folder |
-| Drag a thumbnail | Reorder (in Favorites and Collections), or drop onto Favorites / a Collection in the tree |
+| Drag a thumbnail | Reorder (in Favorites and its folders), or drop onto Favorites / a folder of it in the tree |
 
 ## Value fields (every tab)
 

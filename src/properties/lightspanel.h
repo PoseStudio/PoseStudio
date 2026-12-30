@@ -57,7 +57,8 @@ private:
     /// The selected light's numbers, in the order of their rows (the scripted test's
     /// `ui set lights.field <n>`).
     enum Field {
-        Intensity = 0,
+        Temperature = 0, // kelvin
+        Intensity,
         Radius,   // cm (point, spot)
         Cone,     // degrees (spot)
         Blend,    // percent (spot)

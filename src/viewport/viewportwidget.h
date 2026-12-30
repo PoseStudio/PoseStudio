@@ -25,6 +25,8 @@
 #include "scene/materialparams.h" // MaterialEdit (the Materials tab's edits of the selected materials)
 #include "scene/scenelight.h" // SceneLight, LightKind (the Lights tab)
 #include "scene/scenecamera.h" // SceneCamera (the Camera tab)
+#include "scene/sceneoutline.h" // OutlineView and its parts (the Scene panel)
+#include "renderwindowrequest.h" // what the Render window is wanted for (renderWindowRequested)
 #include "viewpreset.h" // ViewPreset, ViewChoice (the views)
 
 #include <QImage>
@@ -210,12 +212,43 @@ public:
     int                      shownCamera() const;
     void                     showCamera(int index);
     int                      viewCamera() const;
+    /// Whether the scene has a light of its own besides the environment (a key light above 0, a
+    /// light object switched on): what a headlamp in the Automatic mode reads (scene/headlamp.h).
+    bool                     sceneHasOwnLight() const;
     int                      addCamera();
+    /// THE CREATE MENU's made objects (VulkanWindow::createPrimitive / createNull): a primitive
+    /// of @p kind (scene/primitives.h: PrimitiveKind as an int) or a null, made, selected, and
+    /// its index returned (-1 where nothing was made).
+    int                      createPrimitive(int kind);
+    int                      createNull();
     void                     removeCamera(int index);
     bool                     beginCameraEdit();
     void                     setCamera(int index, const SceneCamera& camera);
     void                     endCameraEdit();
     void                     aimCameraAtSubject(int index);
+
+    /// THE SCENE PANEL's side of the scene outline (scene/sceneoutline.h; VulkanWindow's methods
+    /// of the same names): the tree as it stands and what is selected, a figure's bones, a row
+    /// selected, and the edits — a collection added, a row renamed, a collection removed, a
+    /// visibility switch set, the rows put where a drag left them, a row's object deleted —
+    /// each one undo entry. Empty / no-ops if the viewport degraded. sceneOutlineChanged says
+    /// when to re-read.
+    OutlineView              outlineView();
+    std::vector<OutlineBone> outlineBones(int model) const;
+    void                     selectOutlineItem(OutlineKind kind, int id, int bone = -1);
+    void                     selectOutlineBones(int model, int primary, const std::vector<int>& others);
+    void                     clearOutlineSelection();
+    int                      addOutlineCollection();
+    void                     renameOutlineItem(OutlineKind kind, int id, const QString& name);
+    void                     removeOutlineCollection(int id);
+    void                     setOutlineHidden(OutlineKind kind, int id, bool forRender, bool hidden);
+    void                     setOutlineHiddenOf(const std::vector<OutlineRef>& rows, bool forRender, bool hidden);
+    void                     arrangeOutline(const std::vector<OutlinePlacement>& placements);
+    void                     deleteOutlineItem(OutlineKind kind, int id);
+    void                     deleteOutlineItems(const std::vector<OutlineRef>& rows);
+    /// Looks through scene camera @p index (the View list's entry for it).
+    void                     lookThroughCamera(int index);
+    void                     setCameraKeepAimed(int index, bool on);
     void                     focusCameraOnSubject(int index);
 
     /// The scene as the viewport shows it, frozen for a render engine (VulkanWindow::
@@ -340,9 +373,10 @@ signals:
     void preferencesRequested(const QString& tab);
     /// The scripted test's `asset` command, for the library browser (VulkanWindow's signal).
     void libraryOperationRequested(const QStringList& words);
-    /// The Render window is wanted (@p start: and a render begun) — the strip's Render button,
-    /// and the scripted test's `renderwindow [start]` (the shell opens it — MenuManager::renderImage).
-    void renderWindowRequested(bool start);
+    /// The Render window is wanted, for @p how (renderwindowrequest.h: shown, a render begun,
+    /// opened quietly, closed) — the strip's Render button, and the scripted test's `renderwindow
+    /// [start|show|close]` (the shell does it — MenuManager::requestRenderWindow).
+    void renderWindowRequested(int how);
     /// Re-emitted from the viewport when VR Mode starts or ends (by the user or because the
     /// headset session was lost); the View menu's checkable entry follows it.
     void vrModeChanged(bool on);
@@ -383,6 +417,9 @@ signals:
     /// The scene cameras, the Camera tab's camera or the camera looked through changed by any
     /// means (VulkanWindow::camerasChanged). The Camera tab re-reads on it.
     void camerasChanged();
+    /// What outlineView() returns — the tree or the selection — changed by any means
+    /// (VulkanWindow::sceneOutlineChanged). The Scene panel re-reads on it.
+    void sceneOutlineChanged();
     /// Re-emitted from the viewport when the .pss document's state changes (path adopted, dirty
     /// flag transitioned), so the main window can keep its title in sync. The window-title update
     /// listens to this; the state itself is read back through projectPath() / isProjectDirty().

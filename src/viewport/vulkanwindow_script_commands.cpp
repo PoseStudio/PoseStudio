@@ -25,7 +25,9 @@
 
 #include "ikscript.h"
 #include "builtinlibrary.h" // the scripted `asset openfile`'s built-in files
+#include "librarypaths.h"   // the scripted Favorites steps' Materials Library files
 #include "importformats.h" // the scripted `import`'s route by extension
+#include "renderwindowrequest.h" // the scripted `renderwindow`'s four ways
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
 #include "scene/ik/ikrig.h"
@@ -101,6 +103,10 @@ ScriptFlow VulkanWindow::scriptCameraCommand(const QString& cmd, const QStringLi
         // settle | <n> <field> <value>: THE SCENE CAMERAS (the Camera tab), each as its control
         // does it — see scriptCamera.
         scriptCamera(w);
+    } else if (command.is("create", 2)) {
+        // create <cube|wedge|sphere|cylinder|cone|torus|capsule|plane|cyclorama1|cyclorama2|null>:
+        // THE CREATE MENU's made objects — see scriptCreate.
+        scriptCreate(w);
     } else if (command.is("frame")) {
         frameSelected();
     } else if (command.is("lookat", 5)) {
@@ -1086,10 +1092,29 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
         // it with `uishot`, close it with `ui click preferences.close`).
         emit preferencesRequested(w.mid(1).join(QLatin1Char(' ')));
     } else if (command.is("renderwindow")) {
-        // renderwindow [start]: the Render window, as Render → Show Render Window opens it —
-        // with `start`, as Render → Render Image does (from the event loop: `wait` before
-        // driving it with `ui`; `renderactive` reads 1 while its render runs).
-        emit renderWindowRequested(w.size() > 1 && w[1].compare(QLatin1String("start"), Qt::CaseInsensitive) == 0);
+        // renderwindow [start|show|cartoon|close]: the Render window — plain, opened with NOTHING
+        // started (a test's door to its controls); `start` as Render → Render Image does it (a
+        // render begun); `show` as Render → Show Render Window does it (raised as it is, or —
+        // closed — opened blank and rendering); `cartoon` as Render → Cartoon Settings… does it
+        // (its Cartoon tab; closed, opened blank and making a Cartoon render); `close` closed as
+        // its close button closes it (its render ended and cleared). From the event loop: `wait`
+        // before driving it with `ui`; `renderactive` reads 1 while its render runs,
+        // `uivalue.render.picture.0` −1 while it shows no picture.
+        const QString how = w.size() > 1 ? w[1].toLower() : QString();
+        int request = renderwindowrequest::kOpenQuietly;
+        if (how == QLatin1String("start")) {
+            request = renderwindowrequest::kRender;
+        } else if (how == QLatin1String("show")) {
+            request = renderwindowrequest::kShow;
+        } else if (how == QLatin1String("cartoon")) {
+            request = renderwindowrequest::kCartoonSettings;
+        } else if (how == QLatin1String("close")) {
+            request = renderwindowrequest::kClose;
+        } else if (!how.isEmpty()) {
+            say("[ikscript]   renderwindow: '%s' is not start, show, cartoon or close\n", qPrintable(how));
+            return ScriptFlow::Malformed;
+        }
+        emit renderWindowRequested(request);
     } else if (command.is("windowsize", 3)) {
         // windowsize <width> <height>: the main window resized, as the user resizes it (logical
         // pixels). The viewport follows through its own resize events: `wait` a few ticks.
@@ -1125,8 +1150,13 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
         const auto inRun = [&s](const QString& path) { return QDir::cleanPath(s.absoluteRunPath(path)); };
         // (`openfile <file>`: the file opened as a double-click in the library opens it — a path
         // in the run's folder, else in the BUILT-IN library: `asset openfile Backdrops/…`.)
+        // (`favorite` / `filein` / `moveto <file>`: the Favorites' steps — a path in the run's
+        // folder, else in the folder the Materials Library browses: `asset favorite Metals/Gold.material`.)
+        const bool favoritesStep = op == QLatin1String("favorite") || op == QLatin1String("filein") || op == QLatin1String("moveto");
         if (op == QLatin1String("openfile") && !QFileInfo::exists(inRun(words[1])) && QFileInfo(words[1]).isRelative()) {
             words[1] = QDir::cleanPath(BuiltInLibrary::root() + QLatin1Char('/') + words[1]);
+        } else if (favoritesStep && !QFileInfo::exists(inRun(words[1])) && QFileInfo(words[1]).isRelative()) {
+            words[1] = QDir::cleanPath(LibraryPaths::materialsDirectory() + QLatin1Char('/') + words[1]);
         } else {
             words[1] = inRun(words[1]);
         }
@@ -1284,6 +1314,12 @@ ScriptFlow VulkanWindow::scriptLightingCommand(const QString& cmd, const QString
         // <n> <field> <value>: the LIGHT OBJECTS (the Lights tab), each as its control or the
         // mouse does it — see scriptLamp.
         scriptLamp(w);
+    } else if (command.is("outline", 2)) {
+        // outline collection add | collection remove <id> | rename <kind> <id> <name> |
+        // hide <kind> <id> <viewport|render> <0|1> | move <kind> <id> <collection> [<order>] |
+        // select <kind> <id> [<bone>] | delete <kind> <id>: THE SCENE PANEL's edits, each as the
+        // panel makes it — see scriptOutline.
+        scriptOutline(w, line);
     } else if (command.is("toon", 2)) {
         // toon <key> <value> | <color key> <r> <g> <b> | style <index|name> | lines <0|1> |
         // paper <0|1> | pattern <0|1|2> | undo: THE CARTOON RENDERER's settings (the Cartoon

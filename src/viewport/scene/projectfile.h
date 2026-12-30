@@ -33,6 +33,7 @@
 #include "materialparams.h"    // MaterialParams (the Materials tab's per-zone values)
 #include "scenelight.h"        // SceneLight (the light objects)
 #include "scenecamera.h"       // SceneCamera (the scene cameras)
+#include "sceneoutline.h"      // OutlineCollection, OutlineSlot (the Scene panel's collections and places)
 
 #include <glm/glm.hpp>
 
@@ -98,12 +99,26 @@ struct ProjectJoinedPin {
 /// its Materials tab edits, which follow a figure's rules (ProjectFigure::materials).
 struct ProjectAttachment {
     std::string                  source;    ///< Absolute path of the fitted file.
+    /// The Scene panel's name for it (`name`; empty = named after its file) and whether it is
+    /// shown (`outline`: its two switches; its place is its figure's). @c outlined says the
+    /// file carried an outline (one from before the Scene panel carries none: shown).
+    std::string                  name;
+    OutlineSlot                  outline;
+    bool                         outlined = false;
     std::vector<ProjectMaterial> materials; ///< Its zones' edits (`materials`; written only where there are any).
 };
 
 /// One saved figure: its source file plus the state to restore onto the re-imported model.
 struct ProjectFigure {
     std::string          source;   ///< Absolute path of the imported file (any format the application imports).
+    /// THE SCENE PANEL (sceneoutline.h): the name the object is listed under (`name`; empty =
+    /// named after its file), and the collection it is filed in, its place there and its two
+    /// visibility switches (`outline`). @c outlined says the file carried an outline — a
+    /// project from before the Scene panel carries none, and its objects open in the first
+    /// collection, in the file's order, shown.
+    std::string          name;
+    OutlineSlot          outline;
+    bool                 outlined = false;
     /// What is ATTACHED to the figure — the hair fitted onto it (Model::attachments), in the order
     /// it was fitted, each fitted onto her again when the project is opened (`attachments`;
     /// written only where there are any, absent in every file from before 2026-12-18).
@@ -191,6 +206,11 @@ struct ProjectViews {
 /// the scene cameras, the views, the cartoon settings and the view's shade mode.
 struct ProjectDocument {
     std::vector<ProjectFigure>  figures; ///< In scene order — the Nth entry becomes the Nth figure.
+    /// THE SCENE PANEL'S COLLECTIONS (sceneoutline.h; the file's `collections` array: id, name,
+    /// order and the two visibility switches of each - collections are flat). Empty = the file names none (a
+    /// project from before the Scene panel): the one first collection. What is read is made
+    /// sound (sanitizeCollections): a first collection there is always.
+    std::vector<OutlineCollection> collections;
     ProjectEnvironment          environment;
     std::vector<SceneLight>     lights;  ///< The light objects (scenelight.h), in the order they were added.
     /// THE FRAMING THE PICTURE WAS LEFT IN, as one orbit (target, angles, distance, projection):

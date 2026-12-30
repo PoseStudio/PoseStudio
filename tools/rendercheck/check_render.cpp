@@ -619,6 +619,55 @@ int main(int argc, char** argv) {
         check(s == State::Finished && std::abs(openFloor.g - 0.20f) < 0.03f && dark.g < openFloor.g * 0.25f,
               "lit by the sun alone, its shadow on the floor is all but black",
               QStringLiteral("shadow %1  open %2").arg(dark.g, 0, 'f', 3).arg(openFloor.g, 0, 'f', 3));
+
+        // A LIGHT'S SHADOW SHARE (renderapi::Light::shadow, a camera's headlamp's Cast Shadows):
+        // at a half its shadow is half as dark, at 0 there is none — the light still shines.
+        // (The floor is the backdrop where nothing is in the way, so the open floor reads the
+        // backdrop either way; what is read is the shadow's darkness against it.)
+        sunlit.sun.shadow = 0.5f;
+        std::vector<float> half;
+        const State        sh = render(engine, sunlit.scene, quick, half, false);
+        sunlit.project(at, w, h, px, py);
+        const Pixel halfShadow = meanAt(half, w, h, px, py);
+        sunlit.sun.shadow = 0.0f;
+        std::vector<float> none;
+        const State        sn = render(engine, sunlit.scene, quick, none, false);
+        const Pixel        noShadow = meanAt(none, w, h, px, py);
+        check(sh == State::Finished && halfShadow.g > openFloor.g * 0.35f && halfShadow.g < openFloor.g * 0.7f,
+              "a light whose shadow share is a half casts a shadow half as dark",
+              QStringLiteral("shadow %1  open %2").arg(halfShadow.g, 0, 'f', 3).arg(openFloor.g, 0, 'f', 3));
+        check(sn == State::Finished && noShadow.g > openFloor.g * 0.9f, "… and at 0 casts none",
+              QStringLiteral("where the shadow was %1  open %2").arg(noShadow.g, 0, 'f', 3).arg(openFloor.g, 0, 'f', 3));
+
+        // A LIGHT'S SPECULAR SHARE (renderapi::Light::specular, a headlamp's Specular
+        // Contribution): at 0 the gold sphere — all reflection — keeps no highlight of the sun,
+        // while the matte checkered sphere is lit as before.
+        sunlit.sun.shadow = 1.0f;
+        const Vec3  toEye = normalized(sunlit.eye - Vec3{0.0f, 0.5f, 0.0f});
+        const Vec3  halfway = normalized({toSun.x + toEye.x, toSun.y + toEye.y, toSun.z + toEye.z});
+        const Vec3  glint{0.5f * halfway.x, 0.5f + 0.5f * halfway.y, 0.5f * halfway.z};
+        int         gx = 0;
+        int         gy = 0;
+        sunlit.project(glint, w, h, gx, gy);
+        int lx = 0;
+        int ly = 0;
+        sunlit.project({-1.2f + 0.26f, 0.5f + 0.30f, 0.30f}, w, h, lx, ly);
+        const Pixel highlight = meanAt(image, w, h, gx, gy, 3);
+        const Pixel matteLit = meanAt(image, w, h, lx, ly, 5);
+        sunlit.sun.specular = 0.0f;
+        std::vector<float> dull;
+        const State        sd = render(engine, sunlit.scene, quick, dull, false);
+        const Pixel        dullHighlight = meanAt(dull, w, h, gx, gy, 3);
+        const Pixel        dullMatte = meanAt(dull, w, h, lx, ly, 5);
+        const float        matteLuma = matteLit.r + matteLit.g + matteLit.b;
+        const float        dullMatteLuma = dullMatte.r + dullMatte.g + dullMatte.b;
+        check(sd == State::Finished && dullHighlight.r < highlight.r * 0.2f && highlight.r > 0.1f,
+              "a light whose specular share is 0 leaves no highlight on a metal",
+              QStringLiteral("highlight %1, at 0 %2").arg(highlight.r, 0, 'f', 3).arg(dullHighlight.r, 0, 'f', 3));
+        check(sd == State::Finished && std::abs(dullMatteLuma - matteLuma) < matteLuma * 0.15f,
+              "… and still lights a rough surface (its diffuse light kept, only its sheen gone)",
+              QStringLiteral("matte %1, at 0 %2").arg(matteLuma, 0, 'f', 3).arg(dullMatteLuma, 0, 'f', 3));
+        sunlit.sun.specular = 1.0f;
     }
 
     // MANY SEE-THROUGH SURFACES IN A ROW: a head of hair is thousands of cards whose clear parts

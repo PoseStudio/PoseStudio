@@ -10,10 +10,10 @@
 #       POSESTUDIO_TAB="Materials Library" POSESTUDIO_MATERIALS_DIR=<assets>/Materials
 #
 # The pictures (<out>/ui/*.png) are what to LOOK at: the tab right under Materials; its tree —
-# Favorites, Collections (its own: none of the Asset Manager's), and ONE root, Materials, open,
+# Favorites with its folders (its own: none of the Asset Manager's), and ONE root, Materials, open,
 # with the folder icons of its categories (Fabric greyed: nothing in it) — and the root's
 # contents in the grid from the first show; then a search, which looks in that folder alone.
-# The data behind it (collections per browser, favorites shown in part) is CTest
+# The data behind it (the Favorites' folders per browser, favorites shown in part) is CTest
 # `asset-db-check`.
 
 wait 20

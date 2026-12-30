@@ -3,12 +3,13 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file menumanager.cpp
- * @brief Builds the application's top menu bar (File / Edit / View / Render / Help).
+ * @brief Builds the application's top menu bar (File / Edit / Create / View / Render / Help).
  *
  * Live today: File → New / Open / Save / Save As (the .pss project: DocumentActions does the
  * work), Import (one entry per format), Save / Load Pose and Quit; Edit → Undo/Redo (the
- * viewport's unified edit stack), Delete Selected Object, Add Light, the pose utilities (reset
- * joint/limb/pose, mirror pose/limb), Turn Joint with Mouse and Preferences; the whole View menu
+ * viewport's unified edit stack), Delete Selected Object, the pose utilities (reset
+ * joint/limb/pose, mirror pose/limb), Turn Joint with Mouse and Preferences; Create → Primitive
+ * (a cube … a cyclorama), Null, Camera and Light (the four kinds); the whole View menu
  * (Show Skeleton, Perspective View, the axis views, Flip, Reset View, Frame Selected — all with app-wide
  * shortcuts in Blender's numpad convention — and VR Mode); Render → Render Image / Show Render
  * Window; Help → the User Manual (F1), What's New, the release notes, Tutorials, Support, the
@@ -42,6 +43,7 @@
 #include "postpanel.h"       // the Render window's Post Processing tab: lens effects, bloom, film grain
 #include "viewport/viewportwidget.h"
 #include "jointtransform.h" // pose::JointTransform: which of the joint-mode keys are live
+#include "primitives.h"     // pose::PrimitiveKind: the Create menu's primitives
 #include "vrsettings.h"      // VR Mode: can it start, and why not
 #include <QMenu>
 #include <QMenuBar>
@@ -54,6 +56,11 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QUrl>
+
+/// The least width of the Create menu and of its two submenus, in logical pixels
+/// (buildCreateMenu says why they have one).
+static constexpr int kCreateMenuMinWidth = 190;
+static constexpr int kCreateSubmenuMinWidth = 170;
 
 /**
  * @brief Loads a normal/disabled icon pair following the "name.png" / "name-d.png" convention.
@@ -75,6 +82,7 @@ void MenuManager::setupMenus() {
     // in. A new entry goes into its menu's function; a new menu is a function of its own here.
     buildFileMenu();
     buildEditMenu();
+    buildCreateMenu();
     buildViewMenu();
     buildRenderMenu();
     buildHelpMenu();
@@ -235,24 +243,7 @@ void MenuManager::buildEditMenu() {
     QObject::connect(deleteAction, &QAction::triggered, mainWindow, [this]() {
         if (viewportWidget) viewportWidget->deleteSelectedObject();
     });
-    // The LIGHT OBJECTS (the Lights tab lists and edits them): a new light stands two metres
-    // from the figure, above it and aimed at it, and is selected.
-    // (The kinds' names are scenelight.h's — lightKindName, what a new light is called by too —
-    // looked up in the Lights tab's context, where they are marked for translation once
-    // (lightspanel.cpp, kKindNoops): the tab's Add Light menu and this one read alike.)
-    QMenu *addLightMenu = editMenu->addMenu(tr("Add Light"));
-    for (const pose::LightKind kind : {pose::LightKind::Point, pose::LightKind::Spot, pose::LightKind::Area, pose::LightKind::Sun}) {
-        QAction *action = addLightMenu->addAction(QCoreApplication::translate("LightsPanel", pose::lightKindName(kind)));
-        QObject::connect(action, &QAction::triggered, mainWindow, [this, kind]() {
-            if (viewportWidget) viewportWidget->addLight(kind);
-        });
-    }
-    // A SCENE CAMERA (the Camera tab lists and sets them): made of the view as it stands, named
-    // Camera 1, Camera 2 …, and looked through at once. Each is one of the View list's views.
-    QAction *addCameraAction = editMenu->addAction(tr("Add Camera"));
-    QObject::connect(addCameraAction, &QAction::triggered, mainWindow, [this]() {
-        if (viewportWidget) viewportWidget->addCamera();
-    });
+    // (Adding a light or a camera is the Create menu's: buildCreateMenu.)
     editMenu->addSeparator();
 
     // Pose utilities, on the ACTIVE figure (the one whose joint was last clicked). "Limb" = the
@@ -316,6 +307,84 @@ void MenuManager::buildEditMenu() {
     QObject::connect(preferencesAction, &QAction::triggered, mainWindow, [this]() {
         openPreferencesDialog();
     });
+}
+
+// =========================================================================
+// CREATE MENU — the objects the application makes itself: primitives, a null, a camera, lights
+// =========================================================================
+void MenuManager::buildCreateMenu() {
+    QMenu *createMenu = mainWindow->menuBar()->addMenu(tr("Create"));
+    // Four short entries with no icon and no shortcut make a menu barely wider than its own
+    // title: a strip that is hard to hit and reads as cramped beside File and Edit. It is given
+    // a width of its own, and so are its two submenus (the Light one's entries are as short).
+    createMenu->setMinimumWidth(kCreateMenuMinWidth);
+    createMenu->setProperty("uishot", QStringLiteral("createmenu")); // (a script's uishot draws it)
+
+    // THE PRIMITIVES (viewport/scene/primitives.h): each made on the floor at the origin
+    // as an object like an imported one (a material, the
+    // Transform tab's place, turn and scale, a row in the Scene panel), and selected. The two
+    // cycloramas are studio backdrops: a floor that curves up into one wall, or two.
+    QMenu *primitiveMenu = createMenu->addMenu(tr("Primitive"));
+    primitiveMenu->setMinimumWidth(kCreateSubmenuMinWidth);
+    primitiveMenu->setProperty("uishot", QStringLiteral("primitivemenu"));
+    const struct {
+        pose::PrimitiveKind kind;
+        QString             label;
+        bool                separatorBefore;
+    } primitives[] = {
+        {pose::PrimitiveKind::Cube, tr("Cube"), false},
+        {pose::PrimitiveKind::Wedge, tr("Wedge"), false},
+        {pose::PrimitiveKind::Sphere, tr("Sphere (UV)"), false},
+        {pose::PrimitiveKind::Cylinder, tr("Cylinder"), false},
+        {pose::PrimitiveKind::Cone, tr("Cone"), false},
+        {pose::PrimitiveKind::Torus, tr("Torus"), false},
+        {pose::PrimitiveKind::Capsule, tr("Capsule"), false},
+        {pose::PrimitiveKind::Plane, tr("Plane"), false},
+        {pose::PrimitiveKind::Cyclorama1, tr("Cyclorama (1 Wall)"), true},
+        {pose::PrimitiveKind::Cyclorama2, tr("Cyclorama (2 Walls)"), false},
+    };
+    for (const auto &primitive : primitives) {
+        if (primitive.separatorBefore) {
+            primitiveMenu->addSeparator();
+        }
+        QAction *action = primitiveMenu->addAction(primitive.label);
+        const int kind = static_cast<int>(primitive.kind);
+        QObject::connect(action, &QAction::triggered, mainWindow, [this, kind]() {
+            if (viewportWidget) viewportWidget->createPrimitive(kind);
+        });
+    }
+    createMenu->addSeparator();
+
+    // A NULL: a place in the scene with nothing to draw — a marker in the viewport, a row in the
+    // Scene panel, the Transform tab's place, turn and scale.
+    QAction *nullAction = createMenu->addAction(tr("Null"));
+    QObject::connect(nullAction, &QAction::triggered, mainWindow, [this]() {
+        if (viewportWidget) viewportWidget->createNull();
+    });
+    createMenu->addSeparator();
+
+    // A SCENE CAMERA (the Camera tab lists and sets them): made of the view as it stands, named
+    // Camera 1, Camera 2 …, and looked through at once. Each is one of the View list's views.
+    QAction *cameraAction = createMenu->addAction(tr("Camera"));
+    QObject::connect(cameraAction, &QAction::triggered, mainWindow, [this]() {
+        if (viewportWidget) viewportWidget->addCamera();
+    });
+    createMenu->addSeparator();
+
+    // The LIGHT OBJECTS (the Lights tab lists and edits them): a new light stands two metres
+    // from the figure, above it and aimed at it, and is selected.
+    // (The kinds' names are scenelight.h's — lightKindName, what a new light is called by too —
+    // looked up in the Lights tab's context, where they are marked for translation once
+    // (lightspanel.cpp, kKindNoops): the tab's Add Light menu and this one read alike.)
+    QMenu *lightMenu = createMenu->addMenu(tr("Light"));
+    lightMenu->setMinimumWidth(kCreateSubmenuMinWidth);
+    lightMenu->setProperty("uishot", QStringLiteral("lightmenu"));
+    for (const pose::LightKind kind : {pose::LightKind::Point, pose::LightKind::Spot, pose::LightKind::Area, pose::LightKind::Sun}) {
+        QAction *action = lightMenu->addAction(QCoreApplication::translate("LightsPanel", pose::lightKindName(kind)));
+        QObject::connect(action, &QAction::triggered, mainWindow, [this, kind]() {
+            if (viewportWidget) viewportWidget->addLight(kind);
+        });
+    }
 }
 
 // =========================================================================
@@ -419,9 +488,11 @@ void MenuManager::buildRenderMenu() {
     // Render Image opens the Render window on its Cycles tab and starts a Cycles render of the
     // scene as it is now — every time; F12 is the main window's, like the View keys (a render is
     // asked for from wherever the user is in it; in the Render window F12 is its own Render
-    // button's). Show Render Window brings the window back without starting anything, and
-    // Cartoon Settings… brings it up on its Cartoon tab — the cartoon renderer's settings, a tab
-    // of the Render window since 2026-12-12 (the viewport's Cartoon Shaded mode previews them).
+    // button's). Show Render Window raises an open window as it is, and Cartoon Settings… brings
+    // it up on its Cartoon tab — the cartoon renderer's settings, a tab of the Render window since
+    // 2026-12-12 (the viewport's Cartoon Shaded mode previews them). A window that was CLOSED is
+    // blank (closing it ended and cleared its render), and either opens it rendering the scene —
+    // a Cycles render, or on the Cartoon tab a Cartoon one (2026-12-29).
     QMenu *renderMenu = mainWindow->menuBar()->addMenu(tr("Render"));
     QAction *renderImageAction = renderMenu->addAction(tr("Render Image"));
     renderImageAction->setShortcut(QKeySequence(Qt::Key_F12));
@@ -430,11 +501,7 @@ void MenuManager::buildRenderMenu() {
     QObject::connect(renderWindowAction, &QAction::triggered, mainWindow, [this]() { renderImage(/*start=*/false); });
     renderMenu->addSeparator();
     QAction *cartoonAction = renderMenu->addAction(tr("Cartoon Settings..."));
-    QObject::connect(cartoonAction, &QAction::triggered, mainWindow, [this]() {
-        if (pose::RenderWindow *window = openRenderWindow()) {
-            window->showTab(pose::RenderWindow::Tab::Cartoon);
-        }
-    });
+    QObject::connect(cartoonAction, &QAction::triggered, mainWindow, [this]() { cartoonSettings(); });
 }
 
 // =========================================================================
@@ -620,9 +687,9 @@ void MenuManager::setViewportWidget(pose::ViewportWidget *viewport) {
     // dialog's loop) and closes the dialog through its button.
     QObject::connect(viewport, &pose::ViewportWidget::preferencesRequested, this,
                      [this](const QString &tab) { openPreferencesDialog(tab); }, Qt::QueuedConnection);
-    // The scripted test's `renderwindow [start]`: the Render menu's two entries.
+    // The strip's Render button and the scripted test's `renderwindow [start|show|close]`.
     QObject::connect(viewport, &pose::ViewportWidget::renderWindowRequested, this,
-                     [this](bool start) { renderImage(start); }, Qt::QueuedConnection);
+                     [this](int how) { requestRenderWindow(how); }, Qt::QueuedConnection);
 }
 
 void MenuManager::explainVrUnavailable() {
@@ -698,10 +765,46 @@ pose::RenderWindow *MenuManager::openRenderWindow() {
     return window;
 }
 
+void MenuManager::cartoonSettings() {
+    // (A window that was closed opens blank and makes a Cartoon render of the scene, as Show
+    // Render Window makes a Cycles one; an open window just brings its Cartoon tab forward.)
+    const bool wasOpen = pose::RenderWindow::isOpen();
+    if (pose::RenderWindow *window = openRenderWindow()) {
+        if (wasOpen) {
+            window->showTab(pose::RenderWindow::Tab::Cartoon);
+        } else {
+            window->renderCartoonScene();
+        }
+    }
+}
+
+void MenuManager::requestRenderWindow(int how) {
+    switch (how) {
+    case pose::renderwindowrequest::kCartoonSettings:
+        cartoonSettings();
+        return;
+    case pose::renderwindowrequest::kOpenQuietly:
+        openRenderWindow(); // (the scripted test's door to the window's controls: nothing started)
+        return;
+    case pose::renderwindowrequest::kClose:
+        if (pose::RenderWindow *window = pose::RenderWindow::existing()) {
+            window->close();
+        }
+        return;
+    default:
+        renderImage(how == pose::renderwindowrequest::kRender);
+        return;
+    }
+}
+
 void MenuManager::renderImage(bool start) {
+    // A WINDOW OPENED AGAIN STARTS BLANK AND RENDERS (the user, 2026-12-29): closing the window
+    // ends and clears its render (RenderWindow::closeEvent), so Show Render Window on a closed
+    // window renders the scene as Render Image does; on an open one it raises it as it is.
+    const bool wasOpen = pose::RenderWindow::isOpen();
     pose::RenderWindow *window = openRenderWindow();
-    if (!start) {
-        return; // (Render → Show Render Window: the window as it was left)
+    if (!start && wasOpen) {
+        return; // (Render → Show Render Window on a window that is open: the window as it is)
     }
     // RENDER → RENDER IMAGE, F12 here, the viewport strip's Render button: a render of the scene
     // AS IT IS NOW, every time — the window opens on its Cycles tab and renders (a copy without

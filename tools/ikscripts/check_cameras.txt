@@ -407,9 +407,10 @@ wait 5
 expect uivisible.camera.picker.0 == 1
 expect uivalue.camera.picker.0 == 0
 # Twenty-four value rows (Transform 0-5, Camera Body & Lens 6-12, Focus & Depth of Field 13-18,
-# Exposure 19-21, White Balance & Color 22-23); no Name row, no Set from View, and no Lens
-# Effects (the Render window's Post Processing tab has them).
-expect uicount.camera.field == 24
+# Exposure 19-21, White Balance & Color 22-23) and the Headlamp's four (Temperature 24, Intensity
+# 25, Specular 26, Shadow 27); no Name row, no Set from View, and no Lens Effects (the Render
+# window's Post Processing tab has them).
+expect uicount.camera.field == 28
 expect uicount.camera.name == 0
 expect uicount.camera.fromview == 0
 expect uicount.camera.manual == 0
@@ -554,3 +555,309 @@ expect view.ortho == 1
 viewpick perspective
 expect view.yaw == 25
 shot 22_reopened_perspective
+
+# --- 12. The headlamp: a light along the line of sight of the camera looked through ---
+# A camera's headlamp lights what the camera sees, from the camera: Automatic lights the scene only
+# where it has no light of its own (the key light off and no light object switched on), On always,
+# Off never. It lights through its camera alone, never one of the viewport's own views. Read by
+# `view.headlamp` (1 while a camera's headlamp lights the scene), `view.headlampcel` and
+# `camera.<n>.headlamp` (0 automatic, 1 on, 2 off), `.headlamptemperature` (K),
+# `.headlampintensity`, `.headlampspecular` (0..1), `.headlampshadow` (%), `.headlampcel`,
+# `.headlampr|g|b` (the gel, linear). A camera is made with its headlamp OFF.
+viewpick perspective
+viewhome
+camera add
+expect cameras == 4
+expect view == 7
+expect cameraview == 3
+expect camera.3.headlamp == 2
+expect camera.3.headlamptemperature == 5500
+light keyIntensity 0
+wait 3
+expect view.headlamp == 0
+light keyIntensity 1.25
+camera 3 headlamp auto
+wait 3
+expect camera.3.headlamp == 0
+expect camera.3.headlampintensity == 1
+expect camera.3.headlampspecular == 1
+expect camera.3.headlampshadow == 100
+expect camera.3.headlampcel == 0
+expect camera.3.headlampr == 1
+# The scene has its key light: Automatic leaves it alone.
+expect view.headlamp == 0
+# The key light off: the scene has no light of its own, and the headlamp lights it.
+light keyIntensity 0
+wait 3
+expect view.headlamp == 1
+shot 23_headlamp_lit
+expect shot.px.lum.50.35 > 125
+camera 3 headlamp off
+wait 3
+expect camera.3.headlamp == 2
+expect view.headlamp == 0
+shot 24_headlamp_off
+expect shot.px.lum.50.35 < 120
+shotref
+camera 3 headlamp auto
+wait 3
+shot 25_headlamp_auto_again
+expect shot.fromref > 1
+expect shot.px.lum.50.35 > 125
+# A light object switched on is the scene's own light: Automatic goes dark again, and back.
+lamp add point
+wait 3
+expect view.headlamp == 0
+undo
+wait 3
+expect view.headlamp == 1
+# On lights a scene that has its own light too.
+light keyIntensity 1.25
+wait 3
+expect view.headlamp == 0
+camera 3 headlamp on
+wait 3
+expect view.headlamp == 1
+light keyIntensity 0
+wait 3
+# Never through the viewport's own views.
+viewpick perspective
+wait 3
+expect view.headlamp == 0
+viewpick camera 3
+wait 3
+expect view.headlamp == 1
+# Its color: an orange headlamp tints her.
+shot 26_headlamp_white
+shotref
+camera 3 headlampcolor 1 0.35 0.1
+wait 3
+expect camera.3.headlampg == 0.35
+shot 27_headlamp_orange
+expect shot.fromref > 0.5
+expect shot.px.b.50.35 < 100
+camera 3 headlampcolor 1 1 1
+# Its temperature: 3000 K is warm (less blue), 9000 K cool (more), each against the white gel.
+camera 3 headlamptemperature 3000
+wait 3
+expect camera.3.headlamptemperature == 3000
+shot 27b_headlamp_warm
+expect shot.px.b.50.35 < 105
+camera 3 headlamptemperature 9000
+wait 3
+shot 27c_headlamp_cool
+expect shot.px.b.50.35 > 110
+camera 3 headlamptemperature 5500
+# Its intensity: brighter at 3, nothing at 0.
+camera 3 headlampintensity 3
+wait 3
+shot 28_headlamp_bright
+expect shot.px.lum.50.35 > 155
+camera 3 headlampintensity 0
+wait 3
+expect view.headlamp == 0
+camera 3 headlampintensity 1
+wait 3
+expect view.headlamp == 1
+# Specular Contribution 0: the same light with no highlight (on a glossy torso: skin catches
+# little of a frontal light's highlight).
+select 0
+zone Torso
+material roughness 15
+select -1
+wait 3
+shot 29_headlamp_specular
+expect shot.brightest > 215
+shotref
+camera 3 headlampspecular 0
+wait 3
+expect camera.3.headlampspecular == 0
+shot 30_headlamp_no_specular
+expect shot.brightest < 210
+camera 3 headlampspecular 1
+select 0
+zone Torso
+matreset
+select -1
+wait 3
+# NPR / Cel-Shade Mode: in Cartoon Shaded the tones are cut by the headlamp's direction (her lit
+# side is the side the camera sees, no key shadow); in PBR Shaded it changes nothing.
+shot 31_pbr_cel_off
+shotref
+camera 3 headlampcel 1
+wait 3
+expect view.headlampcel == 1
+shot 32_pbr_cel_on
+expect shot.fromref < 0.05
+shade 4
+wait 3
+camera 3 headlampcel 0
+wait 3
+expect view.headlampcel == 0
+shot 33_cartoon_cel_off
+shotref
+camera 3 headlampcel 1
+wait 3
+shot 34_cartoon_cel_on
+expect shot.fromref > 1
+shade 0
+wait 3
+# The tab: the Headlamp group's controls and their greying.
+ui pick camera.headlamp 0 2
+wait 3
+expect camera.3.headlamp == 2
+expect uienabled.camera.field.24 == 0
+expect uienabled.camera.field.25 == 0
+expect uienabled.camera.headlampcel.0 == 0
+ui pick camera.headlamp 0 1
+wait 3
+expect camera.3.headlamp == 1
+expect uienabled.camera.field.25 == 1
+ui set camera.field 24 4000
+expect camera.3.headlamptemperature == 4000
+ui set camera.field 25 2.5
+expect camera.3.headlampintensity == 2.5
+ui set camera.field 26 0.25
+expect camera.3.headlampspecular == 0.25
+ui set camera.field 27 50
+expect camera.3.headlampshadow == 50
+ui check camera.headlampcel 0 1
+expect camera.3.headlampcel == 1
+ui call camera.panel 0 setHeadlampColorRgb 16744512
+expect camera.3.headlampg < 0.3
+wait 5
+uishot 35_headlamp_tab
+undo
+expect camera.3.headlampg == 1
+expect camera.3.headlampintensity == 2.5
+# A project carries it.
+saveproject headlamp.pss
+new
+expect cameras == 0
+openproject headlamp.pss
+expect cameras == 4
+expect camera.3.headlamp == 1
+expect camera.3.headlampintensity == 2.5
+expect camera.3.headlampspecular == 0.25
+expect camera.3.headlampshadow == 50
+expect camera.3.headlampcel == 1
+expect camera.3.headlamptemperature == 4000
+
+# --- 13. Aim at Subject: at the JOINT selected (her middle with none); KEEP AIMED keeps the camera
+#         aimed — while it is moved, and while what it is aimed at moves. Read by
+#         `camera.<n>.keepaimed`, `.aimmodel` (the target figure's place, -1 a point) and
+#         `.aimerror` (degrees between where it points and its target as that stands now) ---
+viewpick perspective
+viewhome
+camera 3 headlamp off
+light keyIntensity 1.25
+camera add
+expect cameras == 5
+expect cameraview == 4
+expect camera.4.keepaimed == 0
+viewpick perspective
+camera 4 x -90
+camera 4 y 140
+camera 4 z 110
+camera aim 4
+expect camera.4.aimmodel == 0
+expect camera.4.aimerror < 0.05
+# A joint selected: aimed at it.
+fk lHand 0 0 0
+camera aim 4
+expect camera.4.aimerror < 0.05
+expect camera.4.tilt > 10
+# Kept aimed, the camera follows its target as it is moved …
+camera 4 keepaimed 1
+expect camera.4.keepaimed == 1
+camera 4 x 40
+wait 3
+expect camera.4.aimerror < 0.05
+# … and as the joint moves.
+fk lShldr 0 0 -40
+wait 3
+expect camera.4.aimerror < 0.05
+# Looked through, panned with the mouse: still aimed at the hand.
+viewpick camera 4
+viewdrag 8 50 8 6 middle
+camera settle
+wait 3
+expect camera.4.aimerror < 0.1
+# In the tab its Turn, Tilt and Focus Distance are the aim's.
+wait 3
+expect uienabled.camera.field.3 == 0
+expect uienabled.camera.field.4 == 0
+expect uienabled.camera.field.14 == 0
+expect uivalue.camera.keepaimed.0 == 1
+# Not kept, a move leaves it pointing where it pointed.
+viewpick perspective
+ui check camera.keepaimed 0 0
+expect camera.4.keepaimed == 0
+expect uienabled.camera.field.3 == 1
+camera 4 x -60
+wait 3
+expect camera.4.aimerror > 2
+undo
+expect camera.4.x > 0
+undo
+expect camera.4.keepaimed == 1
+
+# --- 14. The marker: a BULB while its headlamp is on, and with depth of field on the selected
+#         camera's field of view, focus plane and near and far planes. `camera.<n>.bulb` reads
+#         the bulb (0 none, 1 lit, 2 on but not lighting: Automatic with the key light on) and
+#         `camera.<n>.dofnear` / `.doffar` the depth of field's limits (metres; far 0 = infinity) ---
+camera 4 keepaimed 0
+camera 4 x 120
+camera 4 y 150
+camera 4 z 70
+camera aim 4
+ui pick camera.picker 0 4
+wait 3
+expect camerashown == 4
+expect camera.4.bulb == 0
+shot 36_marker_no_bulb
+shotref
+camera 4 headlamp on
+wait 3
+expect camera.4.bulb == 1
+shot 37_marker_bulb_lit
+expect shot.fromref > 0.005
+camera 4 headlamp auto
+wait 3
+expect camera.4.bulb == 2
+shot 38_marker_bulb_grey
+camera 4 headlamp off
+wait 3
+shotref
+camera 4 dof 1
+camera 4 fstop 1.4
+wait 3
+expect camera.4.dofnear > 0.5
+expect camera.4.dofnear < camera.4.focus
+expect camera.4.doffar > camera.4.focus
+shot 39_marker_depth_of_field
+expect shot.fromref > 0.01
+camera 4 fstop 22
+camera 4 focus 6
+wait 3
+expect camera.4.doffar == 0
+shot 40_marker_depth_of_field_endless
+
+# --- 15. Reset All: every setting of the camera back as a camera is made, its place kept — one
+#         undo step ---
+camera 4 focal 85
+camera 4 headlamp on
+camera 4 headlamptemperature 3000
+camera 4 temperature 3200
+ui click camera.resetall 0
+expect camera.4.focal == 50
+expect camera.4.dof == 0
+expect camera.4.fstop == 2.8
+expect camera.4.headlamp == 2
+expect camera.4.headlamptemperature == 5500
+expect camera.4.temperature == 5500
+expect camera.4.x == 120
+expect camera.4.y == 150
+undo
+expect camera.4.focal == 85
+expect camera.4.headlamptemperature == 3000

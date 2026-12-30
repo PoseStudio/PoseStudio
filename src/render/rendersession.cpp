@@ -440,6 +440,33 @@ void RenderSession::stop() {
     finishRun();
 }
 
+void RenderSession::clear() {
+    stop();
+    if (m_stage) {
+        m_stage->clear(); // (a pass in flight is ended; the pass's results go with the picture)
+    }
+    m_composite.reset();
+    m_composited = false;
+    m_coverage = QImage();
+    m_coverageBase = QImage();
+    std::vector<float>().swap(m_base);
+    m_bloomSource = BloomSource();
+    std::vector<float>().swap(m_linear);
+    m_image = QImage();
+    m_comparison = QImage();
+    m_unprocessed = QImage();
+    m_unprocessedMade = false;
+    m_unprocessedIsImage = false;
+    m_parts.clear();
+    m_cartoon = false;
+    m_cartoonSupersample = 1;
+    m_cartoonSupersampleAsked = 1;
+    m_shownVersion = 0;
+    m_status = renderapi::Status{};
+    emit imageChanged();
+    emit statusChanged();
+}
+
 bool RenderSession::waitUntilEnded(int timeoutMs) {
     if (m_running) {
         QEventLoop loop;

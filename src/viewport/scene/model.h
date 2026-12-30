@@ -48,6 +48,7 @@
 #include "foldcontact.h"   // foldcontact::Report: how far a fold's two segments stand inside each other
 #include "foldcontactfields.h" // FoldRegion: a fold's skin, kept from the bake for that measure
 #include "groundsampler.h" // the surface on the CPU: the ground scan and the picks' casts
+#include "sceneoutline.h"
 #include "mesh.h"
 #include "posedmesh.h"     // PosedMesh: a mesh as posed, for a render engine
 #include "toonmap.h"       // ToonEyeParts: what an eye's map holds where (the cartoon renderer)
@@ -94,7 +95,23 @@ public:
     /// A GAUSSIAN SPLAT scene (splatcloud.h): a static model with no meshes and no skeleton,
     /// drawn by the Scene's splat pass; its bounds are the splats' centres'.
     Model(VulkanContext& context, const SplatData& data, VkDescriptorSetLayout splatSetLayout);
+    /// A NULL (Create -> Null): a place in the scene with nothing to draw — no meshes, no cloud, no
+    /// skeleton, only a transform — shown in the viewport by its marker (lineoverlay.h), clicked
+    /// by the small box about its origin (kNullHalfSize), never part of a render.
+    struct NullObject {};
+    explicit Model(NullObject);
     ~Model();
+
+    /// Whether the model is a null (above).
+    bool isNull() const { return m_null; }
+    /// Half the side of the box a null is clicked and framed by, and of its marker's axes, in
+    /// its own units (metres at a scale of 100 %).
+    static constexpr float kNullHalfSize = 0.1f;
+    /// Whether the model is a BACKDROP (ModelData::backdrop: a cyclorama) — scenery the scene
+    /// stands in. It is drawn, lit and shaded like any model and receives the key light's
+    /// shadow, but the shadow map is not FITTED round it (shadowpass.cpp), and the scene's
+    /// subject is never it while there is anything else (Scene::subjectBounds).
+    bool isBackdrop() const { return m_backdrop; }
 
     /// The splat cloud of a splat-scene model, else null.
     SplatCloud*       splats() { return m_splats.get(); }
@@ -171,7 +188,7 @@ public:
 
     /// The meshes that must be drawn in the alpha-blended pass (Mesh::isTransparent), partitioned
     /// at construction and again when a material edit changes a mesh's transparency.
-    const std::vector<const Mesh*>& transparentMeshes() const { return m_transparentMeshes; }
+    const std::vector<const Mesh*>& transparentMeshes() const { return m_hiddenNow ? noMeshes() : m_transparentMeshes; }
 
     // --- THE MATERIALS TAB (2026-11-09): the zones' editable materials (materialparams.h) ---
     std::size_t meshCount() const { return m_meshes.size(); }
@@ -289,6 +306,31 @@ public:
     /// path). Empty for a model added without one.
     const std::string& sourcePath() const { return m_sourcePath; }
     void setSourcePath(std::string path) { m_sourcePath = std::move(path); }
+
+    // ---- the Scene panel's outline (sceneoutline.h; the window keeps these: vulkanwindow_outline.cpp)
+    /// The name the Scene panel lists it under (given when the model first appears there, from
+    /// its file's name; the user may change it). Empty until then.
+    const std::string& displayName() const { return m_displayName; }
+    void setDisplayName(std::string name) { m_displayName = std::move(name); }
+    /// Its place in the outline and its OWN two visibility switches; whether the outline has
+    /// given it a place yet (a model just imported has none until the window's next look).
+    const OutlineSlot& outlineSlot() const { return m_outlineSlot; }
+    void setOutlineSlot(const OutlineSlot& slot) { m_outlineSlot = slot; m_outlinePlaced = true; }
+    bool outlinePlaced() const { return m_outlinePlaced; }
+    /// Whether it is HIDDEN, all told (its own switch, a collection above it, or — a hair — its
+    /// figure): in the viewport, and in a render. Hidden in the viewport it is drawn in no pass,
+    /// casts no shadow, and no click or pick finds it; hidden in a render it is left out of one.
+    /// @p forRender says which of the two the passes read NOW (Scene::setDrawForRender: a
+    /// Cartoon render and a render's splat layers are drawn by the viewport's own passes).
+    void setHidden(bool inViewport, bool inRender, bool forRender) {
+        m_hiddenViewport = inViewport;
+        m_hiddenRender = inRender;
+        m_hiddenNow = forRender ? inRender : inViewport;
+    }
+    void setDrawForRender(bool forRender) { m_hiddenNow = forRender ? m_hiddenRender : m_hiddenViewport; }
+    bool hiddenInViewport() const { return m_hiddenViewport; }
+    bool hiddenInRender() const { return m_hiddenRender; }
+    bool hiddenNow() const { return m_hiddenNow; }
 
     /// Whether this model has a skeleton (a posable figure — or a model attached to one, whose
     /// skeleton follows hers: isFigure tells the two apart).
@@ -635,6 +677,19 @@ private:
     Armature                 m_armature;
 
     std::string              m_sourcePath; // the import source file (the .pss document's reference)
+    std::string              m_displayName;          // the Scene panel's name for it (see displayName)
+    OutlineSlot              m_outlineSlot;          // its place and own switches in the outline
+    bool                     m_outlinePlaced = false;
+    bool                     m_hiddenViewport = false; // hidden, all told (see setHidden)
+    bool                     m_hiddenRender = false;
+    bool                     m_hiddenNow = false;      // the one the passes read
+    bool                     m_null = false;           // a null: nothing to draw (see isNull)
+    bool                     m_backdrop = false;       // scenery the scene stands in (see isBackdrop)
+    float                    m_floorLift = 0.0f;       // how far over the floor its lowest surface is meant to stand (groundGap)
+    static const std::vector<const Mesh*>& noMeshes() {
+        static const std::vector<const Mesh*> none;
+        return none;
+    }
     // AN ATTACHED MODEL'S LINKS (the file comment): the figure it is attached to and, for a figure,
     // the models attached to her — both cleared when either is destroyed (~Model) — and whether it
     // was made attached (isAttached, kept for good).

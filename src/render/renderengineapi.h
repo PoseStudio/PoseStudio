@@ -42,7 +42,7 @@
 #include <cmath>
 #include <cstdint>
 
-#define POSESTUDIO_RENDER_API_VERSION 4
+#define POSESTUDIO_RENDER_API_VERSION 5
 
 /// The one symbol an engine library exports (resolved by name): see CreateEngineFn below.
 #define POSESTUDIO_RENDER_ENGINE_ENTRY "posestudio_create_render_engine"
@@ -289,6 +289,12 @@ struct Light {
     float     sizeU = 1.0f;   ///< Area: its width, metres (across `direction`, level where it can be)
     float     sizeV = 1.0f;   ///< Area: its height, metres
     int32_t   castShadow = 1;
+    /// 0..1: the share of its light that surfaces REFLECT (their highlights); the rest lights
+    /// them diffusely alone. 1 = a light as any is (a camera's headlamp may be less).
+    float     specular = 1.0f;
+    /// 0..1, with castShadow: how dark its shadows are — the share of its light that is stopped
+    /// by what stands in its way (the rest passes, as if nothing did). 1 = a light as any is.
+    float     shadow = 1.0f;
 };
 
 /// The lighting environment and what the camera sees behind the scene. Of `image` and `file` an

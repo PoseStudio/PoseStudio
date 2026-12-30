@@ -294,6 +294,22 @@ void VulkanWindow::pushLighting() {
     if (m_renderer) {
         scene().setLightingSettings(viewLighting());
     }
+    pushHeadlamp(); // (Automatic reads the dials: a key light switched off lights it)
+}
+
+Headlamp VulkanWindow::viewHeadlamp() const {
+    const int index = viewCamera();
+    if (index < 0) {
+        return Headlamp{};
+    }
+    return headlampOf(m_deferred.cameras[static_cast<std::size_t>(index)], m_deferred.lighting, shownLights());
+}
+
+void VulkanWindow::pushHeadlamp() {
+    if (m_renderer) {
+        scene().setHeadlamp(viewHeadlamp());
+        syncCameraMarkers(); // (a marker's bulb says whether its headlamp would light the scene: Automatic reads the lights)
+    }
 }
 
 bool VulkanWindow::handleViewHotkey(const QKeyEvent* event) {

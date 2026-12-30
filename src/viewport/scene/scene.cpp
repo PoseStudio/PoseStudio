@@ -165,6 +165,12 @@ bool Scene::addModel(const ModelData& data, int attachTo) {
     return true;
 }
 
+void Scene::addNullModel() {
+    ++m_modelsRevision;
+    m_models.push_back(std::make_unique<Model>(Model::NullObject{}));
+    // Not selected either (above): the window selects what it creates.
+}
+
 void Scene::addSplatModel(const SplatData& data, const glm::mat4& transform) {
     ++m_modelsRevision;
     m_models.push_back(std::make_unique<Model>(m_context, data, m_pipelines->splatSetLayout()));
@@ -186,9 +192,18 @@ bool Scene::selectedIsSplat() const {
     return selected >= 0 && m_models[static_cast<std::size_t>(selected)]->splats() != nullptr;
 }
 
+void Scene::setDrawForRender(bool forRender) {
+    m_drawForRender = forRender;
+    for (const std::unique_ptr<Model>& model : m_models) {
+        model->setDrawForRender(forRender);
+    }
+}
+
 bool Scene::hasSplats() const {
     for (const std::unique_ptr<Model>& model : m_models) {
-        if (model->splats() != nullptr) {
+        // (A capture hidden in the Scene panel is none to draw: the photo pass is cleared once
+        // and left alone, as after its deletion.)
+        if (model->splats() != nullptr && !model->hiddenNow()) {
             return true;
         }
     }
@@ -224,8 +239,23 @@ void Scene::writeCameraUbo(const Camera& camera, uint32_t frameIndex, const Shad
     CameraUbo ubo{};
     fillCameraUbo(ubo, camera, m_lighting, spec, m_environmentSH, m_shadowPass->lightViewProj(), m_keyLightDir,
                   m_selectionStyle);
-    fillCameraUboLights(ubo, m_lights);
     fillCameraUboToon(ubo, m_toon, camera, static_cast<int>(m_context.sampleCount()));
+    // THE HEADLAMP (headlamp.h): a distant light along the line of sight, toward the scene.
+    const bool lamp = m_headlamp.lit && !m_headlampHeld;
+    const glm::vec3 toward = headlampToward(camera.view());
+    if (lamp && m_headlamp.cel && spec.fragMode == kFragModeToon) {
+        // NPR / Cel Shading: the cartoon tones are cut from the headlamp's direction instead of
+        // the key light's (toon.glsl reads cam.lightDir), so the picture reads as lit from the
+        // camera wherever it moves. The key light's shadow is no part of it (a shadow cast along
+        // the line of sight falls behind what casts it), and the highlights are the headlamp's
+        // specular share of them. The key light is not ALSO in the light loop's stepped light.
+        ubo.lightDir = glm::vec4(toward, 0.0f);
+        ubo.toonC.x = 0.0f;
+        ubo.toonC.y *= m_headlamp.specular;
+        fillCameraUboLights(ubo, m_lights, nullptr, toward, m_drawForRender);
+    } else {
+        fillCameraUboLights(ubo, m_lights, lamp ? &m_headlamp : nullptr, toward, m_drawForRender);
+    }
     std::memcpy(m_pipelines->cameraUboData(frameIndex), &ubo, sizeof(ubo));
 }
 
@@ -268,7 +298,7 @@ void Scene::recordSplats(VkCommandBuffer cmd, const Camera& camera, uint32_t fra
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout(), 0, 1, &cameraSet, 0, nullptr);
     for (const std::unique_ptr<Model>& model : m_models) {
         SplatCloud* cloud = model->splats();
-        if (cloud == nullptr) {
+        if (cloud == nullptr || model->hiddenNow()) {
             continue;
         }
         // The ORDER buffer's slot: the desktop frames alternate theirs with the frame in flight;
@@ -322,10 +352,19 @@ bool Scene::subjectBounds(glm::vec3& outMin, glm::vec3& outMax) const {
 }
 
 bool Scene::unionBounds(glm::vec3& outMin, glm::vec3& outMax) const {
+    // What the scene is OF: not the scenery it stands in (a cyclorama: Model::isBackdrop) nor a
+    // null, which has nothing to look at — unless there is nothing else.
+    bool subjects = false;
+    for (const std::unique_ptr<Model>& model : m_models) {
+        subjects = subjects || (!model->isBackdrop() && !model->isNull());
+    }
     bool any = false;
     outMin = glm::vec3(std::numeric_limits<float>::max());
     outMax = glm::vec3(std::numeric_limits<float>::lowest());
     for (const std::unique_ptr<Model>& model : m_models) {
+        if (subjects && (model->isBackdrop() || model->isNull())) {
+            continue;
+        }
         glm::vec3 a;
         glm::vec3 b;
         if (model->posedBounds(a, b)) {
@@ -524,8 +563,8 @@ void Scene::recordLineOverlay(VkCommandBuffer cmd, const Camera& camera, uint32_
     // figure's bones — only the posing utilities go quiet in that state (see figureModel()).
     const int overlayFigure = activeFigureIndex();
     m_lineOverlay->record(cmd, camera, m_pipelines->cameraSet(frameIndex), m_models,
-                          overlayFigure >= 0 ? m_models[static_cast<std::size_t>(overlayFigure)].get() : nullptr, m_lights,
-                          selectedLight(), m_pinPointMark, frameIndex);
+                          overlayFigure >= 0 ? m_models[static_cast<std::size_t>(overlayFigure)].get() : nullptr,
+                          modelOrNull(selectedModelIndex()), m_lights, selectedLight(), m_pinPointMark, frameIndex);
 }
 
 void Scene::record(VkCommandBuffer cmd, const Camera& camera, uint32_t frameIndex,

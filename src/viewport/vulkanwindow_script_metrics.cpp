@@ -204,6 +204,10 @@ bool VulkanWindow::scriptMetric(const QString& name, double& value) {
     if (name.startsWith(QLatin1String("lamp"), Qt::CaseInsensitive)) {
         return scriptLampMetric(name, value);
     }
+    // THE SCENE PANEL: outline.<quantity> (scriptOutlineMetric).
+    if (name.startsWith(QLatin1String("outline."), Qt::CaseInsensitive)) {
+        return scriptOutlineMetric(name, value);
+    }
     // THE SCENE CAMERAS AND THE VIEWS: cameras, camerashown, cameraview, camera.<n>.<field>,
     // view, view.<quantity> (scriptCameraMetric).
     if (name.startsWith(QLatin1String("camera"), Qt::CaseInsensitive) || name.compare(QLatin1String("view"), Qt::CaseInsensitive) == 0 ||

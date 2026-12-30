@@ -50,14 +50,35 @@
  * POST PROCESSING, postsettings.h, with the bloom and the film grain; what each does to the
  * picture, and the white balance with them, is cameralook.h's.)
  *
+ * KEEP AIMED: Aim at Subject turns the camera to look at the joint selected on the figure being
+ * posed (her middle with none selected; the scene's middle with no figure) and focuses there; with
+ * Keep Aimed on, the camera stays aimed and focused on that joint whenever it is moved — dragged,
+ * typed, navigated through — or the figure is posed under it. Its Turn and Tilt are then the aim's.
+ *
  * THE FOCUS DISTANCE IS ALSO THE POINT THE CAMERA TURNS ABOUT when the viewport navigates
  * through it: orbiting goes round what is in focus, and a dolly toward it keeps it in focus.
+ *
+ * THE HEADLAMP is a light the camera carries: it shines from the camera along its line of
+ * sight, as bright everywhere in the picture (a distant light, so walking the camera back
+ * leaves the subject as brightly lit), at a colour TEMPERATURE through a GEL (colortemperature.h:
+ * white at 5500 K) and an INTENSITY in the key light's units. Its MODE: Off (as a camera is
+ * made), On, or AUTOMATIC — lit only while the scene has no light of its own (no light
+ * object switched on, and the Environment tab's key light at 0: the environment alone),
+ * headlamp.h's headlampOf. Its SPECULAR CONTRIBUTION is the share of its highlights a surface
+ * shows (0 = it lights the diffuse alone), its CAST SHADOWS how dark the shadows it casts in a
+ * render are (0 = none). With CEL SHADING on, the cartoon renderer cuts its tones from the
+ * headlamp instead of the key light: the side of a form turned from the camera is its shadow
+ * side, wherever the camera stands. It lights the scene only while the viewport looks through
+ * its camera, and in a render made through it.
  *
  * Qt-free (std + GLM): the Qt layer shows and edits these, the render core reads them.
  */
 
 #ifndef SCENECAMERA_H
 #define SCENECAMERA_H
+
+#include "colortemperature.h"
+#include "sceneoutline.h"
 
 #include <glm/glm.hpp>
 
@@ -78,10 +99,17 @@ enum class CameraExposure { Manual = 0, Automatic = 1, AperturePriority = 2 };
 inline constexpr int         kCameraExposureCount = 3;
 inline constexpr const char* kCameraExposureKeys[kCameraExposureCount] = {"manual", "automatic", "aperturePriority"};
 
+/// When a camera's headlamp lights the scene (HEADLAMP in the file comment), in the tab's order.
+/// The keys are a project file's and a script's.
+enum class HeadlampMode { Automatic = 0, On = 1, Off = 2 };
+inline constexpr int         kHeadlampModeCount = 3;
+inline constexpr const char* kHeadlampModeKeys[kHeadlampModeCount] = {"automatic", "on", "off"};
+inline constexpr float       kHeadlampIntensityMax = 20.0f;
+
 /// The light the scene is neutral under: a camera at this white balance changes no colour.
-inline constexpr float kCameraDaylightK = 5500.0f;
-inline constexpr float kCameraTemperatureMin = 1700.0f; ///< (the black body fit of cameralook.cpp holds from 1667 K)
-inline constexpr float kCameraTemperatureMax = 15000.0f;
+inline constexpr float kCameraDaylightK = kNeutralTemperatureK;
+inline constexpr float kCameraTemperatureMin = kTemperatureMinK; ///< (colortemperature.h's black body fit holds from 1667 K)
+inline constexpr float kCameraTemperatureMax = kTemperatureMaxK;
 
 struct SceneCamera {
     std::string name;
@@ -91,6 +119,13 @@ struct SceneCamera {
     float     turnDeg = 25.0f;              ///< where it looks, about the vertical (see the file comment)
     float     tiltDeg = 10.0f;              ///< … and below the horizon
     float     rollDeg = 0.0f;               ///< … and turned about its own line of sight
+    // KEEP AIMED (the file comment): re-aimed — and re-focused — at its target whenever the
+    // camera or the target moves. The target is a JOINT of a model (the joint selected when Aim
+    // at Subject was pressed), or the model's middle, or a point.
+    bool        keepAimed = false;
+    int         aimModel = -1;  ///< the target model's place among the scene's models that are attached to none (a project's order); -1 = aimPoint
+    std::string aimJoint;       ///< … its joint by name ("" = the model's middle, as Aim at Subject reads it)
+    glm::vec3   aimPoint{0.0f, 1.2f, 0.0f}; ///< the target where no model is (and the last known place of one)
 
     // --- Body and lens ---
     CameraProjection projection = CameraProjection::Perspective; ///< how the lens draws (the file comment)
@@ -120,15 +155,33 @@ struct SceneCamera {
     float temperatureK = kCameraDaylightK; ///< the light taken for white, kelvin
     float tint = 0.0f;                     ///< -1 = toward green .. +1 = toward magenta
 
+    // --- Headlamp (HEADLAMP in the file comment) ---
+    HeadlampMode headlampMode = HeadlampMode::Off;
+    float        headlampTemperatureK = kNeutralTemperatureK; ///< its light's colour temperature (colortemperature.h)
+    glm::vec3    headlampColor{1.0f, 1.0f, 1.0f};               ///< its GEL: LINEAR rgb, white lets the temperature's colour through
+    float        headlampIntensity = 1.0f;        ///< the irradiance it gives a surface facing it (the key light's units)
+    float        headlampSpecular = 1.0f;         ///< 0..1: the share of its highlights a surface shows
+    float        headlampShadow = 1.0f;           ///< 0..1: how dark its shadows are in a render
+    bool         headlampCel = false;             ///< the cartoon renderer's tones cut from the headlamp, not the key light
+    /// Its place in the Scene panel's outline (sceneoutline.h). Hidden in the viewport, a camera
+    /// draws no marker; a camera is in no render, so its render switch is never read.
+    OutlineSlot  outline;
+
     bool operator==(const SceneCamera& o) const {
         return name == o.name && position == o.position && turnDeg == o.turnDeg && tiltDeg == o.tiltDeg &&
-               rollDeg == o.rollDeg && focalLengthMm == o.focalLengthMm && sensorWidthMm == o.sensorWidthMm &&
+               rollDeg == o.rollDeg && keepAimed == o.keepAimed && aimModel == o.aimModel && aimJoint == o.aimJoint &&
+               aimPoint == o.aimPoint && focalLengthMm == o.focalLengthMm && sensorWidthMm == o.sensorWidthMm &&
                shiftX == o.shiftX && shiftY == o.shiftY && clipNear == o.clipNear && clipFar == o.clipFar &&
                depthOfField == o.depthOfField && fStop == o.fStop && focusDistance == o.focusDistance &&
                blades == o.blades && bladeRotationDeg == o.bladeRotationDeg && anamorphic == o.anamorphic &&
                exposureMode == o.exposureMode && shutterSpeed == o.shutterSpeed && iso == o.iso &&
                exposureCompensation == o.exposureCompensation && projection == o.projection &&
-               bladeCurvature == o.bladeCurvature && temperatureK == o.temperatureK && tint == o.tint;
+               bladeCurvature == o.bladeCurvature && temperatureK == o.temperatureK && tint == o.tint &&
+               headlampMode == o.headlampMode && headlampTemperatureK == o.headlampTemperatureK &&
+               headlampColor == o.headlampColor &&
+               headlampIntensity == o.headlampIntensity && headlampSpecular == o.headlampSpecular &&
+               headlampShadow == o.headlampShadow && headlampCel == o.headlampCel &&
+               outline == o.outline;
     }
     bool operator!=(const SceneCamera& o) const { return !(*this == o); }
 };
@@ -173,6 +226,17 @@ inline SceneCamera clampedCamera(SceneCamera camera) {
     camera.shutterSpeed = std::clamp(finite(camera.shutterSpeed, fresh.shutterSpeed), 0.1f, 16000.0f);
     camera.iso = std::clamp(finite(camera.iso, fresh.iso), 25.0f, 409600.0f);
     camera.exposureCompensation = std::clamp(finite(camera.exposureCompensation, 0.0f), -10.0f, 10.0f);
+    camera.headlampMode = static_cast<HeadlampMode>(std::clamp(static_cast<int>(camera.headlampMode), 0, kHeadlampModeCount - 1));
+    camera.aimModel = std::max(camera.aimModel, -1);
+    camera.aimPoint = glm::vec3(finite(camera.aimPoint.x, fresh.aimPoint.x), finite(camera.aimPoint.y, fresh.aimPoint.y),
+                                finite(camera.aimPoint.z, fresh.aimPoint.z));
+    camera.headlampTemperatureK = std::clamp(finite(camera.headlampTemperatureK, kNeutralTemperatureK), kTemperatureMinK, kTemperatureMaxK);
+    for (int c = 0; c < 3; ++c) {
+        camera.headlampColor[c] = std::clamp(finite(camera.headlampColor[c], 1.0f), 0.0f, 100.0f);
+    }
+    camera.headlampIntensity = std::clamp(finite(camera.headlampIntensity, fresh.headlampIntensity), 0.0f, kHeadlampIntensityMax);
+    camera.headlampSpecular = std::clamp(finite(camera.headlampSpecular, 1.0f), 0.0f, 1.0f);
+    camera.headlampShadow = std::clamp(finite(camera.headlampShadow, 1.0f), 0.0f, 1.0f);
     return camera;
 }
 
@@ -232,6 +296,20 @@ inline float cameraPerspectiveFieldOfView(const SceneCamera& camera) {
 /// nothing with the depth of field off.
 inline float cameraApertureRadius(const SceneCamera& camera) {
     return camera.depthOfField ? 0.0005f * camera.focalLengthMm / std::max(camera.fStop, 0.1f) : 0.0f;
+}
+
+/// The DEPTH OF FIELD's limits (metres along the line of sight) of @p camera focused at its focus
+/// distance: what lies between @p nearOut and @p farOut is acceptably sharp — a circle of confusion
+/// of 0.03 mm on a full-frame sensor, in proportion on another — and @p farOut is 0 where the
+/// sharp zone runs out to infinity (the camera is focused at its hyperfocal distance or beyond).
+inline void cameraDepthOfFieldLimits(const SceneCamera& camera, float& nearOut, float& farOut) {
+    const double f = std::max(static_cast<double>(camera.focalLengthMm), 0.1) * 1.0e-3;           // m
+    const double n = std::max(static_cast<double>(camera.fStop), 0.1);
+    const double c = 0.03e-3 * std::max(static_cast<double>(camera.sensorWidthMm), 0.1) / 36.0; // m
+    const double s = std::max(static_cast<double>(camera.focusDistance), 1.0e-3);
+    const double h = f * f / (n * c) + f; // the hyperfocal distance
+    nearOut = static_cast<float>(s * (h - f) / (h + s - 2.0 * f));
+    farOut = s >= h ? 0.0f : static_cast<float>(s * (h - f) / (h - s));
 }
 
 /// The exposure value of an aperture, a shutter speed (as 1 / seconds) and an ISO, in stops: the

@@ -41,7 +41,7 @@ These are settings of the application, not of a scene: they are not saved in pro
 The list of your **asset libraries** — the folders the [Asset Manager](asset-manager.md) browses. The *Built-In* library is always present and is not listed here.
 
 - **Add Asset Folder…** opens a folder chooser (starting next to the folder you added last). Pick the root folder of a content library. A folder that is already registered is refused with a note saying so.
-- **Remove Selected** unregisters the selected folder. Nothing is deleted from disk, and any Favorites and Collections that point into it keep their entries.
+- **Remove Selected** unregisters the selected folder. Nothing is deleted from disk, and any Favorites (and its folders) that point into it keep their entries.
 - **Double-click** a library to jump the Asset Manager to it; the dialog closes so you can see it.
 
 The Asset Manager updates as soon as you add or remove a library.
@@ -56,6 +56,6 @@ The Asset Manager updates as soon as you add or remove a library.
 
 ## Factory Reset
 
-Resets PoseStudio to its first-launch state: the list of asset folders, your collections and favorites, and every preference are forgotten, and the application restarts as if freshly installed. **Nothing on disk is deleted** — your library folders and their files stay where they are, *My PoseStudio Library* and your HDRIs included; only what PoseStudio remembers is reset. At the restart the default library is registered again, and a new install ID is made when the next ping is sent.
+Resets PoseStudio to its first-launch state: the list of asset folders, your favorites and their folders, and every preference are forgotten, and the application restarts as if freshly installed. **Nothing on disk is deleted** — your library folders and their files stay where they are, *My PoseStudio Library* and your HDRIs included; only what PoseStudio remembers is reset. At the restart the default library is registered again, and a new install ID is made when the next ping is sent.
 
 The button is disabled until you type **RESET** into the box, in any case. If the scene has unsaved changes you are asked about them first — **Save**, **Discard Changes** or **Cancel** — before anything is reset, and **Cancel** leaves everything as it was. Otherwise there is no further confirmation, and there is no undo.

@@ -50,9 +50,16 @@ int VulkanWindow::selectedLight() const {
 }
 
 void VulkanWindow::applyLights(std::vector<SceneLight> lights) {
-    m_deferred.lights = lights;
+    for (SceneLight& light : lights) {
+        // (A list from an undo entry may name a collection that has gone since: the root's then.)
+        light.outline = soundSlot(m_deferred.collections, light.outline);
+    }
+    m_deferred.lights = std::move(lights);
     if (m_renderer) {
-        scene().setLights(std::move(lights));
+        // What the Scene draws from carries the EFFECTIVE visibility switches (a collection above
+        // a light may hide it: lightsAsShown).
+        scene().setLights(shownLights());
+        pushHeadlamp(); // (Automatic: lit only while the scene has no light of its own)
         requestUpdate();
     }
 }
@@ -96,6 +103,7 @@ int VulkanWindow::addLight(LightKind kind) {
     SceneLight              light;
     light.kind = kind;
     light.name = nextLightName(list, kind);
+    light.outline.order = nextOutlineOrder(kRootCollection); // (the Scene panel: last in the root collection)
     light.intensity = defaultLightIntensity(kind);
 
     // Where a new light stands: two metres from the subject and above it, on the VIEWER's side
@@ -170,7 +178,14 @@ void VulkanWindow::setLight(int index, const SceneLight& light) {
         return;
     }
     std::vector<SceneLight> list = m_deferred.lights;
+    // Its place in the Scene panel's outline is the outline's to change (vulkanwindow_outline.cpp):
+    // a tab's copy of the light may be older than a drag in the panel.
+    const OutlineSlot slot = list[static_cast<std::size_t>(index)].outline;
     list[static_cast<std::size_t>(index)] = light;
+    list[static_cast<std::size_t>(index)].outline = slot;
+    if (list == m_deferred.lights) {
+        return;
+    }
     applyLights(std::move(list));
 }
 
@@ -325,6 +340,8 @@ bool lampNumber(SceneLight& light, const QString& field, float*& value, float& s
         value = &light.tiltDeg;
     } else if (f == QLatin1String("intensity")) {
         value = &light.intensity;
+    } else if (f == QLatin1String("temperature")) {
+        value = &light.temperatureK;
     } else if (f == QLatin1String("radius")) {
         value = &light.radius;
         scale = 100.0f;

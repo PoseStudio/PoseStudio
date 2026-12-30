@@ -194,7 +194,7 @@ private slots:
     void onItemChanged(QStandardItem *item);
 
     /// Moves a collection (and its entire subtree) to a new parent in response to a validated
-    /// drag-drop from AssetFolderProxyModel. newParentId is 0 for the Collections root.
+    /// drag-drop from AssetFolderProxyModel. newParentId is 0 for the Favorites row (the top).
     void reparentCollection(int collectionId, int newParentId);
 
 private:
@@ -230,8 +230,7 @@ private:
     // (the model is cleared); null until the first one.
     QStandardItem *searchResultsRootItem = nullptr;
     QStandardItem *searchSeparatorItem = nullptr; ///< Separator between Search Results and Favorites; hidden together with searchResultsRootItem when no search is active
-    QStandardItem *favoritesRootItem = nullptr;
-    QStandardItem *collectionsRootItem = nullptr;
+    QStandardItem *favoritesRootItem = nullptr; ///< the Favorites row: its rows are the folders of the Favorites (the collections)
 
     // --- State ---
     /// What this instance browses (see assetmanagerscope.h). Fixed for the widget's lifetime.
@@ -289,7 +288,7 @@ private:
     };
     // refreshAssetManager()'s steps, in order:
     TreeState captureTreeState();                        ///< reads the state; takes the result rows out
-    void buildTreeSections();                            ///< Search Results, Favorites, Collections, the separators
+    void buildTreeSections();                            ///< Search Results, Favorites with its folders, the separators
     bool addLibraryRoots();                              ///< the library roots; true if the list of roots changed
     void restoreSearchResults(const TreeState& state);   ///< the results that are still there, back in
     void restoreTreeState(const TreeState& state);       ///< expanded rows, the selection, the grid's source
@@ -314,11 +313,12 @@ private:
     QModelIndex searchRootIndex() const;
     /// The top-level tree row of the library registered at `libraryPath`, or an invalid index.
     QModelIndex libraryRootIndex(const QString& libraryPath) const;
-    /// Builds the Collections subtree from one query of the whole AssetCollections table.
+    /// Builds the Favorites' folders (the collections) under the Favorites row, from one query of
+    /// the whole AssetCollections table.
     void loadCollectionsTree();
     /// A fresh, editable Collection tree item tagged "COLLECTION_<id>".
     QStandardItem* makeCollectionItem(int collectionId, const QString& name) const;
-    /// The tree item of a collection (any depth under the Collections root), or nullptr.
+    /// The tree item of a collection (any depth under the Favorites row), or nullptr.
     QStandardItem* findCollectionTreeItem(int collectionId) const;
     /// Every collection as (id, "Parent / Child" path), sorted by path, derived from the tree.
     QList<QPair<int, QString>> collectionPathList() const;
@@ -389,8 +389,8 @@ private:
     /// on the way; invalid for a folder outside every library, or one that is not there.
     QModelIndex folderTreeIndex(const QString& folderPath);
     void navigateToFolderInTree(const QString& folderPath);
-    /// Selects a collection's tree row (expanding the Collections root), shows it in the grid,
-    /// and optionally opens the inline rename editor on it (a freshly created collection).
+    /// Selects a collection's tree row (expanding the Favorites row), shows it in the grid,
+    /// and optionally opens the inline rename editor on it (a freshly created folder).
     void navigateToCollectionNode(int collectionId, bool enterEditMode = false);
     void navigateToCollectionAssetItem(int collectionId, const QString& assetFullPath);
 
@@ -410,12 +410,12 @@ private:
     /// The favorites this browser shows, in the user's order: all of them, or for a browser
     /// with roots of its own the ones that lie under those roots.
     QStringList favoritePathsInScope() const;
-    /// A name no sibling collection of this browser has yet ("New Collection", "... (2)").
+    /// A name no sibling collection of this browser has yet ("New Folder", "... (2)").
     QString newCollectionName(const QString& baseName, int parentCollectionId) const;
     /// Creates a collection in the database and its tree row. Returns the new id, or -1.
     int  createCollection(const QString& name, int parentCollectionId = 0);
-    /// createCollection under the name every new one starts with ("New Collection", "... (2)"):
-    /// what each "New Collection" entry and a drop on the Collections header run.
+    /// createCollection under the name every new one starts with ("New Folder", "... (2)"):
+    /// what each "New Folder" entry of the Favorites runs.
     int  createNewCollection(int parentCollectionId);
     /// Adds the tree row for a collection the database already holds.
     void insertCollectionTreeItem(int collectionId, const QString& name, int parentCollectionId);
@@ -441,17 +441,17 @@ private:
     // --- Context menus (assetmanagerwidget_menus.cpp) ---
     // The tree's menus, one per kind of row (onContextMenuRequested picks):
     void showTreeEmptyMenu(const QPoint& globalPos);
-    void showFavoritesMenu(const QPoint& globalPos);
-    void showCollectionsRootMenu(const QModelIndex& proxyIndex, const QPoint& globalPos);
+    void showFavoritesMenu(const QModelIndex& proxyIndex, const QPoint& globalPos); ///< the Favorites row: New Folder
     void showCollectionMenu(const QModelIndex& proxyIndex, const QPoint& globalPos);
     void showTreeFolderMenu(const QModelIndex& proxyIndex, const QPoint& globalPos);
     // The grid's, one per kind of thing under the cursor (onGridContextMenuRequested picks):
     void showGridFolderMenu(QListWidgetItem* item, const QPoint& globalPos);
     void showGridEmptyMenu(const QPoint& globalPos);
     void showGridAssetMenu(QListWidgetItem* item, const QPoint& globalPos);
-    /// The asset menu's collection sub-menus: Add To Collection, or — for an asset shown inside
-    /// the collection `currentCollectionId` — Move To Collection and Copy To Collection.
-    void addCollectionFilingMenus(QMenu* itemMenu, const QString& fullPath, int currentCollectionId);
+    /// The asset menu's folder sub-menus: Add To Favorites Folder, or — for an asset shown in the
+    /// Favorites' own list (`inFavorites`) or in the folder `currentCollectionId` — Move To and
+    /// Copy To.
+    void addCollectionFilingMenus(QMenu* itemMenu, const QString& fullPath, bool inFavorites, int currentCollectionId);
     QMenu* buildAddToCollectionMenu(QWidget* parentMenu, const QString& folderPath);
     /// A QMenu carrying the Asset Manager's context-menu object name (for its QSS).
     QMenu* newContextMenu(QWidget* parent);

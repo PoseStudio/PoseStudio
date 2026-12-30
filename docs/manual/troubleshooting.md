@@ -9,7 +9,7 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 ## The application will not start
 
 - *Missing VCRUNTIME140.dll* or *vulkan-1.dll*: the release packages bundle both next to the executable. If you copied `PoseStudio.exe` somewhere on its own, copy the whole folder.
-- A message *"PoseStudio cannot start: its settings database could not be opened"* names the database file and the reason. It is usually a permissions problem with `%APPDATA%\PoseStudio`, a full drive, or another program holding the file. Check that the folder is writable, or delete it to start fresh (you lose your libraries, collections and preferences; your files are untouched).
+- A message *"PoseStudio cannot start: its settings database could not be opened"* names the database file and the reason. It is usually a permissions problem with `%APPDATA%\PoseStudio`, a full drive, or another program holding the file. Check that the folder is writable, or delete it to start fresh (you lose your libraries, favorites and preferences; your files are untouched).
 
 ## A figure will not import
 

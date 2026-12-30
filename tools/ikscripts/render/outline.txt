@@ -1,0 +1,92 @@
+# THE SCENE PANEL'S TWO SWITCHES IN A CYCLES RENDER AND IN THE RENDERED MODE (needs a render
+# engine; the same switches with a Cartoon render are check_outline.txt's, in the root folder).
+#
+# The picture switch leaves an object out of a RENDER and changes nothing in the viewport; the eye
+# hides it in the viewport — the Rendered shading mode included, which is a view of the viewport —
+# and changes nothing in a render. A light is an object too: left out of renders it lights none,
+# hidden by its eye it still lights a render.
+
+view home
+wait 5
+
+# --- 1. The figure: in the render by default ---
+render 01_default 64 transparent
+expect render.ok == 1
+expect render.covered > 6
+
+# --- 2. Left out of renders: the viewport has her, the render does not ---
+shot 01_viewport
+shotref
+outline hide model 0 render 1
+expect outline.model.0.rendered == 0
+shot 02_viewport_unchanged
+expect shot.fromref < 0.05
+render 02_left_out 64 transparent
+expect render.ok == 1
+expect render.covered < 0.5
+outline hide model 0 render 0
+
+# --- 3. Hidden by her eye: gone from the viewport, still in the render ---
+outline hide model 0 viewport 1
+shot 03_viewport_hidden
+expect shot.fromref > 1.5
+render 03_hidden_in_viewport 64 transparent
+expect render.ok == 1
+expect render.covered > 6
+outline hide model 0 viewport 0
+
+# --- 4. A collection's picture switch leaves out what is in it ---
+outline collection add
+outline move model 0 1
+outline hide collection 1 render 1
+expect outline.model.0.rendered == 0
+expect outline.model.0.hiddenrender == 0
+render 04_collection_left_out 64 transparent
+expect render.covered < 0.5
+outline hide collection 1 render 0
+render 04b_collection_back 64 transparent
+expect render.covered > 6
+
+# --- 5. A light: left out of renders it lights none; hidden by its eye it still lights one ---
+# (The environment still lights her with the spot away: brighter with it, not black without.)
+light keyIntensity 0
+lamp add spot
+lamp 0 intensity 30
+wait 3
+app esc
+render 05_spot 64
+expect render.ok == 1
+probe 0 1.30 0.10
+expect render.probe.lum > 200
+outline hide light 0 render 1
+expect outline.light.0.rendered == 0
+render 05b_spot_left_out 64
+probe 0 1.30 0.10
+expect render.probe.lum < 170
+outline hide light 0 render 0
+outline hide light 0 viewport 1
+render 05c_spot_eye_closed 64
+probe 0 1.30 0.10
+expect render.probe.lum > 200
+outline hide light 0 viewport 0
+
+# --- 6. The Rendered mode is a view of the viewport: it follows the eye, not the picture ---
+shade 1
+tracedwait
+expect traced.done == 1
+shot 06_rendered
+shotref
+outline hide model 0 render 1
+tracedwait
+shot 06b_rendered_picture_off
+expect shot.fromref < 0.6
+outline hide model 0 render 0
+outline hide model 0 viewport 1
+tracedwait
+expect traced.done == 1
+shot 06c_rendered_eye_closed
+expect shot.fromref > 1.5
+outline hide model 0 viewport 0
+tracedwait
+shot 06d_rendered_back
+expect shot.fromref < 0.6

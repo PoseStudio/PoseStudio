@@ -101,6 +101,13 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
         if (!setAttachments(entry.figure, *entry.attachments, /*showProgress=*/true) && !m_renderer) {
             return; // (the device failed on the way: failDevice has cleared both stacks)
         }
+    } else if (entry.kind == UndoEntry::Kind::Outline) {
+        // The Scene panel's outline back to the snapshot: the collections, every object's name,
+        // place and switches (the frame's notify tells the panel).
+        counter.outline = std::make_shared<const OutlineState>(captureOutline());
+        if (entry.outline) {
+            applyOutline(*entry.outline);
+        }
     } else if (entry.kind == UndoEntry::Kind::Lights) {
         // The light objects back to the snapshot (the frame's notify tells the Lights tab).
         counter.lights = m_deferred.lights;

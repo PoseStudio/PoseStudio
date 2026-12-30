@@ -67,12 +67,24 @@ bool ShadowPass::fit(const std::vector<std::unique_ptr<Model>>& models, const gl
     glm::vec3 mx(std::numeric_limits<float>::lowest());
     bool any = false;
     const glm::vec3 dir = keyDir; // TO the light; a shadow ray travels along -dir
+    // Whether anything but a backdrop casts (the fit's subjects: below).
+    bool subjects = false;
+    for (const std::unique_ptr<Model>& model : models) {
+        subjects = subjects || (model->hasMeshes() && !model->hiddenNow() && !model->isBackdrop());
+    }
     for (const std::unique_ptr<Model>& model : models) {
         // Only what the pass can draw or the map can shade: a model with meshes (one with
         // see-through zones alone casts nothing but still receives). A Gaussian splat scene
         // neither casts nor receives, and its box — an environment capture's is metres across —
         // spread the map's texels thin over the figure standing in it.
-        if (!model->hasMeshes()) {
+        if (!model->hasMeshes() || model->hiddenNow()) { // (hidden in the Scene panel: it casts nothing)
+            continue;
+        }
+        // A BACKDROP (a cyclorama: metres of floor and wall) is drawn into the map where the map
+        // reaches and shaded by it, but the map is not fitted round it — as for a splat scene,
+        // its box would spread the texels thin over the figure standing in it. Alone in the
+        // scene it is what the map is fitted to.
+        if (model->isBackdrop() && subjects) {
             continue;
         }
         // Where the model IS (Model::posedBounds): a figure's bind box goes with her hips. Taken

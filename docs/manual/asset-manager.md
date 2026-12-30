@@ -1,8 +1,8 @@
 # The Asset Manager
 
-The **Asset Manager** tab on the side panel is where your content lives. It browses any number of folders on disk as *asset libraries*, finds assets in them, and lets you gather assets from anywhere into **Favorites** and nested **Collections** without moving a file.
+The **Asset Manager** tab on the side panel is where your content lives. It browses any number of folders on disk as *asset libraries*, finds assets in them, and lets you gather assets from anywhere into **Favorites** — and into folders of the Favorites, nested as deep as you like — without moving a file.
 
-The panel has two parts, with a draggable divider between them: the **tree** above (search results, Favorites, Collections, and one root per library) and the **grid** below (the thumbnails of whatever you selected in the tree), with an info bar under the grid counting what it shows.
+The panel has two parts, with a draggable divider between them: the **tree** above (search results, Favorites with its folders, and one root per library) and the **grid** below (the thumbnails of whatever you selected in the tree), with an info bar under the grid counting what it shows.
 
 ## Asset libraries
 
@@ -79,33 +79,31 @@ Type in the field at the top and press `Enter` (or click the magnifier). The sea
 
 ## Favorites
 
-**Favorites** is one flat list of assets you want at hand. Right-click an asset and choose **Add To Favorites**, or drag it from the grid onto *Favorites* in the tree. Click *Favorites* to see the list; drag thumbnails within the grid to reorder it — the order is yours and is kept. **Remove From Favorites** takes an asset out again.
+**Favorites** gathers assets from anywhere — any library, side by side — without moving a file. It has a list of its own, and **folders** you make in it, nested as deep as you like (*Characters / Fantasy / Elves*), each holding assets of its own. The folders are the rows under *Favorites* in the tree; click *Favorites* or a folder to see what it holds in the grid.
 
-## Collections
+- **Add To Favorites** (right-click an asset) puts it in the Favorites' own list. **Add To Favorites Folder** puts it in a folder you choose, or in a **New Folder**. Or **drag** the asset from the grid onto *Favorites* or onto a folder in the tree.
+- Right-click **Favorites** → **New Folder**, or right-click a folder → **New Subfolder**. The new folder appears ready to be named; type the name and press `Enter`.
+- Right-click a **library folder** → **Add To Favorites** to make a folder of the Favorites out of that folder's own assets (subfolders are not included): **Favorites** puts it at the top, or choose a folder to put it in.
+- In the Favorites' list or in a folder, right-click an asset for **Move To** and **Copy To** (another folder, or the Favorites' own list), and **Remove From Favorites** or **Remove From Folder**. Dragging an asset from one folder onto another, or onto *Favorites*, moves it.
+- Drag a folder onto another (or onto *Favorites*) to move it, with everything inside it.
+- **Rename Folder** (or select it and press `F2`) renames it in place. **Delete Folder** is available when the folder shows nothing: no subfolder, and no asset whose file still exists (entries whose files have gone do not hold it back).
 
-**Collections** are named groups of assets that can nest as deep as you like — *Characters / Fantasy / Elves* — and hold assets from any library side by side. Creating and filling them:
+The Favorites' list and every folder's grid are **sortable**: drag thumbnails to set the order — the order is yours and is kept — and the info bar says *Sortable* to remind you. Hold a dragged asset over a collapsed folder for a moment and it opens, so you can drop deeper.
 
-- Right-click **Collections** → **New Collection**, or right-click a collection → **New Sub-Collection**. The new collection appears ready to be renamed; type the name and press `Enter`.
-- Right-click an asset → **Add To Collection** and choose an existing collection or *New Collection*. Or **drag** the asset onto a collection in the tree — or onto the *Collections* header to make a new one for it.
-- Right-click a **folder** → **Add To Collection** to make a collection out of that folder's own assets (subfolders are not included), as a new top-level collection or under an existing one.
-- Inside a collection, right-click an asset for **Move To Collection**, **Copy To Collection** and **Remove From Collection**. Dragging an asset from one collection onto another moves it.
-- Drag a collection onto another (or onto the header) to move it, with everything inside it.
-- **Rename Collection** (or select it and press `F2`) renames it in place. **Delete Collection** is available when the collection shows nothing: no sub-collection, and no asset whose file still exists (entries whose files have gone do not hold it back).
+**Find In Library** and **Browse Folder**, offered on assets shown in Favorites or Search Results, jump the tree to the asset's real folder or open that folder in Explorer.
 
-Like Favorites, a collection's grid is **sortable**: drag thumbnails to set the order, and the info bar says *Sortable* to remind you. Hold a dragged asset over a collapsed collection for a moment and it opens, so you can drop deeper.
-
-**Find In Library** and **Browse Folder**, offered on assets shown in Favorites, Collections or Search Results, jump the tree to the asset's real folder or open that folder in Explorer.
+(Versions up to 0.6.2 had the folders under a **Collections** row of their own. They are the same folders: what you had in your collections is in the Favorites' folders now, as it was.)
 
 ## The Materials Library
 
-The **Materials Library** tab, right under **Materials** on the side panel, is the Asset Manager over the **Materials** folders of two libraries: the stock materials that ship with PoseStudio, and your own. It is the same browser — the tree, the grid, the breadcrumb, the search, Favorites, Collections, the drags and the context menus all work exactly as this page describes — and whatever the Asset Manager learns to do, the Materials Library does too. What is different follows from its looking at those two folders:
+The **Materials Library** tab, right under **Materials** on the side panel, is the Asset Manager over the **Materials** folders of two libraries: the stock materials that ship with PoseStudio, and your own. It is the same browser — the tree, the grid, the breadcrumb, the search, Favorites and its folders, the drags and the context menus all work exactly as this page describes — and whatever the Asset Manager learns to do, the Materials Library does too. What is different follows from its looking at those two folders:
 
 - **Two roots, named by their libraries.** *Built-In* is the stock materials (the `Materials` folder of the built-in library, in the application's own folder); *My PoseStudio Library* is yours (`Documents/My PoseStudio Library/Materials`, or wherever you keep that library — the folder is made inside your library if it is not there yet, and it is where **Save** puts a material). Both are open when you first show the tab, with the stock materials in the grid. Their subfolders are categories. There is nothing to add or remove, so the context menus have no *Manage Asset Folders*.
 - **The stock materials are read, not changed.** Double-click one to use it. To make a variant, put it on a surface, adjust it and **Save** it: the copy, with its textures, goes into your own folder.
 - **Adding materials** is putting files into your folder: right-click a folder → **Browse Folder** opens it in Explorer, and **Refresh** shows what you put there. What counts as a material is the same rule as for every asset: a file with an image of the same name beside it, which becomes its thumbnail.
 - **Search** looks in the two Materials folders and nowhere else.
-- **Collections are the library's own.** A collection made here groups materials and is listed here; the Asset Manager's collections are not shown in this tab, nor this tab's in the Asset Manager.
-- **Favorites are shared.** There is one Favorites list, and the Materials Library shows the favorites that lie in the two Materials folders — so a material you favorite in either tab is a favorite in both. Dragging the favorites into an order here rearranges the materials among themselves and leaves your other favorites where they are.
+- **The folders of the Favorites are the library's own.** A folder made here groups materials and is listed here; the Asset Manager's folders are not shown in this tab, nor this tab's in the Asset Manager.
+- **The Favorites' own list is shared.** There is one list, and the Materials Library shows the favorites that lie in the two Materials folders — so a material you favorite in either tab is a favorite in both. Dragging the favorites into an order here rearranges the materials among themselves and leaves your other favorites where they are.
 
 Both Materials folders are part of libraries the Asset Manager browses too — *Built-In* and *My PoseStudio Library* — so the same files can also be reached there; the tab is the short way in.
 
@@ -126,7 +124,7 @@ A material saved by PoseStudio (`.psm`) is three things on disk — the file, it
 - **A texture no material uses is never removed** — not by a move, not by a delete, not by a save. A map you took out of a slot and left in `.textures`, or a file you put there yourself, stays until you clear it out in a file manager.
 - **Export Package…** packs it for sharing — see below.
 
-Favorites and collections follow a material that was renamed or moved, and drop one that was deleted.
+Favorites and their folders follow a material that was renamed or moved, and drop one that was deleted.
 
 These commands are offered for materials PoseStudio saved. Content from other applications' libraries is read where it lies; PoseStudio never renames, moves or deletes it.
 
@@ -147,18 +145,17 @@ Right-click almost anything for its commands. In brief:
 
 | On | Commands |
 | --- | --- |
-| A library folder in the tree | Add To Collection, Browse Folder, Export Package, Install Package, Expand / Expand Branch / Collapse, Manage Asset Folders, Refresh |
+| A library folder in the tree | Add To Favorites, Browse Folder, Export Package, Install Package, Expand / Expand Branch / Collapse, Manage Asset Folders, Refresh |
 | A folder under Search Results | Find In Library, Browse Folder, then the same as above |
-| **Collections** | Expand / Collapse, New Collection, Manage Asset Folders, Refresh |
-| A collection | Rename Collection, Delete Collection, Expand / Collapse, New Sub-Collection, Manage Asset Folders, Refresh |
-| **Favorites** | Refresh |
+| **Favorites** | Expand / Collapse, New Folder, Manage Asset Folders, Refresh |
+| A folder of the Favorites | Rename Folder, Delete Folder, Expand / Collapse, New Subfolder, Manage Asset Folders, Refresh |
 | Empty tree space | Manage Asset Folders, Refresh |
-| An asset in the grid | Open, Find In Library (outside the library view), Browse Folder, Open in Default Application, Add To Favorites, Add To / Move To / Copy To Collection, Remove From Collection or Favorites, Refresh — and for a saved material: Rename, Duplicate, Move To Folder, Export Package, Delete |
-| A folder shortcut in the grid | Open, Find In Library, Browse Folder, Add To Collection, Export Package, Refresh |
+| An asset in the grid | Open, Find In Library (outside the library view), Browse Folder, Open in Default Application, Add To Favorites and Add To Favorites Folder (outside the Favorites), Move To and Copy To and Remove From Favorites or Folder (in them), Refresh — and for a saved material: Rename, Duplicate, Move To Folder, Export Package, Delete |
+| A folder shortcut in the grid | Open, Find In Library, Browse Folder, Add To Favorites, Export Package, Refresh |
 | Empty grid space | Browse Folder, Export Package and Install Package (for a real folder), Refresh |
 
 *Open* does what a double-click does: it imports a model or a figure, applies a material or a pose, opens a project. *Open in Default Application* hands the file to whatever application your system uses for its type — the program a content file was made for, an image viewer for a panorama.
 
-The menus go by what the grid is showing — a folder, Favorites, a collection — whichever row of the tree was right-clicked last. *Install Package* is left out inside the *Built-In* library of an installed copy, where nothing can be put.
+The menus go by what the grid is showing — a library folder, Favorites, a folder of the Favorites — whichever row of the tree was right-clicked last. *Install Package* is left out inside the *Built-In* library of an installed copy, where nothing can be put.
 
 The Materials Library's menus are the same, without *Manage Asset Folders*.

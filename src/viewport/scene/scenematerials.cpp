@@ -44,7 +44,9 @@ MaterialView Scene::materialView() const {
     }
     view.valid = true;
     view.model = sel;
-    view.modelName = fileBaseName(model->sourcePath());
+    // (The Scene panel's name for it once it has one — a renamed model's, a made primitive's —
+    // else its file's.)
+    view.modelName = model->displayName().empty() ? fileBaseName(model->sourcePath()) : model->displayName();
     const std::size_t count = model->meshCount();
     view.zones.reserve(count);
     view.looks.reserve(count);

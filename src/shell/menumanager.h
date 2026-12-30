@@ -75,9 +75,17 @@ public:
     /// Render → Render Image / Show Render Window, F12 and the strip's Render button: opens the
     /// Render window (src/render/) on the viewport's scene and, with @p start, renders the scene
     /// as it is now (RenderWindow::renderScene: the Cycles tab in front — the Cartoon tab in a
-    /// copy without Cycles — whatever the window showed). Without @p start the
-    /// window is shown as it was left.
+    /// copy without Cycles — whatever the window showed). Without @p start an open window is
+    /// raised as it is, and a closed one — blank, since closing it cleared its render — renders
+    /// the scene all the same.
     void renderImage(bool start);
+    /// The viewport's renderWindowRequested(@p how) (renderwindowrequest.h): the strip's Render
+    /// button, and the scripted test's `renderwindow` — renderImage, or the window opened with
+    /// nothing started, or closed.
+    void requestRenderWindow(int how);
+    /// Render → Cartoon Settings…: the Render window on its Cartoon tab — opened blank and making
+    /// a Cartoon render of the scene when it was closed (RenderWindow::renderCartoonScene).
+    void cartoonSettings();
 
     /// Applies the pose file at @p path onto the figure being posed — what File → Load Pose does
     /// with the file its dialog returns, and what a library tab asks for a `.pose` opened in it
@@ -91,6 +99,7 @@ private:
     /// the viewport are wired later, in setViewportWidget().
     void buildFileMenu();
     void buildEditMenu();
+    void buildCreateMenu();
     void buildViewMenu();
     void buildRenderMenu();
     void buildHelpMenu();

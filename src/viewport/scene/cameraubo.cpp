@@ -11,6 +11,7 @@
 #include "camera.h"
 #include "environment.h"
 #include "envlever.h"
+#include "headlamp.h"
 #include "lightingsettings.h"
 #include "scenelight.h"
 #include "selectionstyle.h"
@@ -97,14 +98,26 @@ void fillCameraUbo(CameraUbo& ubo, const Camera& camera, const LightingSettings&
     }
 }
 
-void fillCameraUboLights(CameraUbo& ubo, const std::vector<SceneLight>& lights) {
+void fillCameraUboLights(CameraUbo& ubo, const std::vector<SceneLight>& lights, const Headlamp* headlamp,
+                         const glm::vec3& headlampToward, bool forRender) {
     static_assert(kCameraUboLights == kMaxViewportLights, "the camera block carries the viewport's light objects");
     int count = 0;
+    // THE HEADLAMP first (headlamp.h): a sun along the camera's line of sight, whose highlights a
+    // surface shows by its specular share (params.y: the share LEFT OUT, so that a light object's
+    // zero is all of it). It casts no shadow in the viewport — no light object does here, and a
+    // lamp shining along the line of sight hides its shadows behind what casts them.
+    if (headlamp != nullptr && headlamp->lit) {
+        LightUbo& out = ubo.lights[count++];
+        out.position = glm::vec4(0.0f, 0.0f, 0.0f, static_cast<float>(static_cast<int>(LightKind::Sun)));
+        out.direction = glm::vec4(-headlampToward, 1.0e-4f);
+        out.color = glm::vec4(headlamp->color * headlamp->intensity, 0.0f);
+        out.params = glm::vec4(0.0f, 1.0f - std::clamp(headlamp->specular, 0.0f, 1.0f), 0.0f, 0.0f);
+    }
     for (const SceneLight& light : lights) {
         if (count >= kCameraUboLights) {
             break;
         }
-        if (!light.enabled || light.intensity <= 0.0f) {
+        if (!lightShines(light, forRender)) {
             continue;
         }
         LightUbo&       out = ubo.lights[count++];
@@ -115,7 +128,7 @@ void fillCameraUboLights(CameraUbo& ubo, const std::vector<SceneLight>& lights) 
         // (The least squared distance: a centimetre at least — a surface AT a point light would
         // otherwise be divided by nothing.)
         out.direction = glm::vec4(lightDirection(light), std::max(radius * radius, 1.0e-4f));
-        out.color = glm::vec4(light.color * light.intensity, cosHalf);
+        out.color = glm::vec4(lightEmission(light) * light.intensity, cosHalf); // (its gel at its temperature)
         out.params = glm::vec4(1.0f / ((1.0f - cosHalf) * blend), 0.0f, 0.0f, 0.0f);
     }
     ubo.lightInfo = glm::vec4(static_cast<float>(count), 0.0f, 0.0f, 0.0f);

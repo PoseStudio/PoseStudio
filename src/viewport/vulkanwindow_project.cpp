@@ -120,6 +120,8 @@ void VulkanWindow::resetScene(const QString& environment) {
     m_deferred.applyTo(*m_renderer);
     syncBackdropImage();
     ++m_camerasRevision; // (no scene camera is left: the Camera tab is told by the frame's notify)
+    m_outlineCamera = -1; // (nor a row of the Scene panel: one first collection, empty)
+    ++m_outlineRevision;
     applyView();         // Perspective at its default, through the viewport's own lens
     announceView();
     //    … and say so where the shade mode was another (the strip's picker mirrors the signal;
@@ -179,6 +181,9 @@ ProjectFigure VulkanWindow::captureProjectFigure(const Model& figure) const {
     const Model* model = &figure;
     ProjectFigure fig;
     fig.source = model->sourcePath();
+    fig.name = model->displayName(); // the Scene panel: its name, its collection and place, its two switches
+    fig.outline = model->outlineSlot();
+    fig.outlined = model->outlinePlaced();
     fig.attachments = captureAttachments(*model); // (the hair fitted onto her: fitted onto her again)
     {
 
@@ -246,6 +251,7 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
         return false;
     }
     out = ProjectDocument{};
+    out.collections = m_deferred.collections; // the Scene panel's collections
 
     Scene& scn = scene();
     for (std::size_t i = 0; i < scn.modelCount(); ++i) {
@@ -300,6 +306,7 @@ bool VulkanWindow::saveProjectFile(const QString& path, QString* reason) {
         reason->clear();
     }
     landAnimatedEdits(); // the pose at rest, not a transient mid-settle / mid-fall frame — and no gesture ended (as savePose)
+    syncOutlineModels(); // (a model no frame has shown yet has its name and place in the Scene panel all the same)
     ProjectDocument doc;
     if (!captureProjectDocument(doc)) {
         return false;
@@ -446,7 +453,9 @@ int VulkanWindow::loadProjectFile(const QString& path,
         if (src.empty()) {
             continue; // (skipped: what she wore goes with her)
         }
-        if (!QFileInfo::exists(QString::fromStdString(src))) {
+        // (A MADE object — a primitive, a null — names no file: it is made again from its
+        // source, primitives.h.)
+        if (!isGeneratedSource(src) && !QFileInfo::exists(QString::fromStdString(src))) {
             askFor(fig.source);
         }
         for (const ProjectAttachment& piece : fig.attachments) {
@@ -485,6 +494,12 @@ int VulkanWindow::loadProjectFile(const QString& path,
         error = tr("The graphics device failed while the scene was reset.").toStdString();
         return -1; // (the reset's own upload lost the device: failDevice has released everything)
     }
+    // THE SCENE PANEL'S COLLECTIONS, before anything is filed in them (a project from before
+    // the panel names none: the one first collection the reset left).
+    if (!doc.collections.empty()) {
+        m_deferred.collections = doc.collections;
+        sanitizeCollections(m_deferred.collections);
+    }
 
     // 4. IMPORT + RESTORE in document order (the order the user had them). A source whose import
     //    adds nothing — a file that can no longer be read (its own import has said why), or one
@@ -493,7 +508,13 @@ int VulkanWindow::loadProjectFile(const QString& path,
     //    environment, the lights and the camera do not depend on it; stopped there, as it used
     //    to be, the scene stood half-loaded under the previous view and lighting, with no frame
     //    requested.
+    // (A figure's place among the models loaded, by its place in the document: a camera aimed at
+    // a model names the document's place — SceneCamera::aimModel — and a figure left out moves
+    // the ones after it up.)
+    std::vector<int> loadedPlace;
+    int              loaded = 0;
     for (const ProjectFigure& fig : doc.figures) {
+        loadedPlace.push_back(-1);
         const std::string src = resolve(fig);
         if (src.empty()) {
             continue; // skipped in the recovery dialog
@@ -503,20 +524,22 @@ int VulkanWindow::loadProjectFile(const QString& path,
         import.kind = importKindOf(import.path);
         // (… or an import that reports success without adding a model: nothing to restore onto.)
         const std::size_t modelsBefore = scene().modelCount();
-        Model* model = runImport(import, /*showProgress=*/true) && scene().modelCount() > modelsBefore
-                           ? scene().modelAt(scene().modelCount() - 1)
-                           : nullptr;
+        // (A made object is made again — vulkanwindow_create.cpp — and a file imported.)
+        const bool made = isGeneratedSource(src) ? createFromSource(src) >= 0 : runImport(import, /*showProgress=*/true);
+        Model*     model = made && scene().modelCount() > modelsBefore ? scene().modelAt(scene().modelCount() - 1) : nullptr;
         if (model == nullptr) {
             qWarning().noquote() << "[project] left out of the load, its import added nothing:" << import.path;
             continue;
         }
         const int figureIndex = static_cast<int>(scene().modelCount()) - 1;
+        loadedPlace.back() = loaded++;
         if (!restoreProjectFigure(figureIndex, fig, "Project open")) {
             error = tr("The graphics device failed while the project's materials were restored. The 3D viewport is "
                        "unavailable until PoseStudio is restarted.")
                         .toStdString();
             return -1;
         }
+        restoreOutlinePlace(figureIndex, fig.name, fig.outline, fig.outlined);
         // … and the pieces attached to her, fitted onto her again in order, each given its own
         // material edits (a piece skipped in the recovery dialog is left out; one that fails to
         // fit is left out too — she opens without it — with a line in the log; a figure of
@@ -546,6 +569,7 @@ int VulkanWindow::loadProjectFile(const QString& path,
                             .toStdString();
                 return -1;
             }
+            restoreOutlinePlace(added, piece.name, piece.outline, piece.outlined);
         }
     }
 
@@ -618,9 +642,31 @@ int VulkanWindow::loadProjectFile(const QString& path,
     //    Perspective view's, an orthographic one the flat view its angles are nearest to.
     m_deferred.cameras.clear();
     for (const SceneCamera& camera : doc.cameras) {
-        m_deferred.cameras.push_back(clampedCamera(camera));
+        SceneCamera restored = clampedCamera(camera);
+        // Aimed at a figure the load left out: aimed at the last place it had (aimPoint).
+        restored.aimModel = restored.aimModel >= 0 && static_cast<std::size_t>(restored.aimModel) < loadedPlace.size()
+                                ? loadedPlace[static_cast<std::size_t>(restored.aimModel)]
+                                : -1;
+        restored.outline = soundSlot(m_deferred.collections, restored.outline);
+        m_deferred.cameras.push_back(restored);
     }
     m_shownCamera = m_deferred.cameras.empty() ? -1 : 0;
+    // THE SCENE PANEL: every model named and filed (one the file said nothing of goes last in
+    // the first collection); in a project from before the panel the lights and the cameras
+    // follow the models, in their own order; then what is hidden is handed to those who draw.
+    syncOutlineModels();
+    if (doc.collections.empty()) {
+        for (SceneLight& light : m_deferred.lights) {
+            light.outline = OutlineSlot{};
+            light.outline.order = nextOutlineOrder(kRootCollection);
+        }
+        for (SceneCamera& camera : m_deferred.cameras) {
+            camera.outline = OutlineSlot{};
+            camera.outline.order = nextOutlineOrder(kRootCollection);
+        }
+    }
+    ++m_outlineRevision;
+    pushOutlineVisibility();
     ViewChoice choice;
     if (doc.views.present) {
         for (int slot = 0; slot < kViewSlotCount; ++slot) {

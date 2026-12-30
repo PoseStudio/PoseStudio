@@ -16,7 +16,7 @@ The render is of the scene *as it was when you pressed Render*. The window is se
 
 **Render → Render Image**, `F12` in the main window and the strip's **Render** button always make a fresh **Cycles** render of the scene as it is now: the Render window comes up on its **Cycles** tab, whatever tab you left it on, so the picture in it is never one of an earlier scene. From there, its **AI Enhance** and **Cartoon** tabs make the other kinds of picture. A render that is still running is left to finish (`Esc` stops it).
 
-**Render → Show Render Window** brings the window, and the last picture, back without starting a render.
+**Render → Show Render Window** brings an open window to the front, as it is. A window you **closed** has forgotten its picture — closing the Render window stops a render that is running and clears what it showed — so opening it again by any of these always renders the scene as it is now: **Show Render Window** makes a Cycles render, and **Render → Cartoon Settings…** opens it on the Cartoon tab with a Cartoon render. The window never opens on a picture of an earlier scene.
 
 ## The Render window
 
@@ -30,7 +30,7 @@ The picture fills the left of the window. On the right, a column of tabs holds t
 
 The footer belongs to the four tabs that make or change a picture. With the **Performance** tab in front it is hidden — that tab only watches — and comes back with any other tab.
 
-`Esc` stops a render that is running and keeps the picture so far. While AI Enhance is working, `Esc` stops it, and the window shows what it showed before. With nothing running, `Esc` closes the window.
+`Esc` stops a render that is running and keeps the picture so far. While AI Enhance is working, `Esc` stops it, and the window shows what it showed before. With nothing running, `Esc` closes the window — and closing the window, by `Esc` or its close button, ends whatever it is rendering and lets its picture go: save a picture you want before you close it. (Its settings, the tab in front, its place and size are kept.)
 
 `Ctrl+Z` and `Ctrl+Shift+Z` (or `Ctrl+Y`) in this window undo and redo in the scene, as they do in the main window: a change made on the Cartoon or the Post Processing tab is taken back without leaving the window. A text box that has the keyboard keeps its own undo.
 
@@ -90,7 +90,7 @@ Nothing on this tab runs anything: **Render AI**, the footer's Render button whi
 
 ### The Cartoon tab
 
-The [cartoon renderer](cartoon.md)'s settings: its style, shading, lines, eyes and paper. **Render → Cartoon Settings…** opens the Render window on this tab. The viewport's **Cartoon Shaded** mode shows the settings live while you change them. With this tab in front, the footer's **Render** button reads **Render Cartoon** and makes a Cartoon render, at the Cycles tab's **Size**; its light is the Environment tab's key light and the Lights tab's lights.
+The [cartoon renderer](cartoon.md)'s settings: its style, shading, lines, eyes and paper. **Render → Cartoon Settings…** opens the Render window on this tab (a window that was closed opens with a Cartoon render of the scene). The viewport's **Cartoon Shaded** mode shows the settings live while you change them. With this tab in front, the footer's **Render** button reads **Render Cartoon** and makes a Cartoon render, at the Cycles tab's **Size**; its light is the Environment tab's key light and the Lights tab's lights.
 
 A Cartoon render needs the scene's textures redrawn as cartoon maps. Where the viewport has not made them yet — the scene was never shown in the Cartoon Shaded mode, or a setting that redraws them has changed — the render makes them first, in the background: the status line counts them (*Making the cartoon maps: 3 of 12*), the window stays usable, and `Esc` stops the wait. Then the picture is drawn, in well under a second.
 

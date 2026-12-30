@@ -175,6 +175,7 @@ void AssetManagerWidget::setupUI() {
     searchSeparator->setFrameShadow(QFrame::Plain);
 
     dirTreeView = new AssetTreeView(topPanel);
+    dirTreeView->setProperty("testId", QStringLiteral("library.tree")); // (its testValue: the scripts' `asset state`)
     dirTreeView->setObjectName("AssetManagerTree");
     dirTreeView->setModel(proxyModel);
     dirTreeView->setItemDelegate(new AssetTreeDelegate(this));
@@ -240,6 +241,7 @@ void AssetManagerWidget::setupUI() {
     });
 
     assetListWidget = new QListWidget(bottomPanel);
+    assetListWidget->setProperty("testId", QStringLiteral("library.grid")); // (its testValue: the scripts' `asset state`)
     assetListWidget->setObjectName("AssetManagerGrid");
     assetListWidget->setViewMode(QListView::IconMode);
     assetListWidget->setIconSize(QSize(Constants::GRID_ICON_DISPLAY_SIZE, Constants::GRID_ICON_DISPLAY_SIZE));
@@ -324,8 +326,7 @@ void AssetManagerWidget::promptAddAssetLibrary() {
 
 void AssetManagerWidget::displayTreeIndex(const QModelIndex& proxyIndex) {
     const QString folderPath = proxyIndex.data(Qt::UserRole).toString();
-    if (AssetNode::isStructural(folderPath)
-        || folderPath == AssetNode::COLLECTIONS_ROOT || folderPath == AssetNode::SEARCH_ROOT) return;
+    if (AssetNode::isStructural(folderPath) || folderPath == AssetNode::SEARCH_ROOT) return;
     displayFolder(folderPath, rowDisplayName(proxyIndex));
 }
 
@@ -415,7 +416,7 @@ void AssetManagerWidget::displayFolder(const QString& folderPath, const QString&
             if (isFavorites) titleText = tr("Favorites");
             else if (QStandardItem* item = findCollectionTreeItem(AssetNode::collectionId(folderPath)))
                 titleText = item->text();
-            else titleText = tr("Collection");
+            else titleText = tr("Folder");
         }
         titleLabel->setPlainTitle(titleText);
     } else {
@@ -773,10 +774,10 @@ void AssetManagerWidget::onItemChanged(QStandardItem *item) {
         revertTo(AssetDb::collectionName(collId));
         return;
     }
-    QStandardItem* parent = item->parent() ? item->parent() : collectionsRootItem;
+    QStandardItem* parent = item->parent() ? item->parent() : favoritesRootItem;
     parent->sortChildren(0, Qt::AscendingOrder);
-    // The grid's title is the collection's name while it is the one shown — a new collection is
-    // shown first and named after ("New Collection", then the inline editor).
+    // The grid's title is the collection's name while it is the one shown — a new folder is
+    // shown first and named after ("New Folder", then the inline editor).
     if (m_currentFolderPath == AssetNode::collectionPath(collId)) titleLabel->setPlainTitle(newName);
 }
 
@@ -796,12 +797,12 @@ int AssetManagerWidget::createCollection(const QString& name, int parentCollecti
 }
 
 int AssetManagerWidget::createNewCollection(int parentCollectionId) {
-    return createCollection(newCollectionName(tr("New Collection"), parentCollectionId), parentCollectionId);
+    return createCollection(newCollectionName(tr("New Folder"), parentCollectionId), parentCollectionId);
 }
 
 void AssetManagerWidget::insertCollectionTreeItem(int collectionId, const QString& name, int parentCollectionId) {
     QStandardItem *parentItem = (parentCollectionId == 0)
-        ? collectionsRootItem
+        ? favoritesRootItem
         : findCollectionTreeItem(parentCollectionId);
     if (!parentItem) return;
 
@@ -845,7 +846,7 @@ void AssetManagerWidget::reparentCollection(int collectionId, int newParentId) {
     if (!oldParentItem) return;
 
     QStandardItem *newParentItem = (newParentId == 0)
-        ? collectionsRootItem
+        ? favoritesRootItem
         : findCollectionTreeItem(newParentId);
     if (!newParentItem || oldParentItem == newParentItem) return;
 
@@ -897,16 +898,12 @@ void AssetManagerWidget::dropAssetOnTreeNode(QListWidgetItem* item, const QStrin
     else if (AssetNode::isCollection(m_currentFolderPath)) from.collectionId = AssetNode::collectionId(m_currentFolderPath);
     const bool isMove = from.favorites || from.collectionId > 0;
 
-    // Dropping on the Collections header spawns a brand-new top-level collection, same as
-    // picking "New Collection" from the asset's context menu, and files the asset into it.
+    // The Favorites row files it into the Favorites' own list, a folder of the Favorites into
+    // that folder. (A drop on the Collections header made a new collection until 2026-12-29: the
+    // header is gone with the merge into the Favorites, and "New Folder" is the asset menu's.)
     AssetDb::Filing to;
-    int newCollectionId = -1;
     if (targetNodeId == AssetNode::FAVORITES_ROOT) {
         to.favorites = true;
-    } else if (targetNodeId == AssetNode::COLLECTIONS_ROOT) {
-        newCollectionId = createNewCollection(0);
-        if (newCollectionId <= 0) return; // logged; nothing was moved
-        to.collectionId = newCollectionId;
     } else {
         to.collectionId = AssetNode::collectionId(targetNodeId);
     }
@@ -917,11 +914,7 @@ void AssetManagerWidget::dropAssetOnTreeNode(QListWidgetItem* item, const QStrin
     if (to.collectionId > 0) refreshCollectionNode(to.collectionId);
     if (from.collectionId > 0) refreshCollectionNode(from.collectionId);
 
-    if (newCollectionId > 0) {
-        // Jump to the freshly created collection and drop it straight into rename edit mode,
-        // matching the "New Collection" context-menu action.
-        navigateToCollectionNode(newCollectionId, true);
-    } else if (isMove) {
+    if (isMove) {
         // A move leaves the current grid; refresh it so the asset visibly disappears from this view.
         refreshCurrentView();
     }

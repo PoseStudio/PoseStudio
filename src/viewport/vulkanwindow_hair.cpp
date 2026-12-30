@@ -177,6 +177,9 @@ std::vector<ProjectAttachment> VulkanWindow::captureAttachments(const Model& fig
         }
         ProjectAttachment piece;
         piece.source = attached->sourcePath();
+        piece.name = attached->displayName(); // (the Scene panel: its name and its two switches)
+        piece.outline = attached->outlineSlot();
+        piece.outlined = attached->outlinePlaced();
         piece.materials = captureMaterialEdits(*attached);
         out.push_back(std::move(piece));
     }
@@ -393,7 +396,11 @@ bool VulkanWindow::setAttachments(int figure, const std::vector<ProjectAttachmen
         if (!target[t].materials.empty() && !restoreProjectMaterials(added, target[t].materials, "Hair")) {
             return false;
         }
+        // (… and the name it was listed under in the Scene panel, hidden if it was.)
+        restoreOutlinePlace(added, target[t].name, target[t].outline, target[t].outlined);
     }
+    syncOutlineModels();
+    pushOutlineVisibility();
     requestUpdate();
     markProjectDirty();
     return all;

@@ -50,6 +50,11 @@
  *   - vulkanwindow_lights.cpp       the light objects: the list as an undoable edit, a marker's drag.
  *   - vulkanwindow_cameras.cpp      the scene cameras: the list as an undoable edit, the camera the
  *                                   viewport looks through and what navigating does to it.
+ *   - vulkanwindow_outline.cpp      THE SCENE OUTLINE (scene/sceneoutline.h): the collections, each
+ *                                   object's place and its two visibility switches, as undoable
+ *                                   edits; what the Scene panel is shown and what it selects.
+ *   - vulkanwindow_create.cpp       the Create menu's MADE objects: the primitives (scene/primitives.h)
+ *                                   and the null, and a project's made again from their sources.
  *   - vulkanwindow_render.cpp       the scene captured for a render engine (captureRenderScene).
  *   - vulkanwindow_traced.cpp       the Rendered shade mode: the render engine's picture kept in
  *                                   step with the camera, the lighting and the scene.
@@ -96,9 +101,12 @@
 #include "scene/jointtransform.h"   // JointTransform (the Transform tab's view of the selected joint)
 #include "scene/lightingsettings.h" // stored by value; applied to the renderer once it exists
 #include "scene/scenelight.h"       // SceneLight (the light objects: the Lights tab)
+#include "scene/sceneoutline.h"     // the Scene panel's outline: collections, places, visibility
 #include "scene/cameralook.h"       // CameraLook (the camera's white balance and the post processing, on the picture)
 #include "scene/postsettings.h"     // PostSettings (the post processing: stored by value, like the lighting)
+#include "scene/primitives.h"       // PrimitiveKind (the Create menu's made objects)
 #include "scene/scenecamera.h"      // SceneCamera (the scene cameras: the Camera tab)
+#include "scene/headlamp.h"         // Headlamp (a scene camera's own light)
 #include "scene/materialparams.h"  // MaterialView / MaterialParams (the Materials tab's view of the selected object)
 #include "scene/projectfile.h"      // ProjectDocument (the .pss save/load state)
 #include "scene/shademode.h"        // kDefaultShadeMode
@@ -377,11 +385,23 @@ public:
     int                      shownCamera() const;
     void                     showCamera(int index);
     int                      viewCamera() const;
+    /// Whether the scene has a light of its own (a key light above 0, a light object switched
+    /// on): what a camera's headlamp in the Automatic mode reads (scene/headlamp.h). Its change
+    /// is announced by camerasChanged too (the Camera tab says whether the headlamp is lit).
+    bool                     sceneHasOwnLight() const;
     /// Adds a camera — standing where the view stands and seeing what it sees (stepped back
     /// along the view as its lens needs to keep the subject's size; a copy of the camera looked
     /// through, when one is) — named "Camera N", shows it in the tab and looks through it.
     /// Returns its index. One undo entry.
     int addCamera();
+    /// THE CREATE MENU'S MADE OBJECTS (vulkanwindow_create.cpp; scene/primitives.h). A PRIMITIVE of
+    /// @p kind is made at the origin, on the floor, as a static model like an imported one,
+    /// named after its kind ("Cube", "Cube 2"), listed last in the first collection and
+    /// SELECTED. A NULL is a place with nothing to draw, made at the origin likewise.
+    /// Each returns the new model's index, -1 where nothing was made (no renderer, a posing drag
+    /// in flight, the device out of room). Not undoable, as an import is not.
+    int createPrimitive(PrimitiveKind kind);
+    int createNull();
     /// Removes camera @p index (the viewport, looking through it, returns to Perspective). One
     /// undo entry.
     void removeCamera(int index);
@@ -392,11 +412,58 @@ public:
     bool beginCameraEdit();
     void setCamera(int index, const SceneCamera& camera);
     void endCameraEdit();
-    /// Turns camera @p index to look at the subject (the active figure, else the whole scene)
-    /// from where it stands and focuses on it; focusCameraOnSubject sets the focus distance
-    /// alone. Each one undo entry (or the open bracket's).
+
+    /// THE SCENE OUTLINE (scene/sceneoutline.h; vulkanwindow_outline.cpp; the Scene panel): the
+    /// scene's objects as a tree of collections. outlineView() is the tree as it stands — every
+    /// collection, model, light and camera with its place, its name and its switches — and what
+    /// is selected; outlineBones() a figure's bones, for the rows under her.
+    OutlineView              outlineView();
+    std::vector<OutlineBone> outlineBones(int model) const;
+    /// A row clicked: selects what it stands for, as a click in the viewport or the tabs would —
+    /// a model (a figure becomes the one being posed), a figure's joint (@p bone), a light, or a
+    /// camera (which the Camera tab then shows). A collection selects nothing in the scene.
+    void selectOutlineItem(OutlineKind kind, int id, int bone = -1);
+    /// SEVERAL JOINTS of figure @p model selected at once (the panel's multi-selection of bone
+    /// rows): @p primary as selectOutlineItem selects a bone, and @p others with it as the joint
+    /// group (Armature's THE GROUP: what Shift+click makes in the viewport). A bone of the face
+    /// stands for the head; a finger's or a toe's joint is posed alone and joins no group (as the
+    /// primary it is selected alone).
+    void selectOutlineBones(int model, int primary, const std::vector<int>& others);
+    /// Nothing selected: no model, no light, and no camera as the panel's row.
+    void clearOutlineSelection();
+    /// The edits, each ONE undo entry and refused while a posing drag is held: a new collection
+    /// beside the others, after the last (returns its id, -1 if refused); a row renamed (an empty
+    /// name is refused); a collection taken away (what is in it goes to the first collection; never
+    /// the first one itself); one of a row's two visibility switches set; and the rows put where
+    /// the panel's drag left them (an object's placement: a collection and an order in it; a
+    /// collection's: its order among the collections, which are flat).
+    int  addOutlineCollection();
+    void renameOutlineItem(OutlineKind kind, int id, const QString& name);
+    void removeOutlineCollection(int id);
+    void setOutlineHidden(OutlineKind kind, int id, bool forRender, bool hidden);
+    /// The same switch of SEVERAL rows set at once: one undo entry for them all.
+    void setOutlineHiddenOf(const std::vector<OutlineRef>& rows, bool forRender, bool hidden);
+    void arrangeOutline(const std::vector<OutlinePlacement>& placements);
+    /// Deletes what a row stands for: a model (deleteModel), a light, a camera, a collection.
+    void deleteOutlineItem(OutlineKind kind, int id);
+    /// Deletes what SEVERAL rows stand for — in an order in which the ids named stay good (the
+    /// last of each list first; the collections last). Each as deleteOutlineItem: an undo step
+    /// each where a delete of its kind has one.
+    void deleteOutlineItems(const std::vector<OutlineRef>& rows);
+    /// Turns camera @p index to look at the subject from where it stands and focuses on it: the
+    /// JOINT selected on the figure being posed (her middle with none; the whole scene's middle
+    /// with no figure) — and makes that the camera's aim target (scenecamera.h's Keep Aimed);
+    /// focusCameraOnSubject sets the focus distance alone. Each one undo entry (or the open
+    /// bracket's). setCameraKeepAimed switches camera @p index's KEEP AIMED — switched on, it is
+    /// aimed at the subject at once — one undo entry.
     void aimCameraAtSubject(int index);
     void focusCameraOnSubject(int index);
+    void setCameraKeepAimed(int index, bool on);
+    /// A model's place among the scene's models that are attached to none (the order a project
+    /// writes them in: SceneCamera::aimModel), and the scene index of the model at such a place
+    /// (-1 for none).
+    int modelOrdinalOf(int sceneIndex) const;
+    int modelAtOrdinal(int ordinal) const;
 
     /// A SAVED MATERIAL (scene/materialfile.h; vulkanwindow_materialfile.cpp). saveMaterialFile
     /// writes the selected zone's material — its values and the files of its maps — to the `.psm`
@@ -690,6 +757,10 @@ signals:
     /// What the Rendered mode is doing, for the strip's status line ("Rendered: 48 / 128
     /// samples"); "" when the mode is off.
     void tracedStatusChanged(const QString& text);
+    /// Emitted when what outlineView() returns has changed by ANY means — an object imported or
+    /// deleted, a light or a camera added, a rename, a drag in the Scene panel, another selection,
+    /// undo, a project opened, File → New (notifyOutline, from the rendered frame).
+    void sceneOutlineChanged();
     /// Emitted when lights() or selectedLight() has changed by ANY means — the Lights tab, a drag
     /// of a marker, undo, a project opened, File → New (notifyLights, from the rendered frame).
     void lightsChanged();
@@ -717,11 +788,12 @@ signals:
     /// duplicate, move, delete, export, install — AssetManagerWidget::runFileOperation), its
     /// paths made absolute against the run's folder.
     void libraryOperationRequested(const QStringList& words);
-    /// The scripted test's `renderwindow [start]`: the Render window is wanted, as Render → Show
-    /// Render Window opens it (@p start: as Render → Render Image does, a render begun at once).
+    /// The scripted test's `renderwindow [start|show|close]`: the Render window is wanted, for
+    /// @p how (renderwindowrequest.h) — opened with nothing started (plain), as Render → Render
+    /// Image does it (start), as Render → Show Render Window does it (show), or closed (close).
     /// Its controls carry `testId`s for `ui` (render.start, render.samples …) and `uishot` saves
     /// it as <name>_render.png.
-    void renderWindowRequested(bool start);
+    void renderWindowRequested(int how);
     /// The scripted test's `ui`: one of the application's WIDGETS driven in-process — the widget
     /// is the @p index-th (in creation order) carrying the dynamic property `testId` == @p id, and
     /// @p verb is click (a button), set (a scrub field to @p value), check (a checkbox to
@@ -839,6 +911,8 @@ private:
         PostSettings     post;            // the post processing (scene/postsettings.h): a render's look, renderLook
         std::vector<SceneLight> lights;   // the light objects (scene/scenelight.h)
         std::vector<SceneCamera> cameras; // the scene cameras (scene/scenecamera.h)
+        /// The Scene panel's collections (scene/sceneoutline.h): the root, and what the user added.
+        std::vector<OutlineCollection> collections = defaultCollections();
         QString          environmentPath; // chosen HDRI (empty = the default at init)
         QString          backdropImagePath; // the image backdrop's picture ("" = none): vulkanwindow_backdrop.cpp
         std::vector<PendingImport> imports; // in request order
@@ -1009,6 +1083,12 @@ private:
     /// them to the Scene (which the viewport shades with and a render reads).
     LightingSettings viewLighting() const;
     void             pushLighting();
+    /// THE HEADLAMP (scene/headlamp.h) as the current view has it — the scene camera looked
+    /// through, in its mode, against the dials and the light objects as they stand (Automatic is
+    /// lit only where the scene has no light of its own); unlit for the viewport's own views —
+    /// and the push of it to the Scene. pushLighting and applyLights push it too.
+    Headlamp viewHeadlamp() const;
+    void     pushHeadlamp();
     /// THE VIEWPORT'S LOOK, made and handed to the renderer (vulkanwindow_post.cpp;
     /// scene/cameralook.h): the white balance and fisheye of the scene camera the viewport looks
     /// through — none for the viewport's own views. THE POST PROCESSING IS NO PART OF IT: it is
@@ -1390,7 +1470,7 @@ private:
     // snapshot carries the pins ("@pin:" rows), so undoing a pin or a drag restores the pins of
     // that moment. Every entry is an ABSOLUTE snapshot of what it replaces, never a delta.
     struct UndoEntry {
-        enum class Kind { Pose, Lighting, Material, Lights, Toon, Attachments, Cameras, Post };
+        enum class Kind { Pose, Lighting, Material, Lights, Toon, Attachments, Cameras, Post, Outline };
         Kind             kind = Kind::Pose;
         PoseSnapshot     pose;        // the pre-edit pose  (kind == Pose)
         int              figure = -1; // which model the pose / materials / attachments belong to (kind == Pose / Material / Attachments)
@@ -1408,6 +1488,10 @@ private:
         int                         cameraLooked = -1; // ... and the one the viewport looked through (-1: none)
         ToonSettings                toon;      // the pre-edit cartoon settings (kind == Toon)
         PostSettings                post;      // the pre-edit post processing (kind == Post)
+        /// The pre-edit outline (kind == Outline): the collections, every model's name and place
+        /// (by its serial: a model deleted since is passed over), and the lights' and cameras'
+        /// places by index. Shared: an entry is copied as the stacks grow.
+        std::shared_ptr<const OutlineState> outline;
         /// Entries of ONE action that touched several objects (a material preset put on a figure
         /// and the hair she wears) share a group number; undo and redo step over a group at once.
         /// 0 = an entry of its own.
@@ -1708,12 +1792,72 @@ private:
     /// The scene cameras' markers handed to the Scene: every camera but the one looked through,
     /// the tab's drawn as the selected one.
     void syncCameraMarkers();
+    /// KEEP AIMED (scenecamera.h): every camera that keeps its aim turned — and focused — at its
+    /// target as the target stands now (the joint moved by a pose, the camera moved by the user).
+    /// In place, no undo entry of its own (the aim is a function of the camera's place and the
+    /// target's, both undone where they change); the camera looked through takes the view with
+    /// it. Called by every rendered frame before it draws.
+    void syncKeptAims();
+    /// Where @p camera's aim target stands now (its model's joint, the model's middle, or its point).
+    glm::vec3 cameraAimTargetNow(const SceneCamera& camera) const;
+    /// Makes the subject Aim at Subject reads — the joint selected on the figure being posed, her
+    /// middle with none, the scene's middle with no figure — @p camera's aim target.
+    void recordCameraAimTarget(SceneCamera& camera) const;
+
+    // The made objects (vulkanwindow_create.cpp).
+    /// Makes the object @p source names ("primitive:<key>", "null:" — primitives.h) as the last
+    /// model of the scene, at the origin, unnamed and unselected: what createPrimitive /
+    /// createNull and a project's load share. Its index, or -1 (logged).
+    int createFromSource(const std::string& source);
+    /// createPrimitive's and createNull's body: the object made, named after @p baseName
+    /// (uniqueModelName), filed in the outline, selected, the document marked changed.
+    int createObject(const std::string& source, const std::string& baseName);
+    /// @p base, or "@p base 2", "@p base 3" …: the first no model of the scene is called.
+    std::string uniqueModelName(const std::string& base) const;
+
+    // The scene outline (vulkanwindow_outline.cpp): the collections live in m_deferred; a model's
+    // name and place on the Model, a light's and a camera's place in its own struct.
+    /// Everything an outline edit can change, as one value: what its undo entry holds.
+    OutlineState captureOutline() const;
+    /// Makes the outline @p state (made sound first: a slot naming no collection goes to the
+    /// root), pushes the visibility it implies and tells the panel.
+    void applyOutline(const OutlineState& state);
+    /// The tail of every outline edit: slots made sound, the visibility pushed, one undo entry
+    /// if the outline differs from @p before.
+    void finishOutlineEdit(const OutlineState& before);
+    /// Gives every model the outline has not met a name and a place (the root collection, last),
+    /// and pushes the visibility when the model list has changed. Cheap when nothing has.
+    void syncOutlineModels();
+    /// A model that a project, or an undone removal, brings back: the name it was listed under
+    /// (empty: left to syncOutlineModels) and, where @p outlined, its place and switches.
+    /// Whoever calls it hands on what is hidden afterwards (pushOutlineVisibility).
+    void restoreOutlinePlace(int modelIndex, const std::string& name, const OutlineSlot& slot, bool outlined);
+    /// What is hidden, all told, handed to those who draw: each model (its own switch, a
+    /// collection above it, a hair's figure), the Scene's copy of the lights, the camera markers.
+    void pushOutlineVisibility();
+    /// The lights as the Scene draws them: the window's list with each light's two switches made
+    /// the EFFECTIVE ones (lightsAsShown).
+    std::vector<SceneLight> shownLights() const;
+    /// The order that files a new row last in @p collection.
+    int nextOutlineOrder(int collection) const;
+    /// Tells the Scene panel when the outline or the selection has changed since it was last
+    /// told. Called where notifyLights is: every rendered frame.
+    void notifyOutline();
+    std::string outlineKey();                    // what notifyOutline compares
+    OutlineSelection outlineSelection() const;   // what is selected, as the outline names it
+    std::uint64_t m_outlineRevision = 1;         // bumped by every outline edit
+    std::uint64_t m_outlineModelsSeen = 0;       // Scene::modelsRevision as syncOutlineModels last saw it
+    std::string   m_announcedOutline;            // see notifyOutline
+    /// The camera the Scene panel has selected (-1: none): cleared when a model or a light is
+    /// selected, or the selection is. Delete then removes it.
+    int           m_outlineCamera = -1;
 
     int                      m_shownCamera = -1;  // the Camera tab's camera
     bool                     m_cameraEdit = false; // beginCameraEdit .. endCameraEdit is open
     std::vector<SceneCamera> m_preEditCameras;    // the list as the open edit found it
     std::uint64_t            m_camerasRevision = 1; // bumped with the list, the tab's camera and the view
     std::uint64_t            m_announcedCamerasRevision = 0; // see notifyCameras
+    bool                     m_announcedOwnLight = false;    // … and sceneHasOwnLight as last announced
     /// THE ORBIT'S PIVOT while the viewport looks through a camera: how far ahead of camera
     /// m_cameraPivotOf the point lies that an orbit turns about and a dolly approaches (the
     /// camera's focus distance when the view is entered; the navigation's own from then on).
@@ -1781,6 +1925,11 @@ private:
     std::shared_ptr<RenderSceneHolder> captureRenderSceneWith(OverlayBake& bake);
     /// Fills @p snapshot's lighting half (captureRenderScene and captureRenderLightingOnly share it).
     void captureRenderLighting(RenderSnapshot& snapshot) const;
+    /// Which of an object's two visibility switches a capture under way reads (the Scene panel's:
+    /// sceneoutline.h): a FINAL render's (captureRenderScene sets it for its length) leaves out
+    /// what is hidden in renders; the Rendered viewport mode's captures, which show the viewport,
+    /// what is hidden in the viewport.
+    bool m_captureForRender = false;
     /// renderStamp's memory: what a render reads, as last read, and the two stamps given for it
     /// (each moved on when its part was found changed).
     struct RenderStampModel {
@@ -1797,6 +1946,7 @@ private:
         std::uint64_t                 modelsRevision = 0; // Scene::modelsRevision: which models those addresses are
         LightingSettings              lighting;
         std::vector<SceneLight>       lights;
+        Headlamp                      headlamp; // the camera's headlamp (its direction is the view's)
         QString                       environment;
         float                         environmentScale = 1.0f;
         QString                       backdrop;
@@ -2056,7 +2206,10 @@ private:
     bool scriptPostMetric(const QString& name, double& value) const; ///< `post.<key>`.
     void scriptRenderCartoon(const QStringList& words); ///< `render <name> cartoon …`: a Cartoon render, saved (vulkanwindow_toon.cpp).
     bool scriptLampMetric(const QString& name, double& value) const; ///< `lamps`, `lampselected`, `lamp.<n>.<field>`.
+    void scriptOutline(const QStringList& words, const QString& line); ///< `outline`: the Scene panel's edits, made as the panel makes them (vulkanwindow_outline.cpp).
+    bool scriptOutlineMetric(const QString& name, double& value); ///< `outline.<quantity>` (vulkanwindow_outline.cpp).
     void scriptCamera(const QStringList& words);  ///< `camera`: the scene cameras, driven as the Camera tab drives them (vulkanwindow_cameras.cpp).
+    void scriptCreate(const QStringList& words);  ///< `create <primitive key|null>`: what the Create menu's entry does (vulkanwindow_create.cpp).
     bool scriptCameraMetric(const QString& name, double& value) const; ///< `cameras`, `camerashown`, `cameraview`, `camera.<n>.<field>`, `view`, `view.<quantity>`.
     void scriptView(const QStringList& words);    ///< `view`, `viewpick`, `viewhome`, `viewflip`, `viewdrag`, `viewwheel` (vulkanwindow_cameras.cpp).
     /// A number `expect` can assert on (vulkanwindow_script_metrics.cpp): false for a name nothing

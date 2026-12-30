@@ -578,6 +578,9 @@ bool VulkanWindow::renderCartoon(int width, int height, bool transparent, Cartoo
     const CameraLook look = renderLook();
     const CameraLook unprocessed = lookWithPost(look, postSettingsOff());
     const bool       postApplied = !(m_deferred.post == PostSettings());
+    // A RENDER's picture: what the Scene panel hides in renders is left out of it, and what it
+    // hides in the viewport alone is in it (Scene::setDrawForRender, for this draw's length).
+    const SceneRenderDraw forRender(scene());
     try {
         // (With its COMPARISON, the same view as the PBR Shaded mode draws it: the Render window's
         // Compare shows it while held. One more draw, a few hundredths of a second to a few tenths.)

@@ -71,6 +71,7 @@ LightsPanel::LightsPanel(ViewportWidget* viewport, QWidget* parent) : QWidget(pa
 
 double LightsPanel::fieldValue(const SceneLight& light, Field which) {
     switch (which) {
+    case Temperature: return light.temperatureK;
     case Intensity: return light.intensity;
     case Radius: return light.radius * 100.0;
     case Cone: return light.coneDeg;
@@ -90,6 +91,7 @@ double LightsPanel::fieldValue(const SceneLight& light, Field which) {
 void LightsPanel::setFieldValue(SceneLight& light, Field which, double value) {
     const float v = static_cast<float>(value);
     switch (which) {
+    case Temperature: light.temperatureK = v; break;
     case Intensity: light.intensity = v; break;
     case Radius: light.radius = v / 100.0f; break;
     case Cone: light.coneDeg = v; break;
@@ -138,6 +140,11 @@ void LightsPanel::addRow(QFormLayout* form, Field which, const QString& label, c
         row.box->setScrubSpan(400.0); // a sweep of the box is four metres: a light is placed, not flung
     } else if (which == Turn || which == Tilt) {
         row.box->setOrigin(0.0);
+    } else if (which == Temperature) {
+        // (The fill from the neutral 5500 K: a warm light fills to the left, a cool one to the right;
+        // a sweep of the box is 6000 K.)
+        row.box->setOrigin(kNeutralTemperatureK);
+        row.box->setScrubSpan(6000.0);
     } else if (which == Width || which == Height) {
         // (The step grid on round numbers: from the rows' minimum of 1 cm a scrub in steps of 5
         // walked 76, 81, 86 from the default 80. Anchored at 0: 75, 80, 85. The fill is unchanged.)
@@ -296,15 +303,20 @@ void LightsPanel::buildLightGroup(QVBoxLayout* details) {
     connect(m_enabled, &QCheckBox::toggled, this, [this](bool on) { editSelected([on](SceneLight& l) { l.enabled = on; }); });
     light->addRow(m_enabled);
 
+    addRow(light, Temperature, tr("Temperature (K)"),
+           tr("The color temperature of the light, in kelvin: 5500 is white daylight, lower is warmer (a tungsten lamp "
+              "3200, a candle 1900), higher cooler (a cloudy sky 6500, shade 7500). The Gel below colors it further."),
+           kTemperatureMinK, kTemperatureMaxK, 100.0, 0);
     m_color = colorswatch::makeSwatch();
-    m_color->setToolTip(tr("The light's color"));
+    m_color->setToolTip(tr("The light's gel: the color of a filter over it. White lets the Temperature's color "
+                           "through as it is."));
     m_color->setProperty("testId", QStringLiteral("lights.color"));
     connect(m_color, &QPushButton::clicked, this, &LightsPanel::pickColor);
     auto* colorRestore = propertyrows::makeRestoreButton();
-    colorRestore->setToolTip(tr("Back to white"));
+    colorRestore->setToolTip(tr("Back to white: no gel"));
     connect(colorRestore, &QToolButton::clicked, this, [this]() { editSelected([](SceneLight& l) { l.color = SceneLight().color; }); });
     QWidget* colorField = propertyrows::rowWithRestore(m_color, colorRestore);
-    light->addRow(tr("Color"), colorField);
+    light->addRow(tr("Gel"), colorField);
     m_labelColumn.add(qobject_cast<QLabel*>(light->labelForField(colorField)));
 
     addRow(light, Intensity, tr("Intensity"),

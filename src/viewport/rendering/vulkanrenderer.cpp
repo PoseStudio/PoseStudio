@@ -210,6 +210,10 @@ void VulkanRenderer::addSplatModel(const SplatData& data, const glm::mat4& trans
     m_scene->addSplatModel(data, transform);
 }
 
+void VulkanRenderer::addNullModel() {
+    m_scene->addNullModel();
+}
+
 void VulkanRenderer::deleteModel(std::size_t index) {
     // The model's buffers and descriptor sets may be referenced by command buffers still in
     // flight; wait for the device to finish before the scene frees them.

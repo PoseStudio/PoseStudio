@@ -1,0 +1,83 @@
+/**
+ * @file _scene.qss
+ * @brief Styling for the Scene panel (src/outliner/scenepanel.cpp) above the side panel's tabs:
+ *        its band, its header row (the title, the sort picker, New Collection), the tree's box
+ *        and the box a row's name is typed in.
+ *
+ * THE ROWS THEMSELVES — the icons, the names, the eye and the picture, the selection and hover
+ * fills, the branch arrows, the drop line — are PAINTED by the panel (colors at the top of
+ * scenepanel.cpp, the icons in sceneicons.cpp), not styled here: no ::item or ::branch rule
+ * belongs in this file (a rule on either hands the rows' painting to the style sheet engine).
+ */
+
+/* =========================================================================
+   [ THE PANEL + ITS HEADER ]
+   ========================================================================= */
+
+#ScenePanel {
+    background-color: #252627;      /* the tabs' pane (global.qss) */
+    border-bottom: 1px solid #121212;
+}
+
+#SceneTitle {
+    color: #cfcfd2;
+    font-size: 13px;
+    font-weight: bold;
+    padding-left: 2px;
+}
+
+/* The sort picker: the properties tabs' picker field (#EnvironmentHdriButton), a size smaller. */
+#SceneSort {
+    background-color: #2a2b2d;
+    color: #d0d0d3;
+    border: 1px solid #4a4b4d;
+    border-radius: 4px;
+    padding: 2px 22px 2px 6px;
+    min-height: 18px;
+    font-size: 12px;
+    text-align: left;
+}
+#SceneSort:hover { border-color: #5b87cc; }
+#SceneSort::menu-indicator {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    right: 6px;
+}
+
+#SceneNewCollection {
+    background-color: #2a2b2d;
+    color: #d0d0d3;
+    border: 1px solid #4a4b4d;
+    border-radius: 4px;
+    padding: 2px 10px;
+    min-height: 18px;
+    font-size: 12px;
+}
+#SceneNewCollection:hover {
+    background-color: #314D7A;
+    color: #ffffff;
+}
+
+/* =========================================================================
+   [ THE TREE ]
+   ========================================================================= */
+
+#SceneTree {
+    background-color: #1f2022;
+    border: 1px solid #3a3b3d;
+    border-radius: 4px;
+    outline: none;                  /* no dotted focus ring */
+    color: #e0e0e0;
+    font-size: 12px;
+}
+
+/* A row's name while it is typed. */
+#SceneNameEditor {
+    background-color: #17181a;
+    color: #ffffff;
+    border: 1px solid #5b87cc;
+    border-radius: 2px;
+    padding: 0 3px;
+    font-size: 12px;
+    selection-background-color: #314D7A;
+}

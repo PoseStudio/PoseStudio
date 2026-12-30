@@ -17,7 +17,8 @@ struct SceneLightUbo {
     vec4 position;  // xyz = where it is (world); w = its kind (0 point, 1 spot, 2 area, 3 sun)
     vec4 direction; // xyz = the way it shines (unit); w = the least squared distance it is evaluated at
     vec4 color;     // rgb = color × intensity (the irradiance a metre away); w = a spot's cos(half cone)
-    vec4 params;    // x = a spot's edge: 1 / ((1 - cos half cone) × blend)
+    vec4 params;    // x = a spot's edge: 1 / ((1 - cos half cone) × blend); y = the share of its
+                    // highlights LEFT OUT (0 for a light object; 1 - a camera headlamp's specular share)
 };
 const int kSceneLights = 8;
 

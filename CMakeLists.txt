@@ -472,6 +472,10 @@ add_executable(
     src/properties/materialpanel_build.cpp   # ... its construction: sections, rows, the texture slots' names and places
     src/properties/materialpanel_slots.cpp   # ... its texture slots: thumbnails, their menu and file dialog
     src/properties/materialpanel_files.cpp   # ... its material files: Save (with the icon), Import, apply
+    src/outliner/scenepanel.cpp          # THE SCENE PANEL above the side tabs: collections, objects, bones; eye + render switches
+    src/outliner/scenepanel.h
+    src/outliner/sceneicons.cpp          # ... its icons, drawn (a kind's, the eye, the picture, the branch arrow)
+    src/outliner/sceneicons.h
     src/properties/materiallist.cpp      # ... its list of the object's materials: balls, names, eyes, multi-select
     src/properties/materiallist.h
     src/properties/materialthumbbutton.h # the tab's map thumbnail button (image + frame + hover preview)
@@ -584,6 +588,8 @@ add_executable(
     src/viewport/vulkanwindow_input.cpp   # mouse/wheel/key routing + the object context menu
     src/viewport/vulkanwindow_camera.cpp  # the views: Perspective, the six flat views, a scene camera; each remembers where it stands
     src/viewport/vulkanwindow_cameras.cpp # the scene cameras: the list as an undoable edit, navigation through one, the scripts' `camera`
+    src/viewport/vulkanwindow_create.cpp  # the Create menu: a primitive or a null made in the scene (and made again by a project)
+    src/viewport/vulkanwindow_outline.cpp # the scene outline: collections, names, order and visibility of every object (the Scene panel's side)
     src/viewport/vulkanwindow_ik.cpp      # the FBIK drag loop, the ground fall
     src/viewport/vulkanwindow_pose.cpp    # pose utilities, pins, pose files, delete, the dials + mouse mode
     src/viewport/vulkanwindow_undo.cpp    # the undo / redo stack: every kind of edit applied (swapUndoEntry)
@@ -618,6 +624,7 @@ add_executable(
     src/viewport/vulkanwindow_script_detail.h     # ... what those three share (private to them)
     src/viewport/ikscript.h               # its state (null unless enabled)
     src/viewport/viewpreset.h             # the named camera views (strip <-> window vocabulary)
+    src/viewport/renderwindowrequest.h    # what the Render window is wanted for (viewport -> shell)
     src/viewport/modelimportservice.cpp   # an import's orchestration: parse -> texture decode -> bakes -> GPU upload
     src/viewport/modelimportservice.h
     src/viewport/texturedecode.cpp        # the texture decode layer: QImage decodes, the derived maps, the gutter fill
@@ -818,7 +825,11 @@ add_executable(
     src/viewport/scene/meshdisplace.cpp  # DISPLACEMENT: a posed mesh subdivided and moved by its displacement map, for a render
     src/viewport/scene/meshdisplace.h
     src/viewport/scene/uvtransform.h     # a material's UV transform on the CPU (displacement, the built-in material ball)
+    src/viewport/scene/primitives.cpp    # THE PRIMITIVES: the Create menu's shapes (cube … cyclorama) as model data
+    src/viewport/scene/primitives.h
     src/viewport/scene/scenecamera.h     # a scene camera (placement, lens, depth of field, exposure) and its shared rules
+    src/viewport/scene/headlamp.h        # THE HEADLAMP: what a camera's headlamp lights the scene with now (header-only)
+    src/viewport/scene/colortemperature.h # a light's color temperature: the black body's color, neutral at 5500 K (header-only)
     src/viewport/scene/cameralook.cpp    # THE CAMERA'S LOOK: white balance and lens effects on a finished picture (Qt-free)
     src/viewport/scene/cameralook.h
     src/viewport/scene/postsettings.h    # THE POST PROCESSING's settings: color, grading, lens effects, bloom, enhancement, grain (header-only)
@@ -995,6 +1006,7 @@ target_include_directories(PoseStudio PRIVATE
     src/assets
     src/widgets
     src/properties
+    src/outliner
     src/render
     src/render/enhance
     src/render/monitor

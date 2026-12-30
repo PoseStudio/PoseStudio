@@ -557,6 +557,12 @@ void VulkanWindow::deleteSelectedObject() {
         removeLight(scene().selectedLight()); // the selection is a light: it goes (one undo entry)
         return;
     }
+    if (scene().selectedModelIndex() < 0 && m_outlineCamera >= 0) {
+        const int camera = m_outlineCamera; // the Scene panel's selection is a camera: it goes
+        m_outlineCamera = -1;
+        removeCamera(camera);
+        return;
+    }
     deleteModel(scene().selectedModelIndex());
 }
 
@@ -591,6 +597,30 @@ void VulkanWindow::eraseModel(int index) {
         return;
     }
     softTailModelRemoved(index); // (the soft tail's indices follow the models')
+    // A camera aimed at a model knows it by its place among the models attached to none
+    // (SceneCamera::aimModel): one aimed at this model is aimed at the last place it had from now
+    // on, and one aimed at a model after it follows its model's new place — in the scene's
+    // cameras and in every camera snapshot of the history. (An attached piece has no place.)
+    const int ordinal = modelOrdinalOf(index);
+    const auto followOrdinals = [ordinal](std::vector<SceneCamera>& cameras) {
+        for (SceneCamera& camera : cameras) {
+            if (camera.aimModel == ordinal) {
+                camera.aimModel = -1;
+            } else if (camera.aimModel > ordinal) {
+                --camera.aimModel;
+            }
+        }
+    };
+    if (ordinal >= 0) {
+        followOrdinals(m_deferred.cameras);
+        for (std::vector<UndoEntry>* stack : {&m_undoStack, &m_redoStack}) {
+            for (UndoEntry& e : *stack) {
+                if (e.kind == UndoEntry::Kind::Cameras) {
+                    followOrdinals(e.cameras);
+                }
+            }
+        }
+    }
     m_renderer->deleteModel(static_cast<std::size_t>(index));
     // THE HISTORY KEEPS WHAT IS NOT THE DELETED MODEL'S. Its own entries — its poses, its
     // material edits — are meaningless now and go; an entry of a model listed after it follows

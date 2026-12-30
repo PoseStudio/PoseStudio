@@ -83,7 +83,7 @@ bool OutlinePass::record(VkCommandBuffer cmd, const Camera& camera, uint32_t fra
 
     setFullViewport(cmd, extent);
 
-    if (SplatCloud* cloud = selected.splats()) {
+    if (SplatCloud* cloud = selected.hiddenNow() ? nullptr : selected.splats()) {
         // The cloud's quads through the camera UBO (set 0; this frame's values — the scene pass
         // writes the slot before the GPU executes either pass) in this view's far-first order.
         // The order is the photo pass's own (the same slot, sorted here if stale, so the pass

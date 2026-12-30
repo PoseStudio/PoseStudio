@@ -36,7 +36,7 @@ A Cartoon render needs no render engine installed. It is made by the viewport's 
 
 ## The Cartoon tab
 
-The Cartoon tab is a tab of the **Render window** (in earlier versions it was a tab of the main window's side panel): open it with **Render → Cartoon Settings…**, or from the tab column at the Render window's right. The window can stay open beside the main one while you work: the viewport's Cartoon Shaded mode shows every change as you make it.
+The Cartoon tab is a tab of the **Render window** (in earlier versions it was a tab of the main window's side panel): open it with **Render → Cartoon Settings…** (opening a closed window, that makes a Cartoon render of the scene at once), or from the tab column at the Render window's right. The window can stay open beside the main one while you work: the viewport's Cartoon Shaded mode shows every change as you make it.
 
 The tab's settings are what both the viewport mode and a render draw. They belong to the scene: they are saved in a [project](project-files.md), return to their defaults with **File → New**, and every change can be undone. Each row has a small button that puts it back to its default; **Restore Defaults** does so for the whole tab.
 

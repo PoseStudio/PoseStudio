@@ -147,7 +147,7 @@ void dumpMeshes(const char* path, const ModelData& data, const IkRig* rig) {
 Model::Model(VulkanContext& context, const ModelData& data, VkDescriptorSetLayout materialSetLayout,
              VkDescriptorSetLayout poseSetLayout, const VulkanTexture& fallbackDiffuse,
              const VulkanTexture& fallbackNormal, Model* attachTo)
-    : m_fitBasis(data.fitBasis) {
+    : m_fitBasis(data.fitBasis), m_backdrop(data.backdrop), m_floorLift(data.floorLift) {
     // THE ORDER IS LOAD-BEARING. Each step needs the ones before it:
     //   1. the bounds and the descriptor pool (sized by the non-empty meshes);
     //   2. the armature, its body mesh sample, its rig and its soft-body setup — before the
@@ -538,6 +538,16 @@ Model::Model(VulkanContext& context, const SplatData& data, VkDescriptorSetLayou
     m_armature.build({});
 }
 
+Model::Model(NullObject) {
+    // A null: nothing to draw. Its box is what a click and Frame Selected read; a static
+    // armature carries its transform, as a splat scene's does.
+    m_null = true;
+    m_boundsMin = glm::vec3(-kNullHalfSize);
+    m_boundsMax = glm::vec3(kNullHalfSize);
+    m_hasBounds = true;
+    m_armature.build({});
+}
+
 // The pool frees every set it issued; the meshes (textures + buffers) and the pose buffers are
 // freed as members before it (reverse declaration order). The device is idle by the time a
 // Model dies (Scene waits before tearing models down), so nothing in flight references them.
@@ -624,7 +634,7 @@ void Model::bindPose(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t setI
 
 void Model::recordShaded(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex,
                          MeshDrawKind kind, MeshFilter filter, bool highlight) {
-    if (m_meshes.empty()) {
+    if (m_meshes.empty() || m_hiddenNow) { // (hidden in the Scene panel: drawn in no pass)
         return;
     }
     // Set 2 = this frame slot's pose data (shared by all this model's meshes), uploaded first if
@@ -646,7 +656,7 @@ void Model::recordShaded(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t 
 
 void Model::recordPositionOnly(VkCommandBuffer cmd, VkPipelineLayout layout,
                                const glm::mat4& viewProj, uint32_t frameIndex, MeshFilter filter) {
-    if (m_meshes.empty()) {
+    if (m_meshes.empty() || m_hiddenNow) {
         return;
     }
     // The position-only pipelines' only set (index 0) is the pose layout — the same set object
@@ -1145,6 +1155,9 @@ void Model::refreshAttachmentOcclusion() {
 
 void Model::recordCutoutCards(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, CardCut rule,
                               bool highlight, bool skipEyeDressing) {
+    if (m_hiddenNow) {
+        return;
+    }
     bool bound = false;
     const int selected = highlight ? m_armature.highlightBone() : -1;
     const int twin = highlight ? m_armature.selectedHighlightTwin() : -1;
@@ -1170,7 +1183,7 @@ void Model::recordDepthFill(VkCommandBuffer cmd, VkPipelineLayout layout, uint32
 }
 
 void Model::recordDepthCutout(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex, bool fine) {
-    if (m_transparentMeshes.empty()) {
+    if (m_transparentMeshes.empty() || m_hiddenNow) {
         return;
     }
     bindPose(cmd, layout, 2, frameIndex);
@@ -1190,6 +1203,9 @@ void Model::recordShadow(VkCommandBuffer cmd, VkPipelineLayout layout,
 
 void Model::recordShadowCards(VkCommandBuffer cmd, VkPipelineLayout layout,
                               const glm::mat4& lightViewProj, uint32_t frameIndex) {
+    if (m_hiddenNow) {
+        return;
+    }
     bool      bound = false;
     glm::mat4 toLight(1.0f);
     for (const Mesh* mesh : m_transparentMeshes) {
@@ -1213,6 +1229,9 @@ void Model::recordSilhouette(VkCommandBuffer cmd, VkPipelineLayout layout,
 }
 
 void Model::recordMaskedSilhouette(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t frameIndex) {
+    if (m_hiddenNow) {
+        return;
+    }
     bool              bound = false;
     const glm::mat4& transform = m_armature.transform();
     for (const Mesh& mesh : m_meshes) {
@@ -1376,7 +1395,7 @@ bool Model::eyeInsideSplatBox(const Ray& ray) const {
 }
 
 bool Model::intersectRay(const Ray& ray, float& tOut) const {
-    if (!m_hasBounds) {
+    if (!m_hasBounds || m_hiddenViewport) { // (hidden in the Scene panel: no click finds it)
         return false;
     }
     if (m_attached) {
@@ -1416,7 +1435,16 @@ bool Model::intersectRay(const Ray& ray, float& tOut) const {
 }
 
 bool Model::groundGap(float& lowestY) const {
-    return m_ground.lowestY(m_armature, m_boundsMin, m_boundsMax, m_hasBounds, lowestY);
+    if (m_null) {
+        // A null stands on the floor with its ORIGIN on it, not its click box's underside.
+        lowestY = m_armature.transform()[3].y;
+        return true;
+    }
+    if (!m_ground.lowestY(m_armature, m_boundsMin, m_boundsMax, m_hasBounds, lowestY)) {
+        return false;
+    }
+    lowestY -= m_floorLift; // (a made floor lies a hair over the grid, and is grounded there)
+    return true;
 }
 
 bool Model::hairLowestY(float& lowestY) const {
@@ -1424,18 +1452,29 @@ bool Model::hairLowestY(float& lowestY) const {
 }
 
 bool Model::pickSurface(const Ray& ray, float& tOut, glm::vec3& hitWorld, int& bone, int* mesh) const {
-    return m_ground.pickSurface(m_armature, ray, tOut, hitWorld, bone, mesh);
+    return !m_hiddenViewport && m_ground.pickSurface(m_armature, ray, tOut, hitWorld, bone, mesh);
 }
 
 bool Model::pickSurfaceSpan(const Ray& ray, float& tIn, float& tOut, int& bone, int* exitBone) const {
-    return m_ground.pickSurfaceSpan(m_armature, ray, tIn, tOut, bone, exitBone);
+    return !m_hiddenViewport && m_ground.pickSurfaceSpan(m_armature, ray, tIn, tOut, bone, exitBone);
 }
 
 bool Model::pickExact(const Ray& ray, ModelHit& hit) const {
     hit = ModelHit{};
     const float length = glm::length(ray.direction);
-    if (length < 1.0e-9f) {
+    if (length < 1.0e-9f || m_hiddenViewport) {
         return false;
+    }
+    if (m_null) {
+        // A null has no surface: the cursor is on it where it is on the box about its origin.
+        // It hides nothing behind it (tSolid stays at "nothing does"), so a joint behind its
+        // marker is still a joint's click.
+        float t = 0.0f;
+        if (!intersectRay(ray, t)) {
+            return false;
+        }
+        hit.t = t * length; // (intersectRay's parameter is along the ray as given; t here is along its unit direction)
+        return true;
     }
     if (m_splats) {
         // (From inside its box a splat scene is the place the user stands in: see intersectRay.)

@@ -189,7 +189,7 @@ void AssetManagerWidget::refreshAssetManager() {
     dirModel->clear();
     resetGridView();
 
-    buildTreeSections();                           // Search Results, Favorites, Collections
+    buildTreeSections();                           // Search Results, Favorites (with its folders)
     const bool rootsChanged = addLibraryRoots();   // the library roots, read once for every consumer
     restoreSearchResults(state);                   // an active search comes back with its results
     restoreTreeState(state);                       // expanded rows, the selection, the grid's source
@@ -272,26 +272,22 @@ void AssetManagerWidget::buildTreeSections() {
     dirModel->appendRow(searchSeparatorItem);
 
     // ---------------------------------------------------------
-    // 3. Build Favorites Root (a flat container of favorited asset items; no children in the
-    //    tree: clicking it lists those items in the grid)
+    // 3. Build Favorites Root: its own favorited asset items (clicking it lists them in the
+    //    grid) and, as its rows, the user's FOLDERS of favorites, nested at any depth — the
+    //    collections of the database. (FAVORITES AND COLLECTIONS ARE ONE, 2026-12-29, the user:
+    //    "Collections and Favorites are a bit redundant, lets combine the functionality into a
+    //    single Favorites node that allows creating subfolders". Until then the collections had
+    //    a "Collections" root of their own below the Favorites.)
     // ---------------------------------------------------------
     favoritesRootItem = new QStandardItem(tr("Favorites"));
     favoritesRootItem->setData(AssetNode::FAVORITES_ROOT, Qt::UserRole);
     favoritesRootItem->setFlags(favoritesRootItem->flags() & ~Qt::ItemIsEditable);
     dirModel->appendRow(favoritesRootItem);
 
-    // ---------------------------------------------------------
-    // 4. Rebuild Collections Root
-    // ---------------------------------------------------------
-    collectionsRootItem = new QStandardItem(tr("Collections"));
-    collectionsRootItem->setData(AssetNode::COLLECTIONS_ROOT, Qt::UserRole);
-    collectionsRootItem->setFlags(collectionsRootItem->flags() & ~Qt::ItemIsEditable);
-    dirModel->appendRow(collectionsRootItem);
-
     loadCollectionsTree();
 
     // ---------------------------------------------------------
-    // 5. Build Visual Separator
+    // 4. Build Visual Separator
     // ---------------------------------------------------------
     QStandardItem *separatorItem = new QStandardItem();
     separatorItem->setData(AssetNode::SEPARATOR, Qt::UserRole);
@@ -464,7 +460,7 @@ void AssetManagerWidget::loadCollectionsTree() {
             build(colItem, row->id); // recurse into this collection's own sub-collections
         }
     };
-    build(collectionsRootItem, 0);
+    build(favoritesRootItem, 0); // (the top-level collections are the Favorites' folders)
 }
 
 QStandardItem* AssetManagerWidget::makeCollectionItem(int collectionId, const QString& name) const {
@@ -475,10 +471,10 @@ QStandardItem* AssetManagerWidget::makeCollectionItem(int collectionId, const QS
 }
 
 QStandardItem* AssetManagerWidget::findCollectionTreeItem(int collectionId) const {
-    // Collection rows live only under the Collections root, so the walk starts there rather
-    // than at the tree's root (which would also descend every loaded library folder).
+    // Collection rows live only under the Favorites root, so the walk starts there rather than
+    // at the tree's root (which would also descend every loaded library folder).
     auto* self = const_cast<AssetManagerWidget*>(this);
-    const QModelIndex collRootProxy = proxyIndexOf(collectionsRootItem);
+    const QModelIndex collRootProxy = proxyIndexOf(favoritesRootItem);
     const QModelIndex found = self->findProxyIndexByPath(collRootProxy, AssetNode::collectionPath(collectionId));
     return found.isValid() ? dirModel->itemFromIndex(proxyModel->mapToSource(found)) : nullptr;
 }
@@ -501,7 +497,7 @@ QList<QPair<int, QString>> AssetManagerWidget::collectionPathList() const {
                 walk(child, path);
             }
         };
-    if (collectionsRootItem) walk(collectionsRootItem, QString());
+    if (favoritesRootItem) walk(favoritesRootItem, QString());
 
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
         return a.second.compare(b.second, Qt::CaseInsensitive) < 0;
@@ -510,14 +506,15 @@ QList<QPair<int, QString>> AssetManagerWidget::collectionPathList() const {
 }
 
 /**
- * @brief Walks a tree item's ancestor chain to determine whether it lives under the Search
- *        Results, Favorites or Collections branch (Collection rows have no folder children
- *        since 0.1.3, so a tree FOLDER row is never in the Collection context; grid items of
- *        a displayed collection are).
+ * @brief Walks a tree item's ancestor chain to determine whether it is a folder of the
+ *        Favorites (a collection: Collection), the Favorites row itself, or lives under the
+ *        Search Results branch (Collection rows have no physical folder children since 0.1.3,
+ *        so a tree FOLDER row is never in the Collection context; grid items of a displayed
+ *        collection are).
  */
 AssetManagerWidget::BrowseContext AssetManagerWidget::contextForTreeItem(QStandardItem* item) const {
     while (item) {
-        if (item == collectionsRootItem) return BrowseContext::Collection;
+        if (AssetNode::isCollection(item->data(Qt::UserRole).toString())) return BrowseContext::Collection;
         if (item == searchResultsRootItem) return BrowseContext::SearchResults;
         if (item == favoritesRootItem) return BrowseContext::Favorites;
         item = item->parent();
@@ -553,7 +550,7 @@ void AssetManagerWidget::onTreeExpanded(const QModelIndex &proxyIndex) {
     QStandardItem *item = dirModel->itemFromIndex(sourceIndex);
 
     if (!item || !item->hasChildren()) return;
-    if (item == collectionsRootItem || item == searchResultsRootItem) return;
+    if (item == favoritesRootItem || item == searchResultsRootItem) return;
 
     // =========================================================================
     // STANDARD PHYSICAL FOLDER LOGIC
@@ -589,8 +586,8 @@ void AssetManagerWidget::onTreeExpanded(const QModelIndex &proxyIndex) {
 void AssetManagerWidget::onFolderSelected(const QModelIndex &proxyIndex) {
     const QString folderPath = proxyIndex.data(Qt::UserRole).toString();
 
-    // Section headers toggle on click instead of showing anything.
-    if (folderPath == AssetNode::COLLECTIONS_ROOT || folderPath == AssetNode::SEARCH_ROOT) {
+    // The Search Results header toggles on click instead of showing anything.
+    if (folderPath == AssetNode::SEARCH_ROOT) {
         bool isExpanded = dirTreeView->isExpanded(proxyIndex);
         dirTreeView->setExpanded(proxyIndex, !isExpanded);
         return;
@@ -892,9 +889,9 @@ void AssetManagerWidget::navigateToLibraryRoot(const QString& libraryPath) {
 }
 
 void AssetManagerWidget::navigateToCollectionNode(int collectionId, bool enterEditMode) {
-    // Expand the Collections root first: a collapsed root's descendants have no visual rows to
+    // Expand the Favorites root first: a collapsed root's descendants have no visual rows to
     // scroll to or edit.
-    const QModelIndex collRootProxy = proxyIndexOf(collectionsRootItem);
+    const QModelIndex collRootProxy = proxyIndexOf(favoritesRootItem);
     if (collRootProxy.isValid() && !dirTreeView->isExpanded(collRootProxy))
         dirTreeView->expand(collRootProxy);
 
@@ -941,15 +938,23 @@ void AssetManagerWidget::navigateToCollectionAssetItem(int collectionId, const Q
 //   refresh <x> | state <x>            a full refresh | nothing: just the log line
 //   openfile <file>                    the file opened as a double-click opens it (openWithinApp):
 //                                      logs whether PoseStudio took it
+//   favorite <file>                    the file added to the Favorites' own list ("Add To Favorites")
+//   newfolder <name>                   a folder of the Favorites made — inside the folder shown, or
+//                                      at the top ("New Folder" / "New Subfolder") — and shown
+//   showfolder <name>                  the Favorites folder of that name shown (the first found)
+//   filein <file>                      the file filed into the folder shown ("Add To Favorites
+//                                      Folder" with that folder)
+//   moveto <file> <name|favorites>     the file moved from what is shown (the Favorites' list, or
+//                                      a folder) to that folder or the Favorites' list ("Move To")
 //
 // The runner makes every argument a path in the run's folder (it knows only file operations);
-// <x> is anything.
+// <x> is anything, and a <name> is the path's file name.
 //
-// NO STEP WRITES THE DATABASE YET. That was on purpose while a scripted run read and wrote
-// the USER'S OWN database (a step that made a collection or a favorite would have left it in the
-// user's browsers). Since 2026-12-01 an isolated run works on a private copy of it, held in
-// memory (RunMode::isolated, core/database.h): steps for the collections — made, filed into,
-// renamed, deleted — can be added here without reaching the user's file.
+// THE STEPS THAT WRITE THE DATABASE (2026-12-29: the Favorites' folders): a scripted run works on
+// a private copy of the user's database, held in memory (RunMode::isolated, core/database.h), so
+// nothing a step files reaches the user's browsers. Every step's log line is followed by the state
+// line, and the state sets two `testValue`s the scripts read: the tree's (`library.tree`) is the
+// current row's own row count, the grid's (`library.grid`) the number of items it shows.
 bool AssetManagerWidget::runBrowserStep(const QStringList& words) {
     const QString op = words.value(0).toLower();
     const QString path = words.value(1);
@@ -981,6 +986,52 @@ bool AssetManagerWidget::runBrowserStep(const QStringList& words) {
                      qPrintable(path));
         std::fflush(stderr);
         return true;
+    } else if (op == QLatin1String("favorite")) {
+        const bool added = AssetDb::addFavorite(path);
+        if (m_currentFolderPath == AssetNode::FAVORITES_ROOT) refreshCurrentView();
+        std::fprintf(stderr, "[ikscript]   asset favorite: %s %s\n", added ? "added" : "NOT added", qPrintable(path));
+    } else if (op == QLatin1String("newfolder")) {
+        // Inside the folder shown, as its menu's "New Subfolder"; else at the top, as the
+        // Favorites row's "New Folder". Named, as the inline editor would name it.
+        const int parent = std::max(AssetNode::collectionId(m_currentFolderPath), 0);
+        const QString name = QFileInfo(path).fileName();
+        const int id = createCollection(newCollectionName(name, parent), parent);
+        if (id > 0) navigateToCollectionNode(id);
+        std::fprintf(stderr, "[ikscript]   asset newfolder: %s \"%s\" (in %d)\n", id > 0 ? "made" : "NOT made", qPrintable(name), parent);
+    } else if (op == QLatin1String("showfolder")) {
+        const QString name = QFileInfo(path).fileName();
+        const auto folders = collectionPathList();
+        const auto it = std::find_if(folders.cbegin(), folders.cend(), [&](const QPair<int, QString>& f) {
+            return f.second == name || f.second.endsWith(QStringLiteral(" / ") + name);
+        });
+        if (it != folders.cend()) navigateToCollectionNode(it->first);
+        std::fprintf(stderr, "[ikscript]   asset showfolder: %s \"%s\"\n", it != folders.cend() ? "shown" : "NOT FOUND", qPrintable(name));
+    } else if (op == QLatin1String("filein")) {
+        const int id = AssetNode::collectionId(m_currentFolderPath);
+        const bool filed = id > 0 && addAssetToCollection(path, id);
+        if (filed) refreshCurrentView();
+        std::fprintf(stderr, "[ikscript]   asset filein: %s %s\n", filed ? "filed" : "NOT filed", qPrintable(path));
+    } else if (op == QLatin1String("moveto")) {
+        // What the asset menu's "Move To" entry runs (addCollectionFilingMenus).
+        AssetDb::Filing from;
+        if (m_currentFolderPath == AssetNode::FAVORITES_ROOT) from.favorites = true;
+        else from.collectionId = AssetNode::collectionId(m_currentFolderPath);
+        const QString name = QFileInfo(words.value(2)).fileName();
+        AssetDb::Filing to;
+        if (name.compare(QLatin1String("favorites"), Qt::CaseInsensitive) == 0) {
+            to.favorites = true;
+        } else {
+            for (const auto& [id, folder] : collectionPathList())
+                if (folder == name || folder.endsWith(QStringLiteral(" / ") + name)) { to.collectionId = id; break; }
+        }
+        const bool moved = (from.favorites || from.collectionId > 0) && (to.favorites || to.collectionId > 0)
+                        && AssetDb::moveItem(path, from, to);
+        if (moved) {
+            if (from.collectionId > 0) refreshCollectionNode(from.collectionId);
+            if (to.collectionId > 0) refreshCollectionNode(to.collectionId);
+            refreshCurrentView();
+        }
+        std::fprintf(stderr, "[ikscript]   asset moveto: %s %s -> %s\n", moved ? "moved" : "NOT moved", qPrintable(path), qPrintable(name));
     } else if (op != QLatin1String("state")) {
         return false;
     }
@@ -999,6 +1050,8 @@ bool AssetManagerWidget::runBrowserStep(const QStringList& words) {
     QStandardItem* current = currentTreeItem();
     QStringList children; // the current row's own rows, as the tree lists them
     for (int i = 0; current && i < current->rowCount(); ++i) children << current->child(i)->text();
+    dirTreeView->setProperty("testValue", static_cast<double>(children.size()));
+    assetListWidget->setProperty("testValue", static_cast<double>(assetListWidget->count()));
     QString title = titleLabel->text();
     title.remove(QRegularExpression(QStringLiteral("<[^>]*>"))).replace(QStringLiteral("&nbsp;"), QString());
     std::fprintf(stderr, "[ikscript]   browser %s: shown=%s current=%s context=%s items=%d title=\"%s\" rows=[%s]\n", qPrintable(op),

@@ -39,7 +39,6 @@ AssetFolderProxyModel::AssetFolderProxyModel(QAbstractItemModel* source, QObject
     , m_maxHitChecksInFlight(qBound(1, QThread::idealThreadCount() / 2, 2))
     , m_searchIcon(QStringLiteral(":/resources/icons/search.png"))
     , m_searchDisabledIcon(QStringLiteral(":/resources/icons/search-d.png"))
-    , m_collectionsIcon(QStringLiteral(":/resources/icons/collections.png"))
     , m_favoritesIcon(QStringLiteral(":/resources/icons/favorite.png"))
     , m_subCollectionIcon(QStringLiteral(":/resources/icons/sub-collection.png"))
     , m_folderFullIcon(QStringLiteral(":/resources/icons/folder-full.png"))
@@ -236,10 +235,6 @@ QVariant AssetFolderProxyModel::data(const QModelIndex &proxyIndex, int role) co
         }
         return QIdentityProxyModel::data(proxyIndex, role);
     }
-    if (path == AssetNode::COLLECTIONS_ROOT) {
-        if (role == Qt::DecorationRole) return m_collectionsIcon;
-        return QIdentityProxyModel::data(proxyIndex, role);
-    }
     if (path == AssetNode::FAVORITES_ROOT) {
         if (role == Qt::DecorationRole) return m_favoritesIcon;
         return QIdentityProxyModel::data(proxyIndex, role);
@@ -286,8 +281,8 @@ QVariant AssetFolderProxyModel::data(const QModelIndex &proxyIndex, int role) co
 // =============================================================================
 
 /**
- * @brief Only Collection rows are draggable; only Collection rows and the Collections root
- *        accept drops. Every other row (physical folders/roots, Search Results, Favorites,
+ * @brief Only Collection rows (the Favorites' folders) are draggable; only Collection rows and
+ *        the Favorites row (the top level) accept drops. Every other row (physical folders/roots, Search Results, Favorites,
  *        separators) gets neither, overriding QStandardItem's drag/drop-enabled-by-default flags.
  */
 Qt::ItemFlags AssetFolderProxyModel::flags(const QModelIndex &index) const {
@@ -297,7 +292,7 @@ Qt::ItemFlags AssetFolderProxyModel::flags(const QModelIndex &index) const {
     const QString path = sourceModel()->data(mapToSource(index), Qt::UserRole).toString();
     if (AssetNode::isCollection(path)) {
         f |= Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled;
-    } else if (path == AssetNode::COLLECTIONS_ROOT) {
+    } else if (path == AssetNode::FAVORITES_ROOT) {
         f |= Qt::ItemIsDropEnabled;
     }
     return f;
@@ -325,10 +320,10 @@ bool AssetFolderProxyModel::canDropMimeData(const QMimeData *data, Qt::DropActio
 
     const QString draggedPath = QString::fromUtf8(data->data(kCollectionMimeType));
     // The tree's true invisible root (parent invalid) is never a valid target; only the
-    // Collections root or another Collection are.
+    // Favorites row or another Collection are.
     if (!parent.isValid()) return false;
     const QString targetPath = sourceModel()->data(mapToSource(parent), Qt::UserRole).toString();
-    if (targetPath != AssetNode::COLLECTIONS_ROOT && !AssetNode::isCollection(targetPath))
+    if (targetPath != AssetNode::FAVORITES_ROOT && !AssetNode::isCollection(targetPath))
         return false;
 
     if (targetPath == draggedPath) return false; // dropping onto itself is a no-op
@@ -348,7 +343,7 @@ bool AssetFolderProxyModel::dropMimeData(const QMimeData *data, Qt::DropAction a
     const int draggedId = AssetNode::collectionId(draggedPath);
 
     const QString targetPath = sourceModel()->data(mapToSource(parent), Qt::UserRole).toString();
-    const int newParentId = (targetPath == AssetNode::COLLECTIONS_ROOT)
+    const int newParentId = (targetPath == AssetNode::FAVORITES_ROOT)
         ? 0 : AssetNode::collectionId(targetPath);
 
     emit collectionReparentRequested(draggedId, newParentId);

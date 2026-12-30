@@ -178,7 +178,7 @@ void VulkanWindow::DeferredSceneState::applyTo(VulkanRenderer& renderer) const {
     scene.setShowSkeleton(showSkeleton); // a skeleton toggle chosen before first expose
     scene.setLightingSettings(lighting); // any dials set before first expose
     scene.setToonSettings(toon);         // … and the cartoon renderer's settings
-    scene.setLights(lights);             // … and any light objects
+    scene.setLights(lightsAsShown(lights, collections)); // … and any light objects (as the Scene panel shows them)
 }
 
 void VulkanWindow::initializeVulkan() {
@@ -588,12 +588,14 @@ void VulkanWindow::renderFrame() {
     // idle, keeping the GPU busy and (with FIFO/vsync present) throttling the whole GUI thread.
     // drawFrame() returns true only when the swapchain was just rebuilt (or the frame skipped
     // mid-rebuild) and one follow-up frame is needed to reflect the new size.
+    syncKeptAims();         // the cameras that keep their aim turn to their target as it stands (scenecamera.h)
     tracedTick();           // the Rendered mode: what changed goes to the engine; its picture or the PBR shading shows
     syncToonMaps();         // the Cartoon Shaded mode: the cartoon maps the scene lacks are put in the making
     notifyJointTransform(); // the Transform tab follows whatever this frame is about to show
     notifyMaterialView();   // ... and the Materials tab (the selection, the zone, a material edit)
     notifyLights();         // ... and the Lights tab (the list, the selected light)
     notifyCameras();        // ... and the Camera tab (the list, its camera, the one looked through)
+    notifyOutline();        // ... and the Scene panel (the objects, their places, the selection)
     try {
         // A fitted hair's shading follows its cut-outs, baked in the background: here, where every
         // way a material changes ends up (the tab, a preset, a file, Undo, a project).

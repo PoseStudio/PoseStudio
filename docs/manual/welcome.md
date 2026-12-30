@@ -16,7 +16,7 @@ This manual describes everything that works in the version you are running. It o
 - **Finishes** renders with post processing — color adjustments and grading with color LUTs, lens effects, bloom and glare, sharpening and film grain — on the Render window's Post Processing tab, with a Performance tab beside it that watches the computer while it renders. See [Rendering](rendering.md#the-post-processing-tab).
 - **Shows the scene in a VR headset** (**View → VR Mode**): you walk around the figure at her true size and pose her with the controllers. See [VR Mode](vr.md).
 - **Hangs hair** that moves: a figure's hair cards, a hair preset fitted onto her and a VRM avatar's spring bones hang from her head, swing as she moves and lie on her body and the floor; braids hang as ropes. See [Hair](posing.md#hair).
-- **Organises** your content with the Asset Manager: browse any number of asset folders, search them, and file assets into Favorites and nested Collections. See [The Asset Manager](asset-manager.md).
+- **Organises** your content with the Asset Manager: browse any number of asset folders, search them, and file assets into Favorites and its nested folders. See [The Asset Manager](asset-manager.md).
 
 ## What it does not do yet
 

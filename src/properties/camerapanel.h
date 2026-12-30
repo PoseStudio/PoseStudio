@@ -22,7 +22,11 @@
  *   - FOCUS & DEPTH OF FIELD: the switch, the aperture, the focus distance with Focus on Subject
  *     under its field, and the aperture's shape (blades, rotation, curvature, bokeh ratio);
  *   - EXPOSURE: the mode (manual, automatic, aperture priority), shutter, ISO, compensation;
- *   - WHITE BALANCE & COLOR: a preset, the temperature, the tint.
+ *   - WHITE BALANCE & COLOR: a preset, the temperature, the tint;
+ *   - HEADLAMP: the light the camera carries (scene/headlamp.h) — its mode (Automatic lights the
+ *     scene only while it has no light of its own; On; Off), color, intensity, how much of it
+ *     surfaces reflect, how dark its shadows are in a render, and NPR / Cel-Shade Mode (the
+ *     cartoon renderer cuts its tones from the headlamp instead of the key light).
  *
  * (The LENS EFFECTS — distortion, chromatic aberration, vignette, softness, flare — are the
  * Render window's Post Processing tab's, with the bloom and the film grain: properties/postpanel.h.)
@@ -44,6 +48,7 @@
 #ifndef CAMERAPANEL_H
 #define CAMERAPANEL_H
 
+#include "colorswatch.h"
 #include "propertyrows.h"
 #include "scenecamera.h"
 
@@ -58,6 +63,7 @@ class QFormLayout;
 class QLabel;
 class QPushButton;
 class QScrollArea;
+class QToolButton;
 class QVBoxLayout;
 
 namespace pose {
@@ -70,6 +76,11 @@ class CameraPanel : public QWidget {
 
 public:
     explicit CameraPanel(ViewportWidget* viewport, QWidget* parent = nullptr);
+
+public slots:
+    /// What an accepted pick of the headlamp's color runs (0xRRGGBB, a display color): one
+    /// undoable edit of the camera shown. (The scripted test's `ui call camera.panel 0 …`.)
+    void setHeadlampColorRgb(int rgb);
 
 protected:
     void showEvent(QShowEvent* event) override;
@@ -111,6 +122,11 @@ private:
         // White Balance & Color
         Temperature, // kelvin
         Tint,        // percent: -100 green .. +100 magenta
+        // Headlamp
+        HeadlampTemperature, // kelvin
+        HeadlampIntensity, // the irradiance it gives a surface facing it (the key light's units)
+        HeadlampSpecular,  // 0..1: the share of its highlights a surface shows
+        HeadlampShadow,    // percent: how dark its shadows are in a render
         FieldCount
     };
     using Row = propertyrows::ScrubRow;
@@ -122,7 +138,9 @@ private:
     void buildLensGroup(QVBoxLayout* col);      ///< Camera Body & Lens: sensor, projection, focal length, shift, clip
     void buildFocusGroup(QVBoxLayout* col);     ///< Focus & Depth of Field: switch, aperture, focus, the opening's shape
     void buildExposureGroup(QVBoxLayout* col);  ///< Exposure: the mode, shutter, ISO, compensation
-    void buildColorGroup(QVBoxLayout* col);     ///< White Balance & Color: preset, temperature, tint; the tab's closing note
+    void buildColorGroup(QVBoxLayout* col);     ///< White Balance & Color: preset, temperature, tint
+    void buildHeadlampGroup(QVBoxLayout* col);  ///< Headlamp: mode, color, intensity, specular, shadows, cel; the tab's closing note
+    void pickHeadlampColor();                   ///< the headlamp swatch's color dialog
     /// Re-reads the viewport's cameras into every control (signals blocked).
     void refresh();
     /// One row of @p form for field @p which.
@@ -159,7 +177,17 @@ private:
     QCheckBox*        m_depthOfField = nullptr;
     QPushButton*      m_focus = nullptr;
     QPushButton*      m_aim = nullptr;
+    QCheckBox*        m_keepAimed = nullptr; // the camera turns to its target as that moves, and as it is moved
+    QPushButton*      m_resetAll = nullptr;  // the camera's settings back as a camera is made (its place kept)
     QLabel*           m_exposureNote = nullptr; // what the exposure settings come to, in stops
+    MenuPickerButton* m_headlampMode = nullptr;  // Automatic / On / Off
+    QPushButton*      m_headlampColor = nullptr; // its color's swatch
+    QToolButton*      m_headlampColorRestore = nullptr;
+    QCheckBox*        m_headlampCel = nullptr;
+    QLabel*           m_headlampNote = nullptr;  // whether it lights the scene now, and why
+    colorswatch::ColorPick m_colorPick;          // the headlamp color's dialog
+    int               m_colorCamera = -1;        // the camera whose headlamp color is being picked
+    bool              m_boxGesture = false;      // a box's own scrub or type-in is open (its bracket)
     std::array<Row, FieldCount> m_rows{};
     propertyrows::LabelColumn   m_labelColumn;
     QScrollArea*              m_scroll = nullptr; ///< the tab's scroll area (the UI shot's lever: POSESTUDIO_CAMERA_SCROLL)

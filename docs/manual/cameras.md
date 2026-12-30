@@ -6,7 +6,7 @@ Cameras are part of the scene like the pose and the lights are: every change is 
 
 ## Adding a camera
 
-Choose **Add Camera** on the Camera tab, or **Edit → Add Camera**. The new camera is called *Camera 1* (then *Camera 2*, *Camera 3*, … — the first number that is free), stands **where you are looking from** and frames what you see: it is a 50 mm lens, so from a wider view it steps back just far enough to show the same picture. The viewport looks through it at once, and the Camera tab shows its settings.
+Choose **Add Camera** on the Camera tab, or **Create → Camera**. The new camera is called *Camera 1* (then *Camera 2*, *Camera 3*, … — the first number that is free), stands **where you are looking from** and frames what you see: it is a 50 mm lens, so from a wider view it steps back just far enough to show the same picture. The viewport looks through it at once, and the Camera tab shows its settings.
 
 Added while you are already looking through a camera, the new one is a copy of that camera — a quick way to keep a framing you like and try another from it.
 
@@ -18,13 +18,13 @@ While you look through a camera, **navigating moves the camera**: orbit, pan and
 
 The strip's **Home** button, in a camera view, puts the camera back at the default three-quarter look at the scene, level, keeping its lens and every other setting (an undo step). `9` (Flip View) carries it half way round the point it looks at.
 
-A camera you are *not* looking through is drawn in the viewport as a small wire camera with its field of view, in every shading mode and never in a render; the one the Camera tab shows is drawn brighter. The markers are for seeing where the cameras stand — to move one, look through it, or use the tab's Transform rows.
+A camera you are *not* looking through is drawn in the viewport as a small wire camera with its field of view, in every shading mode and never in a render; the one the Camera tab shows is drawn brighter, with its line of sight out to the point it is focused on. A camera whose [headlamp](#headlamp) is on wears a **light bulb** over it: yellow, with rays, while the headlamp would light the scene through that camera; grey while it would not (Automatic, with the scene lit by its own lights). The camera the tab shows, with **Depth of field** on, draws its depth of field: its field of view out to the far limit of what is sharp, the near and far limits as frames, and the focus distance as a frame crossed in thirds (see [Focus & Depth of Field](#focus--depth-of-field)). The markers are for seeing where the cameras stand — to move one, look through it, or use the tab's Transform rows.
 
 ## The Camera tab
 
 The picker at the top lists the scene's cameras and chooses which one the tab shows. Under it, **Add Camera** adds one and **Delete Camera** removes the one shown (looking through it, the viewport returns to the Perspective view). **Look Through**, at the right, switches the viewport to the camera shown; it is lit while the viewport looks through that camera, and pressing it again changes nothing — to leave the camera, choose another view in the View list.
 
-Every value is a scrub field: drag across it, hold **Shift** for fine steps, or click and type (see [Fine control](interface.md#value-fields-and-fine-control)). The small button beside a row returns that setting to its default. Cameras keep the names they are given — *Camera 1*, *Camera 2* — for now.
+Every value is a scrub field: drag across it, hold **Shift** for fine steps, or click and type (see [Fine control](interface.md#value-fields-and-fine-control)). The small button beside a row returns that setting to its default, and **Reset All**, at the bottom of the tab, returns every setting of the camera to the default in one undo step — its lens, focus and depth of field, exposure, white balance and headlamp. Where it stands and where it looks, its name and Keep Aimed stay. Cameras keep the names they are given — *Camera 1*, *Camera 2* — for now.
 
 The groups run in the order you set a camera up: where it stands, its body and lens, focus, exposure and color.
 
@@ -36,9 +36,10 @@ The groups run in the order you set a camera up: where it stands, its body and l
 | **Turn (°)** | Where it looks, about the vertical: 0 looks toward the back of the scene — at a figure from her front — and positive turns it counter-clockwise seen from above. |
 | **Tilt (°)** | Where it looks, below the horizon: 0 is level, positive looks down. |
 | **Roll (°)** | The camera turned about its own line of sight: a tilted horizon. |
-| **Aim at Subject** | Turns the camera to look at the figure from where it stands, and focuses on her. |
+| **Aim at Subject** | Turns the camera to look at the subject from where it stands, and focuses on it. |
+| **Keep Aimed** | On, the camera keeps looking at what Aim at Subject aimed it at, and keeps it in focus — while you move the camera, by its Transform rows or by navigating through it, and while the figure or the joint moves. Turned on, it aims at once. Turn, Tilt and Focus Distance are the aim's while it is on, and are greyed. |
 
-The *subject* is the figure you are posing — with several figures, the one whose joint you clicked last; in a scene without a figure, everything in the scene. To place a camera by eye, look through it and navigate.
+The *subject* is the **joint selected** on the figure you are posing — the head for a portrait, a hand for a close-up — or with no joint selected that figure itself; with several figures, the one whose joint you clicked last; in a scene without a figure, everything in the scene. Keep Aimed follows that joint or figure, wherever the pose takes it; aim again to change what it follows. To place a camera by eye, look through it and navigate.
 
 ### Camera Body & Lens
 
@@ -68,13 +69,15 @@ With **Depth of field** on, only what stands at the focus distance is sharp, and
 | --- | --- | --- | --- |
 | **Aperture (F-Stop)** | 0.5 – 64 | 2.8 | The aperture. 1.4 and 2 are wide open: a thin slice in focus, a soft background. 8 and 11 keep most of a figure sharp. A longer lens blurs more at the same f-stop, and so does a nearer subject. It also sets the exposure in the Manual mode (below). |
 | **Focus Distance (m)** | 0.05 – 1000 | | How far from the camera the sharp plane lies. It is also the point the camera turns about when you orbit through it. |
-| **Focus on Subject** | | | Sets the focus distance to the figure's distance from the camera. |
+| **Focus on Subject** | | | Sets the focus distance to the subject's distance from the camera (the joint selected, as for Aim at Subject). |
 | **Aperture Blades** | 0, 3 – 16 | 0 | The aperture's blades, which shape the blurred highlights: 0 is a round opening, 5 to 9 the polygons of a real lens. |
 | **Aperture Rotation (°)** | −180 – 180 | 0 | Turns that polygon. |
 | **Aperture Curvature** | 0 – 100 | 0 | How curved the blades' edges are: 0 is a polygon with straight sides, 100 a round opening. A render draws the highlights as the polygon up to 50 and as round from there. |
 | **Bokeh Ratio** | 1 – 2 | 1 | The blur's shape — the anamorphic ratio: 1 is round, 2 the upright ovals of an anamorphic cinema lens. |
 
-To set up a portrait: a lens of 85 mm, **Aim at Subject**, depth of field on, an aperture of 2 to 2.8 — then switch the viewport to **Rendered** to see it.
+To set up a portrait: a lens of 85 mm, select the head and **Aim at Subject**, depth of field on, an aperture of 2 to 2.8 — then switch the viewport to **Rendered** to see it.
+
+**What is in focus, drawn in the viewport.** With Depth of field on, the camera the tab shows draws what its settings keep sharp, so you can set it up without rendering: the focus distance as a frame crossed in thirds, the **near and far limits** of what is sharp as frames in front of and behind it, and the edges of its field of view between them. The limits are those of a real lens of that focal length, aperture and sensor (a circle of confusion of 0.03 mm on a full-frame sensor, in proportion on others): open the aperture and the frames close in on the focus; focus far enough away and the far limit reaches infinity, where the edges run on dotted. Look at the camera from another view — the Perspective view, a flat view from the side — to see them.
 
 ### Exposure
 
@@ -105,6 +108,24 @@ The white balance is the light the camera takes for white. The scene's light is 
 
 A preset for warmer light than the scene's — Tungsten, Candlelight — turns the picture cooler, and one for cooler light — Cloudy, Shade — warmer, exactly as a camera set for the wrong light does. That is also how to use it: a cool, blue night look is a low temperature; a warm evening a high one. The picture keeps its brightness.
 
+### Headlamp
+
+A camera can carry its own light, a **headlamp**: a light that shines from the camera along its line of sight, so whatever the camera sees is lit from the front. It is a distant light, like the sun, so it lights the scene evenly from front to back. It lights the scene only while the viewport looks through that camera, and in renders made through it. The viewport's own views (Perspective and the six flat views) have no headlamp.
+
+| Setting | Range | Default | What it does |
+| --- | --- | --- | --- |
+| **Mode** | Automatic, On, Off | Off | **Off** never lights the scene — a new camera's headlamp is off. **On** always lights it. **Automatic** lights the scene only when it has no light of its own: the Environment tab's key light at 0 and no [light object](lights.md) switched on. A scene with its own lighting is left as it is. |
+| **Temperature (K)** | 1700 – 15000 | 5500 | The color of its light in kelvin, as for a [light](lights.md): 5500 is white, lower warmer, higher cooler. |
+| **Gel** | | White | A colored filter over it, as over a light. The arrow puts it back to white. |
+| **Intensity** | 0 – 20 | 1.00 | How strongly it lights, in the key light's units (the key light's default is 1.25). At 0 it is off. |
+| **Specular Contribution** | 0.00 – 1.00 | 1.00 | How much of the headlamp shows as highlights. At 0 it lights the surfaces and leaves no highlight, so glossy and wet surfaces do not flare toward the camera. |
+| **Cast Shadows (%)** | 0 – 100 | 100 | How dark its shadows are in a render: 100 % casts full shadows, 0 % none. The viewport draws no shadows from the headlamp. |
+| **NPR / Cel-Shade Mode** | on or off | off | In **Cartoon Shaded** and a Cartoon render, the cartoon's tones are cut by the headlamp's direction instead of the key light's: the side the camera sees is lit, the tones fall off toward the outline, and the key light's cast shadows are left out. It changes nothing in the other shading modes. |
+
+With the Mode at Off the rows are greyed. The line under the rows says whether the headlamp lights the scene now and why not when it does not.
+
+Because the headlamp lights from where you look, a turntable or a camera move keeps its subject lit, and with the Mode at **Automatic** a scene with no light of its own is never black through the camera. For a frontal fill under the scene's own light, set the Mode to **On** and lower the Intensity. The camera's marker wears a light bulb while its headlamp is on. In NPR / Cel-Shade Mode the cartoon's tones take their direction from the headlamp, not its color or its Intensity: they are cut from the surface's own colors, as the key light's tones are.
+
 ### Lens effects, bloom and film grain
 
 Lens distortion, chromatic aberration, the vignette, lens softness and lens flare are not a camera's own settings. Together with bloom and film grain they are the picture's **post processing**: one set for the scene, on the Render window's [Post Processing tab](rendering.md#the-post-processing-tab), part of every render through every camera and every view — and not shown in the viewport.
@@ -113,7 +134,7 @@ A camera's white balance is part of its picture **everywhere**: in every shading
 
 ## Cameras and rendering
 
-A render is always **the viewport's view** (see [Rendering](rendering.md#size-and-framing)): look through a camera, press `F12`, and the picture is that camera's — its framing, its projection and lens, its depth of field, its exposure and its white balance, with the scene's [post processing](rendering.md#the-post-processing-tab) over it. A Cartoon render takes all of it except the depth of field, which is the Cycles renderer's.
+A render is always **the viewport's view** (see [Rendering](rendering.md#size-and-framing)): look through a camera, press `F12`, and the picture is that camera's — its framing, its projection and lens, its depth of field, its exposure, its white balance and its headlamp, with the scene's [post processing](rendering.md#the-post-processing-tab) over it. A Cartoon render takes all of it except the depth of field, which is the Cycles renderer's.
 
 Because a camera's field of view belongs to the picture's longer side, a render at another shape than the viewport's keeps the lens: a portrait-shaped render through a camera set up in a wide viewport shows the same reach top to bottom that the viewport showed side to side. For an exact preview of a render's framing, render at **Viewport Size**, or shape the window like the picture.
 
@@ -128,5 +149,6 @@ With [AI Enhance](rendering.md#ai-enhance), the pass works on the picture as the
 - Depth of field is not drawn in the rasterized shading modes (PBR Shaded and the others) or in a Cartoon render — only in Rendered and in a Cycles render.
 - A fisheye shows at most about 140 degrees of the scene.
 - Aperture Curvature is all or nothing in a render: a polygon below 50, round from there.
-- A camera's white balance and fisheye are not shown in VR Mode.
+- A camera's white balance and fisheye are not shown in VR Mode, and a headlamp does not light the scene there.
+- A headlamp casts no shadow in the viewport (it does in a render and in the Rendered mode).
 - A camera's marker cannot be clicked or dragged in the viewport.

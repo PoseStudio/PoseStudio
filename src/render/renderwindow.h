@@ -146,8 +146,14 @@ public:
     /// what PREF_RENDER_TAB stores, not the tabs' places: a tab is found by its page, pageOf.)
     enum class Tab { Cycles = 0, Enhance = 1, Cartoon = 2, Monitor = 3, Post = 4 };
 
-    /// The process's Render window, created on first call (owned by @p owner), shown and raised.
+    /// The process's Render window, created on first call (owned by @p owner), shown and raised
+    /// (and brought back from the taskbar where it was minimized).
     static RenderWindow* open(QWidget* owner);
+    /// Whether the process's Render window is OPEN — shown, minimized or not: false before it is
+    /// first opened and while it is closed. (A window opened again starts blank: closeEvent.)
+    static bool isOpen();
+    /// The process's Render window if it has been made (shown or closed), else null.
+    static RenderWindow* existing();
 
     /// Where the window's scene comes from (see Sources). Set before a render is started
     /// (MenuManager::openRenderWindow sets it at every opening).
@@ -183,6 +189,9 @@ public slots:
     /// without Cycles) and a render of the scene as it is now — whatever is shown. Nothing while
     /// busy().
     void renderScene();
+    /// Render → Cartoon Settings… on a window that was closed: the Cartoon tab brought to the
+    /// front and a Cartoon render of the scene as it is now. Nothing while busy().
+    void renderCartoonScene();
     /// Esc: stops a running Cycles render (the picture so far is kept; a Render AI waiting for it
     /// is dropped), else a running AI Enhance pass (the picture shown stays as it was), else a
     /// Cartoon render waiting for its maps. False when nothing was running.

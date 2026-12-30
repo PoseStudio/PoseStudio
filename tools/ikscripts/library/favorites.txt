@@ -1,0 +1,68 @@
+# THE FAVORITES AND THEIR FOLDERS (src/assets/assetmanagerwidget*.cpp): one Favorites row in the
+# library's tree, its own list of favorited assets and, as its rows, the user's FOLDERS of them,
+# nested at any depth (2026-12-29: Collections and Favorites made one — the folders were the
+# "Collections" root's until then). The steps are what the context menus' entries run: Add To
+# Favorites, New Folder / New Subfolder, Add To Favorites Folder, Move To.
+#
+# NOT run by run_all.sh (the subfolder). On the stand-in library of make_test_library.py:
+#
+#   python tools/assets/make_test_library.py <assets>
+#   POSESTUDIO_TEST_FIGURE=<assets>/triangle.obj tools/ikscripts/run.sh \
+#       tools/ikscripts/library/favorites.txt <out> \
+#       POSESTUDIO_TAB="Materials Library" POSESTUDIO_MATERIALS_DIR=<assets>/Materials
+#
+# A scripted run works on a private copy of the database held in memory: nothing this files
+# reaches the user's own browsers. LOOK at ui/*.png: the tree has no "Collections" row; the
+# folders hang under Favorites, a subfolder under its folder.
+
+wait 20
+# --- 1. The tree: Favorites, no Collections row, and nothing under Favorites yet ----------------
+asset showfavorites x
+expect uivalue.library.tree.1 == 0
+expect uivalue.library.grid.1 == 0
+
+# --- 2. Add To Favorites: the Favorites' own list -----------------------------------------------
+asset favorite Metals/Gold.material
+asset favorite Skin/Tan.material
+asset state x
+expect uivalue.library.grid.1 == 2
+
+# --- 3. New Folder: a folder under the Favorites row, shown ----------------------------------------
+asset showfavorites x
+asset newfolder Metallics
+expect uivalue.library.tree.1 == 0
+expect uivalue.library.grid.1 == 0
+asset filein Metals/Copper.material
+expect uivalue.library.grid.1 == 1
+
+# --- 4. New Subfolder: inside the folder shown ----------------------------------------------------
+asset newfolder Paints
+asset filein Glass/Clear.material
+asset showfolder Metallics
+expect uivalue.library.tree.1 == 1
+
+# --- 5. The Favorites row lists its folder; its grid its own list ---------------------------------
+asset showfavorites x
+expect uivalue.library.tree.1 == 1
+expect uivalue.library.grid.1 == 2
+uishot 01_favorites_with_folders
+
+# --- 6. Move To: from the Favorites' list into a folder, and from a folder back out ---------------
+asset moveto Skin/Tan.material Metallics
+expect uivalue.library.grid.1 == 1
+asset showfolder Metallics
+expect uivalue.library.grid.1 == 2
+asset moveto Metals/Copper.material favorites
+expect uivalue.library.grid.1 == 1
+asset showfavorites x
+expect uivalue.library.grid.1 == 2
+uishot 02_after_moves
+
+# --- 7. Read again from the database: the folders and their filings stand -----------------------
+asset refresh x
+asset showfavorites x
+expect uivalue.library.tree.1 == 1
+expect uivalue.library.grid.1 == 2
+asset showfolder Paints
+expect uivalue.library.grid.1 == 1
+uishot 03_after_refresh

@@ -44,6 +44,15 @@ lamp 0 cone 25
 lamp 0 blend 60
 expect lamp.0.cone == 25
 shot 04_spot_narrow_soft
+# Its TEMPERATURE: the light's own color, under the gel (5500 K is neutral: the gel alone).
+expect lamp.0.temperature == 5500
+shotref
+lamp 0 temperature 2000
+expect lamp.0.temperature == 2000
+shot 04b_spot_warm
+expect shot.fromref > 0.15
+undo
+expect lamp.0.temperature == 5500
 
 # A point light, blue, from the other side; an area light; a sun. Each new one a step round.
 lamp add point
@@ -148,6 +157,7 @@ lamp select 3
 uishot 11_sun_selected
 
 # Through a project file: New empties the list, Open brings the four back as they were.
+lamp 1 temperature 8000
 saveproject lights.pss
 expect dirty == 0
 new
@@ -164,6 +174,7 @@ expect lamp.0.intensity == 14
 expect lamp.0.turn > 80
 expect lamp.1.kind == 0
 expect lamp.1.b == 1
+expect lamp.1.temperature == 8000
 expect lamp.1.x > 119
 expect lamp.2.kind == 2
 expect lamp.3.kind == 3

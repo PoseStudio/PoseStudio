@@ -460,6 +460,14 @@ struct ModelData {
     /// Set by bakeVertexAO when it baked the meshes' occlusion (false: left fully open — a model
     /// with nothing that blocks light, or one past the bake's size limit).
     bool                        occlusionBaked = false;
+    /// A BACKDROP: a surface the scene stands in rather than a thing in it (a cyclorama,
+    /// scene/primitives.h). The key light's shadow map is fitted round the other models and not
+    /// round this one's metres (it is still drawn into the map and shaded by it).
+    bool                        backdrop = false;
+    /// How far the model's lowest surface is MEANT to stand over the floor (metres): a made plane
+    /// or cyclorama lies a hair over the grid so that the two never fight for a pixel
+    /// (primitives.h, kPrimitiveFloorLift), and the Ground button keeps it there.
+    float                       floorLift = 0.0f;
     std::vector<ModelBone>      bones;
     std::vector<PoseCorrective> correctives; ///< Pose-driven corrective morphs; empty for static models.
     /// Anything the reader wants in the import log (a conversion it made, a channel it could not

@@ -12,6 +12,7 @@
 
 #include "camera.h"
 #include "cameraubo.h" // keyLightDirection
+#include "headlamp.h"
 #include "lightingsettings.h"
 #include "materialparams.h"
 #include "viewportcolors.h"
@@ -226,7 +227,7 @@ renderapi::Light renderLight(const SceneLight& light) {
     }
     set3(out.position, light.position);
     set3(out.direction, lightDirection(light));
-    set3(out.color, glm::max(light.color, glm::vec3(0.0f)));
+    set3(out.color, lightEmission(light)); // (its gel at its temperature: scenelight.h)
     out.strength = std::max(light.intensity, 0.0f);
     out.radius = std::max(light.radius, 0.0f);
     out.angle = light.kind == LightKind::Sun ? glm::radians(std::clamp(light.sunAngleDeg, 0.0f, 90.0f))
@@ -235,6 +236,20 @@ renderapi::Light renderLight(const SceneLight& light) {
     out.sizeU = std::max(light.width, 1.0e-3f);
     out.sizeV = std::max(light.height, 1.0e-3f);
     out.castShadow = light.castShadow ? 1 : 0;
+    return out;
+}
+
+renderapi::Light renderHeadlamp(const Headlamp& headlamp, const glm::vec3& toward) {
+    renderapi::Light out;
+    out.type = renderapi::LightType::Sun;
+    const float length = glm::length(toward);
+    set3(out.direction, length > 1.0e-6f ? -toward / length : glm::vec3(0.0f, 0.0f, -1.0f));
+    set3(out.color, glm::max(headlamp.color, glm::vec3(0.0f)));
+    out.strength = headlamp.lit ? std::max(headlamp.intensity, 0.0f) : 0.0f;
+    out.angle = glm::radians(kHeadlampAngleDeg);
+    out.specular = std::clamp(headlamp.specular, 0.0f, 1.0f);
+    out.shadow = std::clamp(headlamp.shadow, 0.0f, 1.0f);
+    out.castShadow = out.shadow > 0.0f ? 1 : 0;
     return out;
 }
 

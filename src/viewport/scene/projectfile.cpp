@@ -125,6 +125,64 @@ bool readNamedVec3(const json& j, const char* key, glm::vec3& out, std::string& 
     return false;
 }
 
+/// The text @p key of @p j into @p out (absent: left as it is); anything but text rejects the file.
+bool readNamedText(const json& j, const char* key, std::string& out, std::string& at) {
+    const auto it = j.find(key);
+    if (it == j.end()) {
+        return true;
+    }
+    if (!it->is_string()) {
+        at = inQuotes(key) + " is not text";
+        return false;
+    }
+    out = it->get<std::string>();
+    return true;
+}
+
+/// THE OUTLINE of one entry (sceneoutline.h): the object `outline` — the collection the Scene
+/// panel files the entry in, its place there, and its two visibility switches. Absent (every
+/// project from before the panel): the slot is left as it is and @p present says so.
+bool readOutline(const json& j, OutlineSlot& slot, bool* present, std::string& at) {
+    if (present != nullptr) {
+        *present = false;
+    }
+    const auto it = j.find("outline");
+    if (it == j.end()) {
+        return true;
+    }
+    if (!it->is_object()) {
+        at = "\"outline\" is not an object";
+        return false;
+    }
+    if (present != nullptr) {
+        *present = true;
+    }
+    return readNamed(*it, "collection", slot.collection, at) && readNamed(*it, "order", slot.order, at) &&
+           readNamed(*it, "hiddenViewport", slot.hiddenViewport, at) && readNamed(*it, "hiddenRender", slot.hiddenRender, at);
+}
+
+/// … and written.
+json outlineToJson(const OutlineSlot& slot) {
+    return {{"collection", slot.collection},
+            {"order", slot.order},
+            {"hiddenViewport", slot.hiddenViewport},
+            {"hiddenRender", slot.hiddenRender}};
+}
+
+/// One of the Scene panel's collections: `id` (a whole number, 0 the first collection), `name`,
+/// `order` (its place among the collections, which are flat) and the two switches. (A `parent`
+/// key, which a build of one day wrote, is passed over: such a collection stands beside the others.)
+bool readCollection(const json& j, OutlineCollection& collection, std::string& at) {
+    if (!j.is_object()) {
+        at = "it is not an object";
+        return false;
+    }
+    return readNamed(j, "id", collection.id, at) && readNamedText(j, "name", collection.name, at) &&
+           readNamed(j, "order", collection.order, at) &&
+           readNamed(j, "hiddenViewport", collection.hiddenViewport, at) &&
+           readNamed(j, "hiddenRender", collection.hiddenRender, at);
+}
+
 /// The environment's `settings` object: every LightingSettings dial by its key from the
 /// settings' own tables (lightingsettings.h; absent = default).
 bool readLightingSettings(const json& j, LightingSettings& s, std::string& at) {
@@ -213,6 +271,10 @@ bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
         return false;
     }
     fig.source = sourceIt->get<std::string>();
+    // The Scene panel's name and place (absent in a file from before the panel).
+    if (!readNamedText(j, "name", fig.name, at) || !readOutline(j, fig.outline, &fig.outlined, at)) {
+        return false;
+    }
 
     // What is attached to the figure (absent in a file from before 2026-12-18): a list of objects,
     // each the file fitted onto her ("source", a non-empty string) and its zones' edits
@@ -239,6 +301,11 @@ bool readFigure(const json& j, ProjectFigure& fig, std::string& at) {
             ProjectAttachment attachment;
             attachment.source = attachedIt->get<std::string>();
             std::string inner;
+            if (!readNamedText(entry, "name", attachment.name, inner) ||
+                !readOutline(entry, attachment.outline, &attachment.outlined, inner)) {
+                at = which + ": " + inner;
+                return false;
+            }
             if (!readMaterials(entry, attachment.materials, inner)) {
                 at = which + ": " + inner;
                 return false;
@@ -425,13 +492,17 @@ bool readLight(const json& j, SceneLight& light, std::string& at) {
         light.kind = LightKind::Point;
         lightKindFromKey(it->get<std::string>(), light.kind); // (scenelight.h's keys: "point", "spot", "area", "sun")
     }
-    return readNamedVec3(j, "position", light.position, at) && readNamedVec3(j, "color", light.color, at) &&
-           readNamed(j, "enabled", light.enabled, at) && readNamed(j, "turnDeg", light.turnDeg, at) &&
-           readNamed(j, "tiltDeg", light.tiltDeg, at) && readNamed(j, "intensity", light.intensity, at) &&
-           readNamed(j, "radius", light.radius, at) && readNamed(j, "coneDeg", light.coneDeg, at) &&
-           readNamed(j, "blend", light.blend, at) && readNamed(j, "width", light.width, at) &&
-           readNamed(j, "height", light.height, at) && readNamed(j, "sunAngleDeg", light.sunAngleDeg, at) &&
-           readNamed(j, "castShadow", light.castShadow, at);
+    const bool ok = readNamedVec3(j, "position", light.position, at) && readNamedVec3(j, "color", light.color, at) &&
+                    readNamed(j, "temperature", light.temperatureK, at) && readNamed(j, "enabled", light.enabled, at) &&
+                    readNamed(j, "turnDeg", light.turnDeg, at) && readNamed(j, "tiltDeg", light.tiltDeg, at) &&
+                    readNamed(j, "intensity", light.intensity, at) && readNamed(j, "radius", light.radius, at) &&
+                    readNamed(j, "coneDeg", light.coneDeg, at) && readNamed(j, "blend", light.blend, at) &&
+                    readNamed(j, "width", light.width, at) && readNamed(j, "height", light.height, at) &&
+                    readNamed(j, "sunAngleDeg", light.sunAngleDeg, at) && readNamed(j, "castShadow", light.castShadow, at);
+    // (A temperature out of the range every reader holds it to is brought into it: absent, 5500 K — white.)
+    light.temperatureK = std::clamp(light.temperatureK, kTemperatureMinK, kTemperatureMaxK);
+    // (The Scene panel's place and switches: absent, the first collection, shown.)
+    return ok && readOutline(j, light.outline, nullptr, at);
 }
 
 /// The `postProcessing` object (postsettings.h): every setting by its key from the settings' own
@@ -566,9 +637,28 @@ bool readSceneCamera(const json& j, SceneCamera& camera, std::string& at) {
         readNamed(j, "bladeCurvature", camera.bladeCurvature, at) && readNamed(j, "temperatureK", camera.temperatureK, at) &&
         readNamed(j, "tint", camera.tint, at) &&
         readCameraChoice(j, "projection", kCameraProjectionKeys, kCameraProjectionCount, camera.projection, at) &&
-        readCameraChoice(j, "exposureMode", kCameraExposureKeys, kCameraExposureCount, camera.exposureMode, at);
+        readCameraChoice(j, "exposureMode", kCameraExposureKeys, kCameraExposureCount, camera.exposureMode, at) &&
+        // KEEP AIMED (absent in a project saved before it: off, aimed at nothing)
+        readNamed(j, "keepAimed", camera.keepAimed, at) && readNamed(j, "aimModel", camera.aimModel, at) &&
+        readNamedVec3(j, "aimPoint", camera.aimPoint, at) &&
+        // THE HEADLAMP (absent in a project saved before it: Off, 5500 K, white, 1, 1, 100 %, no cel)
+        readCameraChoice(j, "headlampMode", kHeadlampModeKeys, kHeadlampModeCount, camera.headlampMode, at) &&
+        readNamed(j, "headlampTemperature", camera.headlampTemperatureK, at) &&
+        readNamedVec3(j, "headlampColor", camera.headlampColor, at) &&
+        readNamed(j, "headlampIntensity", camera.headlampIntensity, at) &&
+        readNamed(j, "headlampSpecular", camera.headlampSpecular, at) &&
+        readNamed(j, "headlampShadow", camera.headlampShadow, at) && readNamed(j, "headlampCel", camera.headlampCel, at) &&
+        // THE SCENE PANEL's place and switches (absent: the first collection, shown)
+        readOutline(j, camera.outline, nullptr, at);
     if (!read) {
         return false;
+    }
+    if (const auto it = j.find("aimJoint"); it != j.end()) {
+        if (!it->is_string()) {
+            at = "\"aimJoint\" is not text";
+            return false;
+        }
+        camera.aimJoint = it->get<std::string>();
     }
     if (j.find("exposureMode") == j.end()) {
         bool manual = false;
@@ -709,10 +799,22 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
     for (const ProjectFigure& fig : doc.figures) {
         json entry;
         entry["source"] = fig.source;
+        if (!fig.name.empty()) {
+            entry["name"] = fig.name;
+        }
+        if (fig.outlined) {
+            entry["outline"] = outlineToJson(fig.outline);
+        }
         if (!fig.attachments.empty()) { // (written only where there are any)
             json attachments = json::array();
             for (const ProjectAttachment& attachment : fig.attachments) {
                 json object = {{"source", attachment.source}};
+                if (!attachment.name.empty()) {
+                    object["name"] = attachment.name;
+                }
+                if (attachment.outlined) {
+                    object["outline"] = outlineToJson(attachment.outline);
+                }
                 if (!attachment.materials.empty()) {
                     object["materials"] = materialsToJson(attachment.materials);
                 }
@@ -771,6 +873,21 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
     }
     root["figures"] = std::move(figures);
 
+    // The Scene panel's collections (written only where the document names any).
+    if (!doc.collections.empty()) {
+        json collections = json::array();
+        for (const OutlineCollection& collection : doc.collections) {
+            collections.push_back({
+                {"id", collection.id},
+                {"name", collection.name},
+                {"order", collection.order},
+                {"hiddenViewport", collection.hiddenViewport},
+                {"hiddenRender", collection.hiddenRender},
+            });
+        }
+        root["collections"] = std::move(collections);
+    }
+
     // The environment: the panorama's path and every lighting dial by its key (the settings'
     // own tables, lightingsettings.h — the order of keys in the file is the serializer's,
     // alphabetical, whatever order they are set in).
@@ -803,6 +920,7 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
             {"position", json::array({light.position.x, light.position.y, light.position.z})},
             {"turnDeg", light.turnDeg},
             {"tiltDeg", light.tiltDeg},
+            {"temperature", light.temperatureK},
             {"color", json::array({light.color.x, light.color.y, light.color.z})},
             {"intensity", light.intensity},
             {"radius", light.radius},
@@ -812,6 +930,7 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
             {"height", light.height},
             {"sunAngleDeg", light.sunAngleDeg},
             {"castShadow", light.castShadow},
+            {"outline", outlineToJson(light.outline)},
         });
     }
     root["lights"] = std::move(lights);
@@ -867,6 +986,10 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
                 {"turnDeg", camera.turnDeg},
                 {"tiltDeg", camera.tiltDeg},
                 {"rollDeg", camera.rollDeg},
+                {"keepAimed", camera.keepAimed},
+                {"aimModel", camera.aimModel},
+                {"aimJoint", camera.aimJoint},
+                {"aimPoint", json::array({camera.aimPoint.x, camera.aimPoint.y, camera.aimPoint.z})},
                 {"focalLengthMm", camera.focalLengthMm},
                 {"sensorWidthMm", camera.sensorWidthMm},
                 {"shiftX", camera.shiftX},
@@ -887,6 +1010,14 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
                 {"bladeCurvature", camera.bladeCurvature},
                 {"temperatureK", camera.temperatureK},
                 {"tint", camera.tint},
+                {"headlampMode", kHeadlampModeKeys[static_cast<int>(camera.headlampMode)]},
+                {"headlampTemperature", camera.headlampTemperatureK},
+                {"headlampColor", json::array({camera.headlampColor.x, camera.headlampColor.y, camera.headlampColor.z})},
+                {"headlampIntensity", camera.headlampIntensity},
+                {"headlampSpecular", camera.headlampSpecular},
+                {"headlampShadow", camera.headlampShadow},
+                {"headlampCel", camera.headlampCel},
+                {"outline", outlineToJson(camera.outline)},
             });
         }
         root["cameras"] = std::move(cameras);
@@ -1015,6 +1146,27 @@ bool readProjectFile(const std::string& path, ProjectDocument& doc, std::string&
     }
 
     std::string at;
+    const auto  collectionsIt = root.find("collections");
+    if (collectionsIt != root.end()) {
+        if (!collectionsIt->is_array()) {
+            error = "malformed document: \"collections\" is not an array";
+            return false;
+        }
+        for (const json& entry : *collectionsIt) {
+            OutlineCollection collection;
+            collection.id = -1; // (an entry that names no id is no collection: dropped below)
+            if (!readCollection(entry, collection, at)) {
+                error = "malformed collection entry " + std::to_string(read.collections.size() + 1) + " of " +
+                        std::to_string(collectionsIt->size()) +
+                        (collection.name.empty() ? std::string() : " (" + inQuotes(collection.name) + ")") + ": " + at;
+                return false;
+            }
+            read.collections.push_back(std::move(collection));
+        }
+        if (!read.collections.empty()) {
+            sanitizeCollections(read.collections); // a first collection, sound parents, no id twice
+        }
+    }
     const auto  environmentIt = root.find("environment");
     if (environmentIt != root.end() && !readEnvironment(*environmentIt, read.environment, at)) {
         error = "malformed environment entry: " + at;

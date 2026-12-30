@@ -722,7 +722,9 @@ void shade() {
                     lD = distGGX(lNdh, a);
                     lG = geomSmith(ndv, lNdl, a);
                 }
-                specSum += (lD * lG) * fresnelSchlick(lVdh, f0) / max(4.0 * ndv * lNdl, 1e-4) * lightIrradiance * lNdl;
+                // (A camera headlamp's highlights by its specular share: params.y is the share left out.)
+                specSum += (lD * lG) * fresnelSchlick(lVdh, f0) / max(4.0 * ndv * lNdl, 1e-4) * lightIrradiance * lNdl *
+                           (1.0 - cam.lights[li].params.y);
             }
         }
 

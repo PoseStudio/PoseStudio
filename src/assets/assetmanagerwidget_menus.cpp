@@ -6,8 +6,10 @@
  * @brief AssetManagerWidget, the context menus' translation unit: the tree's and the grid's.
  *
  * Every right-click menu the Asset Manager shows is built here, per node kind (empty tree
- * space, the Favorites root, the Collections root, a Collection, a physical folder; a grid
- * folder item, empty grid space, an asset item) plus the shared "Add To Collection" submenu.
+ * space, the Favorites root, a folder of the Favorites — a Collection in the code —, a physical
+ * folder; a grid folder item, empty grid space, an asset item) plus the shared "Add To
+ * Favorites" submenu of a physical folder. What the user reads calls a collection a FOLDER of
+ * the Favorites since the two were made one, 2026-12-29.
  * The menus share a few building blocks so their shape stays consistent: the object name that
  * gives them their QSS, the trailing "Manage Asset Folders / Refresh" pair, the Expand /
  * Collapse entries, and the "Find In Library / Browse Folder" pair for anything shown outside
@@ -117,17 +119,19 @@ void AssetManagerWidget::collapseNodeRecursively(const QModelIndex &proxyIndex) 
 }
 
 /**
- * @brief Builds an "Add To Collection" submenu for a physical folder: a pinned "New Collection"
- *        entry (creates a top-level collection from the folder) followed by every existing
- *        collection (shown by full path, creates a sub-collection under it). Each entry turns the
- *        folder into a populated collection (see addFolderAsCollection). Caller owns the menu.
+ * @brief Builds the "Add To Favorites" submenu of a physical folder: a pinned "Favorites" entry
+ *        (a folder of that name at the top of the Favorites) followed by every folder of the
+ *        Favorites (shown by full path: the new folder goes inside it). Each entry turns the
+ *        library folder into a folder of the Favorites holding its assets (see
+ *        addFolderAsCollection). Caller owns the menu.
  */
 QMenu* AssetManagerWidget::buildAddToCollectionMenu(QWidget* parentMenu, const QString& folderPath) {
     QMenu *addMenu = newContextMenu(parentMenu);
-    addMenu->setTitle(tr("Add To Collection"));
+    addMenu->setTitle(tr("Add To Favorites"));
     addMenu->setIcon(icon(QStringLiteral("collections")));
 
-    QAction *newCollAction = addMenu->addAction(tr("New Collection"));
+    QAction *newCollAction = addMenu->addAction(tr("Favorites"));
+    newCollAction->setToolTip(tr("A folder of the Favorites with this folder's name and its assets."));
     connect(newCollAction, &QAction::triggered, this, [this, folderPath]() {
         int cid = addFolderAsCollection(folderPath, 0);
         if (cid > 0) navigateToCollectionNode(cid);
@@ -172,8 +176,7 @@ void AssetManagerWidget::onContextMenuRequested(const QPoint &pos) {
     }
 
     // One menu per kind of row.
-    if (folderPath == AssetNode::FAVORITES_ROOT) showFavoritesMenu(globalPos);
-    else if (folderPath == AssetNode::COLLECTIONS_ROOT) showCollectionsRootMenu(proxyIndex, globalPos);
+    if (folderPath == AssetNode::FAVORITES_ROOT) showFavoritesMenu(proxyIndex, globalPos);
     else if (AssetNode::isCollection(folderPath)) showCollectionMenu(proxyIndex, globalPos);
     else showTreeFolderMenu(proxyIndex, globalPos);
 }
@@ -192,23 +195,15 @@ void AssetManagerWidget::showTreeEmptyMenu(const QPoint& globalPos) {
     }
 }
 
-// THE "FAVORITES" ROOT (just Refresh: it's a flat container).
-void AssetManagerWidget::showFavoritesMenu(const QPoint& globalPos) {
-    QMenu* favMenu = newContextMenu(this);
-    QAction *refreshAction = favMenu->addAction(icon(QStringLiteral("refresh")), tr("Refresh"));
-    const bool refresh = (favMenu->exec(globalPos) == refreshAction);
-    favMenu->deleteLater();
-    if (refresh) refreshAssetManager();
-}
-
-// THE "COLLECTIONS" ROOT.
-void AssetManagerWidget::showCollectionsRootMenu(const QModelIndex& proxyIndex, const QPoint& globalPos) {
+// THE "FAVORITES" ROOT: its folders (the collections) hang under it. (It had Refresh alone, and
+// the folders a "Collections" root of their own, until the two were made one on 2026-12-29.)
+void AssetManagerWidget::showFavoritesMenu(const QModelIndex& proxyIndex, const QPoint& globalPos) {
     QMenu* rootMenu = newContextMenu(this);
 
     const ExpandActions expandActions = addExpandCollapseActions(rootMenu, proxyIndex, false);
 
     rootMenu->addSeparator();
-    QAction *newCollAction = rootMenu->addAction(icon(QStringLiteral("add-col")), tr("New Collection"));
+    QAction *newCollAction = rootMenu->addAction(icon(QStringLiteral("add-col")), tr("New Folder"));
 
     rootMenu->addSeparator();
     const auto [manageFoldersAction, refreshAction] = addManageRefreshActions(rootMenu);
@@ -228,7 +223,7 @@ void AssetManagerWidget::showCollectionsRootMenu(const QModelIndex& proxyIndex, 
 // Deletable when it SHOWS nothing: no sub-collection, and no item whose file is still there.
 // (By the ROWS it could not be: when every filed file has gone — content moved or renamed in a
 // file manager, a library on another drive letter — the grid is empty, so there is nothing to
-// "Remove From Collection", and the collection stayed for ever. Its dead rows go with it:
+// "Remove From Folder", and the folder stayed for ever. Its dead rows go with it:
 // AssetDb::deleteCollection.) A count that cannot be read keeps the entry off.
 bool AssetManagerWidget::collectionShowsNothing(int collectionId) const {
     if (AssetDb::subCollectionCount(collectionId) != 0) return false;
@@ -261,22 +256,23 @@ void AssetManagerWidget::deleteCollectionAndRow(int collectionId) {
     }
 }
 
-// ONE COLLECTION (at any depth).
+// ONE FOLDER OF THE FAVORITES — a collection (at any depth).
 void AssetManagerWidget::showCollectionMenu(const QModelIndex& proxyIndex, const QPoint& globalPos) {
     const QString folderPath = proxyIndex.data(Qt::UserRole).toString();
     const int collId = AssetNode::collectionId(folderPath);
 
     QMenu* collMenu = newContextMenu(this);
 
-    QAction *renameAction = collMenu->addAction(icon(QStringLiteral("rename")), tr("Rename Collection"));
-    QAction *deleteAction = collMenu->addAction(tr("Delete Collection"));
+    QAction *renameAction = collMenu->addAction(icon(QStringLiteral("rename")), tr("Rename Folder"));
+    QAction *deleteAction = collMenu->addAction(tr("Delete Folder"));
+    deleteAction->setToolTip(tr("Only a folder that shows nothing: no subfolder and no asset."));
     deleteAction->setEnabled(collectionShowsNothing(collId));
     collMenu->addSeparator();
 
     const ExpandActions expandActions = addExpandCollapseActions(collMenu, proxyIndex, false);
 
     collMenu->addSeparator();
-    QAction *newSubCollAction = collMenu->addAction(icon(QStringLiteral("add-col")), tr("New Sub-Collection"));
+    QAction *newSubCollAction = collMenu->addAction(icon(QStringLiteral("add-col")), tr("New Subfolder"));
 
     collMenu->addSeparator();
     const auto [manageFoldersAction, refreshAction] = addManageRefreshActions(collMenu);
@@ -303,8 +299,8 @@ void AssetManagerWidget::showCollectionMenu(const QModelIndex& proxyIndex, const
 // A PHYSICAL FOLDER: a library root, a folder below one, or a search result.
 void AssetManagerWidget::showTreeFolderMenu(const QModelIndex& proxyIndex, const QPoint& globalPos) {
     const QString folderPath = proxyIndex.data(Qt::UserRole).toString();
-    // A folder row lives either under a library root or under Search Results (Collections
-    // hold no folder rows), so "outside the library tree" here means a search result.
+    // A folder row lives either under a library root or under Search Results (the Favorites'
+    // folders are no library folders), so "outside the library tree" here means a search result.
     QStandardItem *clickedItem = dirModel->itemFromIndex(proxyModel->mapToSource(proxyIndex));
     const bool outsideLibraryTree = (contextForTreeItem(clickedItem) != BrowseContext::Library);
 
@@ -468,8 +464,8 @@ void AssetManagerWidget::showGridEmptyMenu(const QPoint& globalPos) {
 void AssetManagerWidget::showGridAssetMenu(QListWidgetItem* item, const QPoint& globalPos) {
     const QString fullPath = item->data(AssetGridRole::FilePath).toString();
     const QString folderPath = QFileInfo(fullPath).absolutePath();
-    // What the Favorites and Collections entries name the asset by: the path it is filed under
-    // (see filedPath). The file itself — Open, Browse Folder, the file operations — is fullPath.
+    // What the Favorites entries name the asset by: the path it is filed under (see filedPath).
+    // The file itself — Open, Browse Folder, the file operations — is fullPath.
     const QString filedAs = filedPath(item);
 
     QMenu* itemMenu = newContextMenu(this);
@@ -491,7 +487,7 @@ void AssetManagerWidget::showGridAssetMenu(QListWidgetItem* item, const QPoint& 
     const bool inFavoritesView = (browseContext == BrowseContext::Favorites);
 
     // Find In Library / Browse Folder apply to any asset shown outside the plain Library tree
-    // (Collections, Search Results, Favorites), not just ones added directly to a collection.
+    // (the Favorites and their folders, Search Results).
     const bool outsideLibraryTree = (browseContext != BrowseContext::Library);
     if (outsideLibraryTree) {
         std::tie(findInLibraryAction, browseAction) = addFindAndBrowseActions(itemMenu);
@@ -500,15 +496,15 @@ void AssetManagerWidget::showGridAssetMenu(QListWidgetItem* item, const QPoint& 
 
     itemMenu->addSeparator();
 
-    // "Add To Favorites" sits directly above the collection submenu(s) wherever the asset
-    // appears outside the Favorites view; the Favorites view gets "Remove From Favorites"
-    // further down instead, after the collection entries.
+    // "Add To Favorites" (the Favorites' own list) sits directly above the folder submenu
+    // wherever the asset is shown outside the Favorites and their folders; there the submenus
+    // are Move To and Copy To instead, and the removal comes further down.
     QAction *addToFavAction = nullptr;
-    if (!inFavoritesView)
-        addToFavAction = itemMenu->addAction(tr("Add To Favorites"));
+    if (!inFavoritesView && currentCollectionId == -1)
+        addToFavAction = itemMenu->addAction(icon(QStringLiteral("favorite")), tr("Add To Favorites"));
 
-    // Action 2: the collection sub-menus (Add, or Move and Copy from inside a collection).
-    addCollectionFilingMenus(itemMenu, filedAs, currentCollectionId);
+    // Action 2: the folder sub-menus (Add To Favorites Folder, or Move To and Copy To).
+    addCollectionFilingMenus(itemMenu, filedAs, inFavoritesView, currentCollectionId);
 
     // Action 3: Browse Folder (already added at the top when inside Collections/Search Results)
     if (!outsideLibraryTree) {
@@ -517,10 +513,10 @@ void AssetManagerWidget::showGridAssetMenu(QListWidgetItem* item, const QPoint& 
     }
 
     if (currentCollectionId != -1)
-        removeFromColAction = itemMenu->addAction(icon(QStringLiteral("unfavorite")), tr("Remove From Collection"));
+        removeFromColAction = itemMenu->addAction(icon(QStringLiteral("unfavorite")), tr("Remove From Folder"));
 
     // The Favorites view's counterpart of "Add To Favorites" above: removal, placed after the
-    // collection entries like "Remove From Collection".
+    // folder entries like "Remove From Folder".
     QAction *removeFromFavAction = nullptr;
     if (inFavoritesView)
         removeFromFavAction = itemMenu->addAction(icon(QStringLiteral("unfavorite")), tr("Remove From Favorites"));
@@ -571,88 +567,86 @@ void AssetManagerWidget::showGridAssetMenu(QListWidgetItem* item, const QPoint& 
     }
 }
 
-// The asset menu's collection sub-menus: "Add To Collection" for an asset shown outside a
-// collection (currentCollectionId -1), "Move To Collection" and "Copy To Collection" for one
-// shown inside it. `fullPath` is the path the asset is FILED under (filedPath): the row a move
-// takes it out of.
-void AssetManagerWidget::addCollectionFilingMenus(QMenu* itemMenu, const QString& fullPath, int currentCollectionId) {
-    QMenu *addMenu = nullptr;
-    QMenu *moveMenu = nullptr;
-    QMenu *copyMenu = nullptr;
-
-    // If we are NOT in a collection, build the standard "Add" menu
-    if (currentCollectionId == -1) {
-        addMenu = newContextMenu(itemMenu);
-        addMenu->setTitle(tr("Add To Collection"));
-        addMenu->setIcon(icon(QStringLiteral("collections")));
-    }
-    // If we ARE in a collection, build the "Move" and "Copy" menus
-    else {
-        moveMenu = newContextMenu(itemMenu);
-        moveMenu->setTitle(tr("Move To Collection"));
-        moveMenu->setIcon(icon(QStringLiteral("collections")));
-
-        copyMenu = newContextMenu(itemMenu);
-        copyMenu->setTitle(tr("Copy To Collection"));
-        copyMenu->setIcon(icon(QStringLiteral("collections")));
-    }
-
+// The asset menu's folder sub-menus. For an asset shown outside the Favorites (its library
+// folder, a search): "Add To Favorites Folder" — New Folder, then every folder of the Favorites.
+// For one shown in the Favorites' own list (inFavorites) or in one of its folders
+// (currentCollectionId): "Move To" and "Copy To", whose entries are the Favorites' own list
+// (unless that is where it is shown) and every folder but the one it is shown in. `fullPath` is
+// the path the asset is FILED under (filedPath): the row a move takes it out of.
+void AssetManagerWidget::addCollectionFilingMenus(QMenu* itemMenu, const QString& fullPath, bool inFavorites, int currentCollectionId) {
     const QList<QPair<int, QString>> collections = collectionPathList();
-    bool hasOtherCollections = false; // Tracks if there are valid destinations to move/copy to
+    const bool filed = inFavorites || currentCollectionId != -1;
 
-    // "New Collection" always at the top of the Add menu
-    if (currentCollectionId == -1) {
-        QAction *newCollAction = addMenu->addAction(tr("New Collection"));
+    if (!filed) {
+        QMenu* addMenu = newContextMenu(itemMenu);
+        addMenu->setTitle(tr("Add To Favorites Folder"));
+        addMenu->setIcon(icon(QStringLiteral("collections")));
+
+        // "New Folder" always at the top: a new folder at the top of the Favorites, the asset in it.
+        QAction *newCollAction = addMenu->addAction(tr("New Folder"));
         connect(newCollAction, &QAction::triggered, this, [this, fullPath]() {
             int cid = createNewCollection(0);
             if (cid > 0 && addAssetToCollection(fullPath, cid)) navigateToCollectionNode(cid, true);
         });
-    }
-
-    bool hasExistingForAdd = false;
-    for (const auto& [colId, colPath] : collections) {
-        if (currentCollectionId == -1) {
-            if (!hasExistingForAdd) { addMenu->addSeparator(); hasExistingForAdd = true; }
-            // STANDARD ADD
+        if (!collections.isEmpty()) addMenu->addSeparator();
+        for (const auto& [colId, colPath] : collections) {
             QAction *addAction = addMenu->addAction(colPath);
             connect(addAction, &QAction::triggered, this, [this, colId, fullPath]() {
                 if (addAssetToCollection(fullPath, colId)) navigateToCollectionAssetItem(colId, fullPath);
             });
-        } else {
-            // MOVE & COPY (Exclude the collection the user is currently standing in!)
-            if (colId != currentCollectionId) {
-                hasOtherCollections = true;
-
-                // Move: remove from the current collection + add to the new one in ONE
-                // transaction, then refresh the grid so it visibly leaves the current view.
-                QAction *moveAction = moveMenu->addAction(colPath);
-                connect(moveAction, &QAction::triggered, this, [this, fullPath, currentCollectionId, colId]() {
-                    AssetDb::Filing from; from.collectionId = currentCollectionId;
-                    AssetDb::Filing to;   to.collectionId = colId;
-                    if (!AssetDb::moveItem(fullPath, from, to)) return; // logged; nothing changed
-                    refreshCollectionNode(currentCollectionId);
-                    refreshCollectionNode(colId);
-                    refreshCurrentView();
-                });
-
-                // Copy: just add to the new one (no refresh needed, it stays in the current view)
-                QAction *copyAction = copyMenu->addAction(colPath);
-                connect(copyAction, &QAction::triggered, this, [this, fullPath, colId]() {
-                    addAssetToCollection(fullPath, colId);
-                });
-            }
         }
-    }
-
-    // Attach the appropriate menus to the context list and grey them out if empty
-    if (currentCollectionId == -1) {
         itemMenu->addMenu(addMenu);
-    } else {
-        if (!hasOtherCollections) {
-            moveMenu->setEnabled(false);
-            copyMenu->setEnabled(false);
-        }
-        itemMenu->addMenu(moveMenu);
-        itemMenu->addMenu(copyMenu);
+        return;
     }
+
+    QMenu* moveMenu = newContextMenu(itemMenu);
+    moveMenu->setTitle(tr("Move To"));
+    moveMenu->setIcon(icon(QStringLiteral("collections")));
+    QMenu* copyMenu = newContextMenu(itemMenu);
+    copyMenu->setTitle(tr("Copy To"));
+    copyMenu->setIcon(icon(QStringLiteral("collections")));
+
+    AssetDb::Filing from;
+    if (inFavorites) from.favorites = true;
+    else from.collectionId = currentCollectionId;
+
+    // A move takes the asset out of where it is shown and into the destination in ONE
+    // transaction, then the grid is read again so it visibly leaves the current view; a copy
+    // files it there too, and it stays in the current view.
+    auto addDestination = [&](const QString& label, const AssetDb::Filing& to) {
+        QAction *moveAction = moveMenu->addAction(label);
+        connect(moveAction, &QAction::triggered, this, [this, fullPath, from, to]() {
+            if (!AssetDb::moveItem(fullPath, from, to)) return; // logged; nothing changed
+            if (from.collectionId > 0) refreshCollectionNode(from.collectionId);
+            if (to.collectionId > 0) refreshCollectionNode(to.collectionId);
+            refreshCurrentView();
+        });
+        QAction *copyAction = copyMenu->addAction(label);
+        connect(copyAction, &QAction::triggered, this, [this, fullPath, to]() {
+            if (to.favorites) AssetDb::addFavorite(fullPath);
+            else addAssetToCollection(fullPath, to.collectionId);
+        });
+    };
+
+    bool any = false;
+    if (!inFavorites) {
+        AssetDb::Filing toFavorites;
+        toFavorites.favorites = true;
+        addDestination(tr("Favorites"), toFavorites);
+        any = true;
+        if (collections.size() > 1) { moveMenu->addSeparator(); copyMenu->addSeparator(); }
+    }
+    for (const auto& [colId, colPath] : collections) {
+        if (colId == currentCollectionId) continue; // (not the folder the asset is shown in)
+        AssetDb::Filing to;
+        to.collectionId = colId;
+        addDestination(colPath, to);
+        any = true;
+    }
+    if (!any) {
+        moveMenu->setEnabled(false);
+        copyMenu->setEnabled(false);
+    }
+    itemMenu->addMenu(moveMenu);
+    itemMenu->addMenu(copyMenu);
 }

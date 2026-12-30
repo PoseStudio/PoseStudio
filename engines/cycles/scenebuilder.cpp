@@ -743,21 +743,17 @@ ccl::Transform lightFrame(const ccl::float3& shines, const ccl::float3& position
     return ccl::make_transform(x.x, y.x, z.x, position.x, x.y, y.y, z.y, position.y, x.z, y.z, z.z, position.z);
 }
 
-void buildLight(ccl::Scene* scene, const Light& in, ccl::Shader* lightShader) {
-    if (in.strength <= 0.0f) {
-        return;
-    }
-    ccl::float3 shines = ccl::safe_normalize(toFloat3(in.direction));
-    if (ccl::len(shines) < 0.5f) {
-        shines = ccl::make_float3(0.0f, -1.0f, 0.0f);
-    }
+/// One Cycles light of @p in's kind and place at @p strength: shadowed or not (@p castsShadow),
+/// and seen by glossy reflections or not (@p glossy).
+void addLightPart(ccl::Scene* scene, const Light& in, const ccl::float3& shines, ccl::Shader* lightShader,
+                  float strength, bool castsShadow, bool glossy) {
     const float kPi = 3.14159265f;
 
     // The strength: an irradiance — a sun's as it is; a point or spot light's a metre away (its
     // radiant intensity: a 4π-th of the flux Cycles asks for); an area light's a metre away on
     // its axis (a Lambertian face's intensity there: a π-th of its flux). See renderapi::Light.
     ccl::Light* light = nullptr;
-    float       flux = in.strength;
+    float       flux = strength;
     switch (in.type) {
     case LightType::Point: {
         ccl::PointLight* point = scene->create_node<ccl::PointLight>();
@@ -792,7 +788,7 @@ void buildLight(ccl::Scene* scene, const Light& in, ccl::Shader* lightShader) {
     }
     }
     light->set_strength(toFloat3(in.color) * flux);
-    light->set_cast_shadow(in.castShadow != 0);
+    light->set_cast_shadow(castsShadow);
     light->set_use_mis(true);
     ccl::array<ccl::Node*> usedShaders;
     usedShaders.push_back_slow(lightShader);
@@ -800,9 +796,41 @@ void buildLight(ccl::Scene* scene, const Light& in, ccl::Shader* lightShader) {
 
     ccl::Object* object = scene->create_node<ccl::Object>();
     object->set_tfm(lightFrame(shines, toFloat3(in.position)));
-    object->set_visibility(ccl::PATH_RAY_VISIBILITY_ALL & ~ccl::PATH_RAY_VISIBILITY_CAMERA);
+    unsigned int visibility = ccl::PATH_RAY_VISIBILITY_ALL & ~ccl::PATH_RAY_VISIBILITY_CAMERA;
+    if (!glossy) {
+        visibility &= ~ccl::PATH_RAY_VISIBILITY_GLOSSY; // (a surface's highlights do not see this part)
+    }
+    object->set_visibility(visibility);
     object->set_is_shadow_catcher(true); // (see FLOOR in the file comment)
     object->set_geometry(light);
+}
+
+/// A LIGHT IS SPLIT where it is less than a whole one (renderapi::Light's specular and shadow,
+/// a camera's headlamp): into a shadowed and an unshadowed part by its shadow share, and each
+/// into a part glossy reflections see and one they do not by its specular share — up to four
+/// Cycles lights at the same place, their strengths the shares'. A light as any is (both 1) is
+/// ONE light, as it always was.
+void buildLight(ccl::Scene* scene, const Light& in, ccl::Shader* lightShader) {
+    if (in.strength <= 0.0f) {
+        return;
+    }
+    ccl::float3 shines = ccl::safe_normalize(toFloat3(in.direction));
+    if (ccl::len(shines) < 0.5f) {
+        shines = ccl::make_float3(0.0f, -1.0f, 0.0f);
+    }
+    // POSESTUDIO_CYCLES_LIGHTS_WHOLE=1 is the A/B: every light whole, its shares read past.
+    static const bool whole = std::getenv("POSESTUDIO_CYCLES_LIGHTS_WHOLE") != nullptr;
+    const float shadowShare = in.castShadow != 0 ? (whole ? 1.0f : std::clamp(in.shadow, 0.0f, 1.0f)) : 0.0f;
+    const float glossShare = whole ? 1.0f : std::clamp(in.specular, 0.0f, 1.0f);
+    for (int castsShadow = 1; castsShadow >= 0; --castsShadow) {
+        for (int glossy = 1; glossy >= 0; --glossy) {
+            const float share = (castsShadow != 0 ? shadowShare : 1.0f - shadowShare) *
+                                (glossy != 0 ? glossShare : 1.0f - glossShare);
+            if (share > 1.0e-4f) {
+                addLightPart(scene, in, shines, lightShader, in.strength * share, castsShadow != 0, glossy != 0);
+            }
+        }
+    }
 }
 
 /// The world shader: the environment lights the scene, and the camera sees the backdrop.

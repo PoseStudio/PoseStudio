@@ -118,6 +118,12 @@ public:
     bool start(std::shared_ptr<RenderSceneHolder> scene, const RenderOptions& options, QString* error = nullptr);
     /// Stops the render (the image so far stays).
     void stop();
+    /// STOPS AND FORGETS: the render this session runs is stopped (as stop()), the AI Enhance
+    /// pass ended and its results let go, and every picture the session holds dropped — the
+    /// render, its comparison, its picture before the post processing, what a relook starts from
+    /// — so that image() is null and status() Idle. imageChanged() and statusChanged() are said.
+    /// (What the Render window does when it is closed: a window opened again starts blank.)
+    void clear();
     /// Waits for the render this session is running to END, in a LOCAL EVENT LOOP — the
     /// application's timers and events go on meanwhile, so never from the middle of a gesture —
     /// and, given a @p timeoutMs above 0, stops it once that has passed. True when the render

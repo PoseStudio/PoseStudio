@@ -1,0 +1,674 @@
+# THE SCENE PANEL AND THE SCENE'S OUTLINE (scene/sceneoutline.h, vulkanwindow_outline.cpp;
+# src/outliner/scenepanel.cpp — the panel above the side tabs). Everything in the scene is listed
+# in COLLECTIONS — one to begin with, always there, more beside it (none inside another) — each object with two switches of its own:
+# shown in the viewport, and included in a render. A collection's switches go for all that is in
+# it. The panel shows it as a tree and mirrors the selection both ways; a figure's row opens to
+# her bones.
+#
+# `outline ...` is what the panel asks of the scene (collection add / remove, rename, hide, move,
+# select, delete; kinds: collection, model, light, camera — the last three by their index);
+# `ui call scene.panel 0 <slot> <n>` drives the panel itself, a row named by its place among the
+# rows showing, from 0. Read by `outline.collections`, `outline.rows`, `outline.selected` (0
+# nothing; 2 a figure, 6 a light, 7 a camera, 8 a bone), `outline.selectedid`,
+# `outline.<kind>.<id>.<collection|order|hiddenviewport|hiddenrender|shown|rendered>`,
+# `outline.named.<kind>.<id>.<name_with_underscores>`, `uivalue.scene.tree.0` (rows showing),
+# `uivalue.scene.panel.0` (the place of the PRIMARY row — the one the scene's selection follows —,
+# -1 none) and `uivalue.scene.selection.0` (rows selected). `clickRow`, `ctrlClickRow`,
+# `shiftClickRow`, `ctrlShiftClickRow`, `rightPressRow` and the `dragRow…` slots send REAL mouse
+# events through the tree's own handlers. Needs no render engine (a Cartoon render stands for "a
+# render"); render/outline.txt does the same with Cycles.
+
+# --- 1. A new scene: one collection, the figure in it, shown and in renders ---
+wait 5
+expect outline.collections == 1
+expect outline.rows == 2
+expect outline.named.collection.0.Collection == 1
+expect outline.model.0.collection == 0
+expect outline.model.0.shown == 1
+expect outline.model.0.rendered == 1
+expect outline.selected == 0
+expect uivalue.scene.tree.0 == 2
+expect uivalue.scene.panel.0 == -1
+shot 01_as_imported
+shotref
+render 01_cartoon cartoon 480 360 transparent
+expect render.covered > 4
+uishot 01_as_imported
+
+# --- 2. Hidden in the viewport: not drawn, not clicked — and still in a render ---
+outline hide model 0 viewport 1
+expect outline.model.0.hiddenviewport == 1
+expect outline.model.0.shown == 0
+expect outline.model.0.rendered == 1
+shot 02_hidden_in_viewport
+expect shot.fromref > 1.5
+clickpx 50 45
+expect selection == -1
+render 02_cartoon cartoon 480 360 transparent
+expect render.covered > 4
+undo
+expect outline.model.0.shown == 1
+shot 02b_undone
+expect shot.fromref < 0.05
+redo
+expect outline.model.0.shown == 0
+outline hide model 0 viewport 0
+expect outline.model.0.shown == 1
+
+# --- 3. Left out of renders: the viewport as it was, the render without her ---
+outline hide model 0 render 1
+expect outline.model.0.hiddenrender == 1
+expect outline.model.0.rendered == 0
+expect outline.model.0.shown == 1
+shot 03_left_out_of_renders
+expect shot.fromref < 0.05
+render 03_cartoon cartoon 480 360 transparent
+expect render.covered < 0.5
+outline hide model 0 render 0
+render 03b_cartoon cartoon 480 360 transparent
+expect render.covered > 4
+
+# --- 4. Collections: added BESIDE each other, renamed; an object moved in; a collection's switches ---
+outline collection add
+expect outline.collections == 2
+expect outline.named.collection.1.Collection_2 == 1
+expect outline.collection.1.collection == -1
+expect outline.collection.1.order > outline.collection.0.order
+outline rename collection 1 People
+expect outline.named.collection.1.People == 1
+outline collection add
+expect outline.collections == 3
+expect outline.collection.2.collection == -1
+expect outline.collection.2.order > outline.collection.1.order
+outline move model 0 2
+expect outline.model.0.collection == 2
+expect outline.model.0.shown == 1
+# HER collection hidden: she is hidden by it, her own switch as it was
+outline hide collection 2 viewport 1
+expect outline.model.0.hiddenviewport == 0
+expect outline.model.0.shown == 0
+shot 04_hidden_by_her_collection
+expect shot.fromref > 1.5
+outline hide collection 2 viewport 0
+expect outline.model.0.shown == 1
+# another collection's switch says nothing of her: no collection is inside another
+outline hide collection 1 viewport 1
+expect outline.model.0.shown == 1
+expect outline.collection.2.shown == 1
+outline hide collection 1 viewport 0
+outline hide collection 2 render 1
+expect outline.model.0.rendered == 0
+expect outline.model.0.hiddenrender == 0
+render 04_cartoon cartoon 480 360 transparent
+expect render.covered < 0.5
+outline hide collection 2 render 0
+shot 04b_shown_again
+expect shot.fromref < 0.05
+# a collection's place is among the collections; the first one stays first whatever is asked
+outline move collection 1 5
+expect outline.collection.2.order < outline.collection.1.order
+expect outline.collection.1.collection == -1
+outline move collection 0 9
+expect outline.collection.0.order < outline.collection.2.order
+# removed: what was in it goes to the first collection
+outline collection remove 2
+expect outline.collections == 2
+expect outline.model.0.collection == 0
+undo
+expect outline.collections == 3
+expect outline.model.0.collection == 2
+redo
+outline collection remove 1
+expect outline.collections == 1
+expect outline.model.0.collection == 0
+outline collection remove 0
+expect outline.collections == 1
+
+# --- 5. Lights and cameras are objects of the list too ---
+lamp add spot
+wait 3
+expect outline.rows == 3
+expect outline.light.0.collection == 0
+expect outline.light.0.shown == 1
+expect outline.selected == 6
+shot 05_light
+expect shot.fromref > 0.3
+outline hide light 0 viewport 1
+expect outline.light.0.shown == 0
+expect outline.light.0.rendered == 1
+expect lamp.0.enabled == 1
+app esc
+shot 05b_light_hidden
+expect shot.fromref < 0.05
+outline hide light 0 viewport 0
+outline rename light 0 Key Light
+expect outline.named.light.0.Key_Light == 1
+viewpick perspective
+camera add
+wait 3
+viewpick perspective
+expect outline.rows == 4
+expect outline.camera.0.collection == 0
+expect outline.camera.0.shown == 1
+outline hide camera 0 viewport 1
+expect outline.camera.0.shown == 0
+outline hide camera 0 viewport 0
+
+# --- 6. The selection, both ways ---
+outline select model 0
+expect outline.selected == 2
+expect outline.selectedid == 0
+expect selection == 0
+outline select light 0
+expect outline.selected == 6
+expect lampselected == 0
+outline select camera 0
+expect outline.selected == 7
+expect camerashown == 0
+view front
+click lShin
+wait 3
+expect outline.selected == 8
+expect outline.selectedid == 0
+view home
+app esc
+wait 3
+expect outline.selected == 0
+
+# --- 7. The panel itself (rows by their place: 0 the collection, 1 the figure, 2 light, 3 camera) ---
+expect uivalue.scene.tree.0 == 4
+ui call scene.panel 0 clickRow 1
+wait 3
+expect outline.selected == 2
+expect uivalue.scene.panel.0 == 1
+ui call scene.panel 0 clickRow 2
+wait 3
+expect outline.selected == 6
+expect uivalue.scene.panel.0 == 2
+ui call scene.panel 0 clickRow 3
+wait 3
+expect outline.selected == 7
+# a selection made in the viewport is the panel's current row
+outline select model 0
+wait 3
+expect uivalue.scene.panel.0 == 1
+# her bones: opened, a tree under her; a bone's row selects that joint
+ui call scene.panel 0 expandRow 1
+wait 3
+expect uivalue.scene.tree.0 > 4
+expect outline.bones.0 > 50
+uishot 07_figure_open
+ui call scene.panel 0 expandRow 2
+wait 3
+ui call scene.panel 0 clickRow 3
+wait 3
+expect outline.selected == 8
+uishot 07b_bone_selected
+# a joint clicked in the viewport is shown among her rows (the rows above it opened)
+view front
+click lShin
+wait 3
+expect outline.selected == 8
+expect uivalue.scene.panel.0 > 3
+view home
+uishot 07c_joint_from_viewport
+ui call scene.panel 0 collapseRow 1
+wait 3
+expect uivalue.scene.tree.0 == 4
+# the eye and the picture of a row
+ui call scene.panel 0 toggleViewportRow 2
+wait 3
+expect outline.light.0.shown == 0
+ui call scene.panel 0 toggleViewportRow 2
+wait 3
+expect outline.light.0.shown == 1
+ui call scene.panel 0 toggleRenderRow 1
+wait 3
+expect outline.model.0.rendered == 0
+ui call scene.panel 0 toggleRenderRow 1
+wait 3
+expect outline.model.0.rendered == 1
+# a camera has no picture switch
+ui call scene.panel 0 toggleRenderRow 3
+wait 3
+expect outline.camera.0.rendered == 1
+# New Collection: BESIDE the others (a row of the tree's top level, after the last)
+ui call scene.panel 0 clickRow 0
+ui click scene.newcollection 0
+wait 3
+expect outline.collections == 2
+expect outline.collection.1.collection == -1
+expect uivalue.scene.tree.0 == 5
+expect uivalue.scene.panel.0 == 4
+ui call scene.panel 0 renameCurrent Lighting
+wait 3
+expect outline.named.collection.1.Lighting == 1
+# ... and made again with that NEW collection the current row: beside it, never in it
+ui click scene.newcollection 0
+wait 3
+expect outline.collections == 3
+expect outline.collection.2.collection == -1
+expect outline.collection.2.order > outline.collection.1.order
+expect uivalue.scene.tree.0 == 6
+expect uivalue.scene.panel.0 == 5
+uishot 07d_collections_side_by_side
+# A DRAG WITH THE MOUSE (a press, moves and a release through the tree's own handlers): the
+# light dropped on the empty collection
+ui call scene.panel 0 dragRowOnto 2004
+wait 3
+expect outline.light.0.collection == 1
+expect uivalue.scene.tree.0 == 6
+uishot 07e_light_in_collection
+# (rows: 0 Collection, 1 figure, 2 camera, 3 Lighting, 4 the light, 5 Collection 3)
+# the FIGURE dragged onto the new, empty collection ...
+ui call scene.panel 0 dragRowOnto 1005
+wait 3
+expect outline.model.0.collection == 2
+expect outline.model.0.shown == 1
+uishot 07f_figure_in_new_collection
+# (rows: 0 Collection, 1 camera, 2 Lighting, 3 the light, 4 Collection 3, 5 figure) ... and back
+ui call scene.panel 0 dragRowOnto 5000
+wait 3
+expect outline.model.0.collection == 0
+expect outline.camera.0.order < outline.model.0.order
+# (rows: 0 Collection, 1 camera, 2 figure, 3 Lighting, 4 the light, 5 Collection 3)
+# dropped on a row's upper edge: before that row
+ui call scene.panel 0 dragRowAbove 2001
+wait 3
+expect outline.model.0.order < outline.camera.0.order
+# the same drop made directly (no mouse): the camera before the figure again
+ui call scene.panel 0 dropRowBefore 2001
+wait 3
+expect outline.camera.0.order < outline.model.0.order
+# a COLLECTION is dragged among the collections: Collection 3 above Lighting ...
+ui call scene.panel 0 dragRowAbove 5003
+wait 3
+expect outline.collection.2.order < outline.collection.1.order
+expect outline.collection.2.collection == -1
+expect outline.light.0.collection == 1
+# (rows: 0 Collection, 1 camera, 2 figure, 3 Collection 3, 4 Lighting, 5 the light)
+# ... never above the first collection ...
+ui call scene.panel 0 dragRowAbove 3000
+wait 3
+expect outline.collection.0.order < outline.collection.2.order
+expect outline.collection.2.order < outline.collection.1.order
+# ... and below Lighting again: beside it, not in it
+ui call scene.panel 0 dragRowBelow 3004
+wait 3
+expect outline.collection.1.order < outline.collection.2.order
+expect outline.collection.2.collection == -1
+expect uivalue.scene.tree.0 == 6
+outline collection remove 2
+wait 3
+expect outline.collections == 2
+expect uivalue.scene.tree.0 == 5
+# (rows: 0 Collection, 1 camera, 2 figure, 3 Lighting, 4 the light)
+# the collection's eye hides the light in it
+ui call scene.panel 0 toggleViewportRow 3
+wait 3
+expect outline.light.0.shown == 0
+expect outline.light.0.hiddenviewport == 0
+uishot 07g_collection_hidden
+ui call scene.panel 0 toggleViewportRow 3
+wait 3
+# sorted by name / by kind: a way of looking at it — the scene's own order is as it was
+ui call scene.panel 0 setSortMode 1
+wait 3
+expect uivalue.scene.sort.0 == 1
+expect outline.camera.0.order < outline.model.0.order
+uishot 07h_by_name
+# in a sorted view a row dragged onto another collection still moves there
+ui call scene.panel 0 dragRowOnto 1003
+wait 3
+expect outline.camera.0.collection == 1
+ui call scene.panel 0 setSortMode 2
+wait 3
+uishot 07i_by_kind
+ui call scene.panel 0 setSortMode 0
+wait 3
+outline move camera 0 0 0
+wait 3
+expect outline.camera.0.collection == 0
+expect outline.camera.0.order < outline.model.0.order
+# Delete on the collection's row: gone, the light in the first collection
+ui call scene.panel 0 clickRow 3
+ui call scene.panel 0 deleteCurrent
+wait 3
+expect outline.collections == 1
+expect outline.light.0.collection == 0
+expect uivalue.scene.tree.0 == 4
+expect uivalue.scene.panel.0 == 0
+undo
+wait 3
+expect outline.collections == 2
+expect outline.light.0.collection == 1
+expect uivalue.scene.tree.0 == 5
+
+# --- 7b. Expand All / Collapse All: everything UNDER THE ROW ASKED ON, and nothing else ---
+# (rows: 0 Collection, 1 camera, 2 figure, 3 Lighting, 4 the light; `expandAllUnder` /
+# `collapseAllUnder <row>` are the menu's two entries asked on that row, -1 on no row)
+# on the figure's row: her bones made and every one of them opened ...
+ui call scene.panel 0 expandAllUnder 2
+wait 3
+expect uivalue.scene.tree.0 > outline.bones.0
+uishot 07j_figure_expanded_all
+# ... and closed again under her: every row of hers, and only hers (Lighting is still open)
+ui call scene.panel 0 collapseAllUnder 2
+wait 3
+expect uivalue.scene.tree.0 == 5
+# nothing below her stayed open: opened by her arrow she shows her first level alone
+ui call scene.panel 0 expandRow 2
+wait 3
+expect uivalue.scene.tree.0 > 5
+expect uivalue.scene.tree.0 < 12
+# on a bone's row: what hangs from that bone, opened and closed — her own row left open
+ui call scene.panel 0 expandAllUnder 3
+wait 3
+expect uivalue.scene.tree.0 > 50
+ui call scene.panel 0 collapseAllUnder 3
+wait 3
+expect uivalue.scene.tree.0 > 5
+expect uivalue.scene.tree.0 < 12
+ui call scene.panel 0 collapseRow 2
+wait 3
+expect uivalue.scene.tree.0 == 5
+# on a collection: itself and all that is in it; the other collection as it was
+ui call scene.panel 0 collapseAllUnder 0
+wait 3
+expect uivalue.scene.tree.0 == 3
+ui call scene.panel 0 expandAllUnder 0
+wait 3
+expect uivalue.scene.tree.0 > outline.bones.0
+ui call scene.panel 0 collapseAllUnder 2
+wait 3
+expect uivalue.scene.tree.0 == 5
+ui call scene.panel 0 collapseAllUnder 3
+wait 3
+expect uivalue.scene.tree.0 == 4
+ui call scene.panel 0 expandAllUnder 0
+wait 3
+# (Lighting was closed, and an Expand All on the FIRST collection does not open it)
+expect uivalue.scene.tree.0 > outline.bones.0
+ui call scene.panel 0 collapseAllUnder 2
+wait 3
+expect uivalue.scene.tree.0 == 4
+# on no row: the whole list
+ui call scene.panel 0 collapseAllUnder -1
+wait 3
+expect uivalue.scene.tree.0 == 2
+ui call scene.panel 0 expandAllUnder -1
+wait 3
+expect uivalue.scene.tree.0 > outline.bones.0
+ui call scene.panel 0 collapseAllUnder 2
+wait 3
+expect uivalue.scene.tree.0 == 5
+
+# --- 7c. Several rows selected: Ctrl + click, Shift + click (real mouse clicks) ---
+# `uivalue.scene.selection.0` is how many rows are selected, `uivalue.scene.panel.0` the place of
+# the PRIMARY one, which the scene's selection follows.
+lamp add point
+lamp add area
+create cube
+wait 5
+# (rows: 0 Collection, 1 camera, 2 figure, 3 the point light, 4 the area light, 5 the cube,
+# 6 Lighting, 7 the first light)
+expect uivalue.scene.tree.0 == 8
+expect outline.light.1.collection == 0
+expect outline.light.2.collection == 0
+expect outline.model.1.collection == 0
+ui call scene.panel 0 clickRow 3
+wait 3
+expect uivalue.scene.selection.0 == 1
+expect outline.selected == 6
+expect outline.selectedid == 1
+# Ctrl + click adds a row: the scene's selection follows the row clicked
+ui call scene.panel 0 ctrlClickRow 5
+wait 3
+expect uivalue.scene.selection.0 == 2
+expect uivalue.scene.panel.0 == 5
+expect outline.selected == 3
+expect outline.selectedid == 1
+# ... and takes it out again (the scene's selection goes back to the row that is left)
+ui call scene.panel 0 ctrlClickRow 5
+wait 3
+expect uivalue.scene.selection.0 == 1
+expect uivalue.scene.panel.0 == 3
+expect outline.selected == 6
+# Shift + click: the run of rows from the row clicked alone
+ui call scene.panel 0 clickRow 3
+ui call scene.panel 0 shiftClickRow 5
+wait 3
+expect uivalue.scene.selection.0 == 3
+expect uivalue.scene.panel.0 == 5
+uishot 07k_three_rows_selected
+# ... which a second Shift + click makes another run from the same row
+ui call scene.panel 0 shiftClickRow 2
+wait 3
+expect uivalue.scene.selection.0 == 2
+expect uivalue.scene.panel.0 == 2
+ui call scene.panel 0 shiftClickRow 5
+wait 3
+expect uivalue.scene.selection.0 == 3
+# A SELECTED ROW'S EYE IS EVERY SELECTED ROW'S, one undo step
+ui call scene.panel 0 toggleViewportRow 4
+wait 3
+expect outline.light.1.shown == 0
+expect outline.light.2.shown == 0
+expect outline.model.1.shown == 0
+expect outline.model.0.shown == 1
+expect uivalue.scene.selection.0 == 3
+undo
+wait 3
+expect outline.light.1.shown == 1
+expect outline.light.2.shown == 1
+expect outline.model.1.shown == 1
+# ... its picture likewise
+ui call scene.panel 0 clickRow 3
+ui call scene.panel 0 shiftClickRow 5
+ui call scene.panel 0 toggleRenderRow 3
+wait 3
+expect outline.light.1.rendered == 0
+expect outline.light.2.rendered == 0
+expect outline.model.1.rendered == 0
+undo
+wait 3
+expect outline.light.2.rendered == 1
+# a row that is NOT selected: its own switch alone
+ui call scene.panel 0 clickRow 3
+ui call scene.panel 0 shiftClickRow 5
+ui call scene.panel 0 toggleViewportRow 2
+wait 3
+expect outline.model.0.shown == 0
+expect outline.light.1.shown == 1
+expect outline.model.1.shown == 1
+ui call scene.panel 0 toggleViewportRow 2
+wait 3
+expect outline.model.0.shown == 1
+expect uivalue.scene.selection.0 == 3
+# A DRAG THAT BEGINS ON A SELECTED ROW TAKES THEM ALL: the three onto Lighting, in their order
+ui call scene.panel 0 dragRowOnto 4006
+wait 3
+expect outline.light.1.collection == 1
+expect outline.light.2.collection == 1
+expect outline.model.1.collection == 1
+expect outline.light.0.order < outline.light.1.order
+expect outline.light.1.order < outline.light.2.order
+expect outline.light.2.order < outline.model.1.order
+expect uivalue.scene.selection.0 == 3
+uishot 07l_three_rows_moved
+# (rows: 0 Collection, 1 camera, 2 figure, 3 Lighting, 4 the first light, 5 point, 6 area, 7 cube)
+# ... and dropped on a row's upper edge: all three before that row
+ui call scene.panel 0 dragRowAbove 6002
+wait 3
+expect outline.light.1.collection == 0
+expect outline.light.2.collection == 0
+expect outline.model.1.collection == 0
+expect outline.camera.0.order < outline.light.1.order
+expect outline.light.1.order < outline.light.2.order
+expect outline.light.2.order < outline.model.1.order
+expect outline.model.1.order < outline.model.0.order
+expect uivalue.scene.selection.0 == 3
+# (rows: 0 Collection, 1 camera, 2 point, 3 area, 4 cube, 5 figure, 6 Lighting, 7 the first light)
+# a plain click on one of several selected rows: that row alone
+ui call scene.panel 0 clickRow 3
+wait 3
+expect uivalue.scene.selection.0 == 1
+expect outline.selected == 6
+expect outline.selectedid == 2
+# the RIGHT button (the menu's) on a selected row keeps the others; on another row selects it alone
+ui call scene.panel 0 clickRow 2
+ui call scene.panel 0 shiftClickRow 4
+ui call scene.panel 0 rightPressRow 3
+wait 3
+expect uivalue.scene.selection.0 == 3
+expect uivalue.scene.panel.0 == 3
+ui call scene.panel 0 rightPressRow 5
+wait 3
+expect uivalue.scene.selection.0 == 1
+expect outline.selected == 2
+# Ctrl + Shift + click ADDS a run (from the row Ctrl-clicked last) to what is selected
+ui call scene.panel 0 clickRow 1
+ui call scene.panel 0 ctrlClickRow 3
+ui call scene.panel 0 ctrlShiftClickRow 5
+wait 3
+expect uivalue.scene.selection.0 == 4
+# Ctrl + A: every row showing
+ui key scene.tree 0 Ctrl+A
+wait 3
+expect uivalue.scene.selection.0 == 8
+# A SELECTION MADE IN THE VIEWPORT REPLACES THE PANEL'S
+view front
+click lShin
+wait 3
+view home
+expect outline.selected == 8
+expect uivalue.scene.selection.0 == 1
+expect uivalue.scene.panel.0 == 5
+# a selected row that a closed row hides is let go (the scene's own selection stays)
+ui call scene.panel 0 clickRow 1
+ui call scene.panel 0 ctrlClickRow 7
+ui call scene.panel 0 ctrlClickRow 2
+wait 3
+expect uivalue.scene.selection.0 == 3
+ui call scene.panel 0 collapseRow 6
+wait 3
+expect uivalue.scene.selection.0 == 2
+ui call scene.panel 0 expandRow 6
+wait 3
+# SEVERAL BONE ROWS OF ONE FIGURE ARE HER JOINT GROUP (what Shift + click makes in the viewport)
+ui call scene.panel 0 expandAllUnder 5
+wait 3
+ui call scene.panel 0 clickRow 8
+wait 3
+expect outline.selected == 8
+expect group == 1
+ui call scene.panel 0 ctrlClickRow 11
+wait 3
+expect group == 2
+expect uivalue.scene.selection.0 == 2
+ui call scene.panel 0 ctrlClickRow 14
+wait 3
+expect group == 3
+expect uivalue.scene.selection.0 == 3
+uishot 07m_three_joints_selected
+ui call scene.panel 0 ctrlClickRow 11
+wait 3
+expect group == 2
+expect uivalue.scene.selection.0 == 2
+# ... and a group made in the viewport is shown as her rows (the chest: clear of the cube)
+view front
+click abdomenUpper
+sclick chestUpper
+wait 3
+view home
+expect group == 2
+expect ingroup.abdomenUpper == 1
+expect ingroup.chestUpper == 1
+expect uivalue.scene.selection.0 == 2
+ui call scene.panel 0 collapseAllUnder 5
+wait 3
+expect uivalue.scene.tree.0 == 8
+expect uivalue.scene.selection.0 == 1
+# several COLLECTIONS are dragged together among the collections
+ui click scene.newcollection 0
+ui click scene.newcollection 0
+wait 3
+expect outline.collections == 4
+expect uivalue.scene.tree.0 == 10
+# (rows: ... 6 Lighting, 7 the first light, 8 and 9 the two new collections)
+ui call scene.panel 0 clickRow 8
+ui call scene.panel 0 shiftClickRow 9
+wait 3
+expect uivalue.scene.selection.0 == 2
+ui call scene.panel 0 dragRowAbove 9006
+wait 3
+expect outline.collection.2.order < outline.collection.3.order
+expect outline.collection.3.order < outline.collection.1.order
+expect outline.collection.0.order < outline.collection.2.order
+expect uivalue.scene.selection.0 == 2
+uishot 07n_two_collections_moved
+# DELETE TAKES EVERY SELECTED ROW (never the first collection, which is always there)
+ui call scene.panel 0 ctrlClickRow 0
+wait 3
+expect uivalue.scene.selection.0 == 3
+ui call scene.panel 0 deleteCurrent
+wait 3
+expect outline.collections == 2
+expect uivalue.scene.tree.0 == 8
+# (rows: 0 Collection, 1 camera, 2 point, 3 area, 4 cube, 5 figure, 6 Lighting, 7 the first light)
+ui call scene.panel 0 clickRow 2
+ui call scene.panel 0 shiftClickRow 4
+wait 3
+expect uivalue.scene.selection.0 == 3
+ui call scene.panel 0 deleteCurrent
+wait 3
+expect lamps == 1
+expect outline.rows == 5
+expect figures == 1
+expect outline.light.0.collection == 1
+expect outline.camera.0.order < outline.model.0.order
+expect uivalue.scene.tree.0 == 5
+
+# --- 8. A project carries all of it ---
+outline hide light 0 render 1
+outline hide model 0 viewport 1
+outline rename model 0 Hero
+outline rename camera 0 Wide Shot
+saveproject outline.pss
+new
+wait 3
+expect outline.collections == 1
+expect outline.rows == 1
+expect uivalue.scene.tree.0 == 1
+openproject outline.pss
+wait 5
+expect figures == 1
+expect outline.collections == 2
+expect outline.named.collection.1.Lighting == 1
+expect outline.named.model.0.Hero == 1
+expect outline.model.0.hiddenviewport == 1
+expect outline.model.0.shown == 0
+expect outline.light.0.collection == 1
+expect outline.light.0.hiddenrender == 1
+expect outline.named.light.0.Key_Light == 1
+expect outline.named.camera.0.Wide_Shot == 1
+expect outline.camera.0.order < outline.model.0.order
+expect dirty == 0
+expect uivalue.scene.tree.0 == 5
+uishot 08_reopened
+
+# --- 9. Delete from the panel: a light, a camera, the figure ---
+ui call scene.panel 0 clickRow 4
+wait 3
+expect outline.selected == 6
+ui call scene.panel 0 deleteCurrent
+wait 3
+expect lamps == 0
+expect uivalue.scene.tree.0 == 4
+ui call scene.panel 0 clickRow 1
+wait 3
+expect outline.selected == 7
+ui call scene.panel 0 deleteCurrent
+wait 3
+expect cameras == 0
+expect uivalue.scene.tree.0 == 3

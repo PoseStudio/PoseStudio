@@ -116,7 +116,8 @@ scene_of() {
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets"
                                             "POSESTUDIO_MATERIALS_DIR=$dir/lib"
                                             "POSESTUDIO_TAB=Materials Library") ;;
-        library/materials_library)   scene="$library/triangle.obj"
+        library/materials_library|library/favorites)
+                                     scene="$library/triangle.obj"
                                      extra=("POSESTUDIO_MATERIALS_DIR=$library/Materials"
                                             "POSESTUDIO_TAB=Materials Library") ;;
         softbody/boneless)           scene="$figure"; extra=("POSESTUDIO_BREAST_AS_FIELD=1") ;;
@@ -127,7 +128,7 @@ scene_of() {
                                      [ -n "$scene" ] || { skip="POSESTUDIO_FULL_BUST_FIGURE"; return 2; } ;;
         splats/edge|splats/pick)     scene="$figure"
                                      extra=("POSESTUDIO_IK_SCRIPT_ASSETS=$assets") ;;
-        render/button|render/figure|render/rendered_mode|render/window|render/camera|render/post)
+        render/button|render/figure|render/rendered_mode|render/window|render/camera|render/post|render/outline)
                                      scene="$figure" ;;
         render/monitor)              scene="$figure"
                                      extra=("POSESTUDIO_MONITOR_FAKE=1" "POSESTUDIO_MONITOR_INTERVAL_MS=50") ;;

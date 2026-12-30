@@ -32,7 +32,9 @@
 #include "vulkanwindow.h"
 
 #include "camera.h"
+#include "headlamp.h"
 #include "ikscript.h" // the scripted test's failure count
+#include "model.h"
 #include "scene.h"
 #include "scenecamera.h"
 #include "vulkanrenderer.h"
@@ -111,6 +113,9 @@ void VulkanWindow::syncCameraMarkers() {
             continue; // the camera looked through draws no marker of itself
         }
         const SceneCamera& camera = m_deferred.cameras[i];
+        if (slotHidden(m_deferred.collections, camera.outline, false)) {
+            continue; // hidden in the Scene panel (its own eye, or a collection's above it)
+        }
         CameraMarker       marker;
         marker.position = camera.position;
         marker.forward = cameraDirection(camera);
@@ -124,6 +129,14 @@ void VulkanWindow::syncCameraMarkers() {
         marker.tanHalfWidth = marker.tanHalfHeight * aspect;
         marker.focusDistance = camera.focusDistance;
         marker.selected = static_cast<int>(i) == shown;
+        // Its headlamp: lighting the scene when looked through (headlamp.h), set to light but not
+        // lighting now, or off.
+        marker.headlamp = headlampOf(camera, m_deferred.lighting, shownLights()).lit ? 1
+                          : camera.headlampMode != HeadlampMode::Off                        ? 2
+                                                                                            : 0;
+        marker.depthOfField = camera.depthOfField;
+        cameraDepthOfFieldLimits(camera, marker.dofNear, marker.dofFar);
+        marker.orthographic = camera.projection == CameraProjection::Orthographic;
         markers.push_back(marker);
     }
     scene().setCameraMarkers(std::move(markers));
@@ -132,6 +145,7 @@ void VulkanWindow::syncCameraMarkers() {
 void VulkanWindow::applyCameras(std::vector<SceneCamera> cameras) {
     for (SceneCamera& camera : cameras) {
         camera = clampedCamera(camera);
+        camera.outline = soundSlot(m_deferred.collections, camera.outline); // (see applyLights)
     }
     m_deferred.cameras = std::move(cameras);
     ++m_camerasRevision;
@@ -186,6 +200,10 @@ int VulkanWindow::addCamera() {
         placeCameraAtFraming(camera, view.framing(), 0.5f * view.fovY());
     }
     camera.name = nextCameraName(list);
+    // The Scene panel: after what its collection holds (a copy stays in its camera's collection), shown.
+    camera.outline.hiddenViewport = false;
+    camera.outline.hiddenRender = false;
+    camera.outline.order = nextOutlineOrder(camera.outline.collection);
     const std::vector<SceneCamera> before = list;
     const int                      shownBefore = shownCamera();
     const int                      lookedBefore = viewCamera();
@@ -252,8 +270,9 @@ void VulkanWindow::setCamera(int index, const SceneCamera& camera) {
     if (!m_cameraEdit && !beginCameraEdit()) {
         return;
     }
-    const SceneCamera  set = clampedCamera(camera);
     const SceneCamera& was = m_deferred.cameras[static_cast<std::size_t>(index)];
+    SceneCamera        set = clampedCamera(camera);
+    set.outline = was.outline; // (its place in the Scene panel is the outline's to change: see setLight)
     if (was == set) {
         return;
     }
@@ -324,16 +343,170 @@ void VulkanWindow::cameraNavigated() {
     m_cameraNavTimer->start(kNavigationSettleMs);
 }
 
+int VulkanWindow::modelOrdinalOf(int sceneIndex) const {
+    if (!m_renderer || scene().modelOrNull(sceneIndex) == nullptr || scene().modelAt(static_cast<std::size_t>(sceneIndex))->isAttached()) {
+        return -1;
+    }
+    int ordinal = 0;
+    for (int i = 0; i < sceneIndex; ++i) {
+        const Model* model = scene().modelAt(static_cast<std::size_t>(i));
+        ordinal += model != nullptr && !model->isAttached() ? 1 : 0;
+    }
+    return ordinal;
+}
+
+int VulkanWindow::modelAtOrdinal(int ordinal) const {
+    if (!m_renderer || ordinal < 0) {
+        return -1;
+    }
+    int seen = 0;
+    for (std::size_t i = 0; i < scene().modelCount(); ++i) {
+        const Model* model = scene().modelAt(i);
+        if (model == nullptr || model->isAttached()) {
+            continue;
+        }
+        if (seen++ == ordinal) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+namespace {
+
+/// The middle of @p model as Aim at Subject reads a subject: half way across its box as posed, a
+/// little above its centre (a face, not a navel). False for a model with nothing to bound.
+bool modelMiddle(const Model& model, glm::vec3& out) {
+    glm::vec3 lo;
+    glm::vec3 hi;
+    if (!model.posedBounds(lo, hi)) {
+        return false;
+    }
+    out = glm::vec3(0.5f * (lo.x + hi.x), lo.y + 0.72f * (hi.y - lo.y), 0.5f * (lo.z + hi.z));
+    return true;
+}
+
+} // namespace
+
+glm::vec3 VulkanWindow::cameraAimTargetNow(const SceneCamera& camera) const {
+    if (m_renderer && camera.aimModel >= 0) {
+        const Model* model = scene().modelOrNull(modelAtOrdinal(camera.aimModel));
+        if (model != nullptr) {
+            if (!camera.aimJoint.empty()) {
+                const int bone = model->armature().boneIndex(camera.aimJoint);
+                if (bone >= 0 && static_cast<std::size_t>(bone) < model->boneCount()) {
+                    return model->boneWorldPosition(static_cast<std::size_t>(bone));
+                }
+            }
+            glm::vec3 middle;
+            if (modelMiddle(*model, middle)) {
+                return middle;
+            }
+        }
+    }
+    return camera.aimPoint;
+}
+
+void VulkanWindow::recordCameraAimTarget(SceneCamera& camera) const {
+    camera.aimModel = -1;
+    camera.aimJoint.clear();
+    camera.aimPoint = lightAimPoint();
+    if (!m_renderer) {
+        return;
+    }
+    // THE JOINT SELECTED on the figure being posed — her middle with none selected. (A static
+    // model selected is no figure: the scene's middle, as before.)
+    const int    figureIndex = scene().activeFigureIndex();
+    const Model* figure = scene().modelOrNull(figureIndex);
+    if (figure == nullptr) {
+        return;
+    }
+    camera.aimModel = modelOrdinalOf(figureIndex);
+    const int bone = figure->selectedBone();
+    if (bone >= 0 && static_cast<std::size_t>(bone) < figure->boneCount()) {
+        camera.aimJoint = figure->armature().boneName(static_cast<std::size_t>(bone));
+        camera.aimPoint = figure->boneWorldPosition(static_cast<std::size_t>(bone));
+    } else {
+        modelMiddle(*figure, camera.aimPoint);
+    }
+}
+
 void VulkanWindow::aimCameraAtSubject(int index) {
     if (index < 0 || static_cast<std::size_t>(index) >= m_deferred.cameras.size()) {
         return;
     }
     SceneCamera camera = m_deferred.cameras[static_cast<std::size_t>(index)];
-    aimCameraAt(camera, lightAimPoint());
+    recordCameraAimTarget(camera);
+    aimCameraAt(camera, cameraAimTargetNow(camera));
     const bool opened = !m_cameraEdit;
     setCamera(index, camera);
     if (opened) {
         endCameraEdit();
+    }
+}
+
+void VulkanWindow::setCameraKeepAimed(int index, bool on) {
+    if (index < 0 || static_cast<std::size_t>(index) >= m_deferred.cameras.size()) {
+        return;
+    }
+    SceneCamera camera = m_deferred.cameras[static_cast<std::size_t>(index)];
+    if (camera.keepAimed == on) {
+        return;
+    }
+    camera.keepAimed = on;
+    if (on) {
+        // Switched on, it is aimed at once — at what Aim at Subject would aim it at now.
+        recordCameraAimTarget(camera);
+        aimCameraAt(camera, cameraAimTargetNow(camera));
+    }
+    const bool opened = !m_cameraEdit;
+    setCamera(index, camera);
+    if (opened) {
+        endCameraEdit();
+    }
+}
+
+void VulkanWindow::syncKeptAims() {
+    if (!m_renderer) {
+        return;
+    }
+    const int looked = viewCamera();
+    bool      changed = false;
+    bool      lookedChanged = false;
+    for (std::size_t i = 0; i < m_deferred.cameras.size(); ++i) {
+        SceneCamera& camera = m_deferred.cameras[i];
+        if (!camera.keepAimed) {
+            continue;
+        }
+        const glm::vec3 target = cameraAimTargetNow(camera);
+        SceneCamera     aimed = camera;
+        aimCameraAt(aimed, target);
+        // (A tolerance, not equality: the camera looked through comes back from the orbit's
+        // angles each navigation, a rounding away from what the aim gives — equality would
+        // re-aim, and ask for a frame, at every frame.)
+        const auto apart = [](float a, float b, float within) { return std::abs(a - b) > within; };
+        if (!apart(aimed.turnDeg, camera.turnDeg, 1.0e-3f) && !apart(aimed.tiltDeg, camera.tiltDeg, 1.0e-3f) &&
+            !apart(aimed.focusDistance, camera.focusDistance, 1.0e-4f)) {
+            continue;
+        }
+        aimed.aimPoint = target; // (its last known place: where it stays aimed if its model goes)
+        camera = clampedCamera(aimed);
+        changed = true;
+        if (static_cast<int>(i) == looked) {
+            lookedChanged = true;
+            // The orbit turns about what it is aimed at: a navigation through it goes round the joint.
+            m_cameraPivot = camera.focusDistance;
+            m_cameraPivotOf = looked;
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    ++m_camerasRevision;
+    if (lookedChanged) {
+        applyView(); // (the view goes with the camera looked through; the markers follow there)
+    } else {
+        syncCameraMarkers();
     }
 }
 
@@ -366,10 +539,16 @@ void VulkanWindow::pushCameraUndo(const std::vector<SceneCamera>& before) {
 }
 
 void VulkanWindow::notifyCameras() {
-    if (m_camerasRevision != m_announcedCamerasRevision) {
+    const bool ownLight = sceneHasOwnLight();
+    if (m_camerasRevision != m_announcedCamerasRevision || ownLight != m_announcedOwnLight) {
         m_announcedCamerasRevision = m_camerasRevision;
+        m_announcedOwnLight = ownLight;
         emit camerasChanged();
     }
+}
+
+bool VulkanWindow::sceneHasOwnLight() const {
+    return pose::sceneHasOwnLight(m_deferred.lighting, shownLights()); // (a light hidden in the viewport lights nothing there)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -435,6 +614,15 @@ bool cameraNumber(SceneCamera& camera, const QString& field, float*& value, floa
     } else if (f == QLatin1String("tint")) {
         value = &camera.tint;
         scale = 100.0f;
+    } else if (f == QLatin1String("headlamptemperature")) {
+        value = &camera.headlampTemperatureK;
+    } else if (f == QLatin1String("headlampintensity")) {
+        value = &camera.headlampIntensity;
+    } else if (f == QLatin1String("headlampspecular")) {
+        value = &camera.headlampSpecular; // (0..1, as the tab shows it)
+    } else if (f == QLatin1String("headlampshadow")) {
+        value = &camera.headlampShadow;
+        scale = 100.0f;
     } else {
         return false;
     }
@@ -492,11 +680,18 @@ void VulkanWindow::scriptCamera(const QStringList& w) {
         }
     } else if (verb == QLatin1String("settle")) {
         endCameraEdit(); // (what the navigation's timer does: the stretch of navigating is one entry)
+    } else if (w.size() >= 4 && w[2].toLower() == QLatin1String("keepaimed")) {
+        // camera <n> keepaimed <0|1>: the tab's Keep Aimed box (switched on, aimed at once).
+        if (valid(indexOf(1))) {
+            setCameraKeepAimed(indexOf(1), w[3].toInt() != 0);
+        }
     } else {
         // camera <n> <field> <value> | camera <n> name <text> | camera <n> dof <0|1> |
         // camera <n> blades <count> | camera <n> fov <degrees> |
         // camera <n> projection <perspective|orthographic|fisheye> |
-        // camera <n> exposuremode <manual|automatic|aperturepriority>
+        // camera <n> exposuremode <manual|automatic|aperturepriority> |
+        // camera <n> headlamp <auto|on|off|n> | camera <n> headlampcolor <r g b> (linear) |
+        // camera <n> headlampcel <0|1>
         bool      isIndex = false;
         const int index = w[1].toInt(&isIndex);
         if (!isIndex || !valid(index) || w.size() < 4) {
@@ -511,6 +706,31 @@ void VulkanWindow::scriptCamera(const QStringList& w) {
             camera.name = QStringList(w.mid(3)).join(QLatin1Char(' ')).toStdString();
         } else if (field == QLatin1String("dof")) {
             camera.depthOfField = w[3].toInt() != 0;
+        } else if (field == QLatin1String("headlampcel")) {
+            camera.headlampCel = w[3].toInt() != 0;
+        } else if (field == QLatin1String("headlampcolor")) {
+            if (w.size() < 6) {
+                note(QStringLiteral("headlampcolor wants r g b"));
+                return;
+            }
+            camera.headlampColor = glm::vec3(w[3].toFloat(), w[4].toFloat(), w[5].toFloat());
+        } else if (field == QLatin1String("headlamp")) {
+            // By its key (automatic / on / off, or `auto`) or its number.
+            bool isNumber = false;
+            int  choice = w[3].toInt(&isNumber);
+            if (!isNumber) {
+                choice = w[3].compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0 ? 0 : -1;
+                for (int i = 0; i < kHeadlampModeCount; ++i) {
+                    if (w[3].compare(QLatin1String(kHeadlampModeKeys[i]), Qt::CaseInsensitive) == 0) {
+                        choice = i;
+                    }
+                }
+            }
+            if (choice < 0 || choice >= kHeadlampModeCount) {
+                note(QStringLiteral("unknown headlamp mode '%1'").arg(w[3]));
+                return;
+            }
+            camera.headlampMode = static_cast<HeadlampMode>(choice);
         } else if (field == QLatin1String("projection") || field == QLatin1String("exposuremode")) {
             // By its key (a project file's, any case) or its number.
             const bool         projection = field == QLatin1String("projection");
@@ -696,6 +916,10 @@ bool VulkanWindow::scriptCameraMetric(const QString& name, double& value) const 
             value = m_renderer->cameraLook().any() ? 1.0 : 0.0; // whether the picture wears a camera's look
         } else if (q == QLatin1String("warps")) {
             value = m_renderer->cameraLook().warps() ? 1.0 : 0.0;
+        } else if (q == QLatin1String("headlamp")) {
+            value = scene().headlamp().lit ? 1.0 : 0.0; // whether a camera's headlamp lights the scene now
+        } else if (q == QLatin1String("headlampcel")) {
+            value = scene().headlamp().lit && scene().headlamp().cel ? 1.0 : 0.0;
         } else {
             return false;
         }
@@ -716,10 +940,38 @@ bool VulkanWindow::scriptCameraMetric(const QString& name, double& value) const 
     float       scale = 1.0f;
     if (parts[2] == QLatin1String("dof")) {
         value = camera.depthOfField ? 1.0 : 0.0;
+    } else if (parts[2] == QLatin1String("keepaimed")) {
+        value = camera.keepAimed ? 1.0 : 0.0;
+    } else if (parts[2] == QLatin1String("bulb")) {
+        // Its marker's bulb, as syncCameraMarkers draws it: 0 none, 1 lit, 2 on but not lighting.
+        value = headlampOf(camera, m_deferred.lighting, shownLights()).lit ? 1.0
+                : camera.headlampMode != HeadlampMode::Off                        ? 2.0
+                                                                                  : 0.0;
+    } else if (parts[2] == QLatin1String("aimmodel")) {
+        value = camera.aimModel; // the target's place among the models attached to none; -1 = a point
+    } else if (parts[2] == QLatin1String("aimerror")) {
+        // The degrees between where the camera points and its aim target as that stands now.
+        const glm::vec3 to = cameraAimTargetNow(camera) - camera.position;
+        const float     length = glm::length(to);
+        value = length < 1.0e-5f ? 0.0
+                                 : glm::degrees(std::acos(glm::clamp(glm::dot(cameraDirection(camera), to / length), -1.0f, 1.0f)));
+    } else if (parts[2] == QLatin1String("dofnear") || parts[2] == QLatin1String("doffar")) {
+        float nearLimit = 0.0f;
+        float farLimit = 0.0f;
+        cameraDepthOfFieldLimits(camera, nearLimit, farLimit);
+        value = parts[2] == QLatin1String("dofnear") ? nearLimit : farLimit; // metres; far 0 = infinity
     } else if (parts[2] == QLatin1String("projection")) {
         value = static_cast<int>(camera.projection); // 0 perspective, 1 orthographic, 2 fisheye
     } else if (parts[2] == QLatin1String("exposuremode")) {
         value = static_cast<int>(camera.exposureMode); // 0 manual, 1 automatic, 2 aperture priority
+    } else if (parts[2] == QLatin1String("headlamp")) {
+        value = static_cast<int>(camera.headlampMode); // 0 automatic, 1 on, 2 off
+    } else if (parts[2] == QLatin1String("headlampcel")) {
+        value = camera.headlampCel ? 1.0 : 0.0;
+    } else if (parts[2] == QLatin1String("headlampr") || parts[2] == QLatin1String("headlampg") ||
+               parts[2] == QLatin1String("headlampb")) {
+        const int channel = parts[2] == QLatin1String("headlampr") ? 0 : parts[2] == QLatin1String("headlampg") ? 1 : 2;
+        value = camera.headlampColor[channel]; // linear
     } else if (parts[2] == QLatin1String("autoshutter")) {
         value = cameraAutoShutter(camera); // the shutter the camera takes, as 1 / seconds
     } else if (parts[2] == QLatin1String("blades")) {

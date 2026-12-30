@@ -145,7 +145,6 @@ private:
     // gone, which is undefined territory for pixmap data.
     const QIcon m_searchIcon;
     const QIcon m_searchDisabledIcon;
-    const QIcon m_collectionsIcon;
     const QIcon m_favoritesIcon;
     const QIcon m_subCollectionIcon;
     const QIcon m_folderFullIcon;

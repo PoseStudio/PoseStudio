@@ -112,6 +112,12 @@ namespace Constants {
     /// it: dragged, the list grows or shrinks by whole rows), and whether its filter row is open.
     inline constexpr const char* PREF_MATERIAL_LIST_ROWS = "MaterialListRows";
     inline constexpr const char* PREF_MATERIAL_LIST_FILTER = "MaterialListFilter";
+    /// THE SCENE PANEL (2026-12-29; src/outliner/scenepanel.h), above the side panel's tabs: how
+    /// its rows are listed (0 the user's own order, 1 by name, 2 by kind — a way of looking at the
+    /// scene, no part of it), and how the room is shared between it and the tabs (the vertical
+    /// splitter's state, base64 — the user's drag of the handle between them).
+    inline constexpr const char* PREF_SCENE_PANEL_SORT = "ScenePanelSort";
+    inline constexpr const char* PREF_SCENE_PANEL_SPLIT = "ScenePanelSplit";
     /// The folder of the Materials library the Materials tab's Save last wrote into (2026-11-13):
     /// the save dialog starts there next time — a category folder is saved into again and again
     /// — while it is still inside the library's Materials folder, where the dialog starts

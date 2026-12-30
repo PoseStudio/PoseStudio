@@ -55,8 +55,13 @@ struct LineVertex {
 /// ONE SCENE CAMERA'S MARKER (scenecamera.h; the window hands them over, every camera but the
 /// one the viewport looks through): where the camera stands and what it sees, as the open end of
 /// its view — a pyramid from the camera through the corners of its picture, a tick on the
-/// picture's top edge. The selected one (the Camera tab's) is drawn in the selection color with
-/// its line of sight out to its focus distance.
+/// picture's top edge, and a LIGHT BULB over the camera while its headlamp is on (lit: yellow,
+/// with rays; set to light but not lighting now — Automatic in a scene with a light of its own,
+/// or no intensity: grey). The selected one (the Camera tab's) is drawn in the selection color
+/// with its line of sight out to its focus distance — and, WITH DEPTH OF FIELD ON, what it sees
+/// out to there and beyond: its field of view out to the far limit of what is sharp, the FOCUS
+/// PLANE as a plane, and the near and far limits of the depth of field as planes too
+/// (cameraDepthOfFieldLimits; a far limit at infinity: the field of view runs on, dotted).
 struct CameraMarker {
     glm::vec3 position{0.0f};
     glm::vec3 forward{0.0f, 0.0f, -1.0f}; ///< The way it looks (unit).
@@ -66,6 +71,11 @@ struct CameraMarker {
     float     tanHalfHeight = 0.24f;
     float     focusDistance = 0.0f;       ///< Metres along the line of sight.
     bool      selected = false;
+    int       headlamp = 0;               ///< 0 off (no bulb), 1 lighting the scene through it, 2 on but not lighting
+    bool      depthOfField = false;       ///< Its depth of field is on (the planes are drawn for the selected one).
+    float     dofNear = 0.0f;             ///< The near and far limits of what is sharp, metres (far 0 = infinity).
+    float     dofFar = 0.0f;
+    bool      orthographic = false;       ///< Its picture is as wide at every distance as at the focus distance.
 };
 
 struct PointerLine {
@@ -100,7 +110,8 @@ public:
     /// Emits this frame's lines into frame slot @p frameIndex's buffer and draws them (nothing
     /// is recorded when there are none). @p cameraSet is this frame's set-0 descriptor;
     /// @p activeFigure the posing target whose skeleton and contact pins are drawn (null =
-    /// none); user pins are drawn on EVERY figure in @p models; every light of @p lights gets
+    /// none); user pins are drawn on EVERY figure in @p models, and every NULL among them gets
+    /// its marker (@p selectedModel's in the selection color); every light of @p lights gets
     /// its marker (@p selectedLight's in the selection color, with what its numbers say — a
     /// spot's cone, an area light's rectangle — drawn out); @p pinPointMark is the joined pin's
     /// end drawn lit (under the cursor or being moved; invalid = none). The caller has begun the main
@@ -109,8 +120,8 @@ public:
     /// markers — are left out whole, the selected light's never.
     void record(VkCommandBuffer cmd, const Camera& camera, VkDescriptorSet cameraSet,
                 const std::vector<std::unique_ptr<Model>>& models, const Model* activeFigure,
-                const std::vector<SceneLight>& lights, int selectedLight, const PinPointRef& pinPointMark,
-                uint32_t frameIndex);
+                const Model* selectedModel, const std::vector<SceneLight>& lights, int selectedLight,
+                const PinPointRef& pinPointMark, uint32_t frameIndex);
 
 private:
     std::unique_ptr<VulkanPipeline> m_pipeline;

@@ -37,6 +37,7 @@
 #include "jointtransform.h"
 #include "lineoverlay.h" // PointerLine (setVrPointerLines)
 #include "scenelight.h"
+#include "headlamp.h"   // Headlamp (the camera's own light)
 #include "materialparams.h" // MaterialView / MaterialParams (the Materials tab)
 
 #include <glm/glm.hpp>
@@ -109,6 +110,8 @@ public:
     /// Adds a Gaussian splat scene (splatcloud.h) as a static model at @p transform (the import
     /// service turns the capture's y-down frame over). Not selected either.
     void addSplatModel(const SplatData& data, const glm::mat4& transform);
+    /// Adds a NULL (Model::NullObject: a place with nothing to draw) at the origin, last.
+    void addNullModel();
 
     // --- Object selection (the outlined model) ---
     /// The selected model's index, or -1 when nothing is selected. The selection is what the
@@ -148,6 +151,21 @@ public:
     /// draws no backdrop, whatever the mode says — a transparent picture is the scene over nothing
     /// (VulkanRenderer::recordScenePasses sets it around a pass with a clear of its own).
     void setEnvironmentBackdropHeld(bool held) { m_environmentBackdropHeld = held; }
+
+    /// THE HEADLAMP (headlamp.h): the light the camera looked through carries — lit or not, and
+    /// how — as the window worked it out (VulkanWindow::pushHeadlamp). Read into the next
+    /// frame's camera block: in the PBR mode the first light of the light loop, in the Cartoon
+    /// Shaded mode with its cel switch the light the tones are cut from (writeCameraUbo).
+    void            setHeadlamp(const Headlamp& headlamp) { m_headlamp = headlamp; }
+    const Headlamp& headlamp() const { return m_headlamp; }
+    /// No headlamp while held (a headset's eyes: VulkanRenderer::drawVrFrame), whatever it says.
+    void setHeadlampHeld(bool held) { m_headlampHeld = held; }
+    /// Which of an object's two visibility switches the passes read (the Scene panel's eye and
+    /// its render switch: sceneoutline.h): the viewport's (false, the standing state) or a
+    /// render's — set for the length of a picture the viewport's own passes draw FOR a render
+    /// (a Cartoon render, a render's Gaussian splat layers), and put back after it.
+    void setDrawForRender(bool forRender);
+    bool drawForRender() const { return m_drawForRender; }
 
     // --- The LIGHT OBJECTS (scenelight.h): point, spot, area and sun lights the user places ---
     /// The scene's light objects, in the order they were added. The PBR mode shades with the
@@ -712,6 +730,9 @@ private:
     bool             m_cleanFrame = false; // see setCleanFrame
     bool             m_environmentBackdropHeld = false; // see setEnvironmentBackdropHeld
     std::vector<SceneLight> m_lights;          // the light objects (see lights())
+    Headlamp                m_headlamp;        // the camera's own light (see setHeadlamp)
+    bool                    m_headlampHeld = false; // see setHeadlampHeld
+    bool                    m_drawForRender = false; // see setDrawForRender
     std::uint64_t           m_lightsRevision = 1;
     int                     m_selectedLight = -1;
     PinPointRef             m_pinPointMark; // the joined pin's marker drawn lit (setPinPointMark)
@@ -726,6 +747,18 @@ private:
         bool        fringe; ///< a cut card's FRINGE (ScenePipelines::cardFringe), not a blended mesh
     };
     std::vector<TransparentDraw> m_transparentScratch;
+};
+
+/// For the length of a scope, the Scene's passes read each object's RENDER visibility switch
+/// (Scene::setDrawForRender): a Cartoon render, a render's Gaussian splat layers.
+struct SceneRenderDraw {
+    explicit SceneRenderDraw(Scene& scene) : m_scene(scene) { m_scene.setDrawForRender(true); }
+    ~SceneRenderDraw() { m_scene.setDrawForRender(false); }
+    SceneRenderDraw(const SceneRenderDraw&) = delete;
+    SceneRenderDraw& operator=(const SceneRenderDraw&) = delete;
+
+private:
+    Scene& m_scene;
 };
 
 } // namespace pose

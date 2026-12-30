@@ -30,38 +30,8 @@ namespace pose {
 
 namespace {
 
-/// The chromaticity of a black body at @p kelvin (Kim et al.'s cubic fit of the Planckian locus,
-/// 1667 K .. 25000 K), as linear sRGB at a luminance of 1.
-glm::vec3 blackBodyRgb(float kelvin) {
-    const double t = std::clamp(static_cast<double>(kelvin), 1667.0, 25000.0);
-    const double t2 = t * t;
-    const double t3 = t2 * t;
-    double       x = 0.0;
-    if (t <= 4000.0) {
-        x = -0.2661239e9 / t3 - 0.2343589e6 / t2 + 0.8776956e3 / t + 0.179910;
-    } else {
-        x = -3.0258469e9 / t3 + 2.1070379e6 / t2 + 0.2226347e3 / t + 0.240390;
-    }
-    const double x2 = x * x;
-    const double x3 = x2 * x;
-    double       y = 0.0;
-    if (t <= 2222.0) {
-        y = -1.1063814 * x3 - 1.34811020 * x2 + 2.18555832 * x - 0.20219683;
-    } else if (t <= 4000.0) {
-        y = -0.9549476 * x3 - 1.37418593 * x2 + 2.09137015 * x - 0.16748867;
-    } else {
-        y = 3.0817580 * x3 - 5.87338670 * x2 + 3.75112997 * x - 0.37001483;
-    }
-    // xyY (Y = 1) to XYZ to linear sRGB (D65 primaries).
-    const double bigX = x / y;
-    const double bigZ = (1.0 - x - y) / y;
-    const double r = 3.2404542 * bigX - 1.5371385 - 0.4985314 * bigZ;
-    const double g = -0.9692660 * bigX + 1.8760108 + 0.0415560 * bigZ;
-    const double b = 0.0556434 * bigX - 0.2040259 + 1.0572252 * bigZ;
-    // (A very warm light has no blue inside sRGB at all: held to a little, so its gain is finite.)
-    return glm::vec3(static_cast<float>(std::max(r, 0.02)), static_cast<float>(std::max(g, 0.02)),
-                     static_cast<float>(std::max(b, 0.02)));
-}
+// (blackBodyRgb is colortemperature.h's: the one black body of a light's temperature and a
+// camera's white balance.)
 
 float smooth(float edge0, float edge1, float x) {
     const float t = std::clamp((x - edge0) / std::max(edge1 - edge0, 1.0e-6f), 0.0f, 1.0f);

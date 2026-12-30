@@ -1,6 +1,6 @@
 # Lights
 
-The [Environment](environment.md) tab lights the scene with a panorama and one key light. The **Lights** tab adds lights of your own to it: a lamp beside the figure, a spotlight from above, a softbox for a portrait, a second sun. Each is an object in the scene — it stands somewhere, shines somewhere, and has a color and a brightness — and you can have as many as the picture needs.
+The [Environment](environment.md) tab lights the scene with a panorama and one key light. The **Lights** tab adds lights of your own to it: a lamp beside the figure, a spotlight from above, a softbox for a portrait, a second sun. Each is an object in the scene — it stands somewhere, shines somewhere, and has a color temperature, a gel and a brightness — and you can have as many as the picture needs.
 
 Lights are part of the scene like the pose is: every change is an undo step (`Ctrl+Z`), and a [project file](project-files.md) saves them.
 
@@ -15,7 +15,7 @@ Lights are part of the scene like the pose is: every change is an undo step (`Ct
 
 ## Adding a light
 
-Choose **Add Light** on the Lights tab, or **Edit → Add Light**, and pick a kind. The new light stands two metres from the figure, above it and aimed at it, on your side of the scene — the first one a little to the left of where you are looking from, each further one a step round from the last, so three lights added in a row already stand around the figure. It is selected, so the tab shows its settings at once.
+Choose **Add Light** on the Lights tab, or **Create → Light**, and pick a kind. The new light stands two metres from the figure, above it and aimed at it, on your side of the scene — the first one a little to the left of where you are looking from, each further one a step round from the last, so three lights added in a row already stand around the figure. It is selected, so the tab shows its settings at once.
 
 The *subject* a light is placed around, and aimed at, is the figure you are posing — with several figures, the one whose joint you clicked last. In a scene without a figure it is everything in the scene.
 
@@ -46,7 +46,8 @@ Every value is a scrub field: drag across it, hold **Shift** for fine steps, or 
 | **Name** | all | | The light's name, as the picker lists it. `Enter`, or a click elsewhere, keeps what you typed; `Esc` drops it. |
 | **Kind** | all | | Changes the light into another kind, where it stands. Its Intensity number stays, and means what it means for the new kind: a lamp two metres away turned into a Sun lights the figure four times as brightly until you lower it. |
 | **Switched on** | all | | Off, the light lights nothing and keeps its place and settings. |
-| **Color** | all | | The light's color. Click the swatch to choose one. |
+| **Temperature (K)** | all | 1700 – 15000 | The color of the light, as a photographer gives it, in kelvin: **5500** is white daylight and the default; lower is warmer — a tungsten lamp 3200, a candle 1900 — higher cooler — a cloudy sky 6500, shade 7500. It changes the light's color, not its brightness. |
+| **Gel** | all | | A colored filter over the light, as on a studio lamp: click the swatch to choose its color. White (the default) lets the Temperature's color through as it is; a colored gel tints it further. |
 | **Intensity** | all | 0 – 100 | How bright it is — see below. |
 | **Radius (cm)** | point, spot | 0 – 200 | The size of the source. A larger source casts softer shadows in a render; it is no brighter. |
 | **Cone (°)** | spot | 1 – 179 | How wide the cone of light is, edge to edge. |
@@ -94,5 +95,5 @@ The PBR Shaded mode lights the scene with up to **eight** lights — the first e
 - **A three-light portrait.** Add an area light: it stands to the front and left, the *key*. Add a second and lower its intensity to a third of the first: the *fill*, on the other side. Add a third, drag it behind the figure and raise it: the *rim*, which draws the edge of her hair and shoulder. Then turn the Environment tab's own key light down, or off (Intensity 0), so your lights are the ones doing the work.
 - **A softer face.** Make the key an area light and make it bigger; bring it closer and lower its intensity.
 - **A pool of light.** A spot light from above with a narrow cone and a soft edge; lower the Environment's **Diffuse** dial so the rest of the scene falls away.
-- **Colored light.** Two lights of different colors from opposite sides — a warm one and a cool one — model a figure more than any one white light.
+- **Colored light.** Two lights of different colors from opposite sides — a warm one and a cool one — model a figure more than any one white light. The Temperature is the quick way to it: a key at 4000 K and a fill at 7500 K is a warm and a cool light; keep the gels for colors no lamp gives.
 - The lights are on the same undo history as poses and the Environment dials: `Ctrl+Z` after a lighting change undoes that change, not your last pose edit.

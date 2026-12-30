@@ -18,9 +18,12 @@
 
 #include "renderengineapi.h"
 
+#include <glm/glm.hpp>
+
 namespace pose {
 
 class Camera;
+struct Headlamp;
 struct LightingSettings;
 struct MaterialParams;
 struct SceneLight;
@@ -56,6 +59,12 @@ renderapi::Light renderKeyLight(const LightingSettings& lighting);
 /// its color, and its intensity AS IT IS — the interface's strength is the same irradiance (a
 /// sun's anywhere; the others' a metre away on their axis).
 renderapi::Light renderLight(const SceneLight& light);
+
+/// A camera's HEADLAMP (headlamp.h) as a renderer's light: a sun shining along the line of sight
+/// (@p toward is the way TO it, headlampToward), at its color and intensity, a little soft, its
+/// specular share and its shadows' strength as the camera's settings say (a renderer splits it:
+/// renderapi::Light). Strength 0 when @p headlamp is unlit.
+renderapi::Light renderHeadlamp(const Headlamp& headlamp, const glm::vec3& toward);
 
 /// The lighting dials of @p environment that are not the panorama itself: its strength (the
 /// Diffuse dial × @p luminanceScale, the factor the viewport normalized the panorama by — 1 for

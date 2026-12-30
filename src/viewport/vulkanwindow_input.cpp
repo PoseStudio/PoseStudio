@@ -157,12 +157,17 @@ void VulkanWindow::mousePressEvent(QMouseEvent* event) {
 }
 
 bool VulkanWindow::hasSelection() const {
-    return m_renderer && (m_renderer->scene().selectedModelIndex() >= 0 || m_renderer->scene().selectedLight() >= 0);
+    return m_outlineCamera >= 0 ||
+           (m_renderer && (m_renderer->scene().selectedModelIndex() >= 0 || m_renderer->scene().selectedLight() >= 0));
 }
 
 void VulkanWindow::clearSelection() {
     if (!m_renderer || m_ik.dragging || m_lightDrag.active || m_pinDrag.active) {
         return;
+    }
+    if (m_outlineCamera >= 0) {
+        m_outlineCamera = -1; // the selection was a camera's row in the Scene panel
+        requestUpdate();
     }
     if (scene().selectedLight() >= 0) {
         closeSettlingEdits();
@@ -188,6 +193,7 @@ void VulkanWindow::selectModelAtClick(const QPointF& localPos) {
     // deselecting drops its joint selection with it (Scene::setSelectedModel).
     const Ray ray = cursorRay(localPos);
     const int picked = scene().pickModel(ray);
+    m_outlineCamera = -1; // (a click in the viewport: the Scene panel's camera is no longer the selection)
     if (scene().selectedLight() >= 0) {
         scene().setSelectedLight(-1); // a click off the lights' markers: the light is deselected
         requestUpdate();

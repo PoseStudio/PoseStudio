@@ -163,6 +163,7 @@ ViewportWidget::ViewportWidget(QWidget* parent) : QWidget(parent) {
     connect(m_window, &VulkanWindow::lightsChanged, this, &ViewportWidget::lightsChanged);
     // ... and the Camera tab's: the scene cameras, the tab's camera, the one looked through.
     connect(m_window, &VulkanWindow::camerasChanged, this, &ViewportWidget::camerasChanged);
+    connect(m_window, &VulkanWindow::sceneOutlineChanged, this, &ViewportWidget::sceneOutlineChanged);
     // The scripted test's hooks (viewportwidget_testhooks.cpp): `uishot`, `ui`, `app`, `windowsize`.
     // Nothing but a running script emits their signals.
     if (m_window->scriptRunning()) {
@@ -335,6 +336,62 @@ std::vector<SceneCamera> ViewportWidget::cameras() const {
     return m_window ? m_window->cameras() : std::vector<SceneCamera>();
 }
 
+OutlineView ViewportWidget::outlineView() {
+    return m_window ? m_window->outlineView() : OutlineView{};
+}
+
+std::vector<OutlineBone> ViewportWidget::outlineBones(int model) const {
+    return m_window ? m_window->outlineBones(model) : std::vector<OutlineBone>{};
+}
+
+void ViewportWidget::selectOutlineItem(OutlineKind kind, int id, int bone) {
+    withWindow([=](VulkanWindow& w) { w.selectOutlineItem(kind, id, bone); });
+}
+
+void ViewportWidget::selectOutlineBones(int model, int primary, const std::vector<int>& others) {
+    withWindow([&](VulkanWindow& w) { w.selectOutlineBones(model, primary, others); });
+}
+
+void ViewportWidget::clearOutlineSelection() {
+    withWindow([](VulkanWindow& w) { w.clearOutlineSelection(); });
+}
+
+int ViewportWidget::addOutlineCollection() {
+    return m_window ? m_window->addOutlineCollection() : -1;
+}
+
+void ViewportWidget::renameOutlineItem(OutlineKind kind, int id, const QString& name) {
+    withWindow([&](VulkanWindow& w) { w.renameOutlineItem(kind, id, name); });
+}
+
+void ViewportWidget::removeOutlineCollection(int id) {
+    withWindow([id](VulkanWindow& w) { w.removeOutlineCollection(id); });
+}
+
+void ViewportWidget::setOutlineHidden(OutlineKind kind, int id, bool forRender, bool hidden) {
+    withWindow([=](VulkanWindow& w) { w.setOutlineHidden(kind, id, forRender, hidden); });
+}
+
+void ViewportWidget::setOutlineHiddenOf(const std::vector<OutlineRef>& rows, bool forRender, bool hidden) {
+    withWindow([&](VulkanWindow& w) { w.setOutlineHiddenOf(rows, forRender, hidden); });
+}
+
+void ViewportWidget::deleteOutlineItems(const std::vector<OutlineRef>& rows) {
+    withWindow([&](VulkanWindow& w) { w.deleteOutlineItems(rows); });
+}
+
+void ViewportWidget::arrangeOutline(const std::vector<OutlinePlacement>& placements) {
+    withWindow([&](VulkanWindow& w) { w.arrangeOutline(placements); });
+}
+
+void ViewportWidget::deleteOutlineItem(OutlineKind kind, int id) {
+    withWindow([=](VulkanWindow& w) { w.deleteOutlineItem(kind, id); });
+}
+
+void ViewportWidget::lookThroughCamera(int index) {
+    withWindow([index](VulkanWindow& w) { w.selectView(ViewPreset::Camera, index); });
+}
+
 int ViewportWidget::shownCamera() const {
     return m_window ? m_window->shownCamera() : -1;
 }
@@ -347,8 +404,23 @@ int ViewportWidget::viewCamera() const {
     return m_window ? m_window->viewCamera() : -1;
 }
 
+bool ViewportWidget::sceneHasOwnLight() const {
+    return m_window ? m_window->sceneHasOwnLight() : true;
+}
+
 int ViewportWidget::addCamera() {
     return m_window ? m_window->addCamera() : -1;
+}
+
+int ViewportWidget::createPrimitive(int kind) {
+    if (!m_window || kind < 0 || kind >= kPrimitiveKindCount) {
+        return -1;
+    }
+    return m_window->createPrimitive(static_cast<PrimitiveKind>(kind));
+}
+
+int ViewportWidget::createNull() {
+    return m_window ? m_window->createNull() : -1;
 }
 
 void ViewportWidget::removeCamera(int index) {
@@ -371,6 +443,10 @@ void ViewportWidget::endCameraEdit() {
 
 void ViewportWidget::aimCameraAtSubject(int index) {
     withWindow([index](VulkanWindow& w) { w.aimCameraAtSubject(index); });
+}
+
+void ViewportWidget::setCameraKeepAimed(int index, bool on) {
+    withWindow([index, on](VulkanWindow& w) { w.setCameraKeepAimed(index, on); });
 }
 
 void ViewportWidget::focusCameraOnSubject(int index) {
@@ -685,7 +761,7 @@ void ViewportWidget::createStrip() {
     connect(m_strip, &ViewportStrip::selectionSettingsClicked, this,
             [this]() { emit preferencesRequested(tr("Selection")); });
     // The strip's Render button: Render -> Render Image, as F12 (the shell opens the window).
-    connect(m_strip, &ViewportStrip::renderClicked, this, [this]() { emit renderWindowRequested(/*start=*/true); });
+    connect(m_strip, &ViewportStrip::renderClicked, this, [this]() { emit renderWindowRequested(renderwindowrequest::kRender); });
     m_strip->setVrActive(m_window->vrModeActive());
     connect(this, &ViewportWidget::skeletonVisibilityChanged, m_strip,
             &ViewportStrip::setSkeletonChecked);

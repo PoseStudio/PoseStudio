@@ -206,6 +206,8 @@ public:
     bool addModel(const ModelData& data, int attachTo = -1);
     /// Uploads a Gaussian splat scene (splatcloud.h) as a static model at @p transform.
     void addSplatModel(const SplatData& data, const glm::mat4& transform);
+    /// Adds a null to the scene (Scene::addNullModel).
+    void addNullModel();
 
     /// Removes the model at @p index from the scene, waiting for the GPU to go idle first so its
     /// buffers/descriptors aren't freed while an in-flight frame still references them.

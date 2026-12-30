@@ -291,8 +291,16 @@ void VulkanWindow::captureRenderLighting(RenderSnapshot& snapshotRef) const {
     // … and the light objects, every enabled one (the viewport shades with the first few; a
     // render traces them all, shadows included).
     for (const SceneLight& light : live.lights()) {
-        if (light.enabled && light.intensity > 0.0f) {
+        if (lightShines(light, m_captureForRender)) { // (the Scene's list: its switches are the effective ones)
             snapshot->lights.push_back(renderLight(light));
+        }
+    }
+    // … and the camera's HEADLAMP (headlamp.h), while the viewport looks through a camera whose
+    // headlamp lights the scene: a sun along the line of sight.
+    if (live.headlamp().lit) {
+        const renderapi::Light lamp = renderHeadlamp(live.headlamp(), headlampToward(m_renderer->camera().view()));
+        if (lamp.strength > 0.0f) {
+            snapshot->lights.push_back(lamp);
         }
     }
     snapshot->description.floorShadows = lighting.shadowsEnabled ? 1 : 0;
@@ -303,7 +311,12 @@ std::shared_ptr<RenderSplatLayers> VulkanWindow::captureSplatLayers(int width, i
                                                                     const renderapi::Environment& environment, bool floorShadows,
                                                                     const BackdropCapture& backdrop, bool withBackdrop) {
     const bool picture = withBackdrop && (backdrop.working != nullptr || backdrop.color);
-    if (!m_renderer || width < 1 || height < 1 || (!scene().hasSplats() && !picture)) {
+    if (!m_renderer || width < 1 || height < 1) {
+        return nullptr;
+    }
+    // (A render's layers: the capture hidden in RENDERS is the one left out — the Scene panel.)
+    const SceneRenderDraw forRender(scene());
+    if (!scene().hasSplats() && !picture) {
         return nullptr;
     }
     // THE IMAGE BACKDROP: the picture placed and adjusted for this render (scene/backdropimage.h),
@@ -446,7 +459,7 @@ std::uint64_t VulkanWindow::renderStamp(bool cartoon) {
     models.reserve(live.modelCount());
     for (std::size_t i = 0; i < live.modelCount(); ++i) {
         const Model* model = live.modelAt(i);
-        if (model != nullptr) {
+        if (model != nullptr && !model->hiddenInRender()) { // (hidden in renders: no part of one)
             models.push_back({model, model->armature().skinVersion(), model->materialRevision(), model->transform()});
         }
     }
@@ -459,6 +472,7 @@ std::uint64_t VulkanWindow::renderStamp(bool cartoon) {
     const CameraLook cameraShare = lookWithPost(m_renderer->cameraLook(), PostSettings());
     const bool       sceneSame = s.read && models == s.models && live.modelsRevision() == s.modelsRevision &&
                            live.lightingSettings() == s.lighting && live.lights() == s.lights &&
+                           live.headlamp() == s.headlamp &&
                            m_appliedEnvironmentPath == s.environment && m_appliedEnvironmentScale == s.environmentScale &&
                            m_deferred.backdropImagePath == s.backdrop && m_renderer->frameBackdropShown() == s.backdropShown &&
                            m_renderer->camera().view() == s.view && m_renderer->camera().projection() == s.projection &&
@@ -469,6 +483,7 @@ std::uint64_t VulkanWindow::renderStamp(bool cartoon) {
         s.modelsRevision = live.modelsRevision();
         s.lighting = live.lightingSettings();
         s.lights = live.lights();
+        s.headlamp = live.headlamp();
         s.environment = m_appliedEnvironmentPath;
         s.environmentScale = m_appliedEnvironmentScale;
         s.backdrop = m_deferred.backdropImagePath;
@@ -680,7 +695,18 @@ void VulkanWindow::displaceCapturedZones(RenderSnapshot& snapshot, OverlayBake& 
 
 std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderScene() {
     OverlayBake bake; // (one capture's: the zones of one map share one composite)
-    return captureRenderSceneWith(bake);
+    // A FINAL render's capture: what the Scene panel hides in renders is left out (the Rendered
+    // viewport mode's captures leave out what it hides in the viewport).
+    m_captureForRender = true;
+    std::shared_ptr<RenderSceneHolder> captured;
+    try {
+        captured = captureRenderSceneWith(bake);
+    } catch (...) {
+        m_captureForRender = false;
+        throw;
+    }
+    m_captureForRender = false;
+    return captured;
 }
 
 std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayBake& bake) {
@@ -697,8 +723,8 @@ std::shared_ptr<RenderSceneHolder> VulkanWindow::captureRenderSceneWith(OverlayB
 
     for (std::size_t mi = 0; mi < live.modelCount(); ++mi) {
         Model* model = live.modelAt(mi);
-        if (model == nullptr) {
-            continue;
+        if (model == nullptr || (m_captureForRender ? model->hiddenInRender() : model->hiddenInViewport())) {
+            continue; // (hidden in the Scene panel: in no picture of this kind)
         }
         if (model->splats() != nullptr) {
             ++snapshot->splatScenes;

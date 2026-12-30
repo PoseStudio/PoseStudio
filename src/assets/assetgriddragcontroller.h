@@ -102,7 +102,7 @@ private:
     int m_scrollDir = 0;              ///< -1 = scroll up, +1 = scroll down, 0 = idle
     QPoint m_dragLastPos;             ///< Last cursor pos (viewport coords) during a drag
 
-    /// Tree node ("FAVORITES_ROOT"/"COLLECTIONS_ROOT"/"COLLECTION_<id>") currently highlighted as
+    /// Tree node ("FAVORITES_ROOT"/"COLLECTION_<id>", a folder of the Favorites) currently highlighted as
     /// the drop target while the asset is over the tree; empty when there's no valid target.
     QString m_dropTargetNodeId;
 };

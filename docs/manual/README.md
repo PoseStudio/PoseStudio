@@ -14,8 +14,8 @@ duplicate page id, a page without exactly one `#` title, a link to a page or a h
 exist, and an image that does not exist; and it warns about every menu action and viewport-strip
 control whose label does not appear anywhere in the manual (`--strict` makes those warnings errors).
 The labels are read out of `src/shell/menumanager.cpp` and `src/viewport/viewportstrip.cpp` where
-they are written as string literals — entries built from a table (the File → Import formats, Edit →
-Add Light's kinds and Turn Joint with Mouse's three keys, the View menu's camera views, the
+they are written as string literals — entries built from a table (the File → Import formats, the
+Create menu's shapes and light kinds, Turn Joint with Mouse's three keys, the View menu's camera views, the
 shading and view pickers' entries) it cannot see, so check those by hand. It does not look for raw
 HTML or for a table right after a code block.
 

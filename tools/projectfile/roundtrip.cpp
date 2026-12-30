@@ -286,6 +286,7 @@ ProjectDocument makeDoc() {
     spot.turnDeg = -37.5f;
     spot.tiltDeg = 22.25f;
     spot.color = glm::vec3(1.0f, 0.5f, 0.125f);
+    spot.temperatureK = 3200.0f;
     spot.intensity = 12.5f;
     spot.radius = 0.125f;
     spot.coneDeg = 35.0f;
@@ -471,13 +472,14 @@ void checkRoundTrip() {
     check(out.lights.size() == 4 && out.lights == in.lights && out.lights[0].kind == pose::LightKind::Spot &&
               out.lights[0].name == "Key, camera left" && out.lights[0].position == glm::vec3(-1.25f, 2.5f, 1.75f) &&
               out.lights[0].turnDeg == -37.5f && out.lights[0].tiltDeg == 22.25f &&
-              out.lights[0].color == glm::vec3(1.0f, 0.5f, 0.125f) && out.lights[0].intensity == 12.5f &&
+              out.lights[0].color == glm::vec3(1.0f, 0.5f, 0.125f) && out.lights[0].temperatureK == 3200.0f &&
+              out.lights[0].intensity == 12.5f &&
               out.lights[0].radius == 0.125f && out.lights[0].coneDeg == 35.0f && out.lights[0].blend == 0.375f &&
               out.lights[1].kind == pose::LightKind::Area && !out.lights[1].enabled && !out.lights[1].castShadow &&
               out.lights[1].width == 1.5f && out.lights[1].height == 0.625f &&
               out.lights[2].kind == pose::LightKind::Sun && out.lights[2].sunAngleDeg == 0.5f &&
               out.lights[3] == pose::SceneLight(),
-          "lights (a spotlight's every field, an area light switched off, a sun, a default one, in order)");
+          "lights (a spotlight's every field, its temperature too, an area light switched off, a sun, a default one, in order)");
 
     const ProjectCamera& cam = out.camera;
     check(vec3Equal(cam.target, glm::vec3(0.1f, 1.2f, -0.3f)) && cam.yaw == 0.61f &&
@@ -828,8 +830,18 @@ void checkForwardCompatibility() {
     check(pose::readProjectFile(path("lights.json"), d, error) && d.lights.size() == 2 &&
               d.lights[0].kind == pose::LightKind::Point && d.lights[0].intensity == 9.0f && d.lights[0].enabled &&
               d.lights[0].coneDeg == pose::SceneLight().coneDeg && d.lights[0].position == pose::SceneLight().position &&
-              d.lights[1].kind == pose::LightKind::Sun && d.lights[1].tiltDeg == 60.0f,
-          "lights read with defaults (an unknown kind and key ignored)");
+              d.lights[1].kind == pose::LightKind::Sun && d.lights[1].tiltDeg == 60.0f &&
+              d.lights[0].temperatureK == pose::kNeutralTemperatureK,
+          "lights read with defaults (an unknown kind and key ignored; a light saved before the temperature is neutral)");
+    writeText(path("lighttemperature.json"),
+              R"({"format":"posestudio.project","version":1,"lights":[{"temperature":900},{"temperature":99000}]})");
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("lighttemperature.json"), d, error) && d.lights.size() == 2 &&
+              d.lights[0].temperatureK == pose::kTemperatureMinK && d.lights[1].temperatureK == pose::kTemperatureMaxK,
+          "lights: a temperature out of range is brought inside it");
+    writeText(path("badlighttemperature.json"),
+              R"({"format":"posestudio.project","version":1,"lights":[{"temperature":"warm"}]})");
+    check(!pose::readProjectFile(path("badlighttemperature.json"), d, error), "a light temperature that is no number rejects the file");
     writeText(path("badlight.json"),
               R"({"format":"posestudio.project","version":1,"lights":[{"kind":"spot","intensity":"bright"}]})");
     check(!pose::readProjectFile(path("badlight.json"), d, error), "a malformed light rejects the file");
@@ -1178,6 +1190,157 @@ void checkCartoonStyles() {
 }
 
 /// What the tool says of itself: for --help, and for an argument it does not know.
+// THE SCENE PANEL's outline (sceneoutline.h): the collections, and for every figure, object,
+// fitted piece, light and camera its name, the collection it is filed in, its place there and
+// its two visibility switches.
+void checkOutline() {
+    std::string error;
+
+    ProjectDocument in = makeDoc();
+    // Three collections, side by side: the first (renamed), "Props" (left out of renders) and
+    // "Lamps" (hidden in the viewport, listed before Props).
+    in.collections = pose::defaultCollections();
+    in.collections[0].name = "My Scene";
+    {
+        pose::OutlineCollection props;
+        props.id = 3;
+        props.name = "Props";
+        props.order = 2;
+        props.hiddenRender = true;
+        pose::OutlineCollection lamps;
+        lamps.id = 5;
+        lamps.name = "Lamps \"warm\"";
+        lamps.order = 1;
+        lamps.hiddenViewport = true;
+        in.collections.push_back(props);
+        in.collections.push_back(lamps);
+    }
+    // A figure named, moved into Props and left out of renders; her hair renamed and hidden.
+    in.figures[0].name = "Hero";
+    in.figures[0].outline.collection = 3;
+    in.figures[0].outline.order = 4;
+    in.figures[0].outline.hiddenRender = true;
+    in.figures[0].outlined = true;
+    in.figures[0].attachments[0].name = "Her Hair";
+    in.figures[0].attachments[0].outline.hiddenViewport = true;
+    in.figures[0].attachments[0].outlined = true;
+    // A light and a camera filed in Lamps, the light hidden in the viewport.
+    in.lights[0].outline.collection = 5;
+    in.lights[0].outline.order = 7;
+    in.lights[0].outline.hiddenViewport = true;
+    pose::SceneCamera camera;
+    camera.name = "Camera 1";
+    camera.outline.collection = 5;
+    camera.outline.order = 8;
+    camera.outline.hiddenViewport = true;
+    in.cameras = {camera};
+
+    ProjectDocument out;
+    const bool      written = pose::writeProjectFile(path("outline.pss"), in);
+    const bool      read = written && pose::readProjectFile(path("outline.pss"), out, error);
+    check(read && out.collections == in.collections,
+          "outline: the collections come back — ids, names (one with quotes in it), order, both switches");
+    check(read && out.figures.size() == in.figures.size() && out.figures[0].name == "Hero" && out.figures[0].outlined &&
+              out.figures[0].outline == in.figures[0].outline,
+          "outline: a figure's name, its collection, its place and its switches come back");
+    check(read && out.figures[0].attachments.size() == 2 && out.figures[0].attachments[0].name == "Her Hair" &&
+              out.figures[0].attachments[0].outlined && out.figures[0].attachments[0].outline.hiddenViewport &&
+              !out.figures[0].attachments[1].outlined && out.figures[0].attachments[1].name.empty(),
+          "outline: a fitted piece's name and switches come back; a piece that has none says none");
+    check(read && out.figures.size() >= 2 && !out.figures[1].outlined && out.figures[1].name.empty(),
+          "outline: a figure the document says nothing of comes back saying nothing (the scene then files it)");
+    check(read && !out.lights.empty() && out.lights[0].outline == in.lights[0].outline && out.lights[1].outline == pose::OutlineSlot(),
+          "outline: a light's collection, place and switches come back; an untouched light's are the defaults");
+    check(read && out.cameras.size() == 1 && out.cameras[0].outline == camera.outline,
+          "outline: a camera's collection, place and viewport switch come back");
+    const std::string text = written ? fileBytes(path("outline.pss")) : std::string();
+    check(text.find("\"collections\"") != std::string::npos && text.find("\"outline\"") != std::string::npos &&
+              text.find("\"hiddenViewport\"") != std::string::npos && text.find("\"hiddenRender\"") != std::string::npos,
+          "outline: the file names the collections, and each entry's outline, by their keys");
+
+    // A document with no collections writes none, and reads back with none.
+    {
+        ProjectDocument plain = makeDoc();
+        ProjectDocument plainOut = in;
+        const bool      ok = pose::writeProjectFile(path("outlineplain.pss"), plain) && pose::readProjectFile(path("outlineplain.pss"), plainOut, error);
+        check(ok && fileBytes(path("outlineplain.pss")).find("\"collections\"") == std::string::npos && plainOut.collections.empty(),
+              "outline: a document with no collections writes none and reads back with none");
+    }
+
+    // A project from before the Scene panel: no collections, nothing outlined, every light and
+    // camera at the default place — whatever the document read into held.
+    writeText(path("nooutline.json"),
+              R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf","attachments":[{"source":"/hair.duf"}]}],)"
+              R"("lights":[{"kind":"spot"}],"cameras":[{"name":"Camera 1"}]})");
+    ProjectDocument old = in;
+    const bool      oldRead = pose::readProjectFile(path("nooutline.json"), old, error);
+    check(oldRead && old.collections.empty() && old.figures.size() == 1 && !old.figures[0].outlined && old.figures[0].name.empty() &&
+              old.figures[0].attachments.size() == 1 && !old.figures[0].attachments[0].outlined,
+          "outline: an older project names no collection, and its figures and fitted pieces nothing of the outline");
+    check(oldRead && old.lights.size() == 1 && old.lights[0].outline == pose::OutlineSlot() && old.cameras.size() == 1 &&
+              old.cameras[0].outline == pose::OutlineSlot(),
+          "outline: ... and its lights and cameras are in the first collection, shown, and in renders");
+
+    // A list of collections that is not sound is MADE sound: the first one given, a repeated id
+    // dropped. And a file of the one day collections nested (a "parent" key) reads flat: the key
+    // is passed over, every collection stands beside the others.
+    writeText(path("unsound.json"),
+              R"({"format":"posestudio.project","version":1,"figures":[],"collections":[)"
+              R"({"id":2,"name":"A","parent":9},{"id":2,"name":"again","parent":0},)"
+              R"({"id":4,"name":"B","parent":6},{"id":6,"name":"C","parent":4},{"name":"no id"}]})");
+    ProjectDocument unsound;
+    const bool      unsoundRead = pose::readProjectFile(path("unsound.json"), unsound, error);
+    check(unsoundRead && unsound.collections.size() == 4 && pose::findCollection(unsound.collections, pose::kRootCollection) != nullptr &&
+              pose::findCollection(unsound.collections, 2) != nullptr && pose::findCollection(unsound.collections, 2)->name == "A" &&
+              pose::findCollection(unsound.collections, 4) != nullptr && pose::findCollection(unsound.collections, 6) != nullptr,
+          "outline: an unsound list is made sound (a first collection, no id twice), and a nested file's collections read side by side");
+    check(written && text.find("\"parent\"") == std::string::npos,
+          "outline: no collection is written as inside another (collections are flat)");
+
+    // An unknown key is read past; a missing value is the default.
+    writeText(path("outlinekeys.json"),
+              R"({"format":"posestudio.project","version":1,"figures":[{"source":"/x.duf","name":"N","outline":{"collection":1,"future":true}}],)"
+              R"("collections":[{"id":0,"name":"R","parent":-1},{"id":1,"name":"One","parent":0,"color":"red"}]})");
+    ProjectDocument keys;
+    check(pose::readProjectFile(path("outlinekeys.json"), keys, error) && keys.figures.size() == 1 && keys.figures[0].outlined &&
+              keys.figures[0].outline.collection == 1 && keys.figures[0].outline.order == 0 && !keys.figures[0].outline.hiddenViewport &&
+              keys.collections.size() == 2 && keys.collections[1].name == "One",
+          "outline: a key a later version adds is read past, and a value not named is the default");
+
+    // Malformed entries reject the file, saying where.
+    struct Bad {
+        const char* json;
+        const char* says;
+    };
+    const Bad bad[] = {
+        {R"("collections":{"id":1})", "collections"},
+        {R"("collections":[{"id":"one"}])", "collection entry"},
+        {R"("collections":[{"id":1,"name":7}])", "name"},
+        {R"("collections":[{"id":1,"name":"P","hiddenRender":"yes"}])", "hiddenRender"},
+        {R"("figures":[{"source":"/x.duf","outline":3}])", "outline"},
+        {R"("figures":[{"source":"/x.duf","outline":{"collection":"root"}}])", "collection"},
+        {R"("figures":[{"source":"/x.duf","name":12}])", "name"},
+        {R"("figures":[],"lights":[{"kind":"spot","outline":{"hiddenViewport":3}}])", "hiddenViewport"},
+        {R"("figures":[],"cameras":[{"name":"C","outline":[]}])", "outline"},
+    };
+    int refused = 0;
+    int said = 0;
+    for (const Bad& b : bad) {
+        const std::string body = std::string(R"({"format":"posestudio.project","version":1,)") +
+                                 (std::string(b.json).find("\"figures\"") == std::string::npos ? R"("figures":[],)" : "") + b.json + "}";
+        writeText(path("outlinebad.json"), body);
+        ProjectDocument d;
+        std::string     why;
+        if (!pose::readProjectFile(path("outlinebad.json"), d, why)) {
+            ++refused;
+            said += why.find(b.says) != std::string::npos ? 1 : 0;
+        }
+    }
+    const int cases = static_cast<int>(sizeof(bad) / sizeof(bad[0]));
+    check(refused == cases, "outline: a malformed collection, name or outline rejects the file (nine ways)");
+    check(said == cases, "outline: ... and the error names what was wrong");
+}
+
 const char* const kUsage =
     "usage: PoseStudioProjectFileCheck                  the checks of the .pss project codec and the .pose file codec\n"
     "                                                   (CTest project-file-check)\n"
@@ -1309,6 +1472,17 @@ void checkCameras() {
     portrait.shutterSpeed = 250.0f;
     portrait.iso = 400.0f;
     portrait.exposureCompensation = -0.5f;
+    portrait.headlampMode = pose::HeadlampMode::On;
+    portrait.headlampTemperatureK = 3200.0f;
+    portrait.headlampColor = glm::vec3(1.0f, 0.5f, 0.25f);
+    portrait.headlampIntensity = 2.5f;
+    portrait.headlampSpecular = 0.25f;
+    portrait.headlampShadow = 0.5f;
+    portrait.headlampCel = true;
+    portrait.keepAimed = true;
+    portrait.aimModel = 2;
+    portrait.aimJoint = "lHand";
+    portrait.aimPoint = glm::vec3(0.5f, 1.25f, -0.25f);
     pose::SceneCamera plain;
     plain.name = "Camera 2";
     in.cameras = {portrait, plain};
@@ -1328,7 +1502,7 @@ void checkCameras() {
     const bool      written = pose::writeProjectFile(path("cameras.pss"), in);
     const bool      read = written && pose::readProjectFile(path("cameras.pss"), out, error);
     check(read && out.cameras.size() == 2 && out.cameras[0] == portrait && out.cameras[1] == plain,
-          "cameras: every setting of a camera comes back (placement, lens, projection, depth of field, exposure, white balance), and a default one, in order");
+          "cameras: every setting of a camera comes back (placement, Keep Aimed and its target, lens, projection, depth of field, exposure, white balance, headlamp), and a default one, in order");
     bool framingsBack = read && out.views.present && out.views.current == "camera" && out.views.camera == 1;
     for (int slot = 0; framingsBack && slot < pose::kProjectViewCount; ++slot) {
         const pose::ProjectViewFraming& a = in.views.framings[static_cast<std::size_t>(slot)];
@@ -1387,6 +1561,9 @@ void checkCameras() {
     check(text.find("\"exposureMode\": \"manual\"") != std::string::npos && text.find("\"projection\": \"fisheye\"") != std::string::npos &&
               text.find("\"exposureMode\": \"automatic\"") != std::string::npos && text.find("\"manualExposure\"") == std::string::npos,
           "cameras: the projection and the exposure mode are written by their names");
+    check(text.find("\"headlampMode\": \"on\"") != std::string::npos && text.find("\"headlampMode\": \"off\"") != std::string::npos &&
+              text.find("\"headlampColor\"") != std::string::npos && text.find("\"headlampCel\": true") != std::string::npos,
+          "cameras: the headlamp's mode is written by its name, with its color and its cel switch");
     writeText(path("camerasmodes.json"),
               R"({"format":"posestudio.project","version":1,
                   "cameras":[{"name":"Old manual","manualExposure":true},
@@ -1408,6 +1585,25 @@ void checkCameras() {
     check(d.cameras.size() == 4 && pose::cameraExposureFactor(d.cameras[1]) == 1.0f && d.cameras[1].temperatureK == pose::kCameraDaylightK &&
               d.cameras[1].tint == 0.0f,
           "cameras: a camera saved before the white balance has none (daylight, no tint, a neutral exposure)");
+    check(d.cameras.size() == 4 && d.cameras[1].headlampMode == pose::HeadlampMode::Off &&
+              d.cameras[1].headlampTemperatureK == pose::kNeutralTemperatureK && !d.cameras[1].keepAimed &&
+              d.cameras[1].aimModel == -1 && d.cameras[1].aimJoint.empty() &&
+              d.cameras[1].headlampColor == fresh.headlampColor && d.cameras[1].headlampIntensity == fresh.headlampIntensity &&
+              d.cameras[1].headlampSpecular == fresh.headlampSpecular && d.cameras[1].headlampShadow == fresh.headlampShadow &&
+              !d.cameras[1].headlampCel,
+          "cameras: a camera saved before the headlamp has the default one (Off, 5500 K, white, 1, full specular and shadows, no cel), and no kept aim");
+    writeText(path("camerasheadlamp.json"),
+              R"({"format":"posestudio.project","version":1,
+                  "cameras":[{"name":"Lamp","headlampMode":"off","headlampColor":[0.5,-2,1],"headlampIntensity":99,
+                              "headlampSpecular":-1,"headlampShadow":3,"headlampCel":true},
+                             {"name":"Later","headlampMode":"flashlight"}]})");
+    d = ProjectDocument();
+    check(pose::readProjectFile(path("camerasheadlamp.json"), d, error) && d.cameras.size() == 2 &&
+              d.cameras[0].headlampMode == pose::HeadlampMode::Off && d.cameras[0].headlampColor == glm::vec3(0.5f, 0.0f, 1.0f) &&
+              d.cameras[0].headlampIntensity == pose::kHeadlampIntensityMax && d.cameras[0].headlampSpecular == 0.0f &&
+              d.cameras[0].headlampShadow == 1.0f && d.cameras[0].headlampCel &&
+              d.cameras[1].headlampMode == pose::HeadlampMode::Off,
+          "cameras: the headlamp's numbers are brought inside their limits, and a mode this build does not know is Off");
 
     // Malformed: the whole file is rejected, and the error says which camera and which value.
     const auto has = [&](const char* part) { return error.find(part) != std::string::npos; };
@@ -1428,6 +1624,15 @@ void checkCameras() {
               rejected("badcamera8.json", R"("cameras":[{"exposureMode":true}])") && has("\"exposureMode\"") &&
               rejected("badcamera9.json", R"("cameras":[{"manualExposure":"yes"}])") && rejected("badcamera10.json", R"("cameras":[{"temperatureK":"warm"}])"),
           "cameras: a projection or an exposure mode that is no text, an old switch that is no switch and a temperature that is no number each reject the file");
+    check(rejected("badcamera11.json", R"("cameras":[{"headlampMode":1}])") && has("\"headlampMode\"") &&
+              rejected("badcamera12.json", R"("cameras":[{"headlampColor":[1,1]}])") &&
+              rejected("badcamera13.json", R"("cameras":[{"headlampCel":"yes"}])") &&
+              rejected("badcamera14.json", R"("cameras":[{"headlampIntensity":"bright"}])") &&
+              rejected("badcamera15.json", R"("cameras":[{"headlampTemperature":"warm"}])") &&
+              rejected("badcamera16.json", R"("cameras":[{"keepAimed":"yes"}])") &&
+              rejected("badcamera17.json", R"("cameras":[{"aimJoint":3}])") &&
+              rejected("badcamera18.json", R"("cameras":[{"aimPoint":[1,2]}])"),
+          "cameras: a headlamp mode that is no text, a short color, a cel switch that is no switch, an intensity or a temperature that is no number, a Keep Aimed that is no switch, an aim joint that is no text and a short aim point each reject the file");
     check(rejected("badviews1.json", R"("views":{"front":{"roll":"upright"}})") && has("views") && has("\"front\"") && has("\"roll\""),
           "views: a bad value rejects the file and names the view and the value");
     check(rejected("badviews2.json", R"("views":[])") && rejected("badviews3.json", R"("views":{"current":3})") &&
@@ -1588,6 +1793,7 @@ int main(int argc, char** argv) {
         checkCartoonStyles();
         checkCameras();
         checkPostProcessing();
+        checkOutline();
         checkView();
     } catch (const std::exception& e) {
         check(false, (std::string("the checks stopped: ") + e.what()).c_str());

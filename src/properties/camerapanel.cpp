@@ -114,6 +114,10 @@ double CameraPanel::fieldValue(const SceneCamera& camera, Field which) {
     case Compensation: return camera.exposureCompensation;
     case Temperature: return camera.temperatureK;
     case Tint: return camera.tint * 100.0;
+    case HeadlampTemperature: return camera.headlampTemperatureK;
+    case HeadlampIntensity: return camera.headlampIntensity;
+    case HeadlampSpecular: return camera.headlampSpecular;
+    case HeadlampShadow: return camera.headlampShadow * 100.0;
     default: return 0.0;
     }
 }
@@ -149,6 +153,10 @@ void CameraPanel::setFieldValue(SceneCamera& camera, Field which, double value) 
     case Compensation: camera.exposureCompensation = v; break;
     case Temperature: camera.temperatureK = v; break;
     case Tint: camera.tint = v / 100.0f; break;
+    case HeadlampTemperature: camera.headlampTemperatureK = v; break;
+    case HeadlampIntensity: camera.headlampIntensity = v; break;
+    case HeadlampSpecular: camera.headlampSpecular = v; break;
+    case HeadlampShadow: camera.headlampShadow = v / 100.0f; break;
     default: break;
     }
 }
@@ -183,9 +191,11 @@ void CameraPanel::addRow(QFormLayout* form, Field which, const QString& label, c
     case FStop: row.box->setScrubSpan(16.0); break;
     case FocusDistance: row.box->setScrubSpan(5.0); break;
     case Blades: row.box->setFineStep(0.0); break; // a count: no tenths
+    case HeadlampIntensity: row.box->setScrubSpan(4.0); break; // (the key light's own 1.25 is a few sweeps' tenth)
     case Shutter: row.box->setScrubSpan(500.0); break;
     case Iso: row.box->setScrubSpan(1600.0); break;
     case Temperature:
+    case HeadlampTemperature:
         row.box->setOrigin(kCameraDaylightK);
         row.box->setScrubSpan(6000.0);
         row.box->setFineStep(10.0);
@@ -201,17 +211,27 @@ void CameraPanel::addRow(QFormLayout* form, Field which, const QString& label, c
     row.box->setProperty("testId", QStringLiteral("camera.field")); // (the scripted test's `ui`: the Field's number)
     // One undo entry per completed gesture (a scrub or a type-in).
     connect(row.box, &DragNumberBox::editingStarted, this, [this]() {
+        m_boxGesture = true;
         if (m_viewport) {
             m_viewport->beginCameraEdit();
         }
     });
     connect(row.box, &DragNumberBox::editingFinished, this, [this]() {
+        m_boxGesture = false;
         if (m_viewport) {
             m_viewport->endCameraEdit();
         }
     });
-    connect(row.box, &DragNumberBox::valueChanged, this,
-            [this, which](double value) { setShown([which, value](SceneCamera& camera) { setFieldValue(camera, which, value); }); });
+    connect(row.box, &DragNumberBox::valueChanged, this, [this, which](double value) {
+        const auto set = [which, value](SceneCamera& camera) { setFieldValue(camera, which, value); };
+        // (A value set outside the box's own bracket — the scripted test's `ui set` — is a whole
+        // gesture of its own: left open, the next edit of the tab would have joined it.)
+        if (m_boxGesture) {
+            setShown(set);
+        } else {
+            editShown(set);
+        }
+    });
     row.restore->setToolTip(tr("Back to %1").arg(defaultFieldValue(which)));
     connect(row.restore, &QToolButton::clicked, this, [this, which]() {
         editShown([which](SceneCamera& camera) { setFieldValue(camera, which, defaultFieldValue(which)); });
@@ -254,6 +274,7 @@ void CameraPanel::buildUi() {
     buildFocusGroup(details);
     buildExposureGroup(details);
     buildColorGroup(details);
+    buildHeadlampGroup(details);
 
     col->addWidget(m_details);
     col->addStretch(1);
@@ -339,7 +360,9 @@ void CameraPanel::buildTransformGroup(QVBoxLayout* details) {
     addRow(place, Roll, tr("Roll (°)"), tr("The camera turned about its own line of sight: a tilted horizon"), -180.0, 180.0,
            1.0, 0);
 
-    m_aim = smallButton(tr("Aim at Subject"), tr("Turns the camera to look at the figure from where it stands, and focuses on her"),
+    m_aim = smallButton(tr("Aim at Subject"),
+                        tr("Turns the camera to look at the figure from where it stands, and focuses on her: at the "
+                           "joint selected on her, else at her middle"),
                         "camera.aim");
     connect(m_aim, &QPushButton::clicked, this, [this]() {
         if (m_viewport && m_viewport->shownCamera() >= 0) {
@@ -350,6 +373,19 @@ void CameraPanel::buildTransformGroup(QVBoxLayout* details) {
     auto* aimRow = new QHBoxLayout(aimHolder);
     aimRow->setContentsMargins(0, 0, 0, 0);
     aimRow->addWidget(m_aim);
+    aimRow->addSpacing(8);
+    m_keepAimed = new QCheckBox(tr("Keep Aimed"));
+    m_keepAimed->setToolTip(tr("On, the camera keeps looking at what Aim at Subject aimed it at, and keeps it in focus: "
+                               "while you move the camera, and while that joint or figure moves. Turned on, it aims at "
+                               "once. Turn and Tilt are the aim's while it is on."));
+    m_keepAimed->setProperty("testId", QStringLiteral("camera.keepaimed"));
+    connect(m_keepAimed, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_viewport && m_viewport->shownCamera() >= 0) {
+            m_viewport->setCameraKeepAimed(m_viewport->shownCamera(), on);
+            refresh();
+        }
+    });
+    aimRow->addWidget(m_keepAimed);
     aimRow->addStretch(1);
     place->addRow(aimHolder);
 }
@@ -515,6 +551,64 @@ void CameraPanel::buildColorGroup(QVBoxLayout* details) {
            kCameraTemperatureMin, kCameraTemperatureMax, 50.0, 0);
     addRow(color, Tint, tr("Tint"), tr("The white balance between green (negative) and magenta (positive), in percent"), -100.0,
            100.0, 1.0, 0);
+}
+
+void CameraPanel::buildHeadlampGroup(QVBoxLayout* details) {
+    QFormLayout* lamp = propertyrows::addGroup(details, tr("Headlamp"));
+    m_headlampMode = addPicker(lamp, tr("Mode"),
+                               tr("A light the camera carries, shining along its line of sight: it lights the scene while "
+                                  "the viewport looks through this camera, and in a render made through it. Automatic: "
+                                  "only while the scene has no light of its own (the Environment tab's Key Intensity at 0 "
+                                  "and no light object switched on). On: always. Off (as a camera is made): never."),
+                               {tr("Automatic"), tr("On"), tr("Off")}, "camera.headlamp");
+    connect(m_headlampMode, &MenuPickerButton::currentChanged, this, [this](int index) {
+        if (index >= 0 && index < kHeadlampModeCount) {
+            editShown([index](SceneCamera& c) { c.headlampMode = static_cast<HeadlampMode>(index); });
+        }
+    });
+
+    addRow(lamp, HeadlampTemperature, tr("Temperature (K)"),
+           tr("The color temperature of the headlamp's light, in kelvin: 5500 is white daylight, lower is warmer (a "
+              "tungsten lamp 3200), higher cooler. The Gel below colors it further."),
+           kTemperatureMinK, kTemperatureMaxK, 100.0, 0);
+    m_headlampColor = colorswatch::makeSwatch();
+    m_headlampColor->setToolTip(tr("The headlamp's gel: the color of a filter over it. White lets the Temperature's "
+                                   "color through as it is."));
+    m_headlampColor->setProperty("testId", QStringLiteral("camera.headlampcolor"));
+    connect(m_headlampColor, &QPushButton::clicked, this, &CameraPanel::pickHeadlampColor);
+    m_headlampColorRestore = propertyrows::makeRestoreButton();
+    m_headlampColorRestore->setToolTip(tr("Back to white: no gel"));
+    connect(m_headlampColorRestore, &QToolButton::clicked, this,
+            [this]() { editShown([](SceneCamera& c) { c.headlampColor = SceneCamera().headlampColor; }); });
+    QWidget* colorField = propertyrows::rowWithRestore(m_headlampColor, m_headlampColorRestore);
+    lamp->addRow(tr("Gel"), colorField);
+    m_labelColumn.add(qobject_cast<QLabel*>(lamp->labelForField(colorField)));
+
+    addRow(lamp, HeadlampIntensity, tr("Intensity"),
+           tr("How brightly the headlamp lights a surface facing it, in the units of the Environment tab's Key "
+              "Intensity. It is a distant light along the line of sight: as bright near the camera as far from it."),
+           0.0, static_cast<double>(kHeadlampIntensityMax), 0.05, 2);
+    addRow(lamp, HeadlampSpecular, tr("Specular Contribution"),
+           tr("How much of the headlamp surfaces reflect: 1 lights their highlights as any light does, 0 lights them "
+              "evenly with no highlight of its own (no glare on skin or glossy surfaces facing the camera)."),
+           0.0, 1.0, 0.05, 2);
+    addRow(lamp, HeadlampShadow, tr("Cast Shadows (%)"),
+           tr("How dark the headlamp's shadows are in a render: 100 is a full shadow, 0 none. (The viewport draws no "
+              "shadows of the headlamp; they fall just behind what casts them.)"),
+           0.0, 100.0, 1.0, 0);
+
+    m_headlampCel = new QCheckBox(tr("NPR / Cel-Shade Mode"));
+    m_headlampCel->setToolTip(tr("In the Cartoon Shaded mode and a Cartoon render, the cartoon's light and shadow tones are "
+                                 "cut from the headlamp instead of the key light: the figure reads as lit from the camera "
+                                 "wherever it moves. Nothing changes in the photoreal modes."));
+    m_headlampCel->setProperty("testId", QStringLiteral("camera.headlampcel"));
+    connect(m_headlampCel, &QCheckBox::toggled, this, [this](bool on) { editShown([on](SceneCamera& c) { c.headlampCel = on; }); });
+    lamp->addRow(m_headlampCel);
+
+    m_headlampNote = new QLabel;
+    propertyrows::styleHint(m_headlampNote);
+    m_headlampNote->setWordWrap(true);
+    lamp->addRow(m_headlampNote);
 
     auto* hint = new QLabel(tr("The white balance shows in every viewport mode and in every render. Depth of field is "
                                "drawn by the Rendered mode and a Cycles render. Lens effects, bloom and film grain are "
@@ -522,6 +616,76 @@ void CameraPanel::buildColorGroup(QVBoxLayout* details) {
     propertyrows::styleHint(hint);
     hint->setWordWrap(true);
     details->addWidget(hint);
+
+    // RESET ALL: every setting of the camera back as a camera is made — the lens, the focus, the
+    // exposure, the white balance, the headlamp — in one undo step. Its place (the Transform
+    // group), its name and Keep Aimed stay: a camera reset is the same camera, where it stands.
+    m_resetAll = new QPushButton(tr("Reset All"));
+    m_resetAll->setObjectName(QStringLiteral("PropertyResetButton"));
+    m_resetAll->setProperty("testId", QStringLiteral("camera.resetall"));
+    m_resetAll->setToolTip(tr("Every setting of this camera back as a camera is made: the lens, the focus and depth of "
+                              "field, the exposure, the white balance and the headlamp. Where it stands and looks, its "
+                              "name and Keep Aimed stay."));
+    connect(m_resetAll, &QPushButton::clicked, this, [this]() {
+        editShown([](SceneCamera& c) {
+            SceneCamera fresh;
+            fresh.name = c.name;
+            fresh.position = c.position;
+            fresh.turnDeg = c.turnDeg;
+            fresh.tiltDeg = c.tiltDeg;
+            fresh.rollDeg = c.rollDeg;
+            fresh.keepAimed = c.keepAimed;
+            fresh.aimModel = c.aimModel;
+            fresh.aimJoint = c.aimJoint;
+            fresh.aimPoint = c.aimPoint;
+            if (c.keepAimed) {
+                fresh.focusDistance = c.focusDistance; // (kept on the target: the aim's)
+            }
+            c = fresh;
+        });
+    });
+    details->addSpacing(4);
+    details->addWidget(m_resetAll, 0, Qt::AlignLeft);
+}
+
+void CameraPanel::pickHeadlampColor() {
+    if (!m_viewport || m_viewport->shownCamera() < 0) {
+        return;
+    }
+    if (m_colorPick.isOpen()) {
+        m_colorPick.raise();
+        return;
+    }
+    if (!m_viewport->beginCameraEdit()) {
+        return;
+    }
+    const std::vector<SceneCamera> cameras = m_viewport->cameras();
+    m_colorCamera = m_viewport->shownCamera();
+    // (Cancel puts back the camera's own linear color, exactly: see LightsPanel::pickColor.)
+    const glm::vec3 linearAtOpen = cameras[static_cast<std::size_t>(m_colorCamera)].headlampColor;
+    const auto      apply = [this](const QColor& c) {
+        if (!m_viewport || !c.isValid() || m_viewport->shownCamera() != m_colorCamera) {
+            return;
+        }
+        setShown([c](SceneCamera& camera) { camera.headlampColor = colorswatch::linearColor(c); });
+    };
+    m_colorPick.open(this, tr("Headlamp Color"), colorswatch::displayColor(linearAtOpen), apply,
+                     [this, linearAtOpen](colorswatch::ColorPick::Outcome outcome) {
+                         if (outcome == colorswatch::ColorPick::Outcome::Cancelled && m_viewport &&
+                             m_viewport->shownCamera() == m_colorCamera) {
+                             setShown([linearAtOpen](SceneCamera& camera) { camera.headlampColor = linearAtOpen; });
+                         }
+                         if (m_viewport) {
+                             m_viewport->endCameraEdit(); // one undo entry for the whole pick
+                         }
+                         m_colorCamera = -1;
+                         refresh();
+                     });
+}
+
+void CameraPanel::setHeadlampColorRgb(int rgb) {
+    const QColor display((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
+    editShown([display](SceneCamera& camera) { camera.headlampColor = colorswatch::linearColor(display); });
 }
 
 void CameraPanel::scrollForShot() {
@@ -588,7 +752,11 @@ void CameraPanel::refresh() {
     const SceneCamera camera = has ? cameras[static_cast<std::size_t>(shown)] : SceneCamera();
     const bool        manual = camera.exposureMode == CameraExposure::Manual;
     {
-        const QSignalBlocker b1(m_sensor), b2(m_depthOfField), b3(m_projection), b4(m_exposureMode), b5(m_whiteBalance);
+        const QSignalBlocker b1(m_sensor), b2(m_depthOfField), b3(m_projection), b4(m_exposureMode), b5(m_whiteBalance),
+            b6(m_headlampMode), b7(m_headlampCel), b8(m_keepAimed);
+        m_keepAimed->setChecked(camera.keepAimed);
+        m_headlampMode->setCurrentIndex(static_cast<int>(camera.headlampMode));
+        m_headlampCel->setChecked(camera.headlampCel);
         const int sensorRow = cameraSensorRow(camera.sensorWidthMm);
         if (sensorRow >= 0) {
             m_sensor->setCurrentIndex(sensorRow);
@@ -621,6 +789,12 @@ void CameraPanel::refresh() {
     const bool dof = has && camera.depthOfField;
     const bool polygon = dof && camera.blades >= 3;
     const bool shifts = has && camera.projection != CameraProjection::Fisheye;
+    // While the camera keeps its aim, where it looks and its focus are the aim's.
+    const bool aimed = has && camera.keepAimed;
+    propertyrows::setRowEnabled(m_rows[Turn], has && !aimed);
+    propertyrows::setRowEnabled(m_rows[Tilt], has && !aimed);
+    propertyrows::setRowEnabled(m_rows[FocusDistance], has && !aimed);
+    m_focus->setEnabled(has && !aimed);
     propertyrows::setRowEnabled(m_rows[ShiftX], shifts);
     propertyrows::setRowEnabled(m_rows[ShiftY], shifts);
     propertyrows::setRowEnabled(m_rows[FStop], dof || (has && camera.exposureMode != CameraExposure::Automatic));
@@ -630,6 +804,37 @@ void CameraPanel::refresh() {
     propertyrows::setRowEnabled(m_rows[Anamorphic], dof);
     propertyrows::setRowEnabled(m_rows[Shutter], has && manual);
     propertyrows::setRowEnabled(m_rows[Iso], has && camera.exposureMode != CameraExposure::Automatic);
+    // The headlamp: its settings greyed while it is Off.
+    const bool lampOn = has && camera.headlampMode != HeadlampMode::Off;
+    propertyrows::setRowEnabled(m_rows[HeadlampTemperature], lampOn);
+    propertyrows::setRowEnabled(m_rows[HeadlampIntensity], lampOn);
+    propertyrows::setRowEnabled(m_rows[HeadlampSpecular], lampOn);
+    propertyrows::setRowEnabled(m_rows[HeadlampShadow], lampOn);
+    colorswatch::setSwatchColor(m_headlampColor, colorswatch::displayColor(camera.headlampColor), lampOn);
+    m_headlampColor->setEnabled(lampOn);
+    m_headlampColorRestore->setEnabled(lampOn);
+    m_headlampCel->setEnabled(lampOn);
+    if (m_colorPick.isOpen() && m_colorCamera != shown) {
+        m_colorPick.abandon(); // (the color being picked was another camera's: it stays as picked)
+    }
+    // Whether it lights the scene NOW — the camera looked through, and Automatic's reading.
+    const bool ownLight = m_viewport && m_viewport->sceneHasOwnLight();
+    QString    note;
+    if (!has || camera.headlampMode == HeadlampMode::Off) {
+        note = tr("The headlamp is off.");
+    } else if (camera.headlampIntensity <= 0.0f || (camera.headlampColor.r <= 0.0f && camera.headlampColor.g <= 0.0f &&
+                                                    camera.headlampColor.b <= 0.0f)) {
+        note = tr("The headlamp gives no light: its Intensity is 0 or its gel black.");
+    } else if (camera.headlampMode == HeadlampMode::Automatic && ownLight) {
+        note = tr("Automatic: the scene has a light of its own, so the headlamp is not lit.");
+    } else if (looked != shown) {
+        note = tr("The headlamp lights the scene while the viewport looks through this camera.");
+    } else if (camera.headlampMode == HeadlampMode::Automatic) {
+        note = tr("Automatic: the scene has no light of its own, so the headlamp lights it.");
+    } else {
+        note = tr("The headlamp lights the scene.");
+    }
+    m_headlampNote->setText(note);
 
     // The exposure, said in stops against the scene's own (the Environment tab's Exposure).
     const double stops = std::log2(static_cast<double>(cameraExposureFactor(camera)));

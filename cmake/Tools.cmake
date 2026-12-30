@@ -433,6 +433,33 @@ posestudio_check_tool(PoseStudioBackdropCheck backdrop-check
         src/viewport/util
 )
 
+# The scene outline's guard (tools/outline): the collections the Scene panel shows — one to begin
+# with, always there; a collection hiding what is in it, however deep, in the viewport and in a
+# render separately; which moves are allowed; a removed collection's contents moving up; names
+# nobody has — and a list that is not sound (a hand-edited project's) made sound.
+# scene/sceneoutline.h alone (header only) — no Qt, no device.
+posestudio_check_tool(PoseStudioOutlineCheck outline-check
+    SOURCES
+        tools/outline/check_outline.cpp
+    INCLUDES
+        src/viewport/scene
+)
+
+# The guard of THE PRIMITIVES (tools/primitives): the Create menu's shapes — finite, unit normals,
+# wound as their normals face, closed where they are closed and open at their rim alone where
+# they are not, standing on the floor at their stated size — and their names (a kind's key and
+# source text lead back to it). scene/primitives.cpp alone: std + GLM; no Qt, no device.
+posestudio_check_tool(PoseStudioPrimitiveCheck primitive-check
+    SOURCES
+        tools/primitives/check_primitives.cpp
+        src/viewport/scene/primitives.cpp
+    INCLUDES
+        src/viewport/scene
+        src/viewport/import
+    LIBRARIES
+        posestudio_glm
+)
+
 # The script-link reader's guard (tools/scriptlink): writes synthetic content-library scripts —
 # folder links, file loaders, web links, chains, programs, an encrypted one — and checks where
 # AssetScriptLink::follow() leads, and which folders loneFigureIn() opens. Qt6::Core plus the

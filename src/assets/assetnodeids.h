@@ -7,8 +7,9 @@
  *        grid items, and the helpers that format/parse them.
  *
  * The directory tree mixes physical folders (whose Qt::UserRole is the absolute path) with a
- * handful of "virtual" rows — Search Results, Favorites, the Collections header, each Collection,
- * and the separators — that are told apart purely by the string in that same role. Before this
+ * handful of "virtual" rows — Search Results, Favorites, each Collection (a FOLDER of the
+ * Favorites, since 2026-12-29: the Collections header is gone and the collections hang under the
+ * Favorites row), and the separators — that are told apart purely by the string in that same role. Before this
  * header existed every module spelled those strings and the "COLLECTION_<id>" encoding by hand
  * (a dozen startsWith("COLLECTION_") sites, `mid(11)` to extract the id, "COLLECTION_%1" to build
  * it), so a typo or a changed prefix would silently break one site and not the others. Everything
@@ -27,10 +28,10 @@ namespace AssetNode {
 // --- Reserved tree-row ids (Qt::UserRole on the tree's QStandardItems) ---
 inline const QString SEARCH_ROOT      = QStringLiteral("SEARCH_ROOT");
 inline const QString FAVORITES_ROOT   = QStringLiteral("FAVORITES_ROOT");
-inline const QString COLLECTIONS_ROOT = QStringLiteral("COLLECTIONS_ROOT");
 inline const QString SEPARATOR        = QStringLiteral("SEPARATOR");
 
-/// A Collection row's id is "COLLECTION_<AssetCollectionID>".
+/// A Collection row's id is "COLLECTION_<AssetCollectionID>". (What the user reads calls a
+/// collection a FOLDER of the Favorites; the code and the database keep the word collection.)
 inline const QString COLLECTION_PREFIX = QStringLiteral("COLLECTION_");
 
 /// The tree-row id of the collection with database id `collectionId`.

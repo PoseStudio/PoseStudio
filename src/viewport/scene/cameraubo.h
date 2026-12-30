@@ -28,6 +28,7 @@ namespace pose {
 
 class Camera;
 struct EnvironmentSH;
+struct Headlamp;
 struct LightingSettings;
 struct SceneLight;
 struct SelectionStyle;
@@ -41,7 +42,9 @@ struct LightUbo {
                          //       evaluated at (its radius squared: no singularity on its surface)
     glm::vec4 color;     // rgb = its color × intensity (linear: the irradiance a metre away);
                          //       w = a spot's cos(half cone)
-    glm::vec4 params;    // x = a spot's edge: 1 / ((1 - cos half cone) × blend); yzw spare
+    glm::vec4 params;    // x = a spot's edge: 1 / ((1 - cos half cone) × blend); y = the share of its
+                         //       highlights LEFT OUT (0 for a light object; 1 - a headlamp's specular
+                         //       share: headlamp.h); zw spare
 };
 static_assert(sizeof(LightUbo) == 64, "LightUbo must match SceneLightUbo in camera_ubo.glsl");
 /// How many of them the block carries (= kMaxViewportLights, scenelight.h).
@@ -119,7 +122,12 @@ void fillCameraUbo(CameraUbo& ubo, const Camera& camera, const LightingSettings&
 
 /// The scene's LIGHT OBJECTS into @p ubo: the first kCameraUboLights enabled ones of @p lights,
 /// each as the PBR mode shades with it (mesh.frag) — unshadowed; a render traces them all.
-void fillCameraUboLights(CameraUbo& ubo, const std::vector<SceneLight>& lights);
+/// … and, FIRST, a camera's HEADLAMP when @p headlamp is lit (headlamp.h): a sun shining away
+/// from @p headlampToward (the unit direction TO it: back along the line of sight).
+/// @p forRender: the frame is a render's (a Cartoon render): a light hidden in renders is left out,
+/// where the viewport's frame leaves out one hidden in the viewport (lightShines).
+void fillCameraUboLights(CameraUbo& ubo, const std::vector<SceneLight>& lights, const Headlamp* headlamp = nullptr,
+                         const glm::vec3& headlampToward = glm::vec3(0.0f, 0.0f, 1.0f), bool forRender = false);
 
 /// THE CARTOON RENDERER's values into @p ubo (mesh.frag's mode 5 reads them; every other mode
 /// ignores them). @p camera says how the picture's depth is recorded for the line passes and how

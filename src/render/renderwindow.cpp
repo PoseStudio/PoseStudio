@@ -90,10 +90,21 @@ RenderWindow* RenderWindow::open(QWidget* owner) {
     if (g_window.isNull()) {
         g_window = new RenderWindow(owner);
     }
+    if (g_window->isMinimized()) {
+        g_window->setWindowState(g_window->windowState() & ~Qt::WindowMinimized);
+    }
     g_window->show();
     g_window->raise();
     g_window->activateWindow();
     return g_window;
+}
+
+bool RenderWindow::isOpen() {
+    return !g_window.isNull() && g_window->isVisible();
+}
+
+RenderWindow* RenderWindow::existing() {
+    return g_window.data();
 }
 
 // =============================================================================================
@@ -474,6 +485,14 @@ void RenderWindow::renderScene() {
         showTab(Tab::Cartoon); // (a copy without Cycles: the renderer it has)
         startCartoonRender();
     }
+}
+
+void RenderWindow::renderCartoonScene() {
+    if (busy()) {
+        return;
+    }
+    showTab(Tab::Cartoon);
+    startCartoonRender();
 }
 
 void RenderWindow::startRender() {
@@ -934,7 +953,7 @@ void RenderWindow::showEvent(QShowEvent* event) {
 }
 
 // THE MONITOR'S SAMPLER reads while there is something to watch: the window shown, or a render
-// going on with it closed (closing the window does not stop a render). Otherwise it is stopped —
+// going on with it hidden (a scripted render; closing the window stops its own). Otherwise it is stopped —
 // no thread, nothing read. And what the window starts and ends is marked on the graphs.
 void RenderWindow::syncMonitor() {
     if (m_sampler == nullptr) {
@@ -1048,10 +1067,33 @@ void RenderWindow::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void RenderWindow::closeEvent(QCloseEvent* event) {
-    // Closing the window is not stopping the render: it goes on, and the window shows it again
-    // when it is reopened. (Quitting the application ends it — the session is this window's.)
-    // A prompt or a seed typed and never rendered with is kept for next time.
+    // CLOSING ENDS AND CLEARS THE RENDER (the user, 2026-12-29): a Cycles render that runs is
+    // stopped, the AI Enhance pass ended and its results let go, a Render AI waiting for its
+    // Cycles render and a Cartoon render waiting for its maps dropped, and every picture the
+    // session holds forgotten — so that the window opened again starts BLANK, and renders the
+    // scene as it is then (MenuManager::renderImage). (Until 2026-12-29 a render went on behind a
+    // closed window and was shown again when it was reopened.) A prompt or a seed typed and never
+    // rendered with is kept for next time.
     m_enhance->takeBoxes();
+    m_aiPending = false;
+    if (m_cartoonPending) {
+        m_cartoonPending = false; // (the maps go on being made in the background, as after Esc)
+        m_cartoonMapsPoll->stop();
+    }
+    if (m_session.running()) {
+        // (Stopping waits for the engine's thread, seconds while it still loads the scene.)
+        m_statusText->setText(tr("Stopping…"));
+        m_statusText->repaint();
+        const renderwindow::BusyPointer busyPointer;
+        m_session.clear();
+    } else {
+        m_session.clear();
+    }
+    m_cyclesKeyOfRender.clear();
+    m_cartoonKeyOfPicture.clear();
+    m_view->setHint(renderwindow::idleHint());
+    refreshPicture();
+    showStatus();
     event->accept();
 }
 

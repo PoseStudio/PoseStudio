@@ -120,3 +120,68 @@ expect uienabled.render.start.0 == 0
 ui key render.window 0 esc
 wait 4
 expect uivisible.render.start.0 == 0
+# (The picture shown before the window closed — the Cartoon render — is forgotten with it.)
+
+# ---- 6. CLOSED, IT FORGETS ITS RENDER; OPENED AGAIN IT RENDERS THE SCENE (2026-12-29) --------
+# Opened by the scripts' quiet door (nothing started): blank, nothing running, nothing to save.
+renderwindow
+wait 10
+expect uivisible.render.start.0 == 1
+expect uivalue.render.picture.0 == -1
+expect renderactive == 0
+expect uienabled.render.save.0 == 0
+expect uienabled.render.enhance.compare.0 == 0
+renderwindow close
+wait 4
+expect uivisible.render.start.0 == 0
+# Show Render Window on a CLOSED window: opened blank, on its Cycles tab, a render of the scene begun.
+renderwindow show
+wait 10
+expect uivisible.render.start.0 == 1
+expect uivalue.render.tabs.0 == 0
+expect renderactive == 1
+wait 300
+expect renderactive == 0
+expect uivalue.render.picture.0 > 0
+expect uienabled.render.save.0 == 1
+uishot 09_reopened
+# Show Render Window on an OPEN window: raised as it is — no new render, the picture kept.
+renderwindow show
+wait 10
+expect renderactive == 0
+expect uivalue.render.picture.0 > 0
+# Closed WHILE a render runs: the render is stopped and its picture forgotten.
+ui set render.width 0 3840
+ui set render.height 0 2400
+expect uienabled.render.start.0 == 1
+ui click render.start 0
+wait 4
+expect renderactive == 1
+renderwindow close
+wait 10
+expect renderactive == 0
+expect uivisible.render.start.0 == 0
+expect uivalue.render.picture.0 == -1
+expect uivalue.render.window.0 == 0
+# Render → Cartoon Settings… on a CLOSED window: opened on its Cartoon tab, blank, and a Cartoon
+# render of the scene made (the maps are there already: the picture comes at once).
+ui set render.width 0 640
+ui set render.height 0 400
+renderwindow cartoon
+toon wait
+wait 10
+expect uivisible.render.start.0 == 1
+expect uivalue.render.tabs.0 == 2
+expect renderactive == 0
+expect uivalue.render.window.0 == 0
+expect uivalue.render.picture.0 > 0
+uishot 10_cartoon_settings
+# … and on an OPEN window it brings the Cartoon tab forward and renders nothing new.
+ui pick render.tabs 0 0
+renderwindow cartoon
+wait 6
+expect uivalue.render.tabs.0 == 2
+expect uienabled.render.start.0 == 0
+renderwindow close
+wait 4
+expect uivalue.render.picture.0 == -1

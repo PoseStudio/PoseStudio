@@ -210,7 +210,8 @@ void RenderWindow::refreshPicture() {
                 count += static_cast<qint64>(cw) * ch;
             }
         }
-        m_pictureProbe->setProperty("testValue", count > 0 ? std::round(100.0 * sum / static_cast<double>(count)) / 100.0 : 0.0);
+        // (−1: no picture — the window blank.)
+        m_pictureProbe->setProperty("testValue", count > 0 ? std::round(100.0 * sum / static_cast<double>(count)) / 100.0 : -1.0);
     }
 }
 

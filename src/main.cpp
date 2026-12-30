@@ -29,12 +29,14 @@
 #include "whatsnewdialog.h"
 #include "preferencesmanager.h"
 #include "runmode.h"
+#include "scenepanel.h"
 #include "selectionsettings.h"
 #include "installping.h"
 #include "updatecheck.h"
 #include "assetmanagerwidget.h"
 #include "apptheme.h"
 #include "consoleattach.h"
+#include "constants.h"
 #include "environmentpanel.h"
 #include "transformpanel.h"
 #include "viewport/viewportwidget.h"
@@ -48,6 +50,7 @@
 #include <QScreen>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QTimer>
 #include <QString>
 
 int main(int argc, char *argv[]) {
@@ -140,7 +143,14 @@ int main(int argc, char *argv[]) {
 
     documents->setViewportWidget(viewport); // (the window title follows the document from here on)
 
-    QTabWidget *sidePanel = new QTabWidget(mainSplitter);
+    // THE SIDE COLUMN: the Scene panel (everything in the scene, as a tree: src/outliner/) above
+    // the tabs, a handle between the two — the panel is always there, whichever tab is in front.
+    QSplitter *sideSplitter = new QSplitter(Qt::Vertical, mainSplitter);
+    sideSplitter->setChildrenCollapsible(false);
+    pose::ScenePanel *scenePanel = new pose::ScenePanel(viewport, sideSplitter);
+    QObject::connect(viewport, &pose::ViewportWidget::sceneOutlineChanged, scenePanel, &pose::ScenePanel::refresh);
+
+    QTabWidget *sidePanel = new QTabWidget(sideSplitter);
     sidePanel->setProperty("testId", QStringLiteral("sidepanel")); // (a script's `ui pick sidepanel 0 <tab>` brings a tab forward)
     sidePanel->setTabPosition(QTabWidget::West);
 
@@ -226,8 +236,31 @@ int main(int argc, char *argv[]) {
                          assetsTab->refreshWhenShown();
                      });
 
+    sideSplitter->addWidget(scenePanel);
+    sideSplitter->addWidget(sidePanel);
+    sideSplitter->setStretchFactor(0, 0); // (a taller window gives its room to the tabs)
+    sideSplitter->setStretchFactor(1, 1);
+    // How the room is shared is the user's (the handle between the two), kept from one session
+    // to the next; a first start gives the panel about a quarter of the column.
+    {
+        const QByteArray stored = QByteArray::fromBase64(
+            PreferencesManager::instance().getValue(Constants::PREF_SCENE_PANEL_SPLIT, QString()).toString().toLatin1());
+        if (stored.isEmpty() || !sideSplitter->restoreState(stored)) {
+            sideSplitter->setSizes({240, 720});
+        }
+        // (Stored once the handle has rested: a write per mouse move would be a transaction each.)
+        QTimer *splitStore = new QTimer(sideSplitter);
+        splitStore->setSingleShot(true);
+        splitStore->setInterval(400);
+        QObject::connect(sideSplitter, &QSplitter::splitterMoved, splitStore, qOverload<>(&QTimer::start));
+        QObject::connect(splitStore, &QTimer::timeout, sideSplitter, [sideSplitter]() {
+            PreferencesManager::instance().setValue(Constants::PREF_SCENE_PANEL_SPLIT,
+                                                    QString::fromLatin1(sideSplitter->saveState().toBase64()));
+        });
+    }
+
     mainSplitter->addWidget(viewport);
-    mainSplitter->addWidget(sidePanel);
+    mainSplitter->addWidget(sideSplitter);
     mainSplitter->setSizes({1500, 500});
 
     mainWindow.setCentralWidget(mainSplitter);

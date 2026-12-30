@@ -33,6 +33,9 @@
 #ifndef SCENELIGHT_H
 #define SCENELIGHT_H
 
+#include "colortemperature.h"
+#include "sceneoutline.h"
+
 #include <glm/glm.hpp>
 
 #include <cmath>
@@ -86,7 +89,8 @@ struct SceneLight {
     glm::vec3   position{0.0f, 1.8f, 1.5f}; ///< metres (a Sun's is only where its marker stands)
     float       turnDeg = 0.0f;             ///< where it shines, about the vertical (see the file comment)
     float       tiltDeg = 30.0f;            ///< … and below the horizon
-    glm::vec3   color{1.0f, 1.0f, 1.0f};    ///< LINEAR rgb
+    float       temperatureK = kNeutralTemperatureK; ///< its light's colour temperature (colortemperature.h: 5500 K is white)
+    glm::vec3   color{1.0f, 1.0f, 1.0f};    ///< its GEL: LINEAR rgb, the filter over it (white lets the temperature's colour through)
     float       intensity = 4.0f;           ///< see ONE NUMBER FOR BRIGHTNESS
     float       radius = 0.05f;             ///< Point / Spot: the source's radius, metres (soft shadows in a render)
     float       coneDeg = 50.0f;            ///< Spot: the cone's full angle
@@ -95,15 +99,43 @@ struct SceneLight {
     float       height = 0.8f;              ///< Area: metres up its face
     float       sunAngleDeg = 2.0f;         ///< Sun: its angular size (soft shadows in a render)
     bool        castShadow = true;          ///< in a render (the viewport's PBR mode draws no shadows for light objects)
+    /// Its place in the Scene panel's outline and its two visibility switches (sceneoutline.h).
+    /// In the WINDOW's list the switches are the light's own; in the copy the Scene draws from
+    /// they are the EFFECTIVE ones (its own, or a collection above it hidden).
+    OutlineSlot outline;
 
     bool operator==(const SceneLight& o) const {
         return name == o.name && kind == o.kind && enabled == o.enabled && position == o.position && turnDeg == o.turnDeg &&
-               tiltDeg == o.tiltDeg && color == o.color && intensity == o.intensity && radius == o.radius &&
+               tiltDeg == o.tiltDeg && temperatureK == o.temperatureK && color == o.color && intensity == o.intensity && radius == o.radius &&
                coneDeg == o.coneDeg && blend == o.blend && width == o.width && height == o.height &&
-               sunAngleDeg == o.sunAngleDeg && castShadow == o.castShadow;
+               sunAngleDeg == o.sunAngleDeg && castShadow == o.castShadow && outline == o.outline;
     }
     bool operator!=(const SceneLight& o) const { return !(*this == o); }
 };
+
+/// @p lights with each light's two visibility switches made the EFFECTIVE ones: its own, or a
+/// collection above it hidden (sceneoutline.h) — the list the Scene draws from.
+inline std::vector<SceneLight> lightsAsShown(std::vector<SceneLight> lights,
+                                             const std::vector<OutlineCollection>& collections) {
+    for (SceneLight& light : lights) {
+        const bool inViewport = slotHidden(collections, light.outline, false);
+        const bool inRender = slotHidden(collections, light.outline, true);
+        // (Where it is FILED is no part of how it is drawn: left out, so that a light moved in the
+        // Scene panel is the same light to everything that compares these lists — a render's stamp.)
+        light.outline = OutlineSlot{};
+        light.outline.hiddenViewport = inViewport;
+        light.outline.hiddenRender = inRender;
+    }
+    return lights;
+}
+
+/// Whether @p light lights the picture: switched on, with an intensity, and not hidden in the
+/// Scene panel — in a render (@p forRender) or in the viewport. (Asked of the list the Scene
+/// draws from, whose switches are the effective ones.)
+inline bool lightShines(const SceneLight& light, bool forRender) {
+    return light.enabled && light.intensity > 0.0f &&
+           !(forRender ? light.outline.hiddenRender : light.outline.hiddenViewport);
+}
 
 /// The intensity a NEW light of @p kind has, and the one its Intensity row is restored to: the
 /// struct's own for a light whose number is its brightness a metre away, 1 for a Sun, whose
@@ -111,6 +143,12 @@ struct SceneLight {
 /// would light the scene four times over.
 inline float defaultLightIntensity(LightKind kind) {
     return kind == LightKind::Sun ? 1.0f : SceneLight().intensity;
+}
+
+/// The colour @p light gives (linear rgb): its gel at its temperature (colortemperature.h) —
+/// white for a light as it is made. Its brightness is the intensity's.
+inline glm::vec3 lightEmission(const SceneLight& light) {
+    return gelAtTemperature(light.color, light.temperatureK);
 }
 
 /// The unit direction @p light SHINES in (a Point light shines every way: its angles only turn

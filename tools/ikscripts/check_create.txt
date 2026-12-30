@@ -1,0 +1,204 @@
+# THE CREATE MENU'S MADE OBJECTS (scene/primitives.h, vulkanwindow_create.cpp): the ten
+# primitives and the null, made as the menu's entries make them (`create <key>`: cube, wedge,
+# sphere, cylinder, cone, torus, capsule, plane, cyclorama1, cyclorama2, null — a camera and a
+# light are `camera add` and `lamp add`, the Camera and Lights tabs' own). Each is a static model
+# like an imported one: named after its kind, selected, listed in the Scene panel, placed by the
+# Transform tab's Figure rows (`figure.<x|y|z|scale|static>` read the SELECTED static model),
+# given a material, saved in a project by its source and made again when the project is opened.
+# EVERY ONE IS MADE AT THE ORIGIN, on the floor, whatever stands there (where the Home view
+# looks: what was just made is in the picture); the script moves each aside as a user would.
+# The shots are what to LOOK at: each shape, the rows of them round the figure, the figure
+# standing in each cyclorama with her shadow on its floor, the null's marker.
+# Run with POSESTUDIO_TAB=Transform for the `uishot`s of the Scene panel.
+view home
+expect figures == 1
+
+# 1. A CUBE: at the origin (where she stands), on the floor, selected, one material.
+create cube
+expect figures == 2
+expect selection == 1
+expect outline.selected == 3
+expect outline.named.model.1.Cube == 1
+expect outline.model.1.collection == 0
+expect figure.static == 1
+expect figure.x == 0
+expect figure.y == 0
+expect figure.z == 0
+expect figure.scale == 100
+expect zones == 1
+expect dirty == 1
+shot 01_cube
+move 100 0 0
+expect figure.x == 100
+shot 01b_cube_moved_aside
+
+# 2. THE OTHER SOLIDS, each made at the origin and moved aside; a second cube is "Cube 2".
+create wedge
+expect outline.named.model.2.Wedge == 1
+expect figure.x == 0
+move 220 0 0
+create sphere
+expect outline.named.model.3.Sphere == 1
+expect figure.x == 0
+move -100 0 0
+create cylinder
+expect outline.named.model.4.Cylinder == 1
+move -220 0 0
+create cone
+expect outline.named.model.5.Cone == 1
+move 100 0 150
+create torus
+expect outline.named.model.6.Torus == 1
+move -100 0 150
+create capsule
+expect outline.named.model.7.Capsule == 1
+expect figure.x == 0
+move 220 0 150
+expect figures == 8
+expect selection == 7
+expect outline.selected == 3
+create cube
+expect outline.named.model.8.Cube_2 == 1
+expect figures == 9
+delete
+expect figures == 8
+select -1
+frame
+shot 02_row_of_solids
+view front
+frame
+shot 02b_row_front
+uishot 02_row_of_solids
+
+# 3. A material on one of them, as on any object (and kept by the project, below).
+select 3
+material color 0.8 0.08 0.05
+material roughness 20
+expect mat.color.g < 0.1
+select -1
+view home
+frame
+shot 03_red_sphere
+
+# 4. A PLANE: at the origin, under her feet, a hair over the grid.
+create plane
+expect outline.named.model.8.Plane == 1
+expect figure.x == 0
+expect figure.z == 0
+expect figure.static == 1
+select -1
+view home
+shot 04_plane
+select 8
+delete
+expect figures == 8
+
+# 5. A NULL: a place with nothing to draw — at the origin, a marker, a row of its own kind,
+#    moved and scaled like any static object, clicked by its marker.
+create null
+expect figures == 9
+expect selection == 8
+expect outline.selected == 9
+expect outline.named.model.8.Null == 1
+expect figure.static == 1
+expect figure.x == 0
+expect zones == 0
+move -80 120 30
+expect figure.x == -80
+expect figure.y == 120
+expect figure.z == 30
+shot 05_null_selected
+select -1
+expect selection == -1
+shot 05b_null_unselected
+clickat -0.8 1.2 0.3
+expect selection == 8
+expect outline.selected == 9
+uishot 05_null_row
+# Hidden in the Scene panel, its marker goes and no click finds it.
+outline hide model 8 viewport 1
+select -1
+clickat -0.8 1.2 0.3
+expect selection == -1
+shot 05c_null_hidden
+outline hide model 8 viewport 0
+
+# 6. THE PROJECT: every made object is made again from its source — no file is looked for —
+#    with its name, its place and its material.
+saveproject made.pss
+expect dirty == 0
+new
+expect figures == 0
+openproject made.pss
+expect figures == 9
+expect dirty == 0
+expect outline.named.model.1.Cube == 1
+expect outline.named.model.3.Sphere == 1
+expect outline.named.model.7.Capsule == 1
+expect outline.named.model.8.Null == 1
+select 8
+expect outline.selected == 9
+expect figure.x == -80
+expect figure.y == 120
+select 3
+expect outline.selected == 3
+expect figure.x == -100
+expect mat.color.g < 0.1
+expect mat.roughness == 20
+select -1
+view home
+frame
+shot 06_reopened
+
+# 7. THE CYCLORAMAS: made at the origin like everything else — she stands IN one — and never
+#    what the scene is framed by. Her shadow falls on its floor.
+new
+expect figures == 0
+openproject made.pss
+select 8
+delete
+select 7
+delete
+select 6
+delete
+select 5
+delete
+select 4
+delete
+select 3
+delete
+select 2
+delete
+select 1
+delete
+expect figures == 1
+create cyclorama1
+expect figures == 2
+expect outline.named.model.1.Cyclorama == 1
+expect figure.x == 0
+expect figure.z == 0
+expect figure.static == 1
+select -1
+view home
+shot 07_cyclorama_one_wall
+frame
+shot 07b_cyclorama_framed_on_her
+shade 6
+shot 07c_cyclorama_clay
+shade 0
+render 07_cyclorama_cartoon cartoon 1280 720
+select 1
+delete
+create cyclorama2
+expect outline.named.model.1.Cyclorama == 1
+select -1
+view home
+shot 08_cyclorama_two_walls
+orbit 60 0
+shot 08b_cyclorama_two_walls_turned
+# A cube made now is made at the origin too, inside the cyclorama.
+create cube
+expect figure.x == 0
+move 120 0 0
+select -1
+shot 08c_cube_in_cyclorama
