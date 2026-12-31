@@ -77,6 +77,27 @@ struct CollapsibleGroup {
 /// Appended to @p parent, open or closed as @p expanded says.
 CollapsibleGroup addCollapsibleGroup(QVBoxLayout* parent, const QString& title, bool expanded);
 
+/// A tab's COLLAPSIBLE GROUPS WITH A MEMORY: each group add() makes opens as the user last left
+/// it — the fold state kept as a bitmask in the preference @p prefKey, a bit a group in the order
+/// they are added (every group open until the user folds one) — and stores it when its header is
+/// clicked. Each header carries the `testId` @p testId (`ui click <testId> <n>`: the n-th group).
+class FoldMemory {
+public:
+    FoldMemory(const char* prefKey, const char* testId);
+    /// The next group: addCollapsibleGroup's, open or closed as remembered.
+    CollapsibleGroup add(QVBoxLayout* parent, const QString& title);
+    /// Opens or closes every group (and stores it).
+    void setAllOpen(bool open);
+
+private:
+    void store();
+
+    const char*               m_key;
+    const char*               m_testId;
+    int                       m_state = -1; // bit i: group i is open
+    std::vector<QToolButton*> m_headers;
+};
+
 /// The small restore-default icon button (#PropertyRowRestore) that sits right of a row. The
 /// caller wires clicked to the row's own restore behaviour.
 QToolButton* makeRestoreButton();

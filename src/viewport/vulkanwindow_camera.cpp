@@ -86,7 +86,7 @@ void VulkanWindow::storeViewFraming() {
 void VulkanWindow::announceView() {
     if (m_announcedView != m_view) {
         m_announcedView = m_view;
-        ++m_camerasRevision; // (the Camera tab shows which camera is looked through)
+        ++m_camerasRevision; // (the Properties tab shows which camera is looked through)
         emit viewChanged(m_view.view, m_view.camera);
     }
 }
@@ -175,9 +175,14 @@ void VulkanWindow::enterView(ViewChoice choice, const Camera::Framing* carried) 
     const bool changed = choice != m_view;
     m_view = choice;
     if (choice.view == ViewPreset::Camera && changed) {
-        m_cameraPivotOf = -1;       // (the pivot starts at the camera's focus distance)
-        m_shownCamera = choice.camera; // the Camera tab shows the camera looked through
-        ++m_camerasRevision;
+        m_cameraPivotOf = -1; // (the pivot starts at the camera's focus distance)
+        ++m_camerasRevision;  // (the camera looked through draws no marker: the markers follow)
+        // The camera looked through is the camera selected unless a model or a light is: with
+        // nothing else selected the Properties tab shows its settings, as the Camera tab showed
+        // the camera looked through; a selected figure stays the selection (shownCamera()).
+        if (!m_renderer || (scene().selectedLight() < 0 && scene().selectedModelIndex() < 0)) {
+            setOutlineCamera(choice.camera);
+        }
     }
     applyView();
     announceView();

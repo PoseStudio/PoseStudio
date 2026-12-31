@@ -1,8 +1,9 @@
 /**
  * @file _environment.qss
  * @brief The properties tabs: Environment (src/properties/environmentpanel.* and hdriselector.*),
- *        Transform (src/properties/transformpanel.*), Materials (materialpanel.*), Soft Body
- *        Physics (softbodypanel.*), Lights (lightspanel.*) and Cartoon (toonpanel.*).
+ *        Properties (propertiespanel.* with its object, joint, light and camera pages:
+ *        objectpanel.*, jointpanel.*, lightspanel.*, camerapanel.*), Materials (materialpanel.*),
+ *        Soft Body Physics (softbodypanel.*) and Cartoon (toonpanel.*).
  *
  * Concatenated after global.qss (shell/apptheme.cpp), so these rules override the base.
  *
@@ -148,12 +149,14 @@ QWidget[propertyTab="true"] #PropertyHint { color: #8b9096; }
 #OverlayCardButton:pressed  { background-color: #2f3f5c; }
 #OverlayCardButton:disabled { color: #55565a; }
 
-/* The Transform tab's heading (the selected joint's name). */
-#TransformPanel #TransformJointName {
+/* The Properties tab's heading: the selected thing's name, and what it is under it. */
+#PropertiesPanel #PropertiesName {
     color: #e0e0e0;
     font-size: 13px;
     font-weight: bold;
 }
+#PropertiesPanel #PropertiesKind { color: #8b9096; font-size: 11px; }
+
 /* The Lights tab's name field: the app's input look. */
 #LightsPanel #LightNameEdit, #CameraPanel #LightNameEdit {
     background-color: #2a2b2d;

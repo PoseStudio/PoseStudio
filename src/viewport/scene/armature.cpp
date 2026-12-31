@@ -33,7 +33,7 @@ namespace pose {
 // machinery unchanged (bone names never contain '@', and readers ignore unknown names, so old
 // files load and old builds skip the rows). The solve root's is THE FIGURE'S PLACE: rotations
 // alone cannot move the root, so a feet-pinned crouch, a hip walk, the figure move, the Ground
-// button's drop and the Transform tab's Figure group all write it. (The prefixes live in
+// button's drop and the Properties tab's Transform group all write it. (The prefixes live in
 // armature.h — shared with the .pss project codec.)
 
 Armature::Armature() = default;
@@ -697,7 +697,7 @@ std::vector<std::pair<std::string, glm::vec3>> Armature::capturePose() const {
 }
 
 /// The most a pose translation's component may be (m): a hundred kilometres — a hundred times
-/// what the Transform tab's Figure group can type, and where a float no longer resolves a
+/// what the Properties tab's Transform group can type, and where a float no longer resolves a
 /// centimetre. Only a damaged pose row is beyond it (applyPose).
 constexpr float kPoseTranslationLimit = 1.0e5f;
 
@@ -735,7 +735,7 @@ void Armature::applyPose(const std::vector<std::pair<std::string, glm::vec3>>& p
                 // row reads as zero and a component is held to kPoseTranslationLimit. NOT to a
                 // metre, as it was while the engine wrote only a crouch's root offsets here: the
                 // solve root's translation is THE FIGURE'S PLACE — a figure walked, carried with
-                // Ctrl, lifted, or placed by the Transform tab's Figure group stands metres from
+                // Ctrl, lifted, or placed by the Properties tab's Transform group stands metres from
                 // where she was imported — and this is the path every undo, redo, Load Pose and
                 // project Open takes. (Cut to a metre, undoing a knee bend on a figure placed three
                 // metres away brought the knee back and the figure to one metre.)

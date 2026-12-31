@@ -87,6 +87,9 @@ void fillCameraUbo(CameraUbo& ubo, const Camera& camera, const LightingSettings&
                             glm::radians(lighting.environmentRotationDeg),
                             jointTintLuminance(selection.jointColor));
     ubo.selection = glm::vec4(selection.jointColor, std::clamp(selection.jointOpacity, 0.0f, 1.0f));
+    // THE HOVER HIGHLIGHT: luminance-matched like the selection's tint, the division made here.
+    ubo.hover = glm::vec4(selection.hoverColor * (kJointHoverGain / jointTintLuminance(selection.hoverColor)),
+                          std::clamp(selection.hoverOpacity, 0.0f, 1.0f));
     ubo.params3 = glm::vec4(lighting.subsurface, lighting.rimIntensity,
                             static_cast<float>(lighting.backdropMode), lighting.backdropBlur);
     ubo.params4 = glm::vec4(lighting.backdropBrightness, lighting.domeRadius,

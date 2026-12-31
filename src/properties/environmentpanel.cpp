@@ -45,7 +45,6 @@ namespace pose {
 // The group, restore-button and row builders are the properties tabs' shared ones (propertyrows.h):
 // one builder for every row kind, so the dials, the HDRI row and the backdrop-mode row — and the
 // other tabs' rows — can't drift apart in margins or spacing.
-using propertyrows::addGroup;
 using propertyrows::makeRestoreButton;
 using propertyrows::rowWithRestore;
 
@@ -65,7 +64,7 @@ void setBackdropColorOf(LightingSettings& s, int which, const glm::vec3& c) {
 } // namespace
 
 EnvironmentPanel::EnvironmentPanel(ViewportWidget* viewport, QWidget* parent)
-    : QWidget(parent), m_viewport(viewport) {
+    : QWidget(parent), m_viewport(viewport), m_folds(Constants::PREF_ENVIRONMENT_GROUPS_OPEN, "environment.group") {
     setObjectName(QStringLiteral("EnvironmentPanel"));
     setProperty("testId", QStringLiteral("environment.panel")); // (the scripted `ui call`: setBackdropColor1Rgb …)
     buildUi();
@@ -162,7 +161,7 @@ void EnvironmentPanel::buildUi() {
     QVBoxLayout*                     col = tab.column;
 
     // --- Environment ---
-    QFormLayout* env = addGroup(col, tr("Environment"));
+    QFormLayout* env = m_folds.add(col, tr("Environment")).form;
     buildEnvironmentRow(env);
     addValueRow(env, tr("Rotation (°)"),
                 tr("Turns the environment about the figure. In the PBR mode the key light turns with it, so the sun "
@@ -171,7 +170,7 @@ void EnvironmentPanel::buildUi() {
 
     // --- Backdrop (what is drawn behind the figure: the environment in the PBR modes, or a
     // picture in every mode). The rows of the mode that is not chosen are hidden (syncRowStates).
-    QFormLayout* backdrop = addGroup(col, tr("Backdrop"));
+    QFormLayout* backdrop = m_folds.add(col, tr("Backdrop")).form;
     m_backdropForm = backdrop;
     buildBackdropModeRow(backdrop);
     addValueRow(backdrop, tr("Blur"), tr("Defocuses the backdrop, in steps; 0 is sharp."), 0.0, 4.0, 0.05,
@@ -213,14 +212,14 @@ void EnvironmentPanel::buildUi() {
     buildBackdropColorRows(backdrop);
 
     // --- Exposure & Tone ---
-    QFormLayout* tone = addGroup(col, tr("Exposure && Tone")); // && — a lone & becomes an accelerator underline
+    QFormLayout* tone = m_folds.add(col, tr("Exposure && Tone")).form; // && — a lone & becomes an accelerator underline
     addValueRow(tone, tr("Exposure"), tr("Overall brightness of the lit picture."), 0.0, 3.0, 0.01, &LightingSettings::exposure);
     addToggleRow(tone, tr("ACES filmic tonemap"),
                  tr("The filmic curve that keeps bright highlights from clipping. Off, colors are simply clamped."),
                  &LightingSettings::tonemap);
 
     // --- Image-Based Lighting ---
-    QFormLayout* ibl = addGroup(col, tr("Image-Based Lighting"));
+    QFormLayout* ibl = m_folds.add(col, tr("Image-Based Lighting")).form;
     addValueRow(ibl, tr("Diffuse"), tr("How strongly the environment lights the scene: the soft light that fills the figure, and what shiny "
                    "surfaces reflect of it."), 0.0, 3.0, 0.01,
                 &LightingSettings::diffuseIntensity);
@@ -230,7 +229,7 @@ void EnvironmentPanel::buildUi() {
     addValueRow(ibl, tr("Ambient fill"), tr("A flat lift of the shadows."), 0.0, 1.0, 0.01, &LightingSettings::ambientFill);
 
     // --- Key Light ---
-    QFormLayout* key = addGroup(col, tr("Key Light"));
+    QFormLayout* key = m_folds.add(col, tr("Key Light")).form;
     addValueRow(key, tr("Intensity"),
                 tr("The brightness of the key light: the one direct light — the sun, a window, a lamp — and the one "
                    "light whose shadow the PBR Shaded mode draws. At 0 the scene is lit by the environment and your own "
@@ -245,7 +244,7 @@ void EnvironmentPanel::buildUi() {
                 0.0, 85.0, 1.0, &LightingSettings::keyElevationDeg);
 
     // --- Shadow (the key light's shadows: figure self-shadowing + the PCSS ground shadow) ---
-    QFormLayout* shadow = addGroup(col, tr("Shadow"));
+    QFormLayout* shadow = m_folds.add(col, tr("Shadow")).form;
     addToggleRow(shadow, tr("Enable shadows"),
                  tr("The key light's shadow, both on the figure and on the floor. Off skips the shadow entirely."),
                  &LightingSettings::shadowsEnabled);
@@ -256,7 +255,7 @@ void EnvironmentPanel::buildUi() {
                 &LightingSettings::shadowReach);
 
     // --- Skin & Rim (PBR-mode accents) ---
-    QFormLayout* accents = addGroup(col, tr("Skin && Rim"));
+    QFormLayout* accents = m_folds.add(col, tr("Skin && Rim")).form;
     addValueRow(accents, tr("Subsurface"),
                 tr("How far the key light wraps past the terminator on skin — the cheap translucency that makes skin "
                    "read as flesh. 0 is an opaque surface."),

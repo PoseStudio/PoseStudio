@@ -140,7 +140,13 @@ bool Armature::togglePinSelectedBone() {
     if (m_bonePinned.size() != m_bones.size()) {
         m_bonePinned.assign(m_bones.size(), 0);
     }
-    char& flag = m_bonePinned[static_cast<std::size_t>(m_selectedBone)];
+    // (A bone selected exactly - a face-rig bone's or a carpal's row of the Scene panel - pins the
+    // joint it stands for: the head, the hand. The rig holds no pin on a bone it never solves.)
+    const int pinned = knownPosingBone(m_selectedBone);
+    if (pinned < 0 || pinned >= static_cast<int>(m_bones.size())) {
+        return false;
+    }
+    char& flag = m_bonePinned[static_cast<std::size_t>(pinned)];
     flag = flag ? 0 : 1;
     return flag != 0;
 }

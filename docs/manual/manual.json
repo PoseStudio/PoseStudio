@@ -5,6 +5,7 @@
     { "id": "getting-started",  "title": "Getting Started",         "file": "getting-started.md" },
     { "id": "interface",        "title": "The Interface",           "file": "interface.md" },
     { "id": "scene-panel",      "title": "The Scene Panel",         "file": "scene-panel.md" },
+    { "id": "properties",       "title": "The Properties Tab",      "file": "properties.md" },
     { "id": "importing",        "title": "Importing Content",       "file": "importing.md" },
     { "id": "creating",         "title": "Creating Objects",        "file": "creating.md" },
     { "id": "navigation",       "title": "Navigating the Viewport", "file": "navigation.md" },

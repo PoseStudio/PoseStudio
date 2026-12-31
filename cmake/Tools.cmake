@@ -842,3 +842,30 @@ posestudio_check_tool(PoseStudioHairCheck hair-check
     LIBRARIES
         posestudio_ik
 )
+
+# The guard of THE DIMENSIONS' UNITS (tools/lengthunits): a length shown in metric, imperial and
+# PoseStudio units, and typed text read back — feet and inches, several terms, a bare number in the
+# chosen system's unit, nonsense refused. scene/lengthunits.cpp alone: std only; no Qt, no device.
+posestudio_check_tool(PoseStudioLengthUnitsCheck length-units-check
+    SOURCES
+        tools/lengthunits/check_lengthunits.cpp
+        src/viewport/scene/lengthunits.cpp
+    INCLUDES
+        src/viewport/scene
+)
+
+# The guard of WHAT AN ERROR REPORT MAY CARRY (tools/errors): every kind of path, the account's and
+# the computer's names and e-mail addresses taken out of a text, with the file's kind and the
+# application's own files kept; the fingerprint that makes two reports one problem; and the
+# session's timings (counts, the slow frames, what is running now, from several threads).
+# diagnostics/reportscrub.cpp and perflog.cpp alone: Qt6::Core, no widgets, no network.
+posestudio_check_tool(PoseStudioErrorReportCheck error-report-check
+    SOURCES
+        tools/errors/check_errorreport.cpp
+        src/diagnostics/reportscrub.cpp
+        src/diagnostics/perflog.cpp
+    INCLUDES
+        src/diagnostics
+    LIBRARIES
+        Qt6::Core
+)

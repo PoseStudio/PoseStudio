@@ -3,7 +3,7 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file jointtransform.h
- * @brief What the Transform tab shows for the selected joint: its name and its three dials.
+ * @brief What the Properties tab's joint page shows for the selected joint: its name and its three dials.
  *
  * A plain-data contract between the scene and the properties panel (like LightingSettings): the
  * scene fills one from the active figure's selected joint (Scene::selectedJointTransform), the
@@ -39,19 +39,22 @@ struct JointTransform {
     /// about her own lateral axis (positive = forward, face down), then a TILT about her own
     /// forward axis (positive = toward her left). All of it is POSE: a pose file and a project
     /// carry it, Reset Pose takes it back, undo steps over it.
-    /// A STATIC model selected instead (an OBJ, a Gaussian splat scene) shows the same rows off
-    /// its MODEL TRANSFORM — plus Scale, in percent of the size it was imported at — with
-    /// isStatic set; those edits are not pose edits (no undo entry, not a pose file's), though a
-    /// project carries the transform.
+    /// A STATIC model selected instead (an OBJ, a Gaussian splat scene, a primitive, a null)
+    /// shows the same rows off its MODEL TRANSFORM — plus Scale per axis, in percent of the size
+    /// it was imported at (since 2026-12-30: one Scale until then) — with isStatic set; those
+    /// edits are not pose edits (no undo entry, not a pose file's), though a project carries the
+    /// transform. (The Properties tab shows these rows as its Transform group.)
     struct Figure {
         bool  valid = false; ///< A posable figure is active (a joint need not be selected), or a static model is selected.
         float x = 0.0f, y = 0.0f, z = 0.0f; ///< cm
         float turnDeg = 0.0f, tipDeg = 0.0f, tiltDeg = 0.0f;
-        float scalePct = 100.0f; ///< A static model's uniform scale (100 = as imported); a figure's reads 100 and is not editable.
+        float scalePct[3] = {100.0f, 100.0f, 100.0f}; ///< A static model's scale along its own X, Y, Z (100 = as imported); a figure's Scale, one value, in all three.
         bool  isStatic = false;  ///< The rows read and set a static model's transform.
+        bool  isNull = false;    ///< The static model is a NULL (a transform and nothing in it: no Dimensions).
         bool  operator==(const Figure& o) const {
             return valid == o.valid && x == o.x && y == o.y && z == o.z && turnDeg == o.turnDeg && tipDeg == o.tipDeg &&
-                   tiltDeg == o.tiltDeg && scalePct == o.scalePct && isStatic == o.isStatic;
+                   tiltDeg == o.tiltDeg && scalePct[0] == o.scalePct[0] && scalePct[1] == o.scalePct[1] &&
+                   scalePct[2] == o.scalePct[2] && isStatic == o.isStatic && isNull == o.isNull;
         }
     };
 
@@ -66,6 +69,31 @@ struct JointTransform {
                dials[2] == o.dials[2] && figure == o.figure;
     }
     bool operator!=(const JointTransform& o) const { return !(*this == o); }
+};
+
+/// THE DIMENSIONS GROUP of the Properties tab (2026-12-30; the user: "a new group for Dimensions
+/// … Height, Width, Length … a fourth dimension that is not editable for how tall the figure is
+/// when standing"): how big the selected object is, in METRES, by axis — X its width, Y its
+/// height, Z its length. Read on demand (Scene::selectedDimensions), not with the dials: a
+/// figure's are measured off her posed skin, a skin pass.
+/// - A STATIC model (an OBJ, a primitive, a splat scene): its imported box times its scale, along
+///   its OWN axes (so a turn changes nothing), editable: a size set is its scale on that axis.
+/// - A FIGURE: the extent of her posed body (her hair left out) along HER axes — her lateral, the
+///   vertical, the way she faces (her Turn alone: a figure lying down is as "tall" as she is
+///   thick) — read-only, since she cannot be scaled; and her STANDING HEIGHT, her bind pose's
+///   height, whatever the pose (Model::standingHeight).
+/// - A null, a fitted hair, a light, a camera, nothing: invalid.
+struct ObjectDimensions {
+    bool  valid = false;
+    float size[3] = {0.0f, 0.0f, 0.0f}; ///< metres: X (width), Y (height), Z (length)
+    bool  editable = false;             ///< A static model's: a size set changes its scale on that axis.
+    bool  hasStanding = false;          ///< A figure's: standingHeight is hers.
+    float standingHeight = 0.0f;        ///< metres
+    bool  operator==(const ObjectDimensions& o) const {
+        return valid == o.valid && size[0] == o.size[0] && size[1] == o.size[1] && size[2] == o.size[2] &&
+               editable == o.editable && hasStanding == o.hasStanding && standingHeight == o.standingHeight;
+    }
+    bool operator!=(const ObjectDimensions& o) const { return !(*this == o); }
 };
 
 } // namespace pose

@@ -12,7 +12,8 @@ Every control in one place. "Viewport focus" means you have clicked in the 3D vi
 | Ctrl + left-drag | on a limb, the head or the torso | Scoped IK: only the chain the joint belongs to follows — a limb up to the body, the head and neck, the torso down to the pelvis. Nothing else moves; pinned joints below the chain stay where they are pinned. |
 | Ctrl + left-drag | on the hips | Moves the whole figure as she is posed: nothing is anchored to the floor, no joint turns. Pinned joints stay where they are pinned. |
 | Left-click | on a model | Select it (blue outline); on empty space, deselect. |
-| Left-click | on a light's marker | Select the light; the Lights tab shows it. |
+| Left-click | on a light's marker | Select the light; the Properties tab shows it. |
+| Left-click | on a camera's marker | Select the camera; the Properties tab shows it. |
 | Left-drag | on a light's marker | Move the light in the plane facing you. A light aimed at the figure stays aimed at it. |
 | Wheel | during a left-drag of a light | Move the light toward or away from the camera. |
 | Right-click | on a light's marker | The light's menu: Aim at Subject, Switch Off / Switch On, Delete Light. |
@@ -55,7 +56,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | `Esc`, right click, or the same key again | while `B` / `S` / `T` is on | Put the joint back as it was |
 | `Esc` | in VR Mode (anywhere in the window) | Leave VR Mode — see [VR Mode](vr.md) |
 | `Esc` | otherwise, anywhere in the window | Deselect whatever is selected — the model and its joint, or the light |
-| `Delete` or `Backspace` | viewport focus, a model selected | Delete the selected model (not undoable; its own steps leave the undo history, the rest stay; a figure goes with the hair fitted onto her) |
+| `Delete` or `Backspace` | viewport focus, a model selected | Delete the selected model (a figure goes with the hair fitted onto her; `Ctrl+Z` brings it back) |
 | `Delete` or `Backspace` | viewport focus, a fitted hair selected | Take that hair off the figure (an undo step) |
 | `Delete` or `Backspace` | viewport focus, a light selected | Delete the selected light (an undo step) |
 | `Ctrl+Z` | | Undo |
@@ -116,19 +117,19 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | Click a value | Type it; `Enter` confirms, `Esc` cancels |
 | The small button beside a row | Restore that setting's default |
 
-## Lights tab
+## Properties tab
 
 | Gesture | Action |
 | --- | --- |
-| **Add Light** | Add a point, spot, area or sun light, aimed at the figure |
-| Drag across a value | Scrub the selected light's setting; `Shift` + drag for fine steps |
-| Click a value | Type it; `Enter` confirms, `Esc` cancels |
-| Click the Color swatch | Open the color picker; `Cancel` puts the color back |
-| `Esc` in the **Name** field | Drop what was typed and leave the field (the light stays selected) |
+| Drag across a value | Scrub the selected thing's setting; `Shift` + drag for fine steps |
+| Click a value | Type it; `Enter` confirms, `Esc` cancels. A size can be typed in any units: `180 cm`, `5' 11"`, `1.8 psu` |
+| Click a group's heading | Fold or unfold the group |
+| Click a Gel or color swatch | Open the color picker; `Cancel` puts the color back |
+| `Esc` in a light's **Name** field | Drop what was typed and leave the field (the light stays selected) |
 | The small button beside a row | Restore that setting's default |
-| **Aim at Subject** | Turn the light to shine at the figure from where it stands |
+| **Aim at Subject** | Turn the selected light or camera toward the figure from where it stands |
 
-## Transform tab
+## Properties tab: a joint's dials
 
 | Gesture | Action |
 | --- | --- |
@@ -136,6 +137,7 @@ The keys work on the number row and on the numeric keypad. With NumLock off, the
 | Shift + drag across a dial | The same in tenths |
 | Click a dial | Type a value; `Enter` confirms, `Esc` cancels |
 | The small button beside a dial | Return that dial to 0, the rest pose |
+| **Figure Properties** | Select the joint's figure: her place, turn, scale and size |
 
 ## Materials tab
 

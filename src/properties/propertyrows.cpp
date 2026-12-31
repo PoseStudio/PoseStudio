@@ -8,6 +8,8 @@
 
 #include "propertyrows.h"
 
+#include "preferencesmanager.h"
+
 #include "dragnumberbox.h"
 
 #include <QFormLayout>
@@ -97,8 +99,11 @@ CollapsibleGroup addCollapsibleGroup(QVBoxLayout* parent, const QString& title, 
     form->setHorizontalSpacing(10);
     form->setVerticalSpacing(8);
     form->setContentsMargins(8, 8, 8, 8);
-    body->setVisible(expanded);
+    // In the layout FIRST, shown or hidden after: a widget shown while it has no parent is a
+    // top-level window for that moment — a title bar that flashes on the screen and takes the
+    // focus (twenty of them at startup, one an open group, until 2026-12-31).
     col->addWidget(body);
+    body->setVisible(expanded);
 
     QObject::connect(header, &QToolButton::toggled, body, [header, body](bool on) {
         body->setVisible(on);
@@ -113,6 +118,44 @@ CollapsibleGroup addCollapsibleGroup(QVBoxLayout* parent, const QString& title, 
     group.box = box;
     group.column = col;
     return group;
+}
+
+FoldMemory::FoldMemory(const char* prefKey, const char* testId) : m_key(prefKey), m_testId(testId) {
+    bool      ok = false;
+    const int stored = PreferencesManager::instance().getValue(QLatin1String(m_key), -1).toInt(&ok);
+    m_state = ok ? stored : -1;
+}
+
+CollapsibleGroup FoldMemory::add(QVBoxLayout* parent, const QString& title) {
+    const int              index = static_cast<int>(m_headers.size());
+    const bool             open = index >= 31 || (m_state & (1 << index)) != 0;
+    const CollapsibleGroup built = addCollapsibleGroup(parent, title, open);
+    built.header->setProperty("testId", QString::fromLatin1(m_testId));
+    m_headers.push_back(built.header);
+    QObject::connect(built.header, &QToolButton::toggled, built.header, [this](bool) { store(); });
+    return built;
+}
+
+void FoldMemory::setAllOpen(bool open) {
+    for (QToolButton* header : m_headers) {
+        header->setChecked(open);
+    }
+    store();
+}
+
+void FoldMemory::store() {
+    int state = m_state;
+    for (std::size_t i = 0; i < m_headers.size() && i < 31; ++i) {
+        if (m_headers[i]->isChecked()) {
+            state |= 1 << i;
+        } else {
+            state &= ~(1 << i);
+        }
+    }
+    if (state != m_state) {
+        m_state = state;
+        PreferencesManager::instance().setValue(QLatin1String(m_key), state);
+    }
 }
 
 QToolButton* makeRestoreButton() {

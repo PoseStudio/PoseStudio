@@ -367,7 +367,7 @@ void Armature::ikPosturePolicy(IkSolveScratch& s) {
                 // taken to ride the roll rigidly.)
                 const int seatNode = m_jsSeatNode >= 0 ? m_jsSeatNode : root;
                 if (seatNode < static_cast<int>(m_jsStartRot.size())) {
-                    const float floorAt = -m_transform[3][1];
+                    const float floorAt = floorInModel();
                     const glm::vec3 down(0.0f, -1.0f, 0.0f);
                     const glm::mat3& seatFound = m_jsStartRot[static_cast<std::size_t>(seatNode)];
                     const float restsFound = rig.floorClearanceAlong(seatNode, glm::transpose(seatFound) * down);

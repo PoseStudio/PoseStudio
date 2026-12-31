@@ -229,7 +229,7 @@ Since then, each for a rig the structural rules alone misread (the two sections 
 - The cartoon renderer: a material zone is an eyeball's surface when the joint that carries its
   skin has the Eye role, and an eye's see-through dressing is looked for only on the head (the
   Head, Face, Jaw and Eye roles).
-- A finger's Bend dial on the Transform tab.
+- A finger's Bend dial on the Properties tab.
 
 ## Conforming a rig that carries no anatomy
 
@@ -376,7 +376,7 @@ sideways-swing rule above stood unqualified — it is for even channels only now
 These are the next steps, in order.
 
 1. **Channel semantics per role.** Which rotation channel of each joint is its flexion, its side
-   bend and its twist, and which direction is forward, outward and pointed. The Transform tab's
+   bend and its twist, and which direction is forward, outward and pointed. The Properties tab's joint
    dials already derive this by geometry for every joint, and the conformer's limits assume the
    reference's channel layout; the standard will make it a definition.
 2. **The rest of the engine's name lookups**: the balance masses of the native figures — a

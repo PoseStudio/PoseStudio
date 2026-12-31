@@ -3,12 +3,13 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file lightspanel.cpp
- * @brief Implements the "Lights" properties tab (see lightspanel.h).
+ * @brief Implements the Properties tab's light page (see lightspanel.h).
  */
 
 #include "lightspanel.h"
 
 #include "colorswatch.h"
+#include "constants.h"
 #include "dragnumberbox.h"
 #include "menupickerbutton.h"
 #include "propertyrows.h"
@@ -17,11 +18,9 @@
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QFormLayout>
-#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
@@ -60,7 +59,8 @@ QString kindLabel(LightKind kind) {
 
 } // namespace
 
-LightsPanel::LightsPanel(ViewportWidget* viewport, QWidget* parent) : QWidget(parent), m_viewport(viewport) {
+LightsPanel::LightsPanel(ViewportWidget* viewport, QWidget* parent)
+    : QWidget(parent), m_viewport(viewport), m_folds(Constants::PREF_LIGHT_GROUPS_OPEN, "lights.group") {
     setObjectName(QStringLiteral("LightsPanel"));
     buildUi();
     if (m_viewport) {
@@ -130,9 +130,12 @@ bool LightsPanel::fieldApplies(LightKind kind, Field which) {
 }
 
 void LightsPanel::addRow(QFormLayout* form, Field which, const QString& label, const QString& tip, double lo, double hi,
-                         double step, int decimals) {
+                         double step, int decimals, const QString& suffix) {
     Row& row = m_rows[static_cast<std::size_t>(which)];
     row = propertyrows::makeScrubRow(label, tip, lo, hi, step, decimals);
+    if (!suffix.isEmpty()) {
+        row.box->setSuffix(suffix);
+    }
     row.form = form;
     m_labelColumn.add(row.label);
     if (which == PosX || which == PosY || which == PosZ) {
@@ -176,79 +179,61 @@ void LightsPanel::buildUi() {
     const propertyrows::ScrollColumn tab = propertyrows::makeScrollColumn(this, QStringLiteral("LightsContent"), 12);
     QVBoxLayout*                     col = tab.column;
 
-    buildList(col);
-
-    // --- The selected light: everything below the list, greyed with no light selected ---
+    // --- The selected light: greyed with no light selected ---
     m_details = new QWidget;
     auto* details = new QVBoxLayout(m_details);
     details->setContentsMargins(0, 0, 0, 0);
     details->setSpacing(12);
-    // (The rows are BUILT in the Field enum's order — the Light group's, then the Placement
+    // (The rows are BUILT in the Field enum's order — the Transform group's, then the Light
     // group's: the scripted `ui set lights.field <n>` counts them as built.)
+    buildTransformGroup(details);
     buildLightGroup(details);
-    buildPlacementGroup(details);
+
+    auto* hint = new QLabel(tr("In the viewport, drag a light's marker to move it (the mouse wheel moves it nearer or "
+                               "farther), right-click it for its menu. The PBR Shaded mode lights the scene with up to "
+                               "eight lights and draws shadows for the key light alone; the Rendered mode and a render "
+                               "trace every light, shadows and bounced light included."));
+    propertyrows::styleHint(hint);
+    hint->setWordWrap(true);
+    details->addWidget(hint);
 
     col->addWidget(m_details);
     col->addStretch(1);
     tab.finish();
 }
 
-void LightsPanel::buildList(QVBoxLayout* col) {
-    // --- The list: which light, add, delete ---
-    QFormLayout* list = propertyrows::addGroup(col, tr("Lights"));
-    m_picker = new MenuPickerButton;
-    propertyrows::stylePickerField(m_picker);
-    m_picker->setToolTip(tr("The light shown below. Clicking a light's marker in the viewport selects it."));
-    m_picker->setProperty("testId", QStringLiteral("lights.picker"));
-    connect(m_picker, &MenuPickerButton::currentChanged, this, [this](int index) {
-        if (m_viewport) {
-            m_viewport->selectLight(index);
-        }
-    });
-    list->addRow(m_picker);
-
-    auto* buttons = new QWidget;
-    auto* buttonRow = new QHBoxLayout(buttons);
-    buttonRow->setContentsMargins(0, 0, 0, 0);
-    buttonRow->setSpacing(8);
-    m_add = new QPushButton(tr("Add Light"));
-    m_add->setObjectName(QStringLiteral("PropertyResetButton"));
-    m_add->setToolTip(tr("Adds a light two metres from the figure, above it and aimed at it. Each new light stands a step "
-                         "further round than the last."));
-    auto* addMenu = new QMenu(m_add);
-    for (const LightKind kind : {LightKind::Point, LightKind::Spot, LightKind::Area, LightKind::Sun}) {
-        QAction* action = addMenu->addAction(kindLabel(kind));
-        connect(action, &QAction::triggered, this, [this, kind]() {
-            if (m_viewport) {
-                m_viewport->addLight(kind);
-            }
-        });
-    }
-    m_add->setMenu(addMenu);
-    m_remove = new QPushButton(tr("Delete Light"));
-    m_remove->setObjectName(QStringLiteral("PropertyResetButton"));
-    m_remove->setToolTip(tr("Removes the light shown below (the Delete key does the same while it is selected in the viewport)"));
-    m_remove->setProperty("testId", QStringLiteral("lights.remove"));
-    connect(m_remove, &QPushButton::clicked, this, [this]() {
+void LightsPanel::buildTransformGroup(QVBoxLayout* details) {
+    // Each row names its axis (2026-12-30): X is left-right, Y up-down, Z back-forward — Turn is
+    // about the vertical Y, Tilt about the light's own left-right X.
+    QFormLayout* place = m_folds.add(details, tr("Transform")).form;
+    addRow(place, PosX, tr("Left-Right (X)"), tr("Where the light stands: to the figure's left (positive) or right, in centimetres"),
+           -5000.0, 5000.0, 1.0, 0, tr(" cm"));
+    addRow(place, PosY, tr("Up-Down (Y)"), tr("How high the light stands over the floor, in centimetres"), 0.0, 5000.0, 1.0, 0,
+           tr(" cm"));
+    addRow(place, PosZ, tr("Back-Forward (Z)"),
+           tr("Where the light stands: in front of the figure (positive, the way an unturned figure faces) or behind, in "
+              "centimetres"),
+           -5000.0, 5000.0, 1.0, 0, tr(" cm"));
+    addRow(place, Turn, tr("Turn (Y)"),
+           tr("Where the light shines, about the vertical: 0 shines toward the back of the scene — at a figure from her "
+              "front — and positive values swing the beam toward her right, counter-clockwise seen from above."),
+           -180.0, 180.0, 1.0, 0, QStringLiteral("°"));
+    addRow(place, Tilt, tr("Tilt (X)"), tr("Where the light shines, below the horizon: 0 is level, 90 straight down, negative up"),
+           -90.0, 90.0, 1.0, 0, QStringLiteral("°"));
+    m_aim = new QPushButton(tr("Aim at Subject"));
+    m_aim->setObjectName(QStringLiteral("PropertyResetButton"));
+    m_aim->setToolTip(tr("Turns the light to shine at the figure from where it stands (after moving it, say)"));
+    m_aim->setProperty("testId", QStringLiteral("lights.aim"));
+    connect(m_aim, &QPushButton::clicked, this, [this]() {
         if (m_viewport && m_viewport->selectedLight() >= 0) {
-            m_viewport->removeLight(m_viewport->selectedLight());
+            m_viewport->aimLightAtSubject(m_viewport->selectedLight());
         }
     });
-    buttonRow->addWidget(m_add);
-    buttonRow->addWidget(m_remove);
-    buttonRow->addStretch(1);
-    list->addRow(buttons);
-
-    m_empty = new QLabel(tr("The scene has no light objects yet: it is lit by its environment and the key light "
-                            "(the Environment tab). Add Light places a lamp, a spotlight, a softbox or a sun of "
-                            "your own."));
-    propertyrows::styleHint(m_empty);
-    m_empty->setWordWrap(true);
-    list->addRow(m_empty);
+    place->addRow(m_aim);
 }
 
 void LightsPanel::buildLightGroup(QVBoxLayout* details) {
-    QFormLayout* light = propertyrows::addGroup(details, tr("Light"));
+    QFormLayout* light = m_folds.add(details, tr("Light")).form;
     m_name = new QLineEdit;
     m_name->setObjectName(QStringLiteral("LightNameEdit"));
     m_name->setToolTip(tr("The light's name"));
@@ -345,43 +330,9 @@ void LightsPanel::buildLightGroup(QVBoxLayout* details) {
     light->addRow(m_shadow);
 }
 
-void LightsPanel::buildPlacementGroup(QVBoxLayout* details) {
-    QFormLayout* place = propertyrows::addGroup(details, tr("Placement"));
-    addRow(place, PosX, tr("Left-Right (cm)"), tr("Where the light stands: to the figure's left (positive) or right"),
-           -5000.0, 5000.0, 1.0, 0);
-    addRow(place, PosY, tr("Up-Down (cm)"), tr("How high the light stands over the floor"), 0.0, 5000.0, 1.0, 0);
-    addRow(place, PosZ, tr("Back-Forward (cm)"),
-           tr("Where the light stands: in front of the figure (positive, the way an unturned figure faces) or behind"),
-           -5000.0, 5000.0, 1.0, 0);
-    addRow(place, Turn, tr("Turn (°)"),
-           tr("Where the light shines, about the vertical: 0 shines toward the back of the scene — at a figure from her "
-              "front — and positive values swing the beam toward her right, counter-clockwise seen from above."),
-           -180.0, 180.0, 1.0, 0);
-    addRow(place, Tilt, tr("Tilt (°)"), tr("Where the light shines, below the horizon: 0 is level, 90 straight down, negative up"),
-           -90.0, 90.0, 1.0, 0);
-    m_aim = new QPushButton(tr("Aim at Subject"));
-    m_aim->setObjectName(QStringLiteral("PropertyResetButton"));
-    m_aim->setToolTip(tr("Turns the light to shine at the figure from where it stands (after moving it, say)"));
-    m_aim->setProperty("testId", QStringLiteral("lights.aim"));
-    connect(m_aim, &QPushButton::clicked, this, [this]() {
-        if (m_viewport && m_viewport->selectedLight() >= 0) {
-            m_viewport->aimLightAtSubject(m_viewport->selectedLight());
-        }
-    });
-    place->addRow(m_aim);
-
-    auto* hint = new QLabel(tr("In the viewport, drag a light's marker to move it (the mouse wheel moves it nearer or "
-                               "farther), right-click it for its menu. The PBR Shaded mode lights the scene with up to "
-                               "eight lights and draws shadows for the key light alone; the Rendered mode and a render "
-                               "trace every light, shadows and bounced light included."));
-    propertyrows::styleHint(hint);
-    hint->setWordWrap(true);
-    details->addWidget(hint);
-}
-
 void LightsPanel::showEvent(QShowEvent* event) {
     QWidget::showEvent(event);
-    // The Light and the Placement groups are two forms: one label column for both
+    // The Transform and the Light groups are two forms: one label column for both
     // (propertyrows::alignLabelColumn, which also says why this waits for the first show).
     m_labelColumn.alignOnce();
 }
@@ -391,34 +342,7 @@ void LightsPanel::refresh() {
     const int selected = m_viewport ? m_viewport->selectedLight() : -1;
     const bool has = selected >= 0 && static_cast<std::size_t>(selected) < lights.size();
 
-    // The picker: every light by name, the selected one current. Its menu is rebuilt only when
-    // the names changed: this runs at every frame of a marker's drag, and a rebuild makes every
-    // action anew (and closes an open menu).
-    {
-        const QSignalBlocker blocker(m_picker);
-        QStringList names;
-        for (const SceneLight& light : lights) {
-            names.push_back(QString::fromStdString(light.name));
-        }
-        if (names != m_pickerNames) {
-            m_pickerNames = names;
-            QList<MenuPickerButton::Item> items;
-            for (const QString& name : names) {
-                items.push_back({name, false, QString()});
-            }
-            m_picker->setItems(items);
-        }
-        if (has) {
-            m_picker->setCurrentIndex(selected);
-        } else {
-            m_picker->setDetachedCaption(lights.empty() ? tr("No lights") : tr("Select a light"));
-        }
-        m_picker->setEnabled(!lights.empty());
-    }
-    m_remove->setEnabled(has);
-    m_empty->setVisible(lights.empty());
     m_details->setEnabled(has);
-    m_details->setVisible(!lights.empty());
 
     const SceneLight light = has ? lights[static_cast<std::size_t>(selected)] : SceneLight();
     {

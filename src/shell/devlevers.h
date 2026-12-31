@@ -39,6 +39,13 @@ namespace DevLevers {
 /// the main window is shown.
 void arm(QMainWindow& mainWindow);
 
+/// POSESTUDIO_WINDOW_TRACE=1: prints, under `[window]`, every TOP-LEVEL window the application
+/// shows or hides from here on — its class, object name, flags, size and parent. A widget that is
+/// shown before it has a parent is a window of its own for a moment (a small title bar that
+/// flashes on the screen and takes the focus from whatever had it): this is how such a widget is
+/// found. Call it before the first widget is made; without the variable it does nothing.
+void traceWindows();
+
 } // namespace DevLevers
 
 #endif // DEVLEVERS_H

@@ -90,7 +90,7 @@ Nothing on this tab runs anything: **Render AI**, the footer's Render button whi
 
 ### The Cartoon tab
 
-The [cartoon renderer](cartoon.md)'s settings: its style, shading, lines, eyes and paper. **Render → Cartoon Settings…** opens the Render window on this tab (a window that was closed opens with a Cartoon render of the scene). The viewport's **Cartoon Shaded** mode shows the settings live while you change them. With this tab in front, the footer's **Render** button reads **Render Cartoon** and makes a Cartoon render, at the Cycles tab's **Size**; its light is the Environment tab's key light and the Lights tab's lights.
+The [cartoon renderer](cartoon.md)'s settings: its style, shading, lines, eyes and paper. **Render → Cartoon Settings…** opens the Render window on this tab (a window that was closed opens with a Cartoon render of the scene). The viewport's **Cartoon Shaded** mode shows the settings live while you change them. With this tab in front, the footer's **Render** button reads **Render Cartoon** and makes a Cartoon render, at the Cycles tab's **Size**; its light is the Environment tab's key light and the scene's [lights](lights.md).
 
 A Cartoon render needs the scene's textures redrawn as cartoon maps. Where the viewport has not made them yet — the scene was never shown in the Cartoon Shaded mode, or a setting that redraws them has changed — the render makes them first, in the background: the status line counts them (*Making the cartoon maps: 3 of 12*), the window stays usable, and `Esc` stops the wait. Then the picture is drawn, in well under a second.
 
@@ -291,7 +291,7 @@ A Gaussian splat scene is a photograph you can walk around: it has colors, but n
 
 - **The capture is the picture's plate.** Wherever nothing of your scene is in front of it, it comes out of the render as it looks in the viewport.
 - **Your figure stands in it.** What of the capture is behind her is behind her, with her edges, her hair and her lashes blended against the capture itself; what of the capture stands in front of her — a chair, a doorway, a branch — is in front of her.
-- **Her shadow falls on the capture's floor.** With **Shadows** on, the shadows she casts on the floor darken the capture there, as light does. For this the capture's floor has to lie on the grid's plane: whatever of the capture lies within about four centimetres of it is treated as the floor. If the shadow is hidden under the capture's ground, or floats above it, move the capture up or down with the Transform tab until its floor meets the grid.
+- **Her shadow falls on the capture's floor.** With **Shadows** on, the shadows she casts on the floor darken the capture there, as light does. For this the capture's floor has to lie on the grid's plane: whatever of the capture lies within about four centimetres of it is treated as the floor. If the shadow is hidden under the capture's ground, or floats above it, move the capture up or down with the Properties tab's **Up-Down (Y)** until its floor meets the grid.
 
 A scene of splats alone renders too: the capture, at any size, as a picture.
 

@@ -46,7 +46,15 @@ bool Model::bakePosedMesh(std::size_t i, PosedMesh& out) {
     const std::vector<glm::vec4>&       dq = m_armature.skinDualQuats(); // (real, dual) per joint
     const std::size_t                   jointCount = dq.size() / 2;
     const glm::mat4&                    model = m_armature.transform();
-    const glm::mat3                     linear(model); // (rigid or uniformly scaled: mesh.vert's rule)
+    const glm::mat3                     linear(model);
+    // A normal goes through the cofactor matrix where the model is scaled by axis (mesh.vert's rule:
+    // a normal stays square to its surface), through the matrix itself otherwise (the old arithmetic).
+    const glm::vec3 len2(glm::dot(linear[0], linear[0]), glm::dot(linear[1], linear[1]), glm::dot(linear[2], linear[2]));
+    const float     spread = std::max(std::abs(len2.x - len2.y), std::abs(len2.y - len2.z));
+    const glm::mat3 normalLinear =
+        spread > 1.0e-5f * std::max(len2.x, std::max(len2.y, len2.z))
+            ? glm::mat3(glm::cross(linear[1], linear[2]), glm::cross(linear[2], linear[0]), glm::cross(linear[0], linear[1]))
+            : linear;
     const bool                          linearSkinning = m_linearSkinning;
 
     const std::size_t count = vertices.size();
@@ -93,7 +101,7 @@ bool Model::bakePosedMesh(std::size_t i, PosedMesh& out) {
             const glm::vec3& normal = skinned.normal;
 
             out.positions[v] = glm::vec3(model * glm::vec4(position, 1.0f));
-            const glm::vec3 worldNormal = linear * normal;
+            const glm::vec3 worldNormal = normalLinear * normal;
             const float     normalLength = glm::length(worldNormal);
             out.normals[v] = normalLength > 1.0e-12f ? worldNormal / normalLength : glm::vec3(0.0f, 1.0f, 0.0f);
             out.tangents[v] = glm::vec4(linear * tangent, in.tangent.w);

@@ -611,13 +611,14 @@ glm::vec3 Armature::breastOverFloor(const Breast& b, glm::vec3 d) const {
         return d;
     }
     const std::size_t chest = static_cast<std::size_t>(b.parent);
-    const glm::mat3   frame = glm::mat3(m_transform) * normalizedFrame(m_poseGlobal[chest]); // (the chest's axes, world)
+    const glm::mat3   frame = transformRotation() * normalizedFrame(m_poseGlobal[chest]); // (the chest's axes, world)
     const float       down = -frame[2].y;                                                    // (how squarely the tether points at the floor)
     if (down < 0.1f) {
         return d;
     }
     const glm::vec3 nipple(m_transform * m_poseGlobal[chest] * m_bones[chest].inverseBind * glm::vec4(b.apexBind, 1.0f));
-    float           most = (nipple.y + frame[0].y * d.x + frame[1].y * d.y) / down; // (along the tether: the nipple on the floor)
+    // (The nipple's height over the floor in MODEL units, as d is: a figure's Scale taken off.)
+    float           most = (nipple.y / modelScale() + frame[0].y * d.x + frame[1].y * d.y) / down; // (along the tether: the nipple on the floor)
     if (b.bone >= 0) {
         // (A bone-carried breast is also TILTED about its upper attachment by a share of what it
         // has gone across the tether — breastSwingMatrix — and the tilt swings the nipple, the

@@ -671,6 +671,15 @@ bool Armature::beginIkDrag(IkScope scope) {
     if (!ensureIkRig()) {
         return false;
     }
+    // A bone selected EXACTLY (the Scene panel's row of a face-rig bone or a carpal:
+    // selectBoneExact) is dragged as what it stands for in posing - the head, the hand: neither is
+    // ever an unknown of a solve.
+    if (const int posed = posingBone(m_selectedBone); posed != m_selectedBone) {
+        if (posed < 0 || posed >= static_cast<int>(m_bones.size())) {
+            return false;
+        }
+        m_selectedBone = posed;
+    }
     // A finger's or a toe's joint: THE DIGIT DRAG (armatureikdigit.cpp) — the digit alone answers
     // the cursor, whatever the scope; the rig begins no drag, so nothing is planted, stepped or
     // balanced, and no other bone is an unknown.
@@ -715,7 +724,7 @@ bool Armature::beginIkDrag(IkScope scope) {
     // for a transform a project file restores.) Every bind-height ground reference in the rig
     // shifts by it, or pins would heal to a floor that no longer matches the visible one. (The
     // transform is read as translation-only here.)
-    const float groundOffsetY = -m_transform[3][1];
+    const float groundOffsetY = floorInModel();
     m_ikInvTransform = glm::inverse(m_transform); // fixed for the drag (see armature.h)
     std::vector<int> userPins;
     for (std::size_t i = 0; i < m_bonePinned.size() && i < m_bones.size(); ++i) {
@@ -1003,7 +1012,7 @@ bool Armature::dragIkTo(const glm::vec3& targetWorld) {
         std::fputc(10, stderr);
     }
     // The floor bounds the cursor too: the grabbed joint cannot be asked below its clearance.
-    target.y = std::max(target.y, -m_transform[3][1] +
+    target.y = std::max(target.y, floorInModel() +
                                       m_ikRig->floorClearance(m_ikRig->dragEffector()));
     // The body volumes bound it too (see IkRig::bodyVolumes): a cursor inside the torso asks
     // for the hand at the chest's surface, not through it. (The hand lay reads the target as it
@@ -1146,7 +1155,7 @@ void Armature::captureFlatHold(bool restOrientation) {
     }
     // THE REST ORIENTATION FACES THE WAY SHE FACES (2026-11-12): the solve root's world rotation
     // reduced to its heading (headingOf, as captureDragStart reads it). It was the bare identity — flat, and facing +z — and a figure
-    // TURNED with the Transform tab's Turn (90 degrees: facing +x), lifted off the floor and
+    // TURNED with the Properties tab's Turn (90 degrees: facing +x), lifted off the floor and
     // lowered again, had her landing soles held to +z at the hold's full weight: both legs
     // wrenched round at the thighs' twist (49 degrees of it in the app) and the ankles, the
     // feet at 35 degrees of roll. An unturned figure's root has no heading and the rotation is

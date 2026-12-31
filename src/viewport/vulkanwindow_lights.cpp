@@ -238,8 +238,14 @@ int VulkanWindow::lightAt(const QPointF& localPos) const {
     if (!m_renderer) {
         return -1;
     }
+    // (A light the Scene panel says is not selectable - by its own switch or its collection's - is
+    // passed over: the Scene's own list carries only what is drawn.)
+    std::vector<char> passedOver(m_deferred.lights.size(), 0);
+    for (std::size_t i = 0; i < m_deferred.lights.size(); ++i) {
+        passedOver[i] = slotUnselectable(m_deferred.collections, m_deferred.lights[i].outline) ? 1 : 0;
+    }
     return scene().pickLight(m_renderer->camera(), static_cast<float>(localPos.x()), static_cast<float>(localPos.y()),
-                             static_cast<float>(width()), static_cast<float>(height()));
+                             static_cast<float>(width()), static_cast<float>(height()), &passedOver);
 }
 
 bool VulkanWindow::beginLightGesture(const QPointF& localPos) {

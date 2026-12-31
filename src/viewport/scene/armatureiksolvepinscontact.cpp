@@ -284,7 +284,7 @@ void Armature::ikPinRowLiveContact(IkSolveScratch& s, IkPinRowState& st) {
                     m_jsHandTipTarget.assign(n, glm::vec3(0.0f));
                 }
                 m_jsHandTipTarget[hnode] = tipAt;
-                m_jsHandTipTarget[hnode].y = std::max(tipAt.y, -m_transform[3][1] + rig.floorClearance(tip));
+                m_jsHandTipTarget[hnode].y = std::max(tipAt.y, floorInModel() + rig.floorClearance(tip));
                 m_jsPalmFrom[hnode] = glm::mat3(m_poseGlobal[hnode]);
                 m_jsPalmEase[hnode] = 0.0f;
                 // (The fingers' heading along the floor AS THE HAND LANDED - FORWARD for a hand

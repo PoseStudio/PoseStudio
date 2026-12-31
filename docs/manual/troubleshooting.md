@@ -6,6 +6,13 @@
 
 PoseStudio renders with Vulkan, which needs a graphics driver that provides it. Every current driver from NVIDIA, AMD and Intel does; the usual causes are an old driver, a virtual machine or remote desktop session without GPU access, or a very old GPU. Install the latest driver from your GPU maker's site and start PoseStudio again. The rest of the application (the Asset Manager, Preferences) works meanwhile, and the viewport comes back once Vulkan does.
 
+## PoseStudio crashed, froze or closed by itself
+
+- **Start it again.** The next start notices that the last session did not end properly and, if you have agreed to [error reports](privacy-updates.md#error-reports), tells the developers what happened — for a crash, where in the program. The first time, it asks whether it may.
+- **Look at the log.** **Help → Open Log Folder** opens the folder of session logs; the one of the session that went wrong is the second newest once PoseStudio is running again. Its last lines say what PoseStudio was doing, and after a crash the new session's log has a line `[report] an earlier session … ended in a crash:` that says where. See [Seeing what PoseStudio is doing](#seeing-what-posestudio-is-doing).
+- **It stopped answering for a while and came back**: the log has a `[hang]` line saying for how long and during what. A long import, a first render on a graphics card or a very large texture can do it; if it happens in ordinary work, it is worth a bug report with that log.
+- **Reporting it yourself**: Help → Support has the bug report form. Attach the session's log (read it first: it holds your file names), and say what you were doing.
+
 ## The application will not start
 
 - *Missing VCRUNTIME140.dll* or *vulkan-1.dll*: the release packages bundle both next to the executable. If you copied `PoseStudio.exe` somewhere on its own, copy the whole folder.
@@ -39,7 +46,7 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 - **A displacement map does nothing**: displacement shows in a render and in the **Rendered** viewport mode only, not in PBR Shaded. It needs a map in the Displacement slot, a **Strength** other than 0 (centimetres: 1 to 5 is typical) and the section's switch on; on a coarse object raise **Subdivision** to 3 or more, or there are no points for the map to move.
 - **A displaced object is torn into shards**: the Strength is far too high — it is in centimetres, so 100 is a metre. Try 1 to 5.
 - **A model looks faceted — every polygon shows** — or **too soft, its hard edges rounded off**: that is the Materials tab's **Smooth by Angle** (the Geometry section). Turn it on, or change its **Smoothing Angle**, for the materials selected in the list (**Ctrl + A** in the list selects all of the object's, to smooth them alike). See [Smooth shading](materials.md#smooth-shading). Its outline stays polygonal either way — that is the model's own resolution.
-- **The figure floats or sinks**: press the **Ground** button. Figures import on the floor; loading a pose file, turning joints with `B` / `S` / `T` or the Transform tab, or lifting her with Ctrl + drag can leave her off it.
+- **The figure floats or sinks**: press the **Ground** button. Figures import on the floor; loading a pose file, turning joints with `B` / `S` / `T` or their dials, or lifting her with Ctrl + drag can leave her off it.
 
 ## A render will not start, or looks wrong
 
@@ -55,7 +62,7 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 - **In the Cartoon Shaded mode the textures look soft for a moment**, and a line under the control strip reads *Cartoon maps: preview* or *Cartoon maps: 3 of 12*: the textures are being redrawn as a cartoon's — a quick preview of each first, then the finished ones once the setting you are dragging has stood still. See [How textures are cartooned](cartoon.md#how-textures-are-cartooned).
 - **The first Cartoon render takes several seconds**: started from another shading mode, it redraws the textures before it draws the picture. Later ones are quick.
 - **A Gaussian splat scene is missing from the render**: the status line then says it could not be drawn at that size — the graphics card had no room for it. Render at a smaller size, or close other programs that use the card. See [Gaussian splat scenes in a render](rendering.md#gaussian-splat-scenes-in-a-render).
-- **My figure's shadow does not show on a capture's floor**: the capture's floor has to lie on the grid's plane, within a few centimetres. Select the capture and move it up or down with the Transform tab's **Up-Down** until its ground meets the grid; and check that **Shadows** is on in the Environment tab.
+- **My figure's shadow does not show on a capture's floor**: the capture's floor has to lie on the grid's plane, within a few centimetres. Select the capture and move it up or down with the Properties tab's **Up-Down (Y)** until its ground meets the grid; and check that **Shadows** is on in the Environment tab.
 - **Hair in front of a capture looks thinner in the viewport than in a render**: the viewport keeps the solid part of each strand in front of the capture and lets its soft fringe go; a render blends every strand against the capture.
 - **A render has dark corners, color fringes, grain, a glow or a color cast I did not ask for**: that is the scene's post processing, which a render carries and the viewport does not show. Open the Render window's [Post Processing tab](rendering.md#the-post-processing-tab), hold **Compare** to see the render without it, and press **Restore Defaults** to take it off — the settings are saved with the project, so a scene opened from one brings them along. Bloom at its default (35) is the soft glow on bright highlights; set **Bloom Strength** to 0 for none.
 - **The Color LUT list says *(not found)*, or my LUT makes the picture look wrong**: *(not found)* means the `.cube` file is no longer where the project says and no table of its name is in the `LUTs` folders — choose it again, or bring it in with **Import LUT…**. A LUT that turns the picture flat, dark or oddly colored was most likely made for another kind of picture (a camera's log footage, or another color space): PoseStudio applies a LUT to the ordinary display picture, sRGB in and sRGB out. Try it at a lower **LUT Strength**, or use a "look" LUT made for sRGB / Rec. 709 pictures.
@@ -102,7 +109,9 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 - **A braid comes apart when she is posed, or its beads and ties stay in the air**: a braid is kept in one piece when it is at least 15 cm long and is either hung on a chain of the hairstyle's own bones or modelled as a round, slender piece (or a string of them); a braid made of flat strips with no bones of its own is read as loose locks. Beads, ties and end tufts go with a braid when they sit within about 5 cm of it. Check also that **Hair hangs and swings** is on in the **Soft Body Physics** tab.
 - **Two locks of hair pass through each other**: the hair is kept out of the body and the floor, not out of itself.
 - **Delete or P does nothing**: the viewport needs keyboard focus — click in it first.
-- **Undo does not bring back a deleted model**: deleting a model cannot be undone, and the steps that were that model's — its poses, its material edits — leave the undo history with it. Every other step is still there. (Deleting a light is an undo step.) File → New and File → Open clear the whole history.
+- **Undo does not bring back a deleted model**: a delete is an undo step, so `Ctrl+Z` right after it brings the model back — but File → New and File → Open clear the whole history, and after deleting many large models one after another the oldest of those deletes can no longer be undone (the latest always can).
+- **A click on the figure selects nothing, or selects what is behind her**: her row in the Scene panel has its arrow struck out — she is [unselectable](scene-panel.md#keeping-things-from-being-selected) in the viewport, or her collection is. Click the arrow, or select her by her row.
+- **A grey patch follows the pointer over the figure**: that is the hover highlight, the part a click would take. Turn it down or off on [Preferences → Selection](preferences.md#selection).
 
 ## Saving and opening a project
 
@@ -123,7 +132,11 @@ PoseStudio renders with Vulkan, which needs a graphics driver that provides it. 
 
 ## Seeing what PoseStudio is doing
 
-PoseStudio logs what it does — imports, the ping, the update check, warnings about content it skipped — as text. Started the usual way, from the Start Menu, a shortcut or Explorer, it is a window and nothing else: no console window opens beside it, and the log is not shown. There are three ways to see it on Windows.
+PoseStudio logs what it does — imports, the ping, the update check, warnings about content it skipped, errors, and how long things took — as text.
+
+**Open the log folder.** Every session's log is written to a file, and the last ten are kept: **Help → Open Log Folder**. The newest file, `session-….log`, is the session that is running; open it in any text editor. Each line begins with its time (UTC) and, for a warning or an error, says so. This is the way to see what happened in a session that is already over.
+
+Started the usual way, from the Start Menu, a shortcut or Explorer, PoseStudio is a window and nothing else: no console window opens beside it. To watch the log while it runs there are three more ways on Windows.
 
 **Start it from a terminal.** In a Command Prompt or PowerShell window, go to PoseStudio's folder and type its name. The prompt comes back at once — PoseStudio is a windowed program, and the terminal does not wait for it — and the log is printed in that terminal, below the prompt, for as long as PoseStudio runs:
 
@@ -158,6 +171,9 @@ What the log tells you, by the tag each line begins with:
 | `[viewport] Environment panorama not found` / `Environment bake failed` / `Failed to decode environment panorama` | The panorama you chose could not be used; the lighting stays as it was, and the HDRI button names what still lights the scene. |
 | `[environment] N texels of the panorama held no light …` | The panorama has broken pixels (not numbers, infinite or negative — some rendered `.exr` files do). They were read as black, and the panorama is used. |
 | `[update]`, `[ping]`, `[whats-new]` | The update check, the install ping and the What's New window: what was asked, and the outcome. |
+| `[perf] import.figure 3120 ms` | How long something took — an import, a render, a project opened or saved, the start. A session's last `[perf] session:` lines sum them up, with how many viewport frames were slow. |
+| `[hang] the interface has not answered for … s` | PoseStudio was busy and could not react to the mouse or the keyboard for that long, and what it was in the middle of. |
+| `[report] …` | Something went wrong that an [error report](privacy-updates.md#error-reports) is made of, and whether the report was sent, is waiting, or was left out. |
 
 ## Starting over
 

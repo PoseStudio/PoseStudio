@@ -114,7 +114,7 @@ SoftBodyPanel::Row SoftBodyPanel::addPercentRow(QFormLayout* form, const char* k
 }
 
 SoftBodyPanel::SoftBodyPanel(ViewportWidget* viewport, QWidget* parent)
-    : QWidget(parent), m_viewport(viewport) {
+    : QWidget(parent), m_viewport(viewport), m_groupFolds(Constants::PREF_SOFTBODY_GROUPS_OPEN, "softbody.group") {
     setObjectName(QStringLiteral("SoftBodyPanel"));
     buildUi();
     refresh();
@@ -126,7 +126,7 @@ void SoftBodyPanel::buildUi() {
     m_scroll = tab.scroll;
 
     // --- The master switch ---
-    QFormLayout* master = propertyrows::addGroup(col, tr("Soft Body Physics"));
+    QFormLayout* master = m_groupFolds.add(col, tr("Soft Body Physics")).form;
     m_enabled = new QCheckBox(tr("Enable soft body physics"));
     m_enabled->setToolTip(tr("Turns the soft body on or off for every figure in the scene. Off, the breasts, the "
                              "buttocks and the thighs stay as the figure was sculpted, a folded knee or elbow "
@@ -136,7 +136,7 @@ void SoftBodyPanel::buildUi() {
     connect(m_enabled, &QCheckBox::toggled, this, [this](bool on) { store(Constants::PREF_SOFTBODY_ENABLED, onOff(on)); });
 
     // --- Breasts ---
-    QFormLayout* breasts = propertyrows::addGroup(col, tr("Breasts"));
+    QFormLayout* breasts = m_groupFolds.add(col, tr("Breasts")).form;
     m_breasts = new QCheckBox(tr("Breasts follow the pose and bounce"));
     m_breasts->setToolTip(tr("The breasts hang and swing with the chest's orientation against gravity — bending forward, "
                              "lying down, hanging from a hand — and bounce when the chest moves quickly or she lands, "
@@ -174,7 +174,7 @@ void SoftBodyPanel::buildUi() {
                                      "softbody.breastweight");
 
     // --- Buttocks ---
-    QFormLayout* buttocks = propertyrows::addGroup(col, tr("Buttocks"));
+    QFormLayout* buttocks = m_groupFolds.add(col, tr("Buttocks")).form;
     m_buttocks = new QCheckBox(tr("Buttocks jiggle with movement"));
     m_buttocks->setToolTip(tr("The buttocks jiggle with the hips' movement — a quick drag, a landing — and never hang: a "
                               "pose by itself leaves them as sculpted."));
@@ -188,7 +188,7 @@ void SoftBodyPanel::buildUi() {
                                      "softbody.buttocksoftness");
 
     // --- Thighs ---
-    QFormLayout* thighs = propertyrows::addGroup(col, tr("Thighs"));
+    QFormLayout* thighs = m_groupFolds.add(col, tr("Thighs")).form;
     m_thighs = new QCheckBox(tr("Thighs jiggle with movement"));
     m_thighs->setProperty("testId", QStringLiteral("softbody.thighs")); // (the scripts' `ui check`)
     m_thighs->setToolTip(tr("The flesh of the thighs jiggles with the legs' movement — a leg swung or a knee drawn up "
@@ -203,7 +203,7 @@ void SoftBodyPanel::buildUi() {
                                      "softbody.thighsoftness");
 
     // --- Knees and elbows ---
-    QFormLayout* folds = propertyrows::addGroup(col, tr("Knees and Elbows"));
+    QFormLayout* folds = m_groupFolds.add(col, tr("Knees and Elbows")).form;
     m_folds = new QCheckBox(tr("Flesh presses together where a limb folds"));
     m_folds->setProperty("testId", QStringLiteral("softbody.folds")); // (the scripts' `ui check`)
     m_folds->setToolTip(tr("Where a knee or an elbow folds far enough for the calf to meet the back of the thigh, or "
@@ -222,7 +222,7 @@ void SoftBodyPanel::buildUi() {
                                      "softbody.foldamount");
 
     // --- Hair ---
-    QFormLayout* hair = propertyrows::addGroup(col, tr("Hair"));
+    QFormLayout* hair = m_groupFolds.add(col, tr("Hair")).form;
     m_hair = new QCheckBox(tr("Hair hangs and swings"));
     m_hair->setProperty("testId", QStringLiteral("softbody.hair")); // (the scripts' `ui check`)
     m_hair->setToolTip(tr("Long hair hangs from the head and falls the way gravity pulls it, swings when the head moves "

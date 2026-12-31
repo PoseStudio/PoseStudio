@@ -8,7 +8,7 @@
  * Shown under the strip's buttons for as long as a joint's mouse mode is on (B, S or T with a
  * joint selected: VulkanWindow::beginJointModal) — the mouse's meaning is MODAL then (moving it
  * bends, tilts or twists the joint; a click keeps the result, Esc or a right-click drops it), so
- * the mode must be visible. A rotation-arrow glyph and the dial's name as the Transform tab
+ * the mode must be visible. A rotation-arrow glyph and the dial's name as the joint page
  * labels it, in the accent color, on the same surface as the strip's buttons. Painted, not an
  * icon file.
  */
@@ -36,7 +36,7 @@ public:
     /// empty surface.
     void setMode(int kind);
 
-    /// The dial's name as the Transform tab labels it ("" for anything but 0/1/2).
+    /// The dial's name as the joint page labels it ("" for anything but 0/1/2).
     static QString modeName(int kind);
 
 protected:

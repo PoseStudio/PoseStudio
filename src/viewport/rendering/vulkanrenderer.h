@@ -80,6 +80,7 @@ struct SplatData;
 class Grid;
 class BackdropLayer;
 class Scene;
+class Model;
 struct ModelData;
 struct BakedEnvironment;
 
@@ -212,6 +213,11 @@ public:
     /// Removes the model at @p index from the scene, waiting for the GPU to go idle first so its
     /// buffers/descriptors aren't freed while an in-flight frame still references them.
     void deleteModel(std::size_t index);
+    /// Scene::takeModels after the device has gone idle (the models' buffers may be referenced by
+    /// frames in flight; once taken they are drawn by none), and Scene::putModels: a delete that
+    /// can be undone keeps its models alive meanwhile.
+    std::vector<std::unique_ptr<Model>> takeModels(const std::vector<int>& indices);
+    void                                putModels(const std::vector<int>& indices, std::vector<std::unique_ptr<Model>>& models);
 
     /// Removes EVERY model (selection + active figure reset), with the same device-wait policy as
     /// deleteModel — File → New and Open start from this.

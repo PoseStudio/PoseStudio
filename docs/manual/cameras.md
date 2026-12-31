@@ -6,25 +6,25 @@ Cameras are part of the scene like the pose and the lights are: every change is 
 
 ## Adding a camera
 
-Choose **Add Camera** on the Camera tab, or **Create → Camera**. The new camera is called *Camera 1* (then *Camera 2*, *Camera 3*, … — the first number that is free), stands **where you are looking from** and frames what you see: it is a 50 mm lens, so from a wider view it steps back just far enough to show the same picture. The viewport looks through it at once, and the Camera tab shows its settings.
+Choose **Create → Camera**. The new camera is called *Camera 1* (then *Camera 2*, *Camera 3*, … — the first number that is free), stands **where you are looking from** and frames what you see: it is a 50 mm lens, so from a wider view it steps back just far enough to show the same picture. The viewport looks through it at once, and it is selected: the [Properties](properties.md) tab shows its settings.
 
 Added while you are already looking through a camera, the new one is a copy of that camera — a quick way to keep a framing you like and try another from it.
 
 ## Looking through a camera
 
-Every camera is an entry of the viewport's **View list** (the view picker on the strip), under the fixed views. Choose one and the viewport looks through it; choose *Perspective View* or a flat view to leave it. The Camera tab's **Look Through** button switches the viewport to the camera the tab shows, and is lit while the viewport looks through it.
+Every camera is an entry of the viewport's **View list** (the view picker on the strip), under the fixed views. Choose one and the viewport looks through it; choose *Perspective View* or a flat view to leave it. In the [Scene panel](scene-panel.md), right-click a camera's row and choose **Look Through**.
 
 While you look through a camera, **navigating moves the camera**: orbit, pan and zoom as in the Perspective view, and the camera goes where the view goes. It turns about the point it is focused on — its Focus Distance — so orbiting goes round what is sharp, and zooming toward it keeps it in focus. A stretch of navigating is one undo step: `Ctrl+Z` puts the camera back where it stood before you began.
 
 The strip's **Home** button, in a camera view, puts the camera back at the default three-quarter look at the scene, level, keeping its lens and every other setting (an undo step). `9` (Flip View) carries it half way round the point it looks at.
 
-A camera you are *not* looking through is drawn in the viewport as a small wire camera with its field of view, in every shading mode and never in a render; the one the Camera tab shows is drawn brighter, with its line of sight out to the point it is focused on. A camera whose [headlamp](#headlamp) is on wears a **light bulb** over it: yellow, with rays, while the headlamp would light the scene through that camera; grey while it would not (Automatic, with the scene lit by its own lights). The camera the tab shows, with **Depth of field** on, draws its depth of field: its field of view out to the far limit of what is sharp, the near and far limits as frames, and the focus distance as a frame crossed in thirds (see [Focus & Depth of Field](#focus--depth-of-field)). The markers are for seeing where the cameras stand — to move one, look through it, or use the tab's Transform rows.
+A camera you are *not* looking through is drawn in the viewport as a small wire camera with its field of view, in every shading mode and never in a render; **click it to select that camera** — its settings appear on the Properties tab — and the selected one is drawn brighter, with its line of sight out to the point it is focused on. A camera whose [headlamp](#headlamp) is on wears a **light bulb** over it: yellow, with rays, while the headlamp would light the scene through that camera; grey while it would not (Automatic, with the scene lit by its own lights). The selected camera, with **Depth of field** on, draws its depth of field: its field of view out to the far limit of what is sharp, the near and far limits as frames, and the focus distance as a frame crossed in thirds (see [Focus & Depth of Field](#focus--depth-of-field)). A click on a marker selects and moves nothing — to move a camera, look through it, or use its Transform rows.
 
-## The Camera tab
+## The camera's settings
 
-The picker at the top lists the scene's cameras and chooses which one the tab shows. Under it, **Add Camera** adds one and **Delete Camera** removes the one shown (looking through it, the viewport returns to the Perspective view). **Look Through**, at the right, switches the viewport to the camera shown; it is lit while the viewport looks through that camera, and pressing it again changes nothing — to leave the camera, choose another view in the View list.
+A camera's settings are on the side panel's [Properties](properties.md) tab, which shows them **while that camera is selected**: click its marker in the viewport or its row in the [Scene panel](scene-panel.md), or add one. Delete the selected camera with `Delete`, or from its row's menu in the Scene panel (looking through it, the viewport returns to the Perspective view). The heading at the top of the tab names it, and says *looked through* while the viewport looks through it.
 
-Every value is a scrub field: drag across it, hold **Shift** for fine steps, or click and type (see [Fine control](interface.md#value-fields-and-fine-control)). The small button beside a row returns that setting to its default, and **Reset All**, at the bottom of the tab, returns every setting of the camera to the default in one undo step — its lens, focus and depth of field, exposure, white balance and headlamp. Where it stands and where it looks, its name and Keep Aimed stay. Cameras keep the names they are given — *Camera 1*, *Camera 2* — for now.
+Every value is a scrub field: drag across it, hold **Shift** for fine steps, or click and type (see [Fine control](interface.md#value-fields-and-fine-control)). The small button beside a row returns that setting to its default, and **Reset All**, at the bottom of the tab, returns every setting of the camera to the default in one undo step — its lens, focus and depth of field, exposure, white balance and headlamp. Where it stands and where it looks, its name and Keep Aimed stay. Rename a camera in the Scene panel (double-click its row, or `F2`).
 
 The groups run in the order you set a camera up: where it stands, its body and lens, focus, exposure and color.
 
@@ -32,10 +32,10 @@ The groups run in the order you set a camera up: where it stands, its body and l
 
 | Setting | What it does |
 | --- | --- |
-| **Left-Right (cm)**, **Up-Down (cm)**, **Back-Forward (cm)** | Where the camera stands: to the figure's left (positive) or right, how high over the floor, and in front of the figure (positive — the way an unturned figure faces) or behind. |
-| **Turn (°)** | Where it looks, about the vertical: 0 looks toward the back of the scene — at a figure from her front — and positive turns it counter-clockwise seen from above. |
-| **Tilt (°)** | Where it looks, below the horizon: 0 is level, positive looks down. |
-| **Roll (°)** | The camera turned about its own line of sight: a tilted horizon. |
+| **Left-Right (X)**, **Up-Down (Y)**, **Back-Forward (Z)** | Where the camera stands, in centimetres: to the figure's left (positive) or right, how high over the floor, and in front of the figure (positive — the way an unturned figure faces) or behind. |
+| **Turn (Y)** | Where it looks, about the vertical, in degrees: 0 looks toward the back of the scene — at a figure from her front — and positive turns it counter-clockwise seen from above. |
+| **Tilt (X)** | Where it looks, below the horizon: 0 is level, positive looks down. |
+| **Roll (Z)** | The camera turned about its own line of sight: a tilted horizon. |
 | **Aim at Subject** | Turns the camera to look at the subject from where it stands, and focuses on it. |
 | **Keep Aimed** | On, the camera keeps looking at what Aim at Subject aimed it at, and keeps it in focus — while you move the camera, by its Transform rows or by navigating through it, and while the figure or the joint moves. Turned on, it aims at once. Turn, Tilt and Focus Distance are the aim's while it is on, and are greyed. |
 
@@ -77,7 +77,7 @@ With **Depth of field** on, only what stands at the focus distance is sharp, and
 
 To set up a portrait: a lens of 85 mm, select the head and **Aim at Subject**, depth of field on, an aperture of 2 to 2.8 — then switch the viewport to **Rendered** to see it.
 
-**What is in focus, drawn in the viewport.** With Depth of field on, the camera the tab shows draws what its settings keep sharp, so you can set it up without rendering: the focus distance as a frame crossed in thirds, the **near and far limits** of what is sharp as frames in front of and behind it, and the edges of its field of view between them. The limits are those of a real lens of that focal length, aperture and sensor (a circle of confusion of 0.03 mm on a full-frame sensor, in proportion on others): open the aperture and the frames close in on the focus; focus far enough away and the far limit reaches infinity, where the edges run on dotted. Look at the camera from another view — the Perspective view, a flat view from the side — to see them.
+**What is in focus, drawn in the viewport.** With Depth of field on, the selected camera draws what its settings keep sharp, so you can set it up without rendering: the focus distance as a frame crossed in thirds, the **near and far limits** of what is sharp as frames in front of and behind it, and the edges of its field of view between them. The limits are those of a real lens of that focal length, aperture and sensor (a circle of confusion of 0.03 mm on a full-frame sensor, in proportion on others): open the aperture and the frames close in on the focus; focus far enough away and the far limit reaches infinity, where the edges run on dotted. Look at the camera from another view — the Perspective view, a flat view from the side — to see them.
 
 ### Exposure
 
@@ -144,7 +144,6 @@ With [AI Enhance](rendering.md#ai-enhance), the pass works on the picture as the
 
 ## What a camera does not do yet
 
-- Cameras cannot be renamed.
 - Motion blur is not simulated: the shutter speed sets brightness alone.
 - Depth of field is not drawn in the rasterized shading modes (PBR Shaded and the others) or in a Cartoon render — only in Rendered and in a Cycles render.
 - A fisheye shows at most about 140 degrees of the scene.

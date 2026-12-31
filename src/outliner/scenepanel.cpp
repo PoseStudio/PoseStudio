@@ -101,8 +101,10 @@ enum Role {
     RoleBone,                    // a bone's index; -1 for every other row
     RoleHiddenViewport,          // its own switches
     RoleHiddenRender,
+    RoleUnselectable,            // … and its third: no click in the viewport selects it
     RoleDimViewport,             // hidden from above
     RoleDimRender,
+    RoleDimSelect,               // not selectable, by its collection or its figure
     RoleDetail,                  // a light's kind
     RoleActive,                  // the camera looked through
     RoleKey,                     // what the row is known by across a rebuild
@@ -113,7 +115,14 @@ enum Role {
 
 constexpr int kNameColumn = 0;
 constexpr int kEyeColumn = 1;
-constexpr int kRenderColumn = 2;
+constexpr int kSelectColumn = 2;
+constexpr int kRenderColumn = 3;
+
+/// The switch a switch column stands for.
+OutlineSwitch switchOfColumn(int column) {
+    return column == kRenderColumn ? OutlineSwitch::Render
+                                   : column == kSelectColumn ? OutlineSwitch::Select : OutlineSwitch::Viewport;
+}
 
 constexpr int kRowHeight = 22;
 constexpr int kSwitchWidth = 24;
@@ -192,14 +201,16 @@ class SceneTree : public QTreeWidget {
 public:
     explicit SceneTree(ScenePanel* panel) : QTreeWidget(panel), m_panel(panel) {
         setObjectName(QStringLiteral("SceneTree"));
-        setColumnCount(3);
+        setColumnCount(4);
         setHeaderHidden(true);
         header()->setStretchLastSection(false);
         header()->setMinimumSectionSize(kSwitchWidth);
         header()->setSectionResizeMode(kNameColumn, QHeaderView::Stretch);
         header()->setSectionResizeMode(kEyeColumn, QHeaderView::Fixed);
+        header()->setSectionResizeMode(kSelectColumn, QHeaderView::Fixed);
         header()->setSectionResizeMode(kRenderColumn, QHeaderView::Fixed);
         header()->resizeSection(kEyeColumn, kSwitchWidth);
+        header()->resizeSection(kSelectColumn, kSwitchWidth);
         header()->resizeSection(kRenderColumn, kSwitchWidth);
         setIndentation(14);
         setUniformRowHeights(true);
@@ -264,7 +275,7 @@ protected:
         const bool        left = event->button() == Qt::LeftButton;
         if (left && index.isValid() && index.column() != kNameColumn) {
             // A switch: turned over, and nothing else — the selection stays where it is.
-            m_panel->toggleSwitch(itemFromIndex(index), index.column() == kRenderColumn);
+            m_panel->toggleSwitch(itemFromIndex(index), switchOfColumn(index.column()));
             event->accept();
             return;
         }
@@ -321,7 +332,7 @@ protected:
         const QModelIndex index = indexAt(event->position().toPoint());
         if (index.isValid() && index.column() != kNameColumn) {
             if (event->button() == Qt::LeftButton) { // (a quick second click on a switch: over again)
-                m_panel->toggleSwitch(itemFromIndex(index), index.column() == kRenderColumn);
+                m_panel->toggleSwitch(itemFromIndex(index), switchOfColumn(index.column()));
             }
             event->accept();
             return;
@@ -424,7 +435,7 @@ protected:
         // (The cells are the delegate's, the arrow drawBranches's: the style paints nothing of a row.)
         QStyleOptionViewItem cell = option;
         cell.state &= ~QStyle::State_Selected;
-        for (int column = 0; column < 3; ++column) {
+        for (int column = 0; column < columnCount(); ++column) {
             const QModelIndex at = index.siblingAtColumn(column);
             cell.rect = visualRect(at);
             cell.rect.setTop(option.rect.top());
@@ -606,6 +617,8 @@ public:
         const bool        hiddenRender = first.data(RoleHiddenRender).toBool();
         const bool        dimViewport = first.data(RoleDimViewport).toBool();
         const bool        dimRender = first.data(RoleDimRender).toBool();
+        const bool        unselectable = first.data(RoleUnselectable).toBool();
+        const bool        dimSelect = first.data(RoleDimSelect).toBool();
         const bool        active = first.data(RoleActive).toBool();
         const QRect       rect = option.rect;
 
@@ -633,8 +646,9 @@ public:
                               metrics.elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideRight, text.width()));
         } else if (kind != OutlineKind::Bone && !(index.column() == kRenderColumn && kind == OutlineKind::Camera)) {
             const bool forRender = index.column() == kRenderColumn;
-            const bool hidden = forRender ? hiddenRender : hiddenViewport;
-            const bool dimmed = forRender ? dimRender : dimViewport;
+            const bool forSelect = index.column() == kSelectColumn;
+            const bool hidden = forRender ? hiddenRender : (forSelect ? unselectable : hiddenViewport);
+            const bool dimmed = forRender ? dimRender : (forSelect ? dimSelect : dimViewport);
             const bool hovered = QPersistentModelIndex(index) == m_tree->hoverIndex();
             QColor     color = hidden ? kSwitchOff : (dimmed ? kSwitchDimmed : kSwitchOn);
             if (hovered) {
@@ -644,6 +658,8 @@ public:
                                rect.top() + (rect.height() - kIconSize) / 2.0, kIconSize, kIconSize);
             if (forRender) {
                 sceneicons::paintRender(*painter, glyph, !hidden, color);
+            } else if (forSelect) {
+                sceneicons::paintSelect(*painter, glyph, !hidden, color);
             } else {
                 sceneicons::paintEye(*painter, glyph, !hidden, color);
             }
@@ -855,6 +871,8 @@ void ScenePanel::rebuild(bool keepSelection) {
         row->setData(kNameColumn, RoleHiddenRender, item.hiddenRender);
         row->setData(kNameColumn, RoleDimViewport, item.dimmedViewport);
         row->setData(kNameColumn, RoleDimRender, item.dimmedRender);
+        row->setData(kNameColumn, RoleUnselectable, item.unselectable);
+        row->setData(kNameColumn, RoleDimSelect, item.dimmedSelect);
         row->setData(kNameColumn, RoleDetail, item.detail);
         row->setData(kNameColumn, RoleActive, item.active);
         row->setData(kNameColumn, RoleKey, itemKey(item));
@@ -878,6 +896,13 @@ void ScenePanel::rebuild(bool keepSelection) {
                                     : item.dimmedViewport
                                           ? tr("Hidden in the viewport by its collection or its figure. Click to hide it itself as well.")
                                           : tr("Shown in the viewport. Click to hide it."));
+        row->setToolTip(kSelectColumn,
+                        item.unselectable
+                            ? tr("Not selectable in the viewport: a click there passes over it. Click to make it selectable.")
+                            : item.dimmedSelect
+                                  ? tr("Not selectable in the viewport, by its collection or its figure. Click to make it "
+                                       "unselectable itself as well.")
+                                  : tr("Selectable in the viewport. Click to have clicks there pass over it."));
         if (item.kind != OutlineKind::Camera) {
             row->setToolTip(kRenderColumn, item.hiddenRender ? tr("Left out of renders. Click to include it.")
                                            : item.dimmedRender
@@ -957,6 +982,9 @@ void ScenePanel::buildBones(QTreeWidgetItem* figureRow) {
     const std::vector<OutlineBone> bones = m_viewport->outlineBones(model);
     std::vector<QTreeWidgetItem*>  rows(bones.size(), nullptr);
     for (std::size_t b = 0; b < bones.size(); ++b) {
+        if (!bones[b].listed) {
+            continue; // (the figure's own node: her row stands for it — what hangs from it is listed under her)
+        }
         auto* row = new QTreeWidgetItem();
         row->setText(kNameColumn, QString::fromStdString(bones[b].name));
         row->setData(kNameColumn, RoleKind, static_cast<int>(OutlineKind::Bone));
@@ -971,15 +999,18 @@ void ScenePanel::buildBones(QTreeWidgetItem* figureRow) {
     }
     // (A bone's parent may come after it in the list: every row is made first, then hung.)
     for (std::size_t b = 0; b < bones.size(); ++b) {
-        const int parent = bones[b].parent;
-        if (parent >= 0 && static_cast<std::size_t>(parent) < rows.size() && static_cast<std::size_t>(parent) != b) {
-            rows[static_cast<std::size_t>(parent)]->addChild(rows[b]);
-        } else {
-            figureRow->addChild(rows[b]);
+        if (rows[b] == nullptr) {
+            continue;
         }
+        const int        parent = bones[b].parent;
+        QTreeWidgetItem* under = parent >= 0 && static_cast<std::size_t>(parent) < rows.size() &&
+                                         static_cast<std::size_t>(parent) != b
+                                     ? rows[static_cast<std::size_t>(parent)]
+                                     : nullptr;
+        (under != nullptr ? under : figureRow)->addChild(rows[b]);
     }
     for (QTreeWidgetItem* row : rows) {
-        if (m_open.contains(keyOf(row))) {
+        if (row != nullptr && m_open.contains(keyOf(row))) {
             row->setExpanded(true);
         }
     }
@@ -1411,11 +1442,14 @@ void ScenePanel::setOpenUnder(const QList<QTreeWidgetItem*>& rows, bool open) {
     publishTestValues();
 }
 
-void ScenePanel::toggleSwitch(QTreeWidgetItem* row, bool forRender) {
+void ScenePanel::toggleSwitch(QTreeWidgetItem* row, OutlineSwitch which) {
+    const bool forRender = which == OutlineSwitch::Render;
     if (!row || !m_viewport || !hasSwitches(row) || (forRender && !hasRenderSwitch(row))) {
         return;
     }
-    const bool hidden = row->data(kNameColumn, forRender ? RoleHiddenRender : RoleHiddenViewport).toBool();
+    const bool hidden = row->data(kNameColumn, forRender ? RoleHiddenRender
+                                               : which == OutlineSwitch::Select ? RoleUnselectable : RoleHiddenViewport)
+                            .toBool();
     // A selected row's switch is every selected row's: all of them made what THIS row becomes,
     // one undo step. A row that is not selected: its own alone.
     std::vector<OutlineRef> rows;
@@ -1428,7 +1462,7 @@ void ScenePanel::toggleSwitch(QTreeWidgetItem* row, bool forRender) {
     } else {
         rows.push_back(OutlineRef{kindOf(row), idOf(row)});
     }
-    m_viewport->setOutlineHiddenOf(rows, forRender, !hidden);
+    m_viewport->setOutlineSwitchOf(rows, which, !hidden);
     refresh();
 }
 
@@ -1734,12 +1768,15 @@ void ScenePanel::showRowMenu(const QPoint& at) {
         if (hasSwitches(row)) {
             const bool hiddenViewport = row->data(kNameColumn, RoleHiddenViewport).toBool();
             connect(menu.addAction(hiddenViewport ? tr("Show in Viewport") : tr("Hide in Viewport")), &QAction::triggered,
-                    this, [this, key]() { toggleSwitch(rowByKey(key), false); });
+                    this, [this, key]() { toggleSwitch(rowByKey(key), OutlineSwitch::Viewport); });
+            const bool unselectable = row->data(kNameColumn, RoleUnselectable).toBool();
+            connect(menu.addAction(unselectable ? tr("Make Selectable in Viewport") : tr("Make Unselectable in Viewport")),
+                    &QAction::triggered, this, [this, key]() { toggleSwitch(rowByKey(key), OutlineSwitch::Select); });
         }
         if (hasRenderSwitch(row)) {
             const bool hiddenRender = row->data(kNameColumn, RoleHiddenRender).toBool();
             connect(menu.addAction(hiddenRender ? tr("Include in Renders") : tr("Leave Out of Renders")),
-                    &QAction::triggered, this, [this, key]() { toggleSwitch(rowByKey(key), true); });
+                    &QAction::triggered, this, [this, key]() { toggleSwitch(rowByKey(key), OutlineSwitch::Render); });
         }
         menu.addSeparator();
     }
@@ -1869,9 +1906,11 @@ void ScenePanel::collapseAllUnder(int row) {
     }
 }
 
-void ScenePanel::toggleViewportRow(int row) { toggleSwitch(rowAt(row), false); }
+void ScenePanel::toggleViewportRow(int row) { toggleSwitch(rowAt(row), OutlineSwitch::Viewport); }
 
-void ScenePanel::toggleRenderRow(int row) { toggleSwitch(rowAt(row), true); }
+void ScenePanel::toggleRenderRow(int row) { toggleSwitch(rowAt(row), OutlineSwitch::Render); }
+
+void ScenePanel::toggleSelectRow(int row) { toggleSwitch(rowAt(row), OutlineSwitch::Select); }
 
 void ScenePanel::expandRow(int row) {
     if (QTreeWidgetItem* at = rowAt(row)) {

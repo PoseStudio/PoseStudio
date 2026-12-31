@@ -29,10 +29,13 @@
  *   - vulkanwindow_ik.cpp           the full-body-IK drag loop (the 60 Hz tick, the release settle,
  *                                   wheel depth), the animated ground fall.
  *   - vulkanwindow_pose.cpp         pose edits as undo entries: commit, utilities, pins, save/load,
- *                                   delete, the Transform tab's dials and the joint mouse mode
+ *                                   delete, the Properties tab's joint dials and the joint mouse mode
  *                                   (B / S / T); the gate every edit passes (closeOpenPoseEdits).
- *   - vulkanwindow_undo.cpp         the unified undo / redo stack every edit commits into: six
+ *   - vulkanwindow_undo.cpp         the unified undo / redo stack every edit commits into: its
  *                                   kinds of entry, applied by one body (swapUndoEntry).
+ *   - vulkanwindow_models.cpp       deleting a model as an undo step: the model taken out of the
+ *                                   scene alive and kept by its entry (parkedmodels.h), put back
+ *                                   by Undo; and the one destruction of a model (eraseModel).
  *   - vulkanwindow_project.cpp      the document: File → New's scene reset, the .pss project saved
  *                                   and opened, its path and unsaved flag.
  *   - vulkanwindow_hair.cpp         a HAIR PRESET (a native .duf hair figure) fitted onto the
@@ -51,7 +54,7 @@
  *   - vulkanwindow_cameras.cpp      the scene cameras: the list as an undoable edit, the camera the
  *                                   viewport looks through and what navigating does to it.
  *   - vulkanwindow_outline.cpp      THE SCENE OUTLINE (scene/sceneoutline.h): the collections, each
- *                                   object's place and its two visibility switches, as undoable
+ *                                   object's place and its three switches (two of visibility, one of selection), as undoable
  *                                   edits; what the Scene panel is shown and what it selects.
  *   - vulkanwindow_create.cpp       the Create menu's MADE objects: the primitives (scene/primitives.h)
  *                                   and the null, and a project's made again from their sources.
@@ -98,14 +101,14 @@
 #include "import/decodedimage.h"    // DecodedImagePtr (the image backdrop's decoded picture)
 #include "scene/camera.h"           // AxisView (the view hotkeys), Ray
 #include "scene/ik/cursorfilter.h"  // IkCursorFilter (the drag target low-pass)
-#include "scene/jointtransform.h"   // JointTransform (the Transform tab's view of the selected joint)
+#include "scene/jointtransform.h"   // JointTransform (the joint page's view of the selected joint)
 #include "scene/lightingsettings.h" // stored by value; applied to the renderer once it exists
 #include "scene/scenelight.h"       // SceneLight (the light objects: the Lights tab)
 #include "scene/sceneoutline.h"     // the Scene panel's outline: collections, places, visibility
 #include "scene/cameralook.h"       // CameraLook (the camera's white balance and the post processing, on the picture)
 #include "scene/postsettings.h"     // PostSettings (the post processing: stored by value, like the lighting)
 #include "scene/primitives.h"       // PrimitiveKind (the Create menu's made objects)
-#include "scene/scenecamera.h"      // SceneCamera (the scene cameras: the Camera tab)
+#include "scene/scenecamera.h"      // SceneCamera (the scene cameras: the Properties tab)
 #include "scene/headlamp.h"         // Headlamp (a scene camera's own light)
 #include "scene/materialparams.h"  // MaterialView / MaterialParams (the Materials tab's view of the selected object)
 #include "scene/projectfile.h"      // ProjectDocument (the .pss save/load state)
@@ -155,6 +158,7 @@ struct DisplaceSettings;     // how a zone displaces in a render (scene/meshdisp
 struct OverlayImage;         // a decoded overlay image, cropped (scene/overlaycompositor.h)
 enum class OverlayImageKind; // … and what it is read as
 class Model;
+struct ParkedModels;         // the models a delete keeps alive for Undo (parkedmodels.h)
 struct ModelOcclusionBake;   // a fitted hair's occlusion bake, snapshot to result (scene/model.h)
 class Scene;
 class VulkanContext;
@@ -302,13 +306,19 @@ public:
     /// (Scene::setSelectedJointDial).
     void setJointTransformDial(int dial, double value, bool absolute = false);
     void endJointTransformEdit();
-    /// THE FIGURE'S PLACE AND HEADING (the Transform tab's Figure group): the same bracket as the
+    /// THE FIGURE'S PLACE AND HEADING (the Properties tab's Transform group): the same bracket as the
     /// dials — one undo entry per scrub. `axis` 0/1/2 = x/y/z in world centimetres for the place;
     /// turn / tip / tilt in degrees for the rotation (see JointTransform::Figure).
     void setFigurePosition(int axis, double cm);
     void setFigureRotation(int axis, double degrees);
-    /// The Figure group's Scale row (a static model's uniform scale, percent).
-    void setFigureScale(double pct);
+    /// The Properties tab's Scale rows: a static model's scale along its own @p axis (0 X, 1 Y,
+    /// 2 Z; -1 all three), percent. The same bracket.
+    void setFigureScale(int axis, double pct);
+    /// THE DIMENSIONS GROUP (ObjectDimensions): the selection's size by axis — read when the
+    /// Properties tab asks (a figure's costs a skin pass when her pose has moved) — and a static
+    /// model's size set on one axis (its scale there), in the transform bracket.
+    ObjectDimensions objectDimensions() const;
+    void             setObjectSize(int axis, double metres);
 
     /// THE MATERIALS TAB (materialparams.h; scenematerials.cpp): what it shows for the SELECTED
     /// object — its materials, which of them are selected, and the active one's values as they
@@ -375,19 +385,21 @@ public:
     /// from where it stands. One undo entry (or the open bracket's).
     void aimLightAtSubject(int index);
 
-    /// THE SCENE CAMERAS (scene/scenecamera.h; vulkanwindow_cameras.cpp; the Camera tab): real
+    /// THE SCENE CAMERAS (scene/scenecamera.h; vulkanwindow_cameras.cpp; the Properties tab): real
     /// cameras the user adds — each a place, a direction and a lens — and may LOOK THROUGH (each
     /// is an entry of the View picker: selectView(ViewPreset::Camera, index)). cameras() is the
-    /// list as it stands, shownCamera() the one the Camera tab shows (-1 with none), viewCamera()
-    /// the one the viewport looks through (-1 in any other view); camerasChanged says when to
-    /// re-read any of them.
+    /// list as it stands, shownCamera() the one SELECTED (a camera's row in the Scene panel, or
+    /// one just made, while no model and no light is: the Properties tab shows it, its marker is
+    /// the bright one and its depth of field is drawn; -1 with none), viewCamera() the one the
+    /// viewport looks through (-1 in any other view); camerasChanged says when to re-read any of
+    /// them. showCamera() SELECTS a camera (the model and the light selection let go).
     std::vector<SceneCamera> cameras() const;
     int                      shownCamera() const;
     void                     showCamera(int index);
     int                      viewCamera() const;
     /// Whether the scene has a light of its own (a key light above 0, a light object switched
     /// on): what a camera's headlamp in the Automatic mode reads (scene/headlamp.h). Its change
-    /// is announced by camerasChanged too (the Camera tab says whether the headlamp is lit).
+    /// is announced by camerasChanged too (the Properties tab says whether the headlamp is lit).
     bool                     sceneHasOwnLight() const;
     /// Adds a camera — standing where the view stands and seeing what it sees (stepped back
     /// along the view as its lens needs to keep the subject's size; a copy of the camera looked
@@ -418,10 +430,13 @@ public:
     /// collection, model, light and camera with its place, its name and its switches — and what
     /// is selected; outlineBones() a figure's bones, for the rows under her.
     OutlineView              outlineView();
+    /// What is selected, as the outline names it (outlineView's selection, without the rows): what
+    /// the Properties tab shows.
+    OutlineSelection         selectedOutlineItem() const { return outlineSelection(); }
     std::vector<OutlineBone> outlineBones(int model) const;
     /// A row clicked: selects what it stands for, as a click in the viewport or the tabs would —
     /// a model (a figure becomes the one being posed), a figure's joint (@p bone), a light, or a
-    /// camera (which the Camera tab then shows). A collection selects nothing in the scene.
+    /// camera (which the Properties tab then shows). A collection selects nothing in the scene.
     void selectOutlineItem(OutlineKind kind, int id, int bone = -1);
     /// SEVERAL JOINTS of figure @p model selected at once (the panel's multi-selection of bone
     /// rows): @p primary as selectOutlineItem selects a bone, and @p others with it as the joint
@@ -443,6 +458,9 @@ public:
     void setOutlineHidden(OutlineKind kind, int id, bool forRender, bool hidden);
     /// The same switch of SEVERAL rows set at once: one undo entry for them all.
     void setOutlineHiddenOf(const std::vector<OutlineRef>& rows, bool forRender, bool hidden);
+    /// One of a row's three switches, for every row of @p rows, as ONE undo entry. @p off: hidden
+    /// in the viewport, left out of renders, or not selectable by a click in the viewport.
+    void setOutlineSwitchOf(const std::vector<OutlineRef>& rows, OutlineSwitch which, bool off);
     void arrangeOutline(const std::vector<OutlinePlacement>& placements);
     /// Deletes what a row stands for: a model (deleteModel), a light, a camera, a collection.
     void deleteOutlineItem(OutlineKind kind, int id);
@@ -592,6 +610,9 @@ public:
     /// across the lazy renderer build AND across File → New.
     void setSelectionOutline(const QColor& color, float opacity);
     void setJointHighlight(const QColor& color, float opacity);
+    /// ... and THE HOVER HIGHLIGHT (hoverJointAt, below): its color and opacity; an opacity of 0
+    /// switches the hover off altogether (no pick is made for it).
+    void setJointHover(const QColor& color, float opacity);
 
     /// THE VIEWS (viewpreset.h; vulkanwindow_camera.cpp). The viewport looks through ONE view at
     /// a time — Perspective, one of the six flat (orthographic) views, or a scene camera — and
@@ -740,7 +761,7 @@ signals:
     /// picker's button follows it. @p camera is the scene camera's index (ViewPreset::Camera), else -1.
     void viewChanged(pose::ViewPreset view, int camera);
     /// Emitted when cameras(), shownCamera() or viewCamera() has changed by ANY means — the
-    /// Camera tab, navigating while looking through a camera, undo, a project opened, File → New
+    /// Properties tab, navigating while looking through a camera, undo, a project opened, File → New
     /// (notifyCameras, from the rendered frame).
     void camerasChanged();
     /// Emitted when the joint mouse mode turns on (@p kind 0/1/2 = Bend / Side-Side / Twist, a
@@ -749,7 +770,7 @@ signals:
     void jointModalChanged(int kind);
     /// Emitted when what jointTransform() returns has changed — another joint (or none) selected,
     /// or the selected joint's pose moved by ANY means: a drag, the mouse mode, undo, a pose load,
-    /// a reset, a dial. The Transform tab re-reads on it.
+    /// a reset, a dial. The Properties tab's joint page re-reads on it.
     void jointTransformChanged();
     /// The Rendered mode could not start, or its render engine failed: @p message says why (the
     /// shade mode is already back at PBR Shaded). The viewport's facade shows it.
@@ -1306,8 +1327,10 @@ private:
     /// body is primed before (Armature::primeSoftBody) and handed to the tail after.
     void primeDialSoftBody();
     void continueDialSoftBody();
-    /// The model indices of the scene moved (a delete): the tail follows them.
+    /// The model indices of the scene moved (a delete; a deleted model put back): the tail
+    /// follows them.
     void softTailModelRemoved(int index);
+    void softTailModelInserted(int index);
 
     // =========================================================================================
     // Pose edits, and the gate every edit passes (vulkanwindow_pose.cpp)
@@ -1320,7 +1343,7 @@ private:
     /// drag start, and re-posing underneath it would leave the solve fighting a stale stance.
     bool dragInFlight() const { return m_ik.dragging; }
     /// Any pose edit in flight: a held drag, the animated release settle, or an open dial edit
-    /// (the Transform tab's, or the joint mouse mode's). The self-completing ones can be closed
+    /// (the joint page's, or the joint mouse mode's). The self-completing ones can be closed
     /// early by closeOpenPoseEdits().
     bool poseEditInFlight() const { return dragInFlight() || m_ik.settling || m_transformEdit; }
     /// THE GATE, in three widths — pick the narrowest that serves the caller:
@@ -1386,21 +1409,60 @@ private:
     /// Plain hover (no button): the marker under the cursor is drawn lit, so it shows as a handle
     /// before it is pressed. Requests a frame only when what is lit changes.
     void hoverPinPoint(const QPointF& localPos);
+    /// THE HOVER HIGHLIGHT (2026-12-31; rendering/selectionstyle.h): with no button held, the part
+    /// whose joint a click at the pointer would select is lit faintly, so the user sees what a
+    /// press will take hold of before pressing. The pick is the click's own (Scene::pickBoneAt —
+    /// a few milliseconds: the figure is re-skinned on the processor), so a move only SCHEDULES it
+    /// (scheduleJointHover: at most one pick every kJointHoverMs, at the pointer's latest place)
+    /// and a frame is asked for only when what is lit changes. Nothing is lit while a drag, the
+    /// joint mouse mode or a marker's drag owns the pointer, over a light's, a camera's or a joined
+    /// pin's marker (a press there takes the marker), in VR Mode, with the preference off, or in
+    /// a scripted run (whose pictures must not depend on where the real pointer is: the scripts'
+    /// `hover` calls hoverJointAt itself).
+    void scheduleJointHover(const QPointF& localPos);
+    /// The pick, now, at @p localPos — and the highlight set or cleared by it.
+    void hoverJointAt(const QPointF& localPos);
+    /// No joint is lit by the hover, and a scheduled pick is dropped.
+    void clearJointHover();
+    struct JointHover {
+        QPointF pos;              ///< the pointer's latest place, for the scheduled pick
+        QTimer* timer = nullptr;  ///< single-shot: the throttle (made at first need)
+    } m_jointHover;
     /// The marker's own menu entries: the point back at its joint / its pin released. Each one
     /// undoable pose edit; refused while a drag owns the pose.
     void resetPinPoint(const PinPointRef& ref);
     void removeJoinedPin(const PinPointRef& ref);
-    /// Removes model @p index from the scene (the context menu's Delete and deleteSelectedObject
-    /// share it): every open edit is closed first, then the model's own entries leave the undo
-    /// and redo stacks and the entries of the models after it are re-indexed (eraseModel). A
-    /// FIGURE goes with every piece attached to her; a piece ATTACHED to a figure (her hair) is
-    /// taken off her instead — one undo entry (removeAttachment).
+    // ---- Deleting a model, and bringing it back (vulkanwindow_models.cpp) ----------------------
+
+    /// Deletes model @p index (the context menu's Delete, deleteSelectedObject and the Scene
+    /// panel share it) as ONE UNDO STEP: every open edit is closed first, then the model is taken
+    /// out of the scene ALIVE — a FIGURE with every piece attached to her — and kept by the
+    /// step's entry (UndoEntry::models), which puts it back. A piece ATTACHED to a figure (her
+    /// hair) is taken off her instead — one undo entry of its own kind (removeAttachment).
     void deleteModel(int index);
-    /// THE ONE REMOVAL of a model at @p index: the soft tail forgets it, the renderer deletes it
-    /// (after the device has gone idle), its own history entries go and those of the models after
-    /// it are re-indexed, the project is marked changed. No cascade, no undo entry, no edit closed:
-    /// the callers' (deleteModel, the hair's fitting and taking off, an undone fit).
+    /// The two halves of that step. takeOutModels: the models @p set names (each with what is
+    /// attached to it now) leave the scene and are parked in the set — the cameras aimed at them,
+    /// the soft tail, the selection follow. putBackModels: a parked set's models back at the
+    /// places they had, selected and aimed at as they were.
+    void takeOutModels(ParkedModels& set);
+    void putBackModels(ParkedModels& set);
+    /// Keeps what the history holds in deleted models within its budget: the latest delete
+    /// always, and below the first older one that no longer fits the history ends.
+    void trimParkedHistory();
+    /// Lets every parked model go (the entries stay, empty): before the device is released.
+    void releaseParkedModels();
+    /// How many deleted models the undo stack keeps alive (the scripts' `parkedmodels`).
+    int parkedModelCount() const;
+    /// THE ONE DESTRUCTION of a model at @p index: the soft tail forgets it, the renderer deletes
+    /// it (after the device has gone idle), its own history entries go and those of the models
+    /// after it are re-indexed (historyModelErased), the project is marked changed. No cascade,
+    /// no undo entry, no edit closed: the callers' (the hair's fitting and taking off, an undone
+    /// fit, an import that failed half way).
     void eraseModel(int index);
+    /// The history after the model at @p index was destroyed: its own entries dropped, the
+    /// others' indices following — each in the index space of its own moment (a delete's entry
+    /// between changes what an index means).
+    void historyModelErased(int index);
 
     // The pose at the start of the bracketed pose edit that is open (or was the last): what
     // commitPoseUndo pushes as that edit's undo entry.
@@ -1409,10 +1471,10 @@ private:
     /// Emits jointTransformChanged if the selected joint's transform differs from the one last
     /// announced. Called once per rendered frame: rendering is event-driven and EVERY pose or
     /// selection change requests a frame, so the frame is the one place that sees them all —
-    /// no gesture has to remember the Transform tab.
+    /// no gesture has to remember the Properties tab.
     void notifyJointTransform();
 
-    // The Transform tab's dial edit (beginJointTransformEdit .. endJointTransformEdit): open while
+    // The joint page's dial edit (beginJointTransformEdit .. endJointTransformEdit): open while
     // true, its pre-edit pose in m_preEditPose like every bracketed edit's. And the joint
     // transform last announced through jointTransformChanged (notifyJointTransform).
     bool           m_transformEdit = false;
@@ -1426,6 +1488,11 @@ private:
     // transform, and its end marks the document changed when the transform has moved.
     int            m_editStaticModel = -1;
     glm::mat4      m_preEditStaticTransform{1.0f};
+    // A FIGURE's Scale (Model::setFigureScale) is her model transform too, beside the pose it
+    // shifts: the bracket remembers the figure it found (-1: a static model's, or none) and her
+    // transform, and its end pushes ONE Pose entry that carries both (UndoEntry::hasTransform).
+    int            m_editFigureModel = -1;
+    glm::mat4      m_preEditFigureTransform{1.0f};
     JointTransform m_announcedJointTransform;
 
     // THE JOINT MOUSE MODE (Blender's modal transforms): with a joint selected, B / S / T turns
@@ -1470,10 +1537,14 @@ private:
     // snapshot carries the pins ("@pin:" rows), so undoing a pin or a drag restores the pins of
     // that moment. Every entry is an ABSOLUTE snapshot of what it replaces, never a delta.
     struct UndoEntry {
-        enum class Kind { Pose, Lighting, Material, Lights, Toon, Attachments, Cameras, Post, Outline };
+        enum class Kind { Pose, Lighting, Material, Lights, Toon, Attachments, Cameras, Post, Outline, Models };
         Kind             kind = Kind::Pose;
         PoseSnapshot     pose;        // the pre-edit pose  (kind == Pose)
         int              figure = -1; // which model the pose / materials / attachments belong to (kind == Pose / Material / Attachments)
+        /// The figure's model transform then, where the edit changed it (kind == Pose; a figure's
+        /// Scale: Model::setFigureScale) — restored with the pose. False: the pose alone.
+        bool             hasTransform = false;
+        glm::mat4        transform{1.0f};
         /// What the figure WORE — the pieces attached to her (a hair fitted or taken off), each its
         /// file and its material edits, in order (kind == Attachments). Undone, what differs is
         /// taken off or fitted again (setAttachments); she is never touched. Shared: an entry is
@@ -1492,6 +1563,10 @@ private:
         /// (by its serial: a model deleted since is passed over), and the lights' and cameras'
         /// places by index. Shared: an entry is copied as the stacks grow.
         std::shared_ptr<const OutlineState> outline;
+        /// The models a DELETE took out of the scene, kept alive, or — the same object in its
+        /// other state, once the delete is undone — their places in the scene (kind == Models;
+        /// parkedmodels.h, vulkanwindow_models.cpp). Shared by an entry and the one it turns into.
+        std::shared_ptr<ParkedModels> models;
         /// Entries of ONE action that touched several objects (a material preset put on a figure
         /// and the hair she wears) share a group number; undo and redo step over a group at once.
         /// 0 = an entry of its own.
@@ -1730,6 +1805,7 @@ private:
     void notifyLights();
     /// The light whose marker is under @p localPos, or -1.
     int lightAt(const QPointF& localPos) const;
+    int cameraMarkerAt(const QPointF& localPos) const; // the camera whose marker is under the cursor, or -1
     /// A left press on a light's marker: selects the light and begins a drag of it in the
     /// camera-parallel plane through where it stands. False when no marker is under the cursor.
     bool beginLightGesture(const QPointF& localPos);
@@ -1848,11 +1924,12 @@ private:
     std::uint64_t m_outlineRevision = 1;         // bumped by every outline edit
     std::uint64_t m_outlineModelsSeen = 0;       // Scene::modelsRevision as syncOutlineModels last saw it
     std::string   m_announcedOutline;            // see notifyOutline
-    /// The camera the Scene panel has selected (-1: none): cleared when a model or a light is
-    /// selected, or the selection is. Delete then removes it.
+    /// The camera selected (-1: none): cleared when a model or a light is selected, or the
+    /// selection is. Delete then removes it; shownCamera() reads it. Set through setOutlineCamera,
+    /// which tells the markers.
     int           m_outlineCamera = -1;
+    void          setOutlineCamera(int index); // (-1, or an index out of range: none)
 
-    int                      m_shownCamera = -1;  // the Camera tab's camera
     bool                     m_cameraEdit = false; // beginCameraEdit .. endCameraEdit is open
     std::vector<SceneCamera> m_preEditCameras;    // the list as the open edit found it
     std::uint64_t            m_camerasRevision = 1; // bumped with the list, the tab's camera and the view
@@ -2208,7 +2285,7 @@ private:
     bool scriptLampMetric(const QString& name, double& value) const; ///< `lamps`, `lampselected`, `lamp.<n>.<field>`.
     void scriptOutline(const QStringList& words, const QString& line); ///< `outline`: the Scene panel's edits, made as the panel makes them (vulkanwindow_outline.cpp).
     bool scriptOutlineMetric(const QString& name, double& value); ///< `outline.<quantity>` (vulkanwindow_outline.cpp).
-    void scriptCamera(const QStringList& words);  ///< `camera`: the scene cameras, driven as the Camera tab drives them (vulkanwindow_cameras.cpp).
+    void scriptCamera(const QStringList& words);  ///< `camera`: the scene cameras, driven as the Properties tab drives them (vulkanwindow_cameras.cpp).
     void scriptCreate(const QStringList& words);  ///< `create <primitive key|null>`: what the Create menu's entry does (vulkanwindow_create.cpp).
     bool scriptCameraMetric(const QString& name, double& value) const; ///< `cameras`, `camerashown`, `cameraview`, `camera.<n>.<field>`, `view`, `view.<quantity>`.
     void scriptView(const QStringList& words);    ///< `view`, `viewpick`, `viewhome`, `viewflip`, `viewdrag`, `viewwheel` (vulkanwindow_cameras.cpp).

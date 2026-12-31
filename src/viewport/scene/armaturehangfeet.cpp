@@ -121,7 +121,7 @@ void Armature::recordHangFeet() {
         // Did the foot STAND FLAT when the drag began? Then a lower bone's flat pose is the one it
         // had (a toe the user had spread keeps its spread); out of a kneel or a hang it is straight.
         const bool stoodFlat = haveHome && a < m_jsStartRot.size() &&
-                               (glm::mat3(m_transform) * m_jsStartRot[a] * glm::vec3(0.0f, 1.0f, 0.0f)).y > kHangFootStoodCos;
+                               (transformRotation() * m_jsStartRot[a] * glm::vec3(0.0f, 1.0f, 0.0f)).y > kHangFootStoodCos;
         for (const int bi : subtree) {
             const std::size_t b = static_cast<std::size_t>(bi);
             if (b == a) {
@@ -193,7 +193,7 @@ bool Armature::levelFootEuler(int ankle, glm::vec3& euler) const {
     // from — and a foot let go of half way down was no longer on the line from hanging to flat it
     // is recognised by (4 degrees off: left pointed, and healed onto its toes). The ankle's local
     // rotation for that world rotation (localRotationFor) is read back on the branch the ankle is on.
-    const glm::mat3 model(m_transform);
+    const glm::mat3 model = transformRotation(); // (a direction: the scale taken off)
     glm::mat3       parentRot(1.0f);
     if (bone.parent >= 0) {
         parentRot = glm::mat3(m_poseGlobal[static_cast<std::size_t>(bone.parent)]);
@@ -335,7 +335,7 @@ void Armature::hangFootEulers(const HangFoot& foot, float hang, const glm::vec3&
 float Armature::hangFootFloorGap(const HangFoot& foot, float hang, const glm::vec3& level, std::vector<glm::vec3>& eulers,
                                  std::vector<glm::mat4>& world) const {
     hangFootEulers(foot, hang, level, eulers);
-    const float floorModel = -m_transform[3][1]; // the floor's height in model space
+    const float floorModel = floorInModel(); // the floor's height in model space
     world.resize(foot.subtree.size());
     float       gap = 1.0e9f;
     for (std::size_t k = 0; k < foot.subtree.size(); ++k) {

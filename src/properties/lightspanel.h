@@ -3,10 +3,19 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file lightspanel.h
- * @brief The "Lights" properties tab: the scene's LIGHT OBJECTS (viewport/scene/scenelight.h) —
- *        point, spot, area and sun lights — added, removed, and the selected one's numbers set.
+ * @brief The Properties tab's LIGHT page: the selected LIGHT OBJECT's numbers
+ *        (viewport/scene/scenelight.h — a point, spot, area or sun light).
  *
- * The tab holds no state of its own but which sections are showing: it MIRRORS the viewport's
+ * (2026-12-30: the page of the Properties tab — properties/propertiespanel.h — shown while a light
+ * is selected; until then the Lights tab, with a list of its own. A light is added with the
+ * Create menu, selected by its marker or its row in the Scene panel, deleted there or with the
+ * Delete key.)
+ *
+ * Two collapsible groups (their fold remembered: propertyrows::FoldMemory), TRANSFORM — where the
+ * light stands and shines, Aim at Subject — and LIGHT — its name, kind, switch, temperature, gel,
+ * intensity, the kind's numbers, shadows.
+ *
+ * The page holds no state of its own but which sections are showing: it MIRRORS the viewport's
  * list (ViewportWidget::lights / selectedLight, re-read on lightsChanged — which a drag of a
  * light's marker in the viewport, undo and an opened project announce as a slider here does)
  * and every control sets ONE field of the selected light through the viewport's edit bracket,
@@ -57,7 +66,14 @@ private:
     /// The selected light's numbers, in the order of their rows (the scripted test's
     /// `ui set lights.field <n>`).
     enum Field {
-        Temperature = 0, // kelvin
+        // Transform
+        PosX = 0, // cm
+        PosY,
+        PosZ,
+        Turn, // degrees
+        Tilt,
+        // Light
+        Temperature, // kelvin
         Intensity,
         Radius,   // cm (point, spot)
         Cone,     // degrees (spot)
@@ -65,26 +81,20 @@ private:
         Width,    // cm (area)
         Height,   // cm (area)
         SunAngle, // degrees (sun)
-        PosX,     // cm
-        PosY,
-        PosZ,
-        Turn, // degrees
-        Tilt,
         FieldCount
     };
     /// One scrub-field row (propertyrows.h); its `form` hides the row for a kind that lacks the field.
     using Row = propertyrows::ScrubRow;
 
-    /// The whole tab, top to bottom, through the three builders below.
+    /// The whole page, top to bottom, through the two builders below.
     void buildUi();
-    void buildList(QVBoxLayout* col);           ///< Lights: the picker, Add Light, Delete Light, the empty-scene note
-    void buildLightGroup(QVBoxLayout* col);     ///< Light: name, kind, switch, color, the kind's numbers, shadows
-    void buildPlacementGroup(QVBoxLayout* col); ///< Placement: where it stands and shines, Aim at Subject; the hint
+    void buildTransformGroup(QVBoxLayout* col); ///< Transform: where it stands and shines, Aim at Subject
+    void buildLightGroup(QVBoxLayout* col);     ///< Light: name, kind, switch, temperature, gel, the kind's numbers, shadows
     /// Re-reads the viewport's list and selection into every control (signals blocked).
     void refresh();
-    /// One row of @p form for field @p which.
+    /// One row of @p form for field @p which (@p suffix: the unit its value is shown with).
     void addRow(QFormLayout* form, Field which, const QString& label, const QString& tip, double lo, double hi,
-                double step, int decimals);
+                double step, int decimals, const QString& suffix = QString());
     /// The field's value of @p light in the tab's units, and its setter.
     static double fieldValue(const SceneLight& light, Field which);
     static void   setFieldValue(SceneLight& light, Field which, double value);
@@ -102,13 +112,9 @@ private:
 
     ViewportWidget* m_viewport = nullptr;
 
-    MenuPickerButton* m_picker = nullptr; // which light the tab shows (= the selected light)
-    QStringList       m_pickerNames;      // the lights' names its menu was last built for
-    QPushButton*      m_add = nullptr;
-    QPushButton*      m_remove = nullptr;
-    QLabel*           m_empty = nullptr;
+    propertyrows::FoldMemory m_folds; // the two groups' fold (PREF_LIGHT_GROUPS_OPEN)
 
-    QWidget*          m_details = nullptr; // everything below the list: greyed with no light selected
+    QWidget*          m_details = nullptr; // the groups: greyed with no light selected
     QLineEdit*        m_name = nullptr;
     int               m_nameLight = -1; // the light the Name field's text belongs to (the one shown at the last refresh)
     MenuPickerButton* m_kind = nullptr;

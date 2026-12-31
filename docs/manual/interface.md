@@ -1,6 +1,6 @@
 # The Interface
 
-PoseStudio has one main window: a menu bar, the 3D viewport with its floating control strip, and at the right the [Scene panel](scene-panel.md) — a list of everything in the scene — above a side panel with eight tabs. Everything else — Preferences, the manual, the import progress dialogs — opens on top of it.
+PoseStudio has one main window: a menu bar, the 3D viewport with its floating control strip, and at the right the [Scene panel](scene-panel.md) — a list of everything in the scene — above a side panel with six tabs. Everything else — Preferences, the manual, the import progress dialogs — opens on top of it.
 
 ## The main window
 
@@ -29,7 +29,7 @@ The viewport sits on the left; the Scene panel and, under it, the side panel sit
 | Entry | What it does |
 | --- | --- |
 | Undo (`Ctrl+Z`) / Redo (`Ctrl+Y` or `Ctrl+Shift+Z`) | One history for pose, lighting, material, light, camera, Cartoon, Post Processing and hair edits alike. See [Posing](posing.md#undo-and-redo). |
-| Delete Selected Object | Removes the outlined model from the scene — or the selected light. The `Delete` key does the same while the viewport has focus. Deleting a model cannot be undone, and its own pose and material steps leave the undo history with it — every other step stays; deleting a light is an undo step. |
+| Delete Selected Object | Removes the outlined model from the scene — or the selected light. The `Delete` key does the same while the viewport has focus. Deleting is an undo step: `Ctrl+Z` puts the model back as it was, with its pose, its materials and the hair it wore (see [The Scene Panel](scene-panel.md#undo-and-projects)). |
 | Turn Joint with Mouse → Bend (`B`) / Side-Side (`S`) / Twist (`T`) | Turns the selected joint by moving the mouse; see [Posing](posing.md#turning-a-joint-with-the-mouse-b-s-t). |
 | Reset Selected Joint / Reset Limb / Reset Pose | Return the selected joint, the joint and everything below it, or the whole figure to the rest pose. The first two are greyed until a joint is selected, Reset Pose until there is a figure to pose. |
 | Mirror Pose / Mirror Limb to Other Side | Swap the pose's sides, or copy the selected limb's pose to the other side. Greyed the same way: Mirror Limb needs a selected joint, Mirror Pose a figure. |
@@ -39,8 +39,8 @@ The viewport sits on the left; the Scene panel and, under it, the side panel sit
 
 | Entry | What it does |
 | --- | --- |
-| Primitive → Cube / Wedge / Sphere (UV) / Cylinder / Cone / Torus / Capsule / Plane / Cyclorama (1 Wall) / Cyclorama (2 Walls) | Makes that shape at the middle of the scene, on the floor, and selects it. A cyclorama is a studio backdrop the figure stands in. See [Primitives](creating.md#primitives). |
 | Null | Makes an empty object: a place in the scene with nothing to draw. See [The null](creating.md#the-null). |
+| Primitive → Cube / Wedge / Sphere (UV) / Cylinder / Cone / Torus / Capsule / Plane / Cyclorama (1 Wall) / Cyclorama (2 Walls) | Makes that shape at the middle of the scene, on the floor, and selects it. A cyclorama is a studio backdrop the figure stands in. See [Primitives](creating.md#primitives). |
 | Camera | Adds a camera where the viewport is looking from, and looks through it. See [Cameras](cameras.md). |
 | Light → Point Light / Spot Light / Area Light / Sun | Adds a light to the scene, two metres from the figure and aimed at it. See [Lights](lights.md). |
 
@@ -48,7 +48,7 @@ The viewport sits on the left; the Scene panel and, under it, the side panel sit
 
 **Render** — *Render Image* (`F12`) opens the Render window on its Cycles tab and makes a Cycles render of the scene as it is now; *Show Render Window* brings an open window to the front, and opens a closed one with a fresh Cycles render (a closed window keeps no picture); *Cartoon Settings…* opens the window on its Cartoon tab, the cartoon renderer's settings — with a Cartoon render of the scene when the window was closed. See [Rendering](rendering.md) and [Cartoon Rendering](cartoon.md).
 
-**Help** — this manual (`F1`), *What's New…* (this version's release notes in their own window — the one that opens by itself the first time a new version starts, see [Privacy and Updates](privacy-updates.md#whats-new-after-an-update)), the release notes (the manual's *What's New* page, the full history), the website, the update check, and the About screens.
+**Help** — this manual (`F1`), *What's New…* (this version's release notes in their own window — the one that opens by itself the first time a new version starts, see [Privacy and Updates](privacy-updates.md#whats-new-after-an-update)), the release notes (the manual's *What's New* page, the full history), the website, the update check, *Open Log Folder* (the logs PoseStudio keeps of its sessions, see [The log](privacy-updates.md#the-log)), and the About screens.
 
 - **Tutorials** opens [Poses Step by Step](poses.md) in the manual.
 - **Support** opens a dialog with links to Discord, GitHub Discussions, bug reporting, and community@posestudio.org. Choose **Troubleshooting** to open the [Troubleshooting page](troubleshooting.md) in the manual.
@@ -72,20 +72,20 @@ While the mouse is turning a joint (`B`, `S` or `T` with a joint selected: see [
 
 ## The Scene panel
 
-Above the tabs, and always in view, the **Scene** panel lists every figure, object, light and camera in the scene as a tree, in collections you can add and rename. Click a row to select it; the eye and the picture at its right hide it in the viewport or leave it out of renders; a figure's row opens to its bones. See [The Scene Panel](scene-panel.md).
+Above the tabs, and always in view, the **Scene** panel lists every figure, object, light and camera in the scene as a tree, in collections you can add and rename. Click a row to select it; the eye, the arrow and the picture at its right hide it in the viewport, keep clicks in the viewport from selecting it, or leave it out of renders; a figure's row opens to its bones. See [The Scene Panel](scene-panel.md).
 
 ## The side panel
 
-The eight tabs sit on the panel's left edge.
+The six tabs sit on the panel's left edge.
 
+- **Properties** — the settings of whatever is selected: a figure's or an object's place, turn, scale and size (with a figure's Standing Height, in metric, imperial or PoseStudio units), a joint's rotation as three dials — Bend, Side-Side and Twist — and a light's or a camera's settings. See [The Properties Tab](properties.md) and [The joint dials](posing.md#the-joint-dials).
 - **Asset Manager** — a tree of your asset libraries and Favorites (with its folders) above a thumbnail grid, with a search field at the top. Double-clicking an asset opens it as what it is: a model or a figure is imported, a material goes on the selected surface, a pose onto the figure. See [The Asset Manager](asset-manager.md).
-- **Transform** — the figure's place and turn (or a selected object's, with its size), and the selected joint's rotation as three dials: Bend, Side-Side and Twist. See [The Transform tab](posing.md#the-transform-tab).
 - **Materials** — the selected object's materials as sliders: color, roughness, metallic, specular, opacity, the skin layers — and the overlays layered over the skin: tattoos, marks, makeup; its **Save** button saves a material to your library. See [Materials](materials.md).
 - **Materials Library** — the Asset Manager over the *Materials* folders of two libraries: the stock materials that ship with PoseStudio (*Built-In*) and the ones you saved from the Materials tab (*My PoseStudio Library*), by category, with search and Favorites folders of their own; double-click one to put it on the selected object. See [The Materials Library](asset-manager.md#the-materials-library).
 - **Soft Body Physics** — the switches and dials for the breasts', the buttocks' and the thighs' motion — on and off, their softness, the breasts' bounce and how much they squash under a limb — the switch and amount for flesh pressing together at folded knees and elbows, and the switch, Style Hold, Weight and Sway for the hair. See [The Soft Body Physics tab](posing.md#the-soft-body-physics-tab).
 - **Environment** — the lighting controls: the HDRI picker, the backdrop, exposure and tone, image-based lighting, the key light, shadows, and skin and rim accents. See [Lighting and Environment](environment.md).
-- **Lights** — the scene's light objects: point, spot, area and sun lights, added, placed and set. See [Lights](lights.md).
-- **Camera** — the scene's cameras: added, placed, and set like a real one — body and lens, focus and depth of field, exposure and white balance. See [Cameras](cameras.md).
+
+On the Properties, Materials, Soft Body Physics and Environment tabs the settings stand in **groups**: click a group's heading to fold it, and again to open it. Each tab remembers which groups you left folded.
 
 The cartoon renderer's settings are a tab of the **Render window**, beside its Cycles and AI Enhance tabs, laid out the same way: open them with **Render → Cartoon Settings…** (see [Cartoon Rendering](cartoon.md) and [The Render window](rendering.md#the-render-window)). The picture's post processing — color adjustments and grading, lens effects, bloom and film grain, which a render carries and the viewport does not show — is the Render window's [Post Processing tab](rendering.md#the-post-processing-tab).
 

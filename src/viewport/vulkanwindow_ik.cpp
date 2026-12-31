@@ -315,8 +315,8 @@ void VulkanWindow::groundFigure() {
     // lowest point (its bounds') on y = 0, in one step. Until 2026-12-01 the button did nothing
     // here, silently: it asked for the active FIGURE, which there is none of while a static model
     // is selected. A static model has no pose, so this is its model transform — no fall, and no
-    // undo entry, like its rows on the Transform tab — but it is saved with the project.
-    // (jointTransform().figure.isStatic is the Transform tab's own test for it: a static model is
+    // undo entry, like its rows on the Properties tab — but it is saved with the project.
+    // (jointTransform().figure.isStatic is the Properties tab's own test for it: a static model is
     // the selection and no figure is the posing target.)
     if (jointTransform().figure.isStatic) {
         const int sel = scene().selectedModelIndex();
@@ -583,6 +583,14 @@ void VulkanWindow::softTailModelRemoved(int index) {
     }
     if (m_softTail.figures.empty()) {
         m_softTail.timer->stop();
+    }
+}
+
+void VulkanWindow::softTailModelInserted(int index) {
+    for (SoftTailEntry& e : m_softTail.figures) {
+        if (e.figure >= index) {
+            ++e.figure;
+        }
     }
 }
 

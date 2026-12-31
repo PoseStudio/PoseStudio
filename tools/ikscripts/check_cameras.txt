@@ -1,5 +1,5 @@
 # THE VIEWS AND THE SCENE CAMERAS (vulkanwindow_camera.cpp, vulkanwindow_cameras.cpp,
-# scene/scenecamera.h; the Camera tab). The viewport looks through ONE of: the Perspective view,
+# scene/scenecamera.h; the Properties tab's camera page). The viewport looks through ONE of: the Perspective view,
 # six flat views (top / bottom / front / back / left / right) or a camera the user added — and
 # EACH REMEMBERS WHERE IT STANDS: left and come back to, a view is as it was left. A flat view
 # does not turn: it is slid (the middle button) and zoomed (the wheel), a left-drag in one does
@@ -9,10 +9,10 @@
 # `viewpick`, `viewhome`, `viewflip`, `viewdrag`, `viewwheel` are what the View list, the Home
 # button, the 9 key and the mouse do; `view` and `orbit` are the older tests' shorthands (which
 # carry the framing along, so their shots stay as they were). `camera ...` drives the cameras as
-# the Camera tab does. Read by `view` (0 perspective, 1 top, 2 bottom, 3 front, 4 back, 5 left,
+# the Properties tab's camera page does. Read by `view` (0 perspective, 1 top, 2 bottom, 3 front, 4 back, 5 left,
 # 6 right, 7 a camera), `view.<yaw|pitch|roll|distance|ortho|x|y|z|fov|aperture|exposure>`,
 # `cameras`, `camerashown`, `cameraview` and `camera.<n>.<field>` (the tab's units).
-# Run with POSESTUDIO_TAB=Camera for the `uishot`s of the tab.
+# Run with POSESTUDIO_TAB=Properties for the `uishot`s of the tab.
 
 # --- 1. As it starts: the Perspective view at its default, no camera ---
 expect view == 0
@@ -401,11 +401,20 @@ viewpick perspective
 viewhome
 expect view == 0
 
-# --- 9. The Camera tab ---
-ui pick sidepanel 0 7
+# --- 9. The camera's page of the Properties tab ---
+# Since 2026-12-30 a camera's settings are the PROPERTIES tab's page for the camera selected (in the
+# Scene panel, or by `camera show`, which selects it): the Camera tab, its list of cameras and its
+# Look Through button are gone (looking through a camera is the View list's and the Scene panel's).
+# `uivalue.properties.panel.0` is the page shown (0 nothing, 1 an object, 2 hair, 3 a light, 4 a camera).
+camera show 0
+ui pick sidepanel 0 0
 wait 5
-expect uivisible.camera.picker.0 == 1
-expect uivalue.camera.picker.0 == 0
+expect uivalue.properties.panel.0 == 4
+expect camerashown == 0
+expect uicount.camera.picker == 0
+expect uicount.camera.look == 0
+expect uicount.camera.add == 0
+expect uicount.camera.remove == 0
 # Twenty-four value rows (Transform 0-5, Camera Body & Lens 6-12, Focus & Depth of Field 13-18,
 # Exposure 19-21, White Balance & Color 22-23) and the Headlamp's four (Temperature 24, Intensity
 # 25, Specular 26, Shadow 27); no Name row, no Set from View, and no Lens Effects (the Render
@@ -414,27 +423,22 @@ expect uicount.camera.field == 28
 expect uicount.camera.name == 0
 expect uicount.camera.fromview == 0
 expect uicount.camera.manual == 0
-ui pick camera.picker 0 2
+# Another camera selected shows ITS settings; looking through it is the View list's.
+camera show 2
+wait 3
 expect camerashown == 2
 expect cameraview == -1
-expect uivalue.camera.look.0 == 0
-# LOOK THROUGH switches the viewport to the camera shown; pressed again it does nothing.
-ui click camera.look 0
+expect uivalue.properties.panel.0 == 4
+expect uivalue.camera.field.3 == camera.2.turn
+viewpick camera 2
 expect view == 7
 expect cameraview == 2
 wait 3
-expect uivalue.camera.look.0 == 1
-ui click camera.look 0
-expect view == 7
-expect cameraview == 2
-wait 3
-expect uivalue.camera.look.0 == 1
-# (The way back is the View list.)
+expect camerashown == 2
 ui pick viewport.view 0 0
 expect view == 0
+camera show 0
 wait 3
-expect uivalue.camera.look.0 == 0
-ui pick camera.picker 0 0
 # Transform (the first group): the camera's place and angles.
 expect uivalue.camera.field.3 == camera.0.turn
 ui set camera.field 1 150
@@ -496,14 +500,16 @@ wait 3
 expect uivalue.camera.whitebalance.0 == -1
 ui pick camera.whitebalance 0 3
 expect camera.0.temperature == 5500
-ui click camera.add 0
+camera add
 expect cameras == 4
 expect camera.3.number == 4
 expect view == 7
 expect cameraview == 3
 wait 5
+expect camerashown == 3
+expect uivalue.properties.panel.0 == 4
 uishot 20_camera_tab
-ui click camera.remove 0
+camera remove 3
 expect cameras == 3
 expect view == 0
 undo
@@ -702,7 +708,11 @@ shot 34_cartoon_cel_on
 expect shot.fromref > 1
 shade 0
 wait 3
-# The tab: the Headlamp group's controls and their greying.
+# The tab: the Headlamp group's controls and their greying. (The Properties tab edits the camera
+# SELECTED, and `select -1` above cleared the selection: camera 3 is selected again.)
+camera show 3
+wait 3
+expect camerashown == 3
 ui pick camera.headlamp 0 2
 wait 3
 expect camera.3.headlamp == 2
@@ -811,7 +821,7 @@ camera 4 x 120
 camera 4 y 150
 camera 4 z 70
 camera aim 4
-ui pick camera.picker 0 4
+camera show 4
 wait 3
 expect camerashown == 4
 expect camera.4.bulb == 0

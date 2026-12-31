@@ -489,6 +489,19 @@ bool VulkanWindow::scriptDocumentMetric(const QString& name, double& value, bool
         value = isProjectDirty() ? 1.0 : 0.0;
         return true;
     }
+    if (name.compare(QLatin1String("parkedmodels"), Qt::CaseInsensitive) == 0) {
+        value = static_cast<double>(parkedModelCount()); // deleted models the history keeps alive for Undo
+        return true;
+    }
+    if (name.compare(QLatin1String("hover"), Qt::CaseInsensitive) == 0 ||
+        name.compare(QLatin1String("hovermodel"), Qt::CaseInsensitive) == 0) {
+        // THE HOVER HIGHLIGHT: the hovered joint's bone index / its figure's model index (-1: none).
+        int model = -1;
+        int bone = -1;
+        scene().hoverJoint(model, bone);
+        value = name.compare(QLatin1String("hover"), Qt::CaseInsensitive) == 0 ? bone : model;
+        return true;
+    }
     if (name.compare(QLatin1String("hairshading"), Qt::CaseInsensitive) == 0) {
         // 1 while a fitted hair's shading is being baked or waited for (VulkanWindow::syncHairShade).
         value = hairShadePending() ? 1.0 : 0.0;
@@ -1058,12 +1071,17 @@ bool VulkanWindow::scriptUiMetric(const QString& name, double& value, bool& mine
     // `selstyle.joint.<r|g|b|opacity>` — the color as display bytes (0-255), the opacity in percent.
     if (name.startsWith(QLatin1String("selstyle."), Qt::CaseInsensitive)) {
         const QStringList part = name.toLower().split(QLatin1Char('.'));
-        if (part.size() == 3 && (part[1] == QLatin1String("outline") || part[1] == QLatin1String("joint"))) {
+        if (part.size() == 3 && (part[1] == QLatin1String("outline") || part[1] == QLatin1String("joint") ||
+                                 part[1] == QLatin1String("hover"))) {
             const bool       outline = part[1] == QLatin1String("outline");
-            const glm::vec3& linear = outline ? m_selectionStyle.outlineColor : m_selectionStyle.jointColor;
+            const bool       hover = part[1] == QLatin1String("hover"); // (the hover highlight: `selstyle.hover.*`)
+            const glm::vec3& linear = outline ? m_selectionStyle.outlineColor
+                                              : hover ? m_selectionStyle.hoverColor : m_selectionStyle.jointColor;
             const auto displayByte = [](float c) { return std::round(colorcurves::linearToSrgb(c) * 255.0f); };
             if (part[2] == QLatin1String("opacity")) {
-                value = std::round((outline ? m_selectionStyle.outlineOpacity : m_selectionStyle.jointOpacity) * 100.0f);
+                value = std::round((outline ? m_selectionStyle.outlineOpacity
+                                            : hover ? m_selectionStyle.hoverOpacity : m_selectionStyle.jointOpacity) *
+                                   100.0f);
                 return true;
             }
             const int channel = channelIndex(part[2]);
@@ -1260,6 +1278,29 @@ bool VulkanWindow::scriptFoldMetric(const QString& key, const Armature& arm, int
 /// body's readings and fold contact's through their own functions above).
 bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
     IkScript&       s = *m_script;
+    if (name.startsWith(QLatin1String("dims."), Qt::CaseInsensitive)) {
+        // (The Properties tab's Dimensions group, in METRES: dims.x / dims.y / dims.z the
+        // selection's width / height / length, dims.standing a figure's standing height,
+        // dims.editable 1 for a static model's. Unknown with nothing measurable selected.)
+        const ObjectDimensions dims = objectDimensions();
+        const QString          which = name.mid(5).toLower();
+        if (!dims.valid) {
+            return false;
+        }
+        if (which == QLatin1String("x") || which == QLatin1String("y") || which == QLatin1String("z")) {
+            value = dims.size[which.at(0).unicode() - 'x'];
+            return true;
+        }
+        if (which == QLatin1String("standing") && dims.hasStanding) {
+            value = dims.standingHeight;
+            return true;
+        }
+        if (which == QLatin1String("editable")) {
+            value = dims.editable ? 1.0 : 0.0;
+            return true;
+        }
+        return false;
+    }
     if (name.startsWith(QLatin1String("figure."), Qt::CaseInsensitive)) {
         // (The Figure group's rows: a posable figure's, or a selected STATIC model's — a splat
         // scene, an OBJ — which has no armature.)
@@ -1272,7 +1313,8 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
             float       value;
         } rows[] = {
             {"x", fig.x},         {"y", fig.y},           {"z", fig.z},              {"turn", fig.turnDeg},
-            {"tip", fig.tipDeg},  {"tilt", fig.tiltDeg},  {"scale", fig.scalePct},   {"static", fig.isStatic ? 1.0f : 0.0f},
+            {"tip", fig.tipDeg},  {"tilt", fig.tiltDeg},  {"scale", fig.scalePct[0]},   {"static", fig.isStatic ? 1.0f : 0.0f},
+            {"scalex", fig.scalePct[0]}, {"scaley", fig.scalePct[1]}, {"scalez", fig.scalePct[2]},
         };
         for (const auto& row : rows) {
             if (fig.valid && which == QLatin1String(row.name)) {
@@ -1534,6 +1576,12 @@ bool VulkanWindow::scriptFigureMetric(const QString& name, double& value) {
                                               arm->highlightedWithSelection(bone))
                     ? 1.0
                     : 0.0;
+    } else if (key == QLatin1String("hoverlit") && bone >= 0) {
+        // THE HOVER HIGHLIGHT: 1 when that bone's flesh is lit by it (the hovered joint, its twin,
+        // and what lights with it); `hoverbone.<bone>`: 1 when the hovered joint IS that bone.
+        value = arm->hoveredWith(bone) ? 1.0 : 0.0;
+    } else if (key == QLatin1String("hoverbone") && bone >= 0) {
+        value = arm->hoverBone() == bone ? 1.0 : 0.0;
     } else if (key == QLatin1String("movedxz") && bone >= 0) {
         const std::size_t b = static_cast<std::size_t>(bone);
         if (b >= s.pressPositions.size()) {

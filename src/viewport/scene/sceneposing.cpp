@@ -5,7 +5,7 @@
  * @file sceneposing.cpp
  * @brief Scene's posing API: thin forwarders to the ACTIVE figure (Scene::figureModel) for
  *        FK/IK posing, the transform dials, the Shift+click group, pins, the pose utilities,
- *        grounding, the soft body, and the pose snapshot + file — and the Transform tab's rows
+ *        grounding, the soft body, and the pose snapshot + file — and the Properties tab's Transform rows
  *        for a STATIC model (its place, turn and scale off its model transform).
  *
  * A translation unit of Scene (no header of its own) so scene.cpp stays the rendering
@@ -18,6 +18,7 @@
 #include "scene.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "ikmath.h"
 #include "model.h"
@@ -33,22 +34,20 @@ void Scene::nudgeSelectedBone(const glm::vec3& deltaEulerDegrees) {
 
 namespace {
 
-// A STATIC model's transform as the Transform tab's rows read it: translation, (turn, tip,
+// A STATIC model's transform as the Properties tab's Transform rows read it: translation, (turn, tip,
 // tilt) by the figure's own convention (Armature::figureRotationDeg: "YXZ", the tilt shown as the
-// negative roll), and the uniform scale — the rotation read on the branch nearest the one the model
-// last showed (Model::staticRotationShown), which it updates (eulerFromMatrixNear: a Tip past 90
-// reads on, it does not flip the other two by 180).
-void decomposeStaticTransform(const Model& model, glm::vec3& translation, glm::vec3& turnTipTilt, float& scale) {
+// negative roll), and the scale along the model's own X, Y and Z (M = T · R · S: each column's
+// length) — the rotation read on the branch nearest the one the model last showed
+// (Model::staticRotationShown), which it updates (eulerFromMatrixNear: a Tip past 90 reads on, it
+// does not flip the other two by 180).
+void decomposeStaticTransform(const Model& model, glm::vec3& translation, glm::vec3& turnTipTilt, glm::vec3& scale) {
     const glm::mat4& m = model.transform();
     const glm::vec3  shown = model.staticRotationShown();
     translation = glm::vec3(m[3]);
     glm::mat3 rot(m);
-    scale = glm::length(rot[0]);
-    if (scale < 1e-8f) {
-        scale = 1.0f;
-    }
     for (int c = 0; c < 3; ++c) {
         const float len = glm::length(rot[c]);
+        scale[c] = len > 1e-8f ? len : 1.0f;
         if (len > 1e-8f) {
             rot[c] /= len;
         }
@@ -76,10 +75,10 @@ std::vector<int> dialJointsOfSelection(const Armature& arm) {
     return joints;
 }
 
-glm::mat4 composeStaticTransform(const glm::vec3& translation, const glm::vec3& turnTipTilt, float scale) {
+glm::mat4 composeStaticTransform(const glm::vec3& translation, const glm::vec3& turnTipTilt, const glm::vec3& scale) {
     glm::mat4 m(eulerMatrix(glm::vec3(turnTipTilt.y, turnTipTilt.x, -turnTipTilt.z), "YXZ"));
     for (int c = 0; c < 3; ++c) {
-        m[c] *= scale;
+        m[c] *= scale[c];
     }
     m[3] = glm::vec4(translation, 1.0f);
     return m;
@@ -101,16 +100,83 @@ const Model* Scene::selectedStaticModel() const {
     return const_cast<Scene*>(this)->selectedStaticModel();
 }
 
-bool Scene::setFigureScalePct(float pct) {
+bool Scene::setFigureScalePct(int axis, float pct) {
+    if (axis < -1 || axis > 2) {
+        return false;
+    }
+    // A FIGURE's Scale is one value for all three axes (Model::setFigureScale: about the point
+    // between her soles), whatever the axis asked.
+    if (Model* fig = figureModel(); fig != nullptr && fig->armature().figureRoot() >= 0) {
+        return fig->setFigureScale(pct / 100.0f);
+    }
     Model* model = selectedStaticModel();
     if (model == nullptr) {
         return false;
     }
-    glm::vec3 t, rot;
-    float     scale;
+    glm::vec3 t, rot, scale;
     decomposeStaticTransform(*model, t, rot, scale);
-    model->setTransform(composeStaticTransform(t, rot, std::max(0.01f, pct / 100.0f)));
+    const float s = std::max(0.01f, pct / 100.0f);
+    if (axis < 0) {
+        scale = glm::vec3(s); // (all three: the scripts' `scale <percent>`)
+    } else {
+        scale[axis] = s;
+    }
+    model->setTransform(composeStaticTransform(t, rot, scale));
     return true;
+}
+
+bool Scene::setStaticSize(int axis, float metres) {
+    Model* model = selectedStaticModel();
+    glm::vec3 lo, hi;
+    if (model == nullptr || model->isNull() || axis < 0 || axis > 2 || !model->localBounds(lo, hi)) {
+        return false;
+    }
+    const float extent = hi[axis] - lo[axis];
+    if (!(extent > 1e-6f) || !(metres > 0.0f)) {
+        return false; // (a flat side — a plane's thickness — has no size to scale to)
+    }
+    glm::vec3 t, rot, scale;
+    decomposeStaticTransform(*model, t, rot, scale);
+    scale[axis] = std::max(1e-4f, metres / extent);
+    model->setTransform(composeStaticTransform(t, rot, scale));
+    return true;
+}
+
+ObjectDimensions Scene::selectedDimensions() const {
+    ObjectDimensions out;
+    const int        selected = selectedModelIndex();
+    if (selected < 0) {
+        return out;
+    }
+    if (const Model* model = selectedStaticModel()) {
+        glm::vec3 lo, hi;
+        if (model->isNull() || !model->localBounds(lo, hi)) {
+            return out;
+        }
+        glm::vec3 t, rot, scale;
+        decomposeStaticTransform(*model, t, rot, scale);
+        out.valid = true;
+        out.editable = true;
+        for (int a = 0; a < 3; ++a) {
+            out.size[a] = (hi[a] - lo[a]) * scale[a];
+        }
+        return out;
+    }
+    const Model* fig = figureModel();
+    if (fig == nullptr || selected != activeFigureIndex()) {
+        return out; // (a fitted hair is the selection: it is hers, and has no size of its own)
+    }
+    // Her own axes: the vertical, and her lateral and forward turned by her Turn alone.
+    const float     turn = glm::radians(fig->armature().figureRotationDeg().x);
+    const glm::vec3 axes[3] = {glm::vec3(std::cos(turn), 0.0f, -std::sin(turn)), glm::vec3(0.0f, 1.0f, 0.0f),
+                               glm::vec3(std::sin(turn), 0.0f, std::cos(turn))};
+    if (!fig->posedDimensions(axes, out.size)) {
+        return out;
+    }
+    out.valid = true;
+    out.hasStanding = true;
+    out.standingHeight = fig->standingHeight();
+    return out;
 }
 
 JointTransform Scene::selectedJointTransform() const {
@@ -120,10 +186,10 @@ JointTransform Scene::selectedJointTransform() const {
         // A STATIC model selected (an OBJ, a splat scene): its place, orientation and scale off
         // its model transform, the rows the Figure group shows for a figure.
         if (const Model* model = selectedStaticModel()) {
-            glm::vec3 t, rot;
-            float     scale;
+            glm::vec3 t, rot, scale;
             decomposeStaticTransform(*model, t, rot, scale);
-            out.figure = {true, t.x * 100.0f, t.y * 100.0f, t.z * 100.0f, rot.x, rot.y, rot.z, scale * 100.0f, true};
+            out.figure = {true, t.x * 100.0f, t.y * 100.0f, t.z * 100.0f, rot.x, rot.y, rot.z,
+                          {scale.x * 100.0f, scale.y * 100.0f, scale.z * 100.0f}, true, model->isNull()};
         }
         return out;
     }
@@ -132,7 +198,8 @@ JointTransform Scene::selectedJointTransform() const {
         // The figure's place and heading: valid with any posable figure, a joint selected or not.
         const glm::vec3 at = arm.figurePosition() * 100.0f;
         const glm::vec3 rot = arm.figureRotationDeg();
-        out.figure = {true, at.x, at.y, at.z, rot.x, rot.y, rot.z};
+        const float     scale = fig->figureScale() * 100.0f;
+        out.figure = {true, at.x, at.y, at.z, rot.x, rot.y, rot.z, {scale, scale, scale}};
     }
     const int joint = arm.dialJoint(arm.highlightBone());
     if (joint < 0) {
@@ -191,8 +258,7 @@ bool Scene::setFigurePosition(int axis, float cm) {
         return false;
     }
     if (Model* model = selectedStaticModel()) {
-        glm::vec3 t, rot;
-        float     scale;
+        glm::vec3 t, rot, scale;
         decomposeStaticTransform(*model, t, rot, scale);
         t[axis] = cm / 100.0f;
         model->setTransform(composeStaticTransform(t, rot, scale));
@@ -213,8 +279,7 @@ bool Scene::setFigureRotationDeg(int axis, float degrees) {
         return false;
     }
     if (Model* model = selectedStaticModel()) {
-        glm::vec3 t, rot;
-        float     scale;
+        glm::vec3 t, rot, scale;
         decomposeStaticTransform(*model, t, rot, scale);
         rot[axis] = degrees;
         model->setStaticRotationShown(rot); // (the branch asked for, not the one read)
@@ -539,6 +604,43 @@ void Scene::restoreSelection(int primary, const std::vector<int>& secondaries) {
     if (Model* fig = figureModel()) {
         fig->restoreSelection(primary, secondaries);
     }
+}
+
+bool Scene::setHoverJoint(int model, int bone) {
+    bool changed = false;
+    for (std::size_t m = 0; m < m_models.size(); ++m) {
+        if (m_models[m]) {
+            changed |= m_models[m]->setHoverBone(static_cast<int>(m) == model ? bone : -1);
+        }
+    }
+    return changed;
+}
+
+bool Scene::hoverJoint(int& model, int& bone) const {
+    for (std::size_t m = 0; m < m_models.size(); ++m) {
+        if (m_models[m] && m_models[m]->hoverBone() >= 0) {
+            model = static_cast<int>(m);
+            bone = m_models[m]->hoverBone();
+            return true;
+        }
+    }
+    model = -1;
+    bone = -1;
+    return false;
+}
+
+bool Scene::hoverJointAt(float px, float py, float vpW, float vpH, const Camera& camera) {
+    int       model = -1;
+    int       bone = -1;
+    glm::vec3 grab(0.0f);
+    if (pickBoneAt(px, py, vpW, vpH, camera, model, bone, grab)) {
+        // (What the click would SELECT: the head for a bone of the face rig, the hand for a carpal.)
+        bone = m_models[static_cast<std::size_t>(model)]->posingBoneOf(bone);
+    } else {
+        model = -1;
+        bone = -1;
+    }
+    return setHoverJoint(bone >= 0 ? model : -1, bone);
 }
 
 } // namespace pose

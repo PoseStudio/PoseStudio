@@ -193,7 +193,8 @@ expect backdrop.on == 1
 # `environment.gradientstop` 0 / 1), the Angle (its dial, `turnTo`, and its box,
 # `environment.dial 11`) and the Center (`environment.dial 12`, `13`). The frame is read off the
 # shots along their top row, `shot.px.<channel>.<x%>.<y%>`, above the figure's head. The tab is
-# brought forward for the rows' visibility (`uivisible`).
+# brought forward for the rows' visibility (`uivisible`) — the side panel's sixth tab (Properties,
+# Asset Manager, Materials, Materials Library, Soft Body Physics, Environment).
 ui pick sidepanel 0 5
 view home
 backdrop none

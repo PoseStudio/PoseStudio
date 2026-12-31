@@ -67,7 +67,7 @@ bool Armature::beginFigureMove() {
     m_movePins.clear();
     m_moveLimbs.clear();
     m_moveHeld = false;
-    const float floorModel = -m_transform[3][1]; // the floor's height in model space
+    const float floorModel = floorInModel(); // the floor's height in model space
     m_moveFloor.assign(n, -1.0e9f);
     for (std::size_t b = 0; b < n; ++b) {
         if (m_jointSolver->isAncestorOrSelf(root, static_cast<int>(b))) { // (a joint of the body: it rides)

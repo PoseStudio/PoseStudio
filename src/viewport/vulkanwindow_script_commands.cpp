@@ -31,6 +31,7 @@
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
 #include "scene/ik/ikrig.h"
+#include "scene/model.h"
 #include "scene/scene.h"
 #include "vulkanwindow_script_detail.h"
 
@@ -100,7 +101,7 @@ ScriptFlow VulkanWindow::scriptCameraCommand(const QString& cmd, const QStringLi
         scriptView(w);
     } else if (command.is("camera", 2)) {
         // camera add | remove <n> | show <n> | look <n> | aim <n> | focus <n> |
-        // settle | <n> <field> <value>: THE SCENE CAMERAS (the Camera tab), each as its control
+        // settle | <n> <field> <value>: THE SCENE CAMERAS (the Properties tab's camera page), each as its control
         // does it — see scriptCamera.
         scriptCamera(w);
     } else if (command.is("create", 2)) {
@@ -200,7 +201,7 @@ ScriptFlow VulkanWindow::scriptPoseCommand(const QString& cmd, const QStringList
         }
     } else if (command.is("move", 4)) {
         // move <dx> <dy> <dz>: the whole figure moved by that, in world centimetres (the
-        // Transform tab's Figure group: her left, up, forward), one undoable edit.
+        // Properties tab's Transform group: her left, up, forward), one undoable edit.
         if (beginJointTransformEdit()) {
             const JointTransform::Figure fig = jointTransform().figure;
             setFigurePosition(0, fig.x + num(1));
@@ -210,14 +211,39 @@ ScriptFlow VulkanWindow::scriptPoseCommand(const QString& cmd, const QStringList
         } else {
             say("[ikscript]   move refused (a drag owns the pose)\n");
         }
-    } else if (command.is("scale", 2)) {
-        // scale <percent>: a STATIC model's uniform scale (the Figure group's Scale row; a
-        // figure keeps her own size).
+    } else if (command.is("scale", 4)) {
+        // scale <x%> <y%> <z%>: a STATIC model's scale along its own X, Y and Z (the Properties
+        // tab's three Scale rows); for a figure, her Scale (the last value set: uniform).
         if (beginJointTransformEdit()) {
-            setFigureScale(num(1));
+            setFigureScale(0, num(1));
+            setFigureScale(1, num(2));
+            setFigureScale(2, num(3));
             endJointTransformEdit();
         } else {
             say("[ikscript]   scale refused (a drag owns the pose)\n");
+        }
+    } else if (command.is("scale", 2)) {
+        // scale <percent>: a STATIC model's scale, the same on all three axes — or the FIGURE's
+        // Scale (Model::setFigureScale: one value, about the point between her soles).
+        if (beginJointTransformEdit()) {
+            setFigureScale(-1, num(1));
+            endJointTransformEdit();
+        } else {
+            say("[ikscript]   scale refused (a drag owns the pose)\n");
+        }
+    } else if (command.is("size", 3)) {
+        // size <x|y|z> <metres>: a STATIC model's size along its own axis (the Dimensions group's
+        // Width / Height / Length: its scale on that axis).
+        const QString axisWord = w[1].toLower();
+        const int     axis = axisWord == QLatin1String("x") ? 0 : axisWord == QLatin1String("y") ? 1 : axisWord == QLatin1String("z") ? 2 : -1;
+        if (axis < 0) {
+            return ScriptFlow::Malformed;
+        }
+        if (beginJointTransformEdit()) {
+            setObjectSize(axis, num(2));
+            endJointTransformEdit();
+        } else {
+            say("[ikscript]   size refused (a drag owns the pose)\n");
         }
     } else if (command.is("turn", 2) || command.is("tip", 2) || command.is("tilt", 2)) {
         // turn / tip / tilt <degrees>: the whole figure's rotation about the vertical, about
@@ -607,6 +633,41 @@ ScriptFlow VulkanWindow::scriptGestureCommand(const QString& cmd, const QStringL
                 picked >= 0 && arm ? arm->boneName(static_cast<std::size_t>(picked)).c_str() : "nothing");
             requestUpdate();
         }
+    } else if (command.is("hover", 2)) {
+        // hover <bone>[@share] [dxPx dyPx] | hover px <x%> <y%> | hover off: THE HOVER HIGHLIGHT as
+        // the pointer resting at that bone's pixel (or at that place of the view) makes it — the
+        // window's own pick, with no button and nothing selected — or taken away. A real pointer
+        // never lights anything in a scripted run. `hover` / `hoverbone.<bone>` / `hoverlit.<bone>`.
+        QPointF    px;
+        const bool byPixel = w[1].compare(QLatin1String("px"), Qt::CaseInsensitive) == 0;
+        bool       aimed = false;
+        if (byPixel) {
+            px = QPointF(num(2) * 0.01 * width(), num(3) * 0.01 * height());
+            aimed = true;
+        } else if (w[1].compare(QLatin1String("off"), Qt::CaseInsensitive) != 0) {
+            // (The by-name pixel lookup SELECTS the bone: the selection is put back — a hover selects nothing.)
+            const Armature*        before = scene().figureArmature();
+            const int              prevPrimary = before != nullptr ? before->selectedBone() : -1;
+            const std::vector<int> prevGroup = scene().groupBones();
+            if (scriptPixelOf(w[1], px)) {
+                scene().restoreSelection(prevPrimary, prevGroup);
+                px += QPointF(num(2), num(3));
+                aimed = true;
+            }
+        }
+        if (!aimed) {
+            clearJointHover();
+            say("[ikscript]   hover: off\n");
+        } else {
+            hoverJointAt(px);
+            int model = -1;
+            int bone = -1;
+            scene().hoverJoint(model, bone);
+            const Model* figure = model >= 0 ? scene().modelOrNull(model) : nullptr;
+            say("[ikscript]   hover at px(%.0f %.0f): %s\n", px.x(), px.y(),
+                figure != nullptr && bone >= 0 ? figure->armature().boneName(static_cast<std::size_t>(bone)).c_str() : "nothing");
+        }
+        requestUpdate();
     } else if (command.is("press", 2) || command.is("cpress", 2) || command.is("spress", 2)) {
         return scriptPress(cmd, w);
     } else if (command.is("dragbreast", 7)) {
@@ -1074,7 +1135,7 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
         emit uiActionRequested(w[1].toLower(), w[2], w.size() > 3 ? w[3].toInt() : 0, w.size() > 4 ? w[4].toDouble() : 0.0,
                                w.size() > 4 ? w.mid(4).join(QLatin1Char(' ')) : QString());
         scriptSayUiProblem("ui");
-    } else if (command.is("outlinestyle", 3) || command.is("jointstyle", 3)) {
+    } else if (command.is("outlinestyle", 3) || command.is("jointstyle", 3) || command.is("hoverstyle", 3)) {
         // outlinestyle <rrggbb> <opacity%> / jointstyle <rrggbb> <opacity%>: the selection
         // outline's / the joint highlight's color (hex, no #: a # begins a comment) and opacity,
         // as Preferences → Selection hands them to the viewport — nothing is stored.
@@ -1083,6 +1144,8 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
             say("[ikscript]   %s: '%s' is no rrggbb color\n", qPrintable(cmd), qPrintable(w[1]));
         } else if (cmd == QLatin1String("outlinestyle")) {
             setSelectionOutline(color, static_cast<float>(num(2) / 100.0));
+        } else if (cmd == QLatin1String("hoverstyle")) {
+            setJointHover(color, static_cast<float>(num(2) / 100.0)); // (the hover highlight's)
         } else {
             setJointHighlight(color, static_cast<float>(num(2) / 100.0));
         }
@@ -1122,7 +1185,7 @@ ScriptFlow VulkanWindow::scriptUiCommand(const QString& cmd, const QStringList& 
     } else if (command.is("uishot", 2)) {
         // uishot <name>: ui/<name>.png of the application's widgets — the side tabs (start on
         // one with POSESTUDIO_TAB=<title>); in a folder of its own, beside the viewport's shots
-        // and out of their contact sheet. The Transform tab is brought up to date first: it
+        // and out of their contact sheet. The Properties tab is brought up to date first: it
         // follows the rendered frame, and the script does not wait for one here.
         // An environment bake in flight is waited for first, as for a `shot`: the Environment
         // tab's caption and its key-light rows follow what has LANDED (scriptAwaitEnvironment).

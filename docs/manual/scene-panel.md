@@ -1,6 +1,6 @@
 # The Scene Panel
 
-The **Scene** panel lists everything that is in the scene — every figure, object, Gaussian splat scene, light, camera and null — as a tree. It sits above the side panel's tabs and is always there, whichever tab is in front. Use it to see what the scene holds, to select a thing by its name, to organize the scene into **collections**, and to hide things: in the viewport, in renders, or both.
+The **Scene** panel lists everything that is in the scene — every figure, object, Gaussian splat scene, light, camera and null — as a tree. It sits above the side panel's tabs and is always there, whichever tab is in front. Use it to see what the scene holds, to select a thing by its name, to organize the scene into **collections**, to hide things — in the viewport, in renders, or both — and to keep things from being selected by a stray click.
 
 Drag the divider between the panel and the tabs to make it taller or shorter. Its height is remembered between sessions.
 
@@ -28,9 +28,9 @@ Click a row to select what it stands for, exactly as a click in the viewport wou
 
 - a **figure**, an **object**, a **splat** scene or a **hair** is selected and outlined in the viewport, and the Materials tab shows its materials;
 - a **null** is selected, and its cross in the viewport turns orange;
-- a **light** is selected, and the Lights tab shows it;
-- a **camera** is shown on the Camera tab. To look through it, right-click its row and choose **Look Through**;
-- a **bone** selects that joint of its figure, ready for the Transform tab's dials and for `B` / `S` / `T`;
+- a **light** is selected, and the [Properties](properties.md) tab shows its settings;
+- a **camera** is selected, and the Properties tab shows its settings. To look through it, right-click its row and choose **Look Through**;
+- a **bone** selects that joint of its figure — exactly the bone of the row, also where a click in the viewport would take another (see [A figure's bones](#a-figures-bones)) — its dials on the Properties tab, ready for `B` / `S` / `T`;
 - a **collection** selects nothing in the scene.
 
 It works the other way round too: whatever you select in the viewport, or on a tab, is the selected row in the panel. A joint clicked in the viewport is shown among its figure's bones when the figure's row is open.
@@ -50,11 +50,11 @@ Several rows can be selected at once, as in a file browser:
 
 With several rows selected:
 
-- a click on the **eye** or the **picture** of one of them switches all of them, in one undo step (a click on the switch of a row that is not selected switches that row alone);
+- a click on the **eye**, the **arrow** or the **picture** of one of them switches all of them, in one undo step (a click on the switch of a row that is not selected switches that row alone);
 - **dragging** one of them takes the others along, in the order they are listed — objects with objects, collections with collections;
 - `Delete`, and the right-click menu's entries, go for all of them.
 
-The scene itself still has one selected thing: the row you clicked last. It is the one outlined in the viewport and shown on the tabs. The exception is **bones**: several bone rows of one figure are that figure's joint group, exactly as if you had Shift-clicked the joints in the viewport — the Transform tab's dials turn them together, and joints you Shift-click in the viewport are selected rows here. (Finger and toe joints are posed alone and join no group.)
+The scene itself still has one selected thing: the row you clicked last. It is the one outlined in the viewport and shown on the tabs. The exception is **bones**: several bone rows of one figure are that figure's joint group, exactly as if you had Shift-clicked the joints in the viewport — the joint dials turn them together, and joints you Shift-click in the viewport are selected rows here. (Finger and toe joints are posed alone and join no group.)
 
 Selecting something in the viewport or on a tab replaces the panel's selection with that one row. Closing a row lets go of the selected rows inside it.
 
@@ -86,14 +86,14 @@ The list at the panel's top chooses how each collection's rows are listed:
 
 ## Hiding things
 
-Every object and every collection has two switches at the right of its row:
+Every object and every collection has three switches at the right of its row: the eye, the arrow and the picture. Two of them hide things:
 
 | Switch | What it does |
 | --- | --- |
 | The **eye** | Shows or hides it in the viewport. A hidden figure or object is not drawn, casts no shadow and cannot be clicked. A hidden light does not light the viewport and has no marker; a hidden camera has no marker. |
 | The **picture** | Includes it in renders, or leaves it out. An object left out is in no Cycles or Cartoon render; a light left out lights none. |
 
-The two are separate. Hide a figure in the viewport to work on what is behind it, and it is still in the render; leave a stand-in object out of renders, and it is still there to pose against. The right-click menu has the same switches as **Hide in Viewport** / **Show in Viewport** and **Leave Out of Renders** / **Include in Renders**.
+The two are separate. Hide a figure in the viewport to work on what is behind it, and it is still in the render; leave a stand-in object out of renders, and it is still there to pose against. The right-click menu has the same switches as **Hide in Viewport** / **Show in Viewport** and **Leave Out of Renders** / **Include in Renders**. (The arrow, between them, is [Keeping things from being selected](#keeping-things-from-being-selected).)
 
 A collection's switches go for everything in it. What is hidden by its collection keeps its own switches as they were — its row is dimmed — so showing the collection again brings everything back as you had it. A hair is hidden with its figure.
 
@@ -101,11 +101,22 @@ A camera has an eye and no picture: a camera is never part of a render, and a re
 
 The **Rendered** shading mode is a view of the viewport: it shows what the eye shows. The Render window's renders follow the picture.
 
+## Keeping things from being selected
+
+The **arrow**, between the eye and the picture, says whether a click in the viewport may select the row's object. Click it and the arrow is struck out: the object is drawn and rendered as before, but the pointer passes over it. A click there selects what is behind it, or nothing; none of its joints is taken or lit under the pointer; a light's or a camera's marker cannot be clicked or dragged.
+
+Use it for whatever you keep clicking by accident: a set or a cyclorama behind the figure, a second figure you have finished posing, a light whose marker sits in front of her face.
+
+- The object can still be selected **by its row**, and everything then works as usual: its tabs, its dials, `Delete`. Only the viewport's clicks pass over it.
+- A collection's arrow goes for everything in it, each object keeping its own, as with the eye. A hair follows its figure.
+- A camera has an arrow too (its marker).
+- The right-click menu has it as **Make Unselectable in Viewport** / **Make Selectable in Viewport**. It is an undo step, and a project saves it.
+
 ## A figure's bones
 
-Open a figure's row to see its skeleton as a tree — the hips, and under them the spine, the legs, the arms, each joint under the one it hangs from. Click a bone to select that joint. It is the same selection a click on the figure makes, so the joint is highlighted in the viewport and the Transform tab shows its dials. This is the way to reach a joint that is hard to click: a toe, a finger joint, a bone hidden behind another part. `Ctrl` + click or `Shift` + click more bones of the same figure to select several joints together, as Shift-clicking them in the viewport does. To see the whole skeleton at once, right-click the figure's row and choose **Expand All**.
+Open a figure's row to see its skeleton as a tree — the hips first, and under them the spine, the legs, the arms, each joint under the one it hangs from. (The figure's row itself stands for the whole figure: there is no second row for the figure above the hips.) Click a bone to select that joint: it is highlighted in the viewport and the Properties tab shows its dials. This is the way to reach a joint that is hard to click: a toe, a finger joint, a bone hidden behind another part. `Ctrl` + click or `Shift` + click more bones of the same figure to select several joints together, as Shift-clicking them in the viewport does. To see the whole skeleton at once, right-click the figure's row and choose **Expand All**.
 
-A row of the face rig selects the head, and a row of the hand's or the foot's own small bones selects the hand or the foot, as a click on them does.
+A bone's row selects **that bone**, even one the viewport never selects by itself. A click on the face takes the head and a click on the palm takes the hand, because the face's own bones (the eyes, the jaw, the lips, the brows) and the small bones inside the hand and the foot are not what you want to drag. Their rows are how you reach them: select an eye or the jaw here and turn it with the Properties tab's dials or with `B` / `S` / `T`. Dragging in the viewport while such a bone is selected still moves the head, the hand or the foot it belongs to, and a pin (`P`) goes on that part.
 
 Bones are listed for finding and selecting joints. They have no switches, and they cannot be renamed or moved.
 
@@ -116,9 +127,10 @@ Bones are listed for finding and selecting joints. They have no switches, and th
 | **Look Through** | (A camera.) Switches the viewport to that camera. |
 | **Rename** | Edits the row's name. |
 | **Hide in Viewport** / **Show in Viewport** | The row's eye. |
+| **Make Unselectable in Viewport** / **Make Selectable in Viewport** | The row's arrow. |
 | **Leave Out of Renders** / **Include in Renders** | The row's picture. |
 | **New Collection** | Adds a collection, after the last one. |
-| **Delete** | Removes the object, light or camera from the scene, as the `Delete` key in the viewport does. Deleting a model cannot be undone. |
+| **Delete** | Removes the object, light or camera from the scene, as the `Delete` key in the viewport does. `Ctrl+Z` brings it back. |
 | **Delete Collection** | Removes the collection; its contents move into the first collection. |
 | **Expand All** / **Collapse All** | Opens or closes the row you right-clicked and everything under it, all the way down: a collection with its figures and their bones, a figure with its whole skeleton, a bone with the joints below it. Nothing else in the list changes. Right-click the empty part of the list to open or close everything. |
 
@@ -130,7 +142,9 @@ With the panel focused, `Delete` deletes the selected rows and `F2` renames the 
 
 Adding, renaming, moving and deleting a collection, moving a row, and every switch are undo steps (`Ctrl+Z`), in the same history as everything else.
 
-A [project file](project-files.md) saves the collections, where everything is filed, the names you gave, and both switches of every row. A project from an earlier version opens with everything in one collection, shown and in renders.
+**Deleting can be undone too.** Delete a figure, an object, a null, a light or a camera — here or with `Delete` in the viewport — and `Ctrl+Z` puts it back exactly as it was: its pose, its place and size, its material changes, the hair it wore, its name and its place in the list, and it is selected again. Several rows deleted together come back together, in one step, and `Ctrl+Y` deletes them again. PoseStudio keeps a deleted model in memory for as long as its delete is in the undo history; **File → New** and opening a project let it go. (If you delete many large models one after another, the oldest of those deletes are given up once the kept models pass about two gigabytes of graphics memory; the latest delete can always be undone.)
+
+A [project file](project-files.md) saves the collections, where everything is filed, the names you gave, and the three switches of every row. A project from an earlier version opens with everything in one collection, shown, in renders and selectable.
 
 ## Good to know
 

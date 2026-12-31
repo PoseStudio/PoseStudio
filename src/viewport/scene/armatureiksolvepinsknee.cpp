@@ -73,7 +73,7 @@ glm::vec3 Armature::ikKneeHangOffset(const IkSolveScratch& s) const {
     glm::vec3 along = found - lateral * lat;
     along.y = 0.0f;
     const float alongLen = glm::length(along);
-    const float floorAnkle = -m_transform[3][1] + rig.floorClearance(kneeAnkle);
+    const float floorAnkle = floorInModel() + rig.floorClearance(kneeAnkle);
     const float height = kneeGoal.y - floorAnkle; // the knee's goal over where the ankle rests on the floor
     const float reach2 = len * len - lat * lat - height * height;
     if (alongLen < 1.0e-4f || reach2 <= 0.0f) {
@@ -209,7 +209,7 @@ void Armature::ikPinRowsEnd(IkSolveScratch& s) {
         collectSubtree(kneeAnkle, foot);
         for (const int j : foot) {
             const float jointY = m_poseGlobal[static_cast<std::size_t>(j)][3].y;
-            y = std::max(y, -m_transform[3][1] + s.rig.floorClearance(j) + (ankleY - jointY));
+            y = std::max(y, floorInModel() + s.rig.floorClearance(j) + (ankleY - jointY));
         }
         // (... plus a CLEARANCE while the foot still points down past level, fading as it comes
         // level so the landing is a landing: hung exactly at the height that put its lowest joint AT

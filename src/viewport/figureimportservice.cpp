@@ -20,6 +20,7 @@
 #include "scene/modelhair.h" // findHairRopes: a fitted hairstyle's braids
 #include "scene/scene.h"
 
+#include "errorreporter.h"      // a figure import that failed for no reason of the user's is reported (diagnostics/)
 #include "figurecontentroots.h" // the content folders the user has located (core/)
 #include "runmode.h"            // RunMode::scripted: no dialogs in a scripted run
 #include "materialpresetfile.h" // isMaterialPresetFile: the failure message of a preset of materials
@@ -166,6 +167,10 @@ void showImportFailureMessage(const QString& path, const QString& detail, bool n
     } else {
         body = QObject::tr("Could not import a character figure from:\n%1\n\nDetails: %2")
             .arg(QFileInfo(path).fileName(), detail);
+        // (The one branch that is the importer's failure and not the file's kind or a folder the
+        // user has yet to point to: reported — what the reader said, never the file's name.)
+        ErrorReporter::report(ErrorReporter::Kind::Failure, QStringLiteral("import.figure"),
+                              detail.section(QLatin1Char('\n'), 0, 0), detail);
     }
     QMessageBox::warning(importDialogParent(), QObject::tr("Import Failed"), body);
 }

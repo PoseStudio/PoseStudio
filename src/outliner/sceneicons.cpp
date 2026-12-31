@@ -265,6 +265,18 @@ void paintRender(QPainter& painter, const QRectF& rect, bool included, const QCo
     }
 }
 
+void paintSelect(QPainter& painter, const QRectF& rect, bool selectable, const QColor& color) {
+    Unit u(painter, rect, color);
+    // A pointer: its tip up and to the left, its tail down and to the right.
+    if (selectable) {
+        u.fill();
+    }
+    u.polygon({{0.26, 0.12}, {0.26, 0.76}, {0.42, 0.62}, {0.53, 0.88}, {0.64, 0.83}, {0.53, 0.58}, {0.74, 0.58}});
+    if (!selectable) {
+        u.line(0.14, 0.86, 0.86, 0.14); // struck through
+    }
+}
+
 void paintBranchArrow(QPainter& painter, const QRectF& rect, bool open, const QColor& color) {
     Unit u(painter, rect, color);
     u.fill();

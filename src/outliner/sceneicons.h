@@ -37,6 +37,10 @@ void paintEye(QPainter& painter, const QRectF& rect, bool open, const QColor& co
 /// through (left out).
 void paintRender(QPainter& painter, const QRectF& rect, bool included, const QColor& color);
 
+/// The SELECT switch: a pointer arrow (a click in the viewport selects it), or its outline struck
+/// through (a click passes over it).
+void paintSelect(QPainter& painter, const QRectF& rect, bool selectable, const QColor& color);
+
 /// The small triangle that opens and closes a row with rows under it.
 void paintBranchArrow(QPainter& painter, const QRectF& rect, bool open, const QColor& color);
 

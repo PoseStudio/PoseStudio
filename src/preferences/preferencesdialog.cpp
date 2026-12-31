@@ -85,6 +85,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
             this, &PreferencesDialog::selectionOutlineChanged);
     connect(selectionPanel, &SelectionPreferencesPanel::jointHighlightChanged,
             this, &PreferencesDialog::jointHighlightChanged);
+    connect(selectionPanel, &SelectionPreferencesPanel::jointHoverChanged,
+            this, &PreferencesDialog::jointHoverChanged);
     addPanel(tr("Selection"),     selectionPanel);
     addPanel(tr("Assets"),        assetsPanel);
     addPanel(tr("Input"),

@@ -127,6 +127,42 @@ void checkHidden() {
           "the first collection's switch goes for what is in IT, not for the other collections");
 }
 
+/// THE THIRD SWITCH: whether a click in the viewport may select it — an object's own, or its
+/// collection's; it says nothing about what is drawn.
+void checkUnselectable() {
+    checktool::section("selectable in the viewport");
+    std::vector<OutlineCollection> list = several();
+    check(!pose::slotUnselectable(list, slotIn(1)) && !pose::slotUnselectable(list, slotIn(kRootCollection)),
+          "as made, everything may be selected by a click");
+
+    pose::findCollection(list, 1)->unselectable = true;
+    check(pose::slotUnselectable(list, slotIn(1)) && pose::collectionUnselectable(list, 1),
+          "a collection made unselectable makes what is in it unselectable");
+    check(!pose::slotUnselectable(list, slotIn(2)) && !pose::slotUnselectable(list, slotIn(kRootCollection)),
+          "... and nothing of any other collection");
+    check(!pose::slotHidden(list, slotIn(1), false) && !pose::slotHidden(list, slotIn(1), true),
+          "an unselectable collection hides nothing, in the viewport or in renders");
+
+    pose::findCollection(list, 1)->unselectable = false;
+    OutlineSlot own = slotIn(2);
+    own.unselectable = true;
+    check(pose::slotUnselectable(list, own) && !pose::slotHidden(list, own, false),
+          "an object's own switch makes it unselectable, and it is still drawn");
+    check(!(own == slotIn(2)), "the switch is part of an object's place (an undo step and a project see it change)");
+    OutlineCollection a = *pose::findCollection(list, 1);
+    OutlineCollection b = a;
+    b.unselectable = true;
+    check(!(a == b), "... and of a collection");
+    check(!pose::slotUnselectable(list, slotIn(77)) && !pose::collectionUnselectable(list, 77),
+          "a collection that does not exist makes nothing unselectable");
+
+    pose::findCollection(list, 3)->unselectable = true;
+    const int into = pose::removeCollection(list, 3);
+    OutlineSlot moved = slotIn(into);
+    check(into == kRootCollection && !pose::slotUnselectable(list, moved),
+          "what was in a removed unselectable collection is selectable again in the first");
+}
+
 void checkRemove() {
     checktool::section("removing a collection");
     std::vector<OutlineCollection> list = several();
@@ -205,6 +241,7 @@ int main(int argc, char** argv) {
     checkNewScene();
     checkListed();
     checkHidden();
+    checkUnselectable();
     checkRemove();
     checkNames();
     checkSanitize();

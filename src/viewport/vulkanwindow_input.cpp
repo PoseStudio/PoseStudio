@@ -77,6 +77,7 @@ void VulkanWindow::mousePressEvent(QMouseEvent* event) {
         mousePressEvent(&at);
         return;
     }
+    clearJointHover(); // (a press is a gesture's: the hover highlight comes back with the next plain move)
     // THE JOINT MOUSE MODE owns the mouse while it is on (B / S / T: beginJointModal): a left
     // click keeps what it made, a right click puts the joint back — and neither is a press on
     // the scene: no selection, no drag, no context menu (the matching release is the mode's too).
@@ -132,6 +133,14 @@ void VulkanWindow::mousePressEvent(QMouseEvent* event) {
             requestUpdate();
             return;
         }
+        // A CAMERA's marker next (one not looked through): a press on it selects that camera — its
+        // settings on the Properties tab — and moves nothing. To move a camera, look through it and
+        // navigate, or use its Transform rows.
+        if (const int camera = cameraMarkerAt(event->position()); camera >= 0) {
+            showCamera(camera);
+            requestUpdate();
+            return;
+        }
         // A JOINED PIN's marker next: the same kind of handle, on the body — a plain press on it
         // picks its pin point up, to be dragged to another place on the figure (beginPinPointGesture).
         // With Shift or Ctrl held the press is the joint's, as ever: the marker of a fresh pin sits
@@ -165,10 +174,7 @@ void VulkanWindow::clearSelection() {
     if (!m_renderer || m_ik.dragging || m_lightDrag.active || m_pinDrag.active) {
         return;
     }
-    if (m_outlineCamera >= 0) {
-        m_outlineCamera = -1; // the selection was a camera's row in the Scene panel
-        requestUpdate();
-    }
+    setOutlineCamera(-1); // (the selection was a camera, perhaps: a row of the Scene panel)
     if (scene().selectedLight() >= 0) {
         closeSettlingEdits();
         scene().setSelectedLight(-1); // the selection was a light
@@ -193,7 +199,7 @@ void VulkanWindow::selectModelAtClick(const QPointF& localPos) {
     // deselecting drops its joint selection with it (Scene::setSelectedModel).
     const Ray ray = cursorRay(localPos);
     const int picked = scene().pickModel(ray);
-    m_outlineCamera = -1; // (a click in the viewport: the Scene panel's camera is no longer the selection)
+    setOutlineCamera(-1); // (a click in the viewport: the camera is no longer the selection)
     if (scene().selectedLight() >= 0) {
         scene().setSelectedLight(-1); // a click off the lights' markers: the light is deselected
         requestUpdate();
@@ -231,6 +237,9 @@ void VulkanWindow::mouseReleaseEvent(QMouseEvent* event) {
     if (m_modal.swallow & event->button()) {
         m_modal.swallow &= ~event->button(); // the click that ended the joint mouse mode: all of it
         return;
+    }
+    if (event->buttons() == Qt::NoButton) {
+        scheduleJointHover(event->position()); // (the pointer is free again: what is under it now)
     }
     const bool pressedHere = m_pointer.activeDragButtons.testFlag(event->button());
     m_pointer.activeDragButtons &= ~event->button();
@@ -553,6 +562,7 @@ void VulkanWindow::mouseMoveEvent(QMouseEvent* event) {
         // it asks for its own frame, and only when what is lit changes.
         if (!event->buttons()) {
             hoverPinPoint(event->position());
+            scheduleJointHover(event->position()); // ... and the joint a click here would select
         }
         return;
     }
@@ -570,6 +580,9 @@ void VulkanWindow::wheelEvent(QWheelEvent* event) {
         return;
     }
     const float steps = static_cast<float>(event->angleDelta().y()) / 120.0f;
+    if (event->buttons() == Qt::NoButton) {
+        scheduleJointHover(event->position()); // (the view moves under a still pointer)
+    }
     if (m_lightDrag.active && (m_pointer.activeDragButtons & event->buttons() & Qt::LeftButton)) {
         // DEPTH during a light's drag, as during a joint's: each notch moves the drag's plane
         // along the view, the light staying under the pointer.

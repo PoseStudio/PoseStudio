@@ -373,7 +373,7 @@ void Armature::updateGroupTargets() {
             break;
         }
         // The floor and the body volumes bound it, as they bound the primary's (dragIkTo).
-        target.y = std::max(target.y, -m_transform[3][1] + m_ikRig->floorClearance(secs[i]));
+        target.y = std::max(target.y, floorInModel() + m_ikRig->floorClearance(secs[i]));
         if (!current.empty()) {
             target = m_ikRig->walkOutOfVolumes(secs[i], target, current);
             target = m_ikRig->clampOutOfSkin(secs[i], target, current); // (... and the other parts' skin: IkRig::clampOutOfSkin)
@@ -468,7 +468,7 @@ void Armature::ikTickPolicy(const glm::vec3& target, bool& limbOut, float& limbB
         // pelvis: lying down it rests 10cm lower, and measured from there a plain sit-up read
         // as 8cm of getting up.)
         const glm::vec3 seat = m_jsStartPos[static_cast<std::size_t>(rig.rootNode())];
-        const float sits = std::max(seat.y, -m_transform[3][1] + rig.floorClearanceAlong(rig.rootNode(), glm::vec3(0.0f, -1.0f, 0.0f)));
+        const float sits = std::max(seat.y, floorInModel() + rig.floorClearanceAlong(rig.rootNode(), glm::vec3(0.0f, -1.0f, 0.0f)));
         const glm::vec3 out = target - glm::vec3(seat.x, sits, seat.z);
         const float far = glm::length(out);
         const float beyond = std::max(0.0f, far - kLimbReachShare * glm::length(m_jsStartTarget - seat));

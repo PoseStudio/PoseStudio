@@ -57,7 +57,7 @@ A **click** (press and release without dragging) selects the model under the cur
 The selection matters for:
 
 - **Frame Selected** (`.`).
-- **Delete** — `Delete` or `Backspace` while the viewport has focus, **Edit → Delete Selected Object**, or the context menu's *Delete*. Deleting a model cannot be undone; its own steps leave the undo history with it, and the rest of the history stays.
+- **Delete** — `Delete` or `Backspace` while the viewport has focus, **Edit → Delete Selected Object**, or the context menu's *Delete*. Deleting is an undo step: `Ctrl+Z` brings the model back as it was.
 - **Posing** — clicking a joint selects that joint and makes its figure the active one; clearing the selection also drops the joint selection.
 
 A **light** is selected by a click on its marker, and a light and a model are never selected together: `Delete` then removes the light, and `Esc` or a click on empty space deselects it. See [Lights](lights.md#lights-in-the-viewport).

@@ -22,6 +22,7 @@
 
 #include "importformats.h"
 #include "librarypaths.h"
+#include "perflog.h" // a project's save and open, timed for the session's log
 #include "rendering/vulkancommon.h" // VulkanError
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
@@ -74,7 +75,6 @@ void VulkanWindow::resetScene(const QString& environment) {
     m_preEditCameras.clear();
     m_view = ViewChoice{};
     m_cameraPivotOf = -1;
-    m_shownCamera = -1;
     for (int slot = 0; slot < kViewSlotCount; ++slot) {
         m_viewFramings[static_cast<std::size_t>(slot)] = defaultViewFraming(static_cast<ViewPreset>(slot));
     }
@@ -119,7 +119,7 @@ void VulkanWindow::resetScene(const QString& environment) {
     //    cartoon settings / an empty list of lights) — and no image backdrop.
     m_deferred.applyTo(*m_renderer);
     syncBackdropImage();
-    ++m_camerasRevision; // (no scene camera is left: the Camera tab is told by the frame's notify)
+    ++m_camerasRevision; // (no scene camera is left: the Properties tab is told by the frame's notify)
     m_outlineCamera = -1; // (nor a row of the Scene panel: one first collection, empty)
     ++m_outlineRevision;
     applyView();         // Perspective at its default, through the viewport's own lens
@@ -302,6 +302,7 @@ bool VulkanWindow::captureProjectDocument(ProjectDocument& out) const {
 }
 
 bool VulkanWindow::saveProjectFile(const QString& path, QString* reason) {
+    PerfLog::Scope timed("project.save");
     if (reason != nullptr) {
         reason->clear();
     }
@@ -415,6 +416,7 @@ bool VulkanWindow::restoreProjectMaterials(int modelIndex, const std::vector<Pro
 int VulkanWindow::loadProjectFile(const QString& path,
                                   const std::map<std::string, std::string>& recovered,
                                   std::vector<std::string>& missing, std::string& error) {
+    PerfLog::Scope timed("project.open", 0.0);
     if (!m_renderer) {
         // (For the log: a caller that can wait for the renderer asks rendererReady() first, as
         // the startup open of a project does.)
@@ -650,7 +652,6 @@ int VulkanWindow::loadProjectFile(const QString& path,
         restored.outline = soundSlot(m_deferred.collections, restored.outline);
         m_deferred.cameras.push_back(restored);
     }
-    m_shownCamera = m_deferred.cameras.empty() ? -1 : 0;
     // THE SCENE PANEL: every model named and filed (one the file said nothing of goes last in
     // the first collection); in a project from before the panel the lights and the cameras
     // follow the models, in their own order; then what is hidden is handed to those who draw.
@@ -685,7 +686,6 @@ int VulkanWindow::loadProjectFile(const QString& path,
         if (doc.views.current == "camera") {
             if (doc.views.camera >= 0 && static_cast<std::size_t>(doc.views.camera) < m_deferred.cameras.size()) {
                 choice = ViewChoice{ViewPreset::Camera, doc.views.camera};
-                m_shownCamera = doc.views.camera;
             }
         } else {
             for (int slot = 0; slot < kViewSlotCount; ++slot) {

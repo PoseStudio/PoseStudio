@@ -3,11 +3,12 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file camerapanel.cpp
- * @brief Implements the "Camera" properties tab (see camerapanel.h).
+ * @brief Implements the Properties tab's camera page (see camerapanel.h).
  */
 
 #include "camerapanel.h"
 
+#include "constants.h"
 #include "dragnumberbox.h"
 #include "menupickerbutton.h"
 #include "propertyrows.h"
@@ -78,7 +79,8 @@ int whiteBalanceRowOf(const SceneCamera& camera) {
 
 } // namespace
 
-CameraPanel::CameraPanel(ViewportWidget* viewport, QWidget* parent) : QWidget(parent), m_viewport(viewport) {
+CameraPanel::CameraPanel(ViewportWidget* viewport, QWidget* parent)
+    : QWidget(parent), m_viewport(viewport), m_folds(Constants::PREF_CAMERA_GROUPS_OPEN, "camera.group") {
     setObjectName(QStringLiteral("CameraPanel"));
     setProperty("testId", QStringLiteral("camera.panel"));
     buildUi();
@@ -166,9 +168,12 @@ double CameraPanel::defaultFieldValue(Field which) {
 }
 
 void CameraPanel::addRow(QFormLayout* form, Field which, const QString& label, const QString& tip, double lo, double hi,
-                         double step, int decimals) {
+                         double step, int decimals, const QString& suffix) {
     Row& row = m_rows[static_cast<std::size_t>(which)];
     row = propertyrows::makeScrubRow(label, tip, lo, hi, step, decimals);
+    if (!suffix.isEmpty()) {
+        row.box->setSuffix(suffix);
+    }
     row.form = form;
     m_labelColumn.add(row.label);
     // A value whose range is wide and whose useful moves are small is scrubbed over a span of
@@ -260,9 +265,7 @@ void CameraPanel::buildUi() {
     QVBoxLayout*                     col = tab.column;
     m_scroll = tab.scroll;
 
-    buildList(col);
-
-    // --- The camera shown: everything below the list ---
+    // --- The camera selected: greyed with none ---
     m_details = new QWidget;
     auto* details = new QVBoxLayout(m_details);
     details->setContentsMargins(0, 0, 0, 0);
@@ -281,84 +284,30 @@ void CameraPanel::buildUi() {
     tab.finish();
 }
 
-void CameraPanel::buildList(QVBoxLayout* col) {
-    QFormLayout* list = propertyrows::addGroup(col, tr("Cameras"));
-    m_picker = new MenuPickerButton;
-    propertyrows::stylePickerField(m_picker);
-    m_picker->setToolTip(tr("The camera shown below. The viewport's View list looks through a camera."));
-    m_picker->setProperty("testId", QStringLiteral("camera.picker"));
-    connect(m_picker, &MenuPickerButton::currentChanged, this, [this](int index) {
-        if (m_viewport) {
-            m_viewport->showCamera(index);
-            refresh(); // (at once: the window announces it with its next frame)
-        }
-    });
-    list->addRow(m_picker);
-
-    // Add and Delete at the row's left, Look Through at its right end — under the right edge of
-    // the camera list above, which spans the same row.
-    auto* buttons = new QWidget;
-    auto* buttonRow = new QHBoxLayout(buttons);
-    buttonRow->setContentsMargins(0, 0, 0, 0);
-    buttonRow->setSpacing(8);
-    m_add = smallButton(tr("Add Camera"),
-                        tr("Adds a camera where the viewport is looking from, and looks through it. The cameras are "
-                           "named Camera 1, Camera 2 and so on; each is one of the views in the viewport's View list."),
-                        "camera.add");
-    connect(m_add, &QPushButton::clicked, this, [this]() {
-        if (m_viewport) {
-            m_viewport->addCamera();
-        }
-    });
-    m_remove = smallButton(tr("Delete Camera"), tr("Removes the camera shown below"), "camera.remove");
-    connect(m_remove, &QPushButton::clicked, this, [this]() {
-        if (m_viewport && m_viewport->shownCamera() >= 0) {
-            m_viewport->removeCamera(m_viewport->shownCamera());
-        }
-    });
-    m_look = smallButton(tr("Look Through"),
-                         tr("Switches the viewport to the camera shown here: orbiting, panning and zooming then move the "
-                            "camera itself. It is lit while the viewport looks through this camera; to leave, choose "
-                            "another view in the viewport's View list."),
-                         "camera.look");
-    // Checkable for its LIT state alone: a press always asks for the camera — already looked
-    // through, that changes nothing — and refresh() puts the lit state back as the view has it.
-    m_look->setCheckable(true);
-    connect(m_look, &QPushButton::clicked, this, [this]() {
-        if (m_viewport && m_viewport->shownCamera() >= 0 && m_viewport->viewCamera() != m_viewport->shownCamera()) {
-            m_viewport->selectView(ViewPreset::Camera, m_viewport->shownCamera());
-        }
-        refresh();
-    });
-    buttonRow->addWidget(m_add);
-    buttonRow->addWidget(m_remove);
-    buttonRow->addStretch(1);
-    buttonRow->addWidget(m_look);
-    list->addRow(buttons);
-
-    m_empty = new QLabel(tr("The scene has no camera yet: the viewport looks through its own views. Add Camera makes a "
-                            "camera of the view as it stands, with a lens, an aperture and an exposure of its own."));
-    propertyrows::styleHint(m_empty);
-    m_empty->setWordWrap(true);
-    list->addRow(m_empty);
+QFormLayout* CameraPanel::addGroup(QVBoxLayout* col, const QString& title) {
+    return m_folds.add(col, title).form;
 }
 
 void CameraPanel::buildTransformGroup(QVBoxLayout* details) {
-    QFormLayout* place = propertyrows::addGroup(details, tr("Transform"));
-    addRow(place, PosX, tr("Left-Right (cm)"), tr("Where the camera stands: to the figure's left (positive) or right"),
-           -10000.0, 10000.0, 1.0, 0);
-    addRow(place, PosY, tr("Up-Down (cm)"), tr("How high the camera stands over the floor"), -10000.0, 10000.0, 1.0, 0);
-    addRow(place, PosZ, tr("Back-Forward (cm)"),
-           tr("Where the camera stands: in front of the figure (positive, the way an unturned figure faces) or behind"),
-           -10000.0, 10000.0, 1.0, 0);
-    addRow(place, Turn, tr("Turn (°)"),
+    QFormLayout* place = addGroup(details, tr("Transform"));
+    // Each row names its axis (2026-12-30): X is left-right, Y up-down, Z back-forward — Turn is
+    // about the vertical Y, Tilt about the camera's own left-right X, Roll about its line of sight Z.
+    addRow(place, PosX, tr("Left-Right (X)"), tr("Where the camera stands: to the figure's left (positive) or right, in centimetres"),
+           -10000.0, 10000.0, 1.0, 0, tr(" cm"));
+    addRow(place, PosY, tr("Up-Down (Y)"), tr("How high the camera stands over the floor, in centimetres"), -10000.0, 10000.0,
+           1.0, 0, tr(" cm"));
+    addRow(place, PosZ, tr("Back-Forward (Z)"),
+           tr("Where the camera stands: in front of the figure (positive, the way an unturned figure faces) or behind, in "
+              "centimetres"),
+           -10000.0, 10000.0, 1.0, 0, tr(" cm"));
+    addRow(place, Turn, tr("Turn (Y)"),
            tr("Where the camera looks, about the vertical: 0 looks toward the back of the scene — at a figure from her "
               "front — and positive values turn it counter-clockwise seen from above"),
-           -180.0, 180.0, 1.0, 0);
-    addRow(place, Tilt, tr("Tilt (°)"), tr("Where the camera looks, below the horizon: 0 is level, positive looks down"),
-           -89.9, 89.9, 1.0, 0);
-    addRow(place, Roll, tr("Roll (°)"), tr("The camera turned about its own line of sight: a tilted horizon"), -180.0, 180.0,
-           1.0, 0);
+           -180.0, 180.0, 1.0, 0, QStringLiteral("°"));
+    addRow(place, Tilt, tr("Tilt (X)"), tr("Where the camera looks, below the horizon: 0 is level, positive looks down"),
+           -89.9, 89.9, 1.0, 0, QStringLiteral("°"));
+    addRow(place, Roll, tr("Roll (Z)"), tr("The camera turned about its own line of sight: a tilted horizon"), -180.0, 180.0,
+           1.0, 0, QStringLiteral("°"));
 
     m_aim = smallButton(tr("Aim at Subject"),
                         tr("Turns the camera to look at the figure from where it stands, and focuses on her: at the "
@@ -391,7 +340,7 @@ void CameraPanel::buildTransformGroup(QVBoxLayout* details) {
 }
 
 void CameraPanel::buildLensGroup(QVBoxLayout* details) {
-    QFormLayout* lens = propertyrows::addGroup(details, tr("Camera Body && Lens"));
+    QFormLayout* lens = addGroup(details, tr("Camera Body && Lens"));
 
     QStringList sensors;
     for (int i = 0; i < kCameraSensorCount; ++i) {
@@ -443,7 +392,7 @@ void CameraPanel::buildLensGroup(QVBoxLayout* details) {
 }
 
 void CameraPanel::buildFocusGroup(QVBoxLayout* details) {
-    QFormLayout* focus = propertyrows::addGroup(details, tr("Focus && Depth of Field"));
+    QFormLayout* focus = addGroup(details, tr("Focus && Depth of Field"));
     m_depthOfField = new QCheckBox(tr("Depth of field"));
     m_depthOfField->setToolTip(tr("On, only what stands at the focus distance is sharp, and the rest blurs by the aperture. "
                                   "It shows in the Rendered viewport mode and in a Cycles render; the other viewport modes "
@@ -494,7 +443,7 @@ void CameraPanel::buildFocusGroup(QVBoxLayout* details) {
 }
 
 void CameraPanel::buildExposureGroup(QVBoxLayout* details) {
-    QFormLayout* exposure = propertyrows::addGroup(details, tr("Exposure"));
+    QFormLayout* exposure = addGroup(details, tr("Exposure"));
     m_exposureMode = addPicker(exposure, tr("Exposure Mode"),
                                tr("Who sets how bright the picture is. Manual: the aperture, the shutter speed and the ISO "
                                   "do, as on a camera — each stop of aperture, each halving of the shutter time and each "
@@ -527,7 +476,7 @@ void CameraPanel::buildExposureGroup(QVBoxLayout* details) {
 }
 
 void CameraPanel::buildColorGroup(QVBoxLayout* details) {
-    QFormLayout* color = propertyrows::addGroup(details, tr("White Balance && Color"));
+    QFormLayout* color = addGroup(details, tr("White Balance && Color"));
     QStringList  presets;
     for (const char* label : kWhiteBalanceLabels) {
         presets.push_back(QCoreApplication::translate("CameraPanel", label));
@@ -554,7 +503,7 @@ void CameraPanel::buildColorGroup(QVBoxLayout* details) {
 }
 
 void CameraPanel::buildHeadlampGroup(QVBoxLayout* details) {
-    QFormLayout* lamp = propertyrows::addGroup(details, tr("Headlamp"));
+    QFormLayout* lamp = addGroup(details, tr("Headlamp"));
     m_headlampMode = addPicker(lamp, tr("Mode"),
                                tr("A light the camera carries, shining along its line of sight: it lights the scene while "
                                   "the viewport looks through this camera, and in a render made through it. Automatic: "
@@ -712,42 +661,7 @@ void CameraPanel::refresh() {
     const int                      looked = m_viewport ? m_viewport->viewCamera() : -1;
     const bool                     has = shown >= 0 && static_cast<std::size_t>(shown) < cameras.size();
 
-    // The picker: every camera by name. Its menu is rebuilt only when the names changed (this
-    // runs at every frame of a move made while looking through a camera).
-    {
-        const QSignalBlocker blocker(m_picker);
-        QStringList names;
-        for (const SceneCamera& camera : cameras) {
-            names.push_back(QString::fromStdString(camera.name));
-        }
-        if (names != m_pickerNames) {
-            m_pickerNames = names;
-            QList<MenuPickerButton::Item> items;
-            for (const QString& name : names) {
-                items.push_back({name, false, QString(), true});
-            }
-            m_picker->setItems(items);
-        }
-        if (has) {
-            m_picker->setCurrentIndex(shown);
-        } else {
-            m_picker->setDetachedCaption(cameras.empty() ? tr("No cameras") : tr("Select a camera"));
-        }
-        m_picker->setEnabled(!cameras.empty());
-    }
-    m_remove->setEnabled(has);
-    {
-        const QSignalBlocker blocker(m_look);
-        m_look->setEnabled(has);
-        m_look->setChecked(has && looked == shown);
-    }
-    m_empty->setVisible(cameras.empty());
     m_details->setEnabled(has);
-    const bool detailsShown = !m_details->isHidden();
-    m_details->setVisible(!cameras.empty());
-    if (!detailsShown && !cameras.empty()) {
-        scrollForShot(); // (the groups have just come: the lever's place exists only now)
-    }
 
     const SceneCamera camera = has ? cameras[static_cast<std::size_t>(shown)] : SceneCamera();
     const bool        manual = camera.exposureMode == CameraExposure::Manual;

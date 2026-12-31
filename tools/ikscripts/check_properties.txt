@@ -1,0 +1,271 @@
+# THE PROPERTIES TAB (2026-12-30; src/properties/propertiespanel.{h,cpp}, objectpanel.{h,cpp}):
+# the side panel's first tab shows the properties of whatever is selected — nothing, a figure or an
+# object (its Transform and Dimensions groups), one of her joints (the old Transform tab's dials:
+# jointpanel.{h,cpp}), a fitted hair, a light (the old Lights tab's rows) or a camera (the old Camera
+# tab's rows). `uivalue.properties.panel.0` is the page shown: 0 nothing, 1 an object or a figure,
+# 2 hair, 3 a light, 4 a camera, 5 a joint.
+#
+# An object's page: Transform — Left-Right (X), Up-Down (Y), Back-Forward (Z) in centimetres, Turn
+# (Y), Tilt (X), Roll (Z) in degrees, Scale (X) (Y) (Z) in percent for a static object (ONE Scale
+# for a figure, row 6: all three axes alike, about the point between her soles), and Keep
+# Proportions (`object.transform` 0-8, `object.keepproportions`) — and Dimensions: the Units
+# (`object.units`: 0 Metric, 1 Imperial, 2 PoseStudio units), Height (Y), Width (X) and Length (Z)
+# (`object.dims` 0-2, the boxes of a static object, in metres; `object.dimsread` 0-3 the
+# read-only sizes of a figure) and, for a figure, Standing Height (soles to crown as she stands,
+# whatever her pose: `object.dimsread` 3). Read by `dims.<x|y|z>` (metres, as posed), `dims.standing`,
+# `dims.editable`, `figure.<x|y|z>` (cm) and `figure.scale<x|y|z>` (percent).
+# Run with POSESTUDIO_TAB=Properties for the `uishot`s of the tab.
+
+# --- 1. Nothing selected: a note ---
+ui pick sidepanel 0 0
+view home
+wait 3
+expect selection == -1
+expect uivalue.properties.panel.0 == 0
+uishot 00_nothing_selected
+
+# --- 2. A figure: her place and turn, her size as posed, and how tall she stands ---
+outline select model 0
+wait 3
+expect uivalue.properties.panel.0 == 1
+expect uicount.object.group == 2
+# A figure's sizes are measured, not set: the read-only fields show, the boxes do not; her Scale is
+# ONE row ("Scale", row 6), not three.
+expect dims.editable == 0
+expect uivisible.object.dims.0 == 0
+expect uivisible.object.dimsread.0 == 1
+expect uivisible.object.dimsread.3 == 1
+expect uivisible.object.transform.6 == 1
+expect uivisible.object.transform.7 == 0
+expect uivisible.object.transform.8 == 0
+expect uivisible.object.keepproportions.0 == 0
+expect figure.scale > 99.9
+expect figure.scale < 100.1
+# The base female stands 1.79 m soles to crown; standing, her height as posed is the same.
+expect dims.standing > 1.78
+expect dims.standing < 1.80
+expect dims.y > 1.78
+expect dims.y < 1.80
+expect dims.x > 1.0
+expect dims.z > 0.15
+expect dims.z < 0.4
+# The sizes in Metric ("179.1 cm", eight characters) and in PoseStudio units ("1.791 PSU", nine).
+expect uivalue.object.units.0 == 0
+expect uivalue.object.dimsread.3 == 8
+uishot 01_figure_metric
+ui pick object.units 0 1
+wait 3
+expect uivalue.object.units.0 == 1
+uishot 02_figure_imperial
+ui pick object.units 0 2
+wait 3
+expect uivalue.object.dimsread.3 == 9
+uishot 03_figure_psu
+ui pick object.units 0 0
+wait 3
+expect uivalue.object.dimsread.3 == 8
+# Her Up-Down row moves her: one undoable pose edit.
+ui set object.transform 1 20
+expect figure.y > 19.99
+expect figure.y < 20.01
+expect lowest > 195
+undo
+expect figure.y == 0
+# Her Scale: one value for all three axes. She grows from where her soles stand (the skin's lowest
+# point stays on the floor), her Standing Height with her, and it is one undoable edit.
+expect meshlow > -2
+expect meshlow < 4
+ui set object.transform 6 150
+wait 3
+expect figure.scale > 149.9
+expect figure.scale < 150.1
+expect dims.standing > 2.67
+expect dims.standing < 2.70
+expect dims.y > 2.67
+expect dims.y < 2.70
+expect meshlow > -2
+expect meshlow < 4
+# ... and about where she stands: her place rows do not move.
+expect figure.x > -0.05
+expect figure.x < 0.05
+expect figure.z > -0.05
+expect figure.z < 0.05
+uishot 03b_figure_scaled
+undo
+wait 3
+expect figure.scale > 99.9
+expect figure.scale < 100.1
+expect dims.standing > 1.78
+expect dims.standing < 1.80
+# Moved 30 cm to her left first, she is scaled where she now stands.
+ui set object.transform 0 30
+ui set object.transform 6 80
+wait 3
+expect figure.x > 29.95
+expect figure.x < 30.05
+expect figure.z > -0.05
+expect figure.z < 0.05
+expect meshlow > -2
+expect meshlow < 4
+undo
+undo
+wait 3
+expect figure.x == 0
+expect figure.scale > 99.9
+# The script's `scale` sets it too; posed after it she keeps her size and her soles stay planted.
+scale 50
+wait 3
+expect figure.scale > 49.9
+expect figure.scale < 50.1
+expect dims.standing > 0.89
+expect dims.standing < 0.90
+expect meshlow > -2
+expect meshlow < 4
+press lHand
+dragw 0.05 0.10 0.05 20 20
+release
+wait 10
+expect figure.scale > 49.9
+expect figure.scale < 50.1
+expect dims.standing > 0.89
+expect dims.standing < 0.90
+expect meshlow > -2
+expect meshlow < 4
+uishot 03c_figure_half_size_posed
+# Reset Pose keeps her Scale (it is no part of her pose) and her soles on the floor; three undos take
+# the reset, the drag and the Scale back.
+reset
+wait 3
+expect figure.scale > 49.9
+expect meshlow > -2
+expect meshlow < 4
+undo
+undo
+undo
+wait 3
+expect figure.scale > 99.9
+expect figure.scale < 100.1
+# A JOINT selected shows the joint's page in place of hers: its three dials, and Figure Properties
+# to bring her page back.
+click lShin
+wait 3
+expect uivalue.properties.panel.0 == 5
+expect uicount.joint.dial == 3
+expect uienabled.joint.dial.0 == 1
+uishot 03d_joint
+ui set joint.dial 0 40
+wait 3
+expect dial.forward > 39.9
+expect dial.forward < 40.1
+undo
+expect dial.forward == 0
+ui click joint.figure 0
+wait 3
+expect uivalue.properties.panel.0 == 1
+# Crouching she is less tall as posed, and as tall as ever standing.
+press hip
+dragw 0 -0.30 0.05 40 30
+release
+wait 10
+expect dims.y < 1.60
+expect dims.standing > 1.78
+expect dims.standing < 1.80
+outline select model 0
+wait 3
+expect uivalue.properties.panel.0 == 1
+uishot 04_figure_crouching
+reset
+wait 3
+expect dims.y > 1.78
+
+# --- 3. A static object: Scale per axis, sizes that can be set, Keep Proportions ---
+# (A static object's place, turn, scale and size are its model transform, no pose: they are not
+# undoable — they never were — so each is set back by hand.)
+create cube
+wait 3
+expect uivalue.properties.panel.0 == 1
+expect dims.editable == 1
+expect uivisible.object.dims.0 == 1
+expect uivisible.object.dimsread.0 == 0
+expect uivisible.object.dimsread.3 == 0
+expect uivisible.object.transform.6 == 1
+expect uivisible.object.keepproportions.0 == 1
+expect dims.x > 0.999
+expect dims.x < 1.001
+uishot 05_cube
+# Its Width (X) set alone stretches it along X alone.
+ui set object.dims 1 2.0
+wait 3
+expect dims.x > 1.999
+expect dims.x < 2.001
+expect dims.y > 0.999
+expect dims.y < 1.001
+expect figure.scalex > 199.9
+expect figure.scaley < 100.1
+ui set object.dims 1 1.0
+wait 3
+expect dims.x < 1.001
+expect figure.scalex < 100.1
+# Its Scale (Y) halves its height.
+ui set object.transform 7 50
+wait 3
+expect dims.y > 0.499
+expect dims.y < 0.501
+ui set object.transform 7 100
+wait 3
+expect dims.y > 0.999
+# With Keep Proportions a size set on one axis scales all three alike.
+ui check object.keepproportions 0 1
+ui set object.dims 0 2.0
+wait 3
+expect dims.y > 1.999
+expect dims.x > 1.999
+expect dims.z > 1.999
+uishot 06_cube_two_metres
+ui set object.dims 0 1.0
+wait 3
+expect dims.y < 1.001
+expect dims.x < 1.001
+expect dims.z < 1.001
+ui check object.keepproportions 0 0
+
+# --- 4. A light: its own page, the old Lights tab with no list of lights ---
+lamp add spot
+wait 3
+expect uivalue.properties.panel.0 == 3
+expect uicount.lights.picker == 0
+expect uicount.lights.field > 10
+uishot 07_light
+
+# --- 5. A camera: its own page, the old Camera tab with no list and no Look Through ---
+camera add
+wait 3
+expect uivalue.properties.panel.0 == 4
+expect uicount.camera.picker == 0
+expect uicount.camera.look == 0
+expect uicount.camera.field == 28
+uishot 08_camera
+
+# --- 6. A null: its Transform, and no Dimensions (it has no size) ---
+create null
+wait 3
+expect uivalue.properties.panel.0 == 1
+expect uivisible.object.dims.0 == 0
+expect uivisible.object.dimsread.0 == 0
+uishot 09_null
+
+# --- 6b. A camera's marker clicked selects that camera (one not looked through): its page ---
+viewpick perspective
+camera 0 x -80
+camera 0 y 120
+camera 0 z -50
+wait 3
+clickat -0.8 1.2 -0.5
+wait 3
+expect camerashown == 0
+expect uivalue.properties.panel.0 == 4
+
+# --- 7. Nothing selected again ---
+app esc
+wait 3
+expect uivalue.properties.panel.0 == 0

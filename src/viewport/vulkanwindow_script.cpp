@@ -29,6 +29,7 @@
 
 #include "vulkanwindow.h"
 
+#include "applog.h"
 #include "ikscript.h"
 #include "rendering/vulkanrenderer.h"
 #include "scene/armature.h"
@@ -84,6 +85,7 @@ namespace {
 /// is all "no teardown" ever meant. Elsewhere std::_Exit is that already (and it follows here,
 /// should the call ever return).
 [[noreturn]] void endScriptedRun(int code) {
+    AppLog::finish(); // (a run given a log of its own — POSESTUDIO_DIAG_DIR — ended by itself: no marker stays)
     std::fflush(stdout);
     std::fflush(stderr);
 #ifdef Q_OS_WIN

@@ -20,10 +20,46 @@
 
 #include <QApplication>
 #include <QByteArray>
+#include <QEvent>
 #include <QMainWindow>
 #include <QString>
 #include <QTimer>
 #include <QWidget>
+
+#include <cstdio>
+
+namespace {
+
+/// The window trace's filter (DevLevers::traceWindows): one line per top-level Show / Hide.
+class WindowTrace : public QObject {
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        const QEvent::Type type = event->type();
+        if ((type == QEvent::Show || type == QEvent::Hide) && watched->isWidgetType()) {
+            const auto* widget = static_cast<const QWidget*>(watched);
+            if (widget->isWindow()) {
+                const QObject* owner = widget->parent();
+                std::fprintf(stderr, "[window] %s %s '%s' flags 0x%x %dx%d parent %s '%s'\n", type == QEvent::Show ? "show" : "hide",
+                             widget->metaObject()->className(), qPrintable(widget->objectName()),
+                             static_cast<unsigned>(widget->windowFlags()), widget->width(), widget->height(),
+                             owner ? owner->metaObject()->className() : "(none)", owner ? qPrintable(owner->objectName()) : "");
+                std::fflush(stderr);
+            }
+        }
+        return false;
+    }
+};
+
+} // namespace
+
+void DevLevers::traceWindows() {
+    if (qEnvironmentVariableIsSet("POSESTUDIO_WINDOW_TRACE")) {
+        qApp->installEventFilter(new WindowTrace(qApp));
+    }
+}
 
 void DevLevers::arm(QMainWindow& mainWindow) {
     // POSESTUDIO_WHATS_NEW=1 raises the What's New window at once (whatever version is

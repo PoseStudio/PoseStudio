@@ -773,7 +773,7 @@ struct Conformer {
     /// standard has none (the face rig, a helper, a bone no role was found for). The skin and the
     /// drivers bind by index, so nothing moves; what changes is what a POSE FILE carries: every
     /// conformed rig shares the standard's frames, rotation orders and ranges, so with its names a
-    /// pose saved on one FBX character loads on every other, and the Transform tab reads
+    /// pose saved on one FBX character loads on every other, and the Properties tab reads
     /// `thumb1_l` where it read `Bip001 L Finger0`. A standard name that a kept name already uses
     /// is not applied, and one that TWO bones would carry — two riders of a side tagged pectoral,
     /// two leaves behind an ankle tagged heel — is applied to NEITHER: those bones keep their own

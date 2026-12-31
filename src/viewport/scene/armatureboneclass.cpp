@@ -265,4 +265,25 @@ bool Armature::highlightedWithSelection(int bone) const {
     return inGroup(m_ikRig->headNode());
 }
 
+bool Armature::hoveredWith(int bone) const {
+    const int hover = m_hoverBone;
+    if (bone < 0 || hover < 0) {
+        return false;
+    }
+    if (bone == hover) {
+        return true;
+    }
+    if (static_cast<std::size_t>(hover) < m_highlightTwin.size() && m_highlightTwin[static_cast<std::size_t>(hover)] == bone) {
+        return true; // (a bend bone's twist child and vice versa: the whole segment)
+    }
+    if (!m_ikRig || static_cast<std::size_t>(bone) >= m_boneClass.size()) {
+        return false;
+    }
+    const char cls = m_boneClass[static_cast<std::size_t>(bone)];
+    if (cls == static_cast<char>(BoneClass::Carpal)) {
+        return static_cast<std::size_t>(bone) < m_boneLimbEnd.size() && m_boneLimbEnd[static_cast<std::size_t>(bone)] == hover;
+    }
+    return cls == static_cast<char>(BoneClass::Face) && hover == m_ikRig->headNode();
+}
+
 } // namespace pose

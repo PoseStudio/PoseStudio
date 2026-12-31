@@ -79,6 +79,15 @@ void DragNumberBox::setSuffix(const QString& suffix) {
     }
 }
 
+void DragNumberBox::setDisplayFormatter(std::function<QString(double)> formatter) {
+    m_formatter = std::move(formatter);
+    update();
+}
+
+void DragNumberBox::setInputParser(std::function<bool(const QString&, double&)> parser) {
+    m_parser = std::move(parser);
+}
+
 void DragNumberBox::setFineStep(double step) {
     m_fineStep = std::max(0.0, step);
     update();
@@ -129,6 +138,9 @@ QSize DragNumberBox::minimumSizeHint() const {
 }
 
 QString DragNumberBox::formattedValue() const {
+    if (m_formatter) {
+        return m_formatter(m_value); // (a text of its own: setDisplayFormatter)
+    }
     // To the fine step's digits where the value HAS them — 17.3 — and to the box's own decimals
     // where it does not — 17, 1.00: the zeros past those are dropped.
     const int digits = shownDecimals();
@@ -193,7 +205,7 @@ void DragNumberBox::paintEvent(QPaintEvent*) {
         text.setAlphaF(0.35f);
     }
     p.setPen(text);
-    p.drawText(rect(), Qt::AlignCenter, formattedValue() + m_suffix);
+    p.drawText(rect(), Qt::AlignCenter, m_formatter ? formattedValue() : formattedValue() + m_suffix);
 }
 
 void DragNumberBox::mousePressEvent(QMouseEvent* event) {
@@ -395,8 +407,13 @@ void DragNumberBox::commitEdit() {
     // Tolerate a comma decimal separator; QString::toDouble parses C-format only.
     QString text = m_editor->text().trimmed();
     text.replace(QLatin1Char(','), QLatin1Char('.'));
-    bool ok = false;
-    const double typed = text.toDouble(&ok);
+    bool   ok = false;
+    double typed = 0.0;
+    if (m_parser) {
+        ok = m_parser(m_editor->text().trimmed(), typed); // (a reading of its own: setInputParser)
+    } else {
+        typed = text.toDouble(&ok);
+    }
     closeEditor();
     // (toDouble reads the words "nan", "inf" and "-inf" as numbers too: text that is no finite
     // number is unparseable input here, like any other word.)

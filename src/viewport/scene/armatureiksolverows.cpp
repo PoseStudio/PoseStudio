@@ -408,7 +408,7 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
                         if (clearance <= 0.0f) {
                             continue;
                         }
-                        const float depth = -m_transform[3][1] + clearance - m_poseGlobal[static_cast<std::size_t>(b)][3].y;
+                        const float depth = floorInModel() + clearance - m_poseGlobal[static_cast<std::size_t>(b)][3].y;
                         m_jsFootAllow[static_cast<std::size_t>(b)] = std::max(0.0f, depth);
                     }
                     m_jsFootAllowValid = 1;
@@ -505,7 +505,7 @@ void Armature::ikPlaneRows(IkSolveScratch& s) {
             }
         }
     }
-    const float floorY = -m_transform[3][1];
+    const float floorY = floorInModel();
     if (!kNoPlanes) {
         // (The exemptions and the ceilings are the scratch's, captured by REFERENCE: copied into the
         // std::function they were four n-vectors allocated per tick; the scratch outlives the solve.)

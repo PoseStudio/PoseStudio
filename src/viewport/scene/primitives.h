@@ -10,7 +10,7 @@
  *
  * WHAT ONE IS. A primitive is an ordinary static model — one mesh, one material — made by
  * makePrimitive() as the ModelData every importer hands over, so everything a model has applies to
- * it with no code of its own: the Materials tab, the Transform tab's place / turn / scale, the
+ * it with no code of its own: the Materials tab, the Properties tab's place / turn / scale, the
  * Scene panel, a render. What tells it from an imported model is WHERE IT CAME FROM: its source is
  * not a file but the text `primitive:<key>` (primitiveSource), which a project writes as it writes
  * a file's path, and from which the project's reader makes the primitive again.

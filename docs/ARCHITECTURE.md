@@ -30,6 +30,7 @@ drawn with Vulkan.
 src/main.cpp                 wiring only: the startup order, the tabs, the signal connections
   core/                      services with no window: the settings database, preferences,
                              library folders, which file extension takes which route
+  diagnostics/               the session's log file, crash handlers, timings, error reports
   shell/                     the application's chrome: the menu bar, the document
                              (New / Open / Save), the theme
   assets/                    the library browsers        ┐ the tabs of the
@@ -53,10 +54,15 @@ engines/enhance/             the AI Enhance helper process (built apart, started
 ### The main window
 
 `main.cpp` builds a `QMainWindow` holding a horizontal splitter: the viewport on one side, a
-`QTabWidget` of eight tabs on the other — *Asset Manager*, *Transform*, *Materials*, *Materials
-Library*, *Soft Body Physics*, *Environment*, *Lights*, *Camera*. The two library tabs are the same class
-built twice (`AssetManagerWidget`, told apart by an `AssetManagerScope`); the other six are one
-panel class each in `src/properties/`. The menu bar (`MenuManager`) opens the three separate
+`QTabWidget` of six tabs on the other — *Properties*, *Asset Manager*, *Materials*,
+*Materials Library*, *Soft Body Physics*, *Environment* (the Scene panel stands above them, in a
+vertical splitter). The two library tabs are the same class built twice (`AssetManagerWidget`, told
+apart by an `AssetManagerScope`); the others are panel classes in `src/properties/`. The
+*Properties* tab (`PropertiesPanel`) shows whatever is selected — a page for a figure or an object
+(`ObjectPanel`: Transform — with a figure's one Scale — and Dimensions), a selected joint (`JointPanel`:
+its three rotation dials), a light (`LightsPanel`), a camera (`CameraPanel`), a
+fitted hairstyle (a note) or nothing — reading the selection off the Scene panel's view of the
+scene (`ViewportWidget::outlineView`). The menu bar (`MenuManager`) opens the three separate
 windows: Preferences (`PreferencesDialog`), the User Manual (`HelpWindow`) and the Render window
 (`RenderWindow`). The Render window is laid out as the main window is — the picture, and a tab
 column on the right (*Cycles*, *AI Enhance*, *Cartoon*, *Post Processing*, *Performance* — the tab
@@ -221,7 +227,8 @@ preferences while they are constructed:
 
 1. `ConsoleAttach::attach()` (Windows: a windowed program's text output reaches the terminal it
    was started from), then `QApplication` and the application name — the per-user data folder is
-   derived from that name.
+   derived from that name — and right after it `AppLog::start()`: the session's log file and the
+   crash handlers, before anything that could fail (`src/diagnostics/`).
 2. `AppTheme::install()` — the Fusion style and the stylesheets, before the first widget exists.
 3. `initializeDatabase()` and `PreferencesManager::instance().loadFromDatabase()`. **A new
    service that a widget reads in its constructor is initialized here**, not lazily.
@@ -259,8 +266,24 @@ the preference keys, `Constants::PREF_*`) sit at the root.
 | `runmode.h` | `RunMode`: whether a person or a script drives this run (`scripted()`, `probing()`, `isolated()`). |
 | `pathrules.h`, `filedialogs.{h,cpp}`, `hiddennames.h` | One definition each of "the same path", the open and save dialogs, and which names a library browser hides. |
 | `recentprojects.{h,cpp}` | `RecentProjects`: the projects saved and opened lately, most recent first (`PREF_RECENT_PROJECTS`), read by File → Open Recent. |
-| `installping.{h,cpp}`, `updatecheck.{h,cpp}` | The two users of the network. |
+| `installping.{h,cpp}`, `updatecheck.{h,cpp}` | Two of the users of the network (the others: the AI Enhance model download, and the error reports of `src/diagnostics/`). |
 | `selectionsettings.{h,cpp}`, `vrsettings.{h,cpp}` | The stored half of two preference pages. |
+
+**`src/diagnostics/` — what went on, and what went wrong.** Started first thing in `main()`, and built so that
+any layer may use it. The file comment of each header is its design.
+
+| File | What it holds |
+| --- | --- |
+| `perflog.{h,cpp}` | `PerfLog` (std only): `PerfLog::Scope scope("import.figure");` times an operation, `record()` files a time measured elsewhere, `frame()` one viewport frame. The figures go to the log and into an error report; the operations RUNNING are what a crash or a hang was in the middle of. A name is a string literal, `area.what`. |
+| `applog.{h,cpp}` | `AppLog`: the session's log file under the per-user local data folder (the last ten kept), Qt's message handler, the standard streams sent into the file where they lead nowhere, the marker a session that did not end leaves behind. A scripted or probing run writes none. |
+| `diagplatform.h`, `diagplatform_win.cpp`, `diagplatform_posix.cpp` | The crash handlers and what is asked of the operating system (memory in use, whether a process lives). ONE file a platform, chosen by CMake — no `#if` in the callers. |
+| `systeminfo.{h,cpp}` | `SystemInfo`: the computer and the session as facts and numbers — what an error report says about them, and nothing else. The viewport hands it the graphics card (`setGpu`), `main.cpp` the scene's counts (`setSceneProvider`). |
+| `reportscrub.{h,cpp}` | `ReportScrub` (QtCore only, tested by `error-report-check`): what is taken OUT of every text before it may leave the computer — paths, the account's and the computer's names, e-mail addresses — and the fingerprint that groups reports of one problem. |
+| `errorreporter.{h,cpp}` | `ErrorReporter`: `report(kind, category, message, detail)` from any thread; the user's consent (asked once), the queue on disk, the signed POST, the limits, the hang watchdog, the earlier session's crash read at the next start. A `qCritical` is reported by itself. |
+
+A new failure the user should not have to describe is ONE call: `ErrorReporter::report(ErrorReporter::Kind::Failure,
+QStringLiteral("area.what"), message)`. Whatever is added to a report is added in `systeminfo` and listed in the
+manual's Privacy and Updates page, in the Preferences page's text and in `server/errors/report.php` together.
 
 **`src/shell/` — the application's chrome.**
 
@@ -302,14 +325,18 @@ the same mouse events a real mouse does — and builds a figure's bone rows
 when her row is first opened. The data and its rules are Qt-free, in
 `src/viewport/scene/sceneoutline.h`; the window's side is `vulkanwindow_outline.cpp`.
 
-**`src/properties/` — the property tabs**, one class each: `TransformPanel`, `MaterialPanel`
+**`src/properties/` — the property tabs**, one class each: `PropertiesPanel` (the Properties tab:
+a heading and a stack of pages — `ObjectPanel`, a figure's or an object's Transform and Dimensions,
+`JointPanel`, a joint's dials, `LightsPanel` and `CameraPanel` — picked by what is selected), `MaterialPanel`
 (several `.cpp` files, with `MaterialList` for its list of the object's materials — their selection and
 eyes — and `OverlayStack` for its overlays), `SoftBodyPanel`, `EnvironmentPanel`
-(with `HdriSelector`), `LightsPanel`, `CameraPanel` (the Camera tab: the scene's cameras), and for the Render window `ToonPanel` (its
+(with `HdriSelector`), and for the Render window `ToonPanel` (its
 Cartoon tab) and `PostPanel` (its Post Processing tab). They are built from shared
 parts — `propertyrows.{h,cpp}` (the scroll column, groups, scrub rows, restore buttons, the label
-column), `colorswatch.{h,cpp}` (the color row and its dialog), `editbracket.h` (one undo entry a
-gesture) — and talk to the engine only through `ViewportWidget`.
+column, collapsible groups whose folds are remembered — `FoldMemory`), `colorswatch.{h,cpp}` (the
+color row and its dialog), `editbracket.h` (one undo entry a gesture) — and talk to the engine only
+through `ViewportWidget`. Lengths are shown and typed through `scene/lengthunits.h` (Metric,
+Imperial, PoseStudio Units), on a `DragNumberBox` given a display formatter and an input parser.
 
 **`src/preferences/`** — `PreferencesDialog` and one `PreferencesPanel` subclass a page.
 **`src/help/`** — `HelpWindow` and `HelpManual` (the manual: Markdown from `docs/manual/`, embedded
@@ -398,15 +425,17 @@ can run and the LoRAs for the model chosen (`civitailinks`). The first-use downl
 | The skeleton | `armature.h`, `armature*.cpp`, `armaturetypes.h`, `armaturesoftbody.h` | `Armature`: the pose, forward kinematics, dials, pins, the whole IK drag, the soft body. Standard library and GLM only. |
 | Materials | `materialparams`, `materialoverlay`, `overlaycompositor`, `materialjson`, `materialfile`, `materialxfile`, `shaderpresetfile`, `materialpresetfile`, `importedmaterial`, `materialball`, `meshdisplace` | The one canonical material (`MaterialParams`) and everything that reads, writes, layers or pictures it. |
 | Lighting | `lightingsettings.h`, `scenelight.h`, `colortemperature.h`, `environment` | The environment dials, the light objects (each a gel and a color temperature: `lightEmission`), the CPU bake of a panorama into lighting maps. |
-| The outline | `sceneoutline.h` (and `vulkanwindow_outline.cpp` one folder up, `src/outliner/` for the panel) | What the Scene panel shows. The scene's COLLECTIONS (`OutlineCollection`: an id, a name, an order, two switches; FLAT — none holds another; id 0 is the first one, always there and always first) are a list the window keeps (`DeferredSceneState::collections`); every object carries its own `OutlineSlot` — the collection it is filed in, its order there, hidden in the viewport, hidden in a render — on the `Model`, the `SceneLight` or the `SceneCamera`, so nothing has to be kept in step when an object goes. One order sequence among the collections, and one a collection for its objects. Hidden, all told, is the object's own switch or that of its collection (`slotHidden`; a fitted hair also with its figure): the window works it out and hands each `Model` the result (`Model::setHidden` — drawn in no pass, casting nothing, picked by nothing; a render's capture reads the render switch), and the scene's light list carries each light's switches as the effective ones (`lightsAsShown`: the viewport's light loop passes over a light hidden by its eye, a render's capture over one left out of renders). `sanitizeCollections` / `soundSlot` make a list read from a file sound; `outline-check` holds the rules. An edit is one undo entry of the kind `Outline` (the collections and every slot and name), and a project writes `collections` and an `outline` object per figure, hair, light and camera. |
-| Made objects | `primitives` (and `vulkanwindow_create.cpp` one folder up) | THE CREATE MENU's objects that are made, not imported. `makePrimitive(kind)` returns the `ModelData` of one of ten shapes (cube, wedge, UV sphere, cylinder, cone, torus, capsule, plane, two cycloramas: metres, standing on the floor at the origin, normals out, triangles wound to match, v down) and the window hands it to the import's own second half (`ModelImportService::uploadModelData`), so a primitive is a static model like any other. What tells it apart is its SOURCE — `primitive:<key>`, or `null:` for a NULL (`Model::NullObject`: a model with a transform and nothing to draw, a marker in the line overlay, picked by its box) — which a project writes as a file's path and re-creates from (`isGeneratedSource`, `VulkanWindow::createFromSource`). Two `ModelData` flags came with them: `backdrop` (a cyclorama: left out of the shadow map's fit and of the framing bounds while the scene holds anything else) and `floorLift` (a plane's and a cyclorama's floor lies 2 mm over the grid's plane, and the Ground button rests it there). Made at the origin, selected, not undoable (as an import is not). `primitive-check` holds every shape to its promises. |
+| The outline | `sceneoutline.h` (and `vulkanwindow_outline.cpp` one folder up, `src/outliner/` for the panel) | What the Scene panel shows. The scene's COLLECTIONS (`OutlineCollection`: an id, a name, an order, three switches; FLAT — none holds another; id 0 is the first one, always there and always first) are a list the window keeps (`DeferredSceneState::collections`); every object carries its own `OutlineSlot` — the collection it is filed in, its order there, hidden in the viewport, hidden in a render, not selectable by a click — on the `Model`, the `SceneLight` or the `SceneCamera`, so nothing has to be kept in step when an object goes. One order sequence among the collections, and one a collection for its objects. Hidden, all told, is the object's own switch or that of its collection (`slotHidden`; a fitted hair also with its figure): the window works it out and hands each `Model` the result (`Model::setHidden` — drawn in no pass, casting nothing, picked by nothing; a render's capture reads the render switch), and the scene's light list carries each light's switches as the effective ones (`lightsAsShown`: the viewport's light loop passes over a light hidden by its eye, a render's capture over one left out of renders). UNSELECTABLE (`slotUnselectable`, `Model::setUnselectable` → `unpickable()`) is the third switch: every pick of the viewport — the model pick, the joint pick and its hover, a light's and a camera's marker — passes over such an object to what is behind it, while its row still selects it. A figure's BONE ROWS start at her hips (`OutlineBone::listed`: the figure node above them is not a row) and a row selects that very bone (`Armature::selectBoneExact`), the face rig's and a hand's small bones included, which a click maps to the head or the hand. `sanitizeCollections` / `soundSlot` make a list read from a file sound; `outline-check` holds the rules. An edit is one undo entry of the kind `Outline` (the collections and every slot and name), and a project writes `collections` and an `outline` object per figure, hair, light and camera. |
+| Deleting a model | `parkedmodels.h`, `vulkanwindow_models.cpp` (one folder up) | A DELETE IS AN UNDO STEP. `deleteModel` takes the model — a figure with the pieces attached to her — out of the scene ALIVE (`Scene::takeModels`, behind the renderer's device wait) and its undo entry (`UndoEntry::Kind::Models`) holds it in a `ParkedModels` shared with the entry it turns into on undo and redo: where each stood, the cameras' aim targets, the selection. `putBackModels` puts them back at their indices, so every older entry of the history — which names models by index — is right again once the delete is undone, and nothing is re-indexed; only `eraseModel` (a model gone for good: a hair replaced, the budget's trim) re-indexes. A parked model keeps its device buffers, so `trimParkedHistory` lets the OLDEST parked deletes go past `POSESTUDIO_PARKED_MODELS_MB` (2048; the latest is always kept), and File → New, Open and the renderer's teardown release them all. `POSESTUDIO_DELETE_FOR_GOOD=1` is the delete as it was. |
+| The hover highlight | `scene/armatureboneclass.cpp` (`Armature::hoveredWith`), `scene/sceneposing.cpp` (`hoverJointAt`), `shaders/mesh.vert` / `mesh.frag`, `rendering/selectionstyle.h` (and `vulkanwindow_pose.cpp` / `_input.cpp` one folder up) | THE PART A CLICK WOULD TAKE, lit under the pointer. The window asks the click's own joint pick (`Scene::pickBoneAt`, then `posingBone`: a face bone is the head, a carpal the hand) no more than every 30 ms, never while a button is held, over a marker, in VR or in a scripted run, and sets ONE hovered joint on one figure. It reaches the shader beside the selection: the joint buffer's second half carries a hover flag per joint (`.z`; entry 0's `.w` says whether any is set), `mesh.vert` sums the vertex's weights on those joints into `vSelect.y` (`.x` is the selection's), and `mesh.frag` lays a VEIL of the camera block's `hover` color (its last vec4) over the part — not a brightening, so it shows on white untextured modes too — only as far as the hover outweighs the selection. A clean frame (a Cartoon render) draws none. |
+| Made objects | `primitives` (and `vulkanwindow_create.cpp` one folder up) | THE CREATE MENU's objects that are made, not imported. `makePrimitive(kind)` returns the `ModelData` of one of ten shapes (cube, wedge, UV sphere, cylinder, cone, torus, capsule, plane, two cycloramas: metres, standing on the floor at the origin, normals out, triangles wound to match, v down) and the window hands it to the import's own second half (`ModelImportService::uploadModelData`), so a primitive is a static model like any other. What tells it apart is its SOURCE — `primitive:<key>`, or `null:` for a NULL (`Model::NullObject`: a model with a transform and nothing to draw, a marker in the line overlay, picked by its box) — which a project writes as a file's path and re-creates from (`isGeneratedSource`, `VulkanWindow::createFromSource`). Two `ModelData` flags came with them: `backdrop` (a cyclorama: left out of the shadow map's fit and of the framing bounds while the scene holds anything else) and `floorLift` (a plane's and a cyclorama's floor lies 2 mm over the grid's plane, and the Ground button rests it there). Made at the origin, selected, not undoable (as an import is not; deleting one is: below). `primitive-check` holds every shape to its promises. |
 | Views and cameras | `camera`, `scenecamera.h`, `headlamp.h`, `cameralook`, `colorlut` (and `viewpreset.h`, `vulkanwindow_camera.cpp`, `vulkanwindow_cameras.cpp` one folder up) | `Camera` is the one orbit camera the viewport draws through: a framing (target, angles, distance, roll), a projection, a lens. `SceneCamera` is a camera the USER placed — a real camera's body, lens and settings as plain data, and what the numbers mean. `CameraLook` is what is done to the finished picture — the camera's share (its white balance, a fisheye's bend) and the SCENE's post processing (`postsettings.h`, `PostSettings`: color adjustments, a color LUT and three tints, the lens effects, bloom and halation, sharpening / clarity / texture / dehaze, film grain — every number one row of `kPostFields`, every color one of `kPostColors`; one set for the scene, edited on the Render window's Post Processing tab, `PostPanel` in `src/properties/`, and held by the window in `vulkanwindow_post.cpp`; `colorlut` reads a `.cube` table and caches it by its file) — drawn by `composite.frag` and `PostProcess`'s bloom, glow and detail passes in a Cartoon render (the composite's first set is the picture's sources and its 128-byte push block the lens; its SECOND set is the finish: a dynamic uniform block of the grade's numbers and the halation, detail and LUT textures), and by `applyCameraLook` and `bloomOfSource`, their twins on the processor, on a Cycles render. The post processing is the RENDERED picture's: the viewport's composite is handed the camera's share with the post processing at its defaults (`VulkanWindow::pushCameraLook`; a render's look is `renderLook()`), and the scripts' `postpreview on` lets it show the scene's, so its effects can be read off viewport shots. THE TWO MUST AGREE: a setting added to one is added to the other, and `render/post.txt` reads both at the same places. `RenderSession` keeps the render as it was before the look, so a finished render takes a changed look with no new render (`relook`), and the Post Processing tab's Compare shows it without the post processing (`unprocessedImage`; a Cartoon render's is drawn beside it, `CartoonPicture::unprocessed`). `headlamp.h` is what a scene camera's HEADLAMP comes to for the scene as it stands (`headlampOf`: Automatic lights where the scene has no light of its own): the window hands it to the `Scene`, whose camera block carries it as the first light of the PBR mode's light loop (or, in its NPR / Cel-Shade Mode, as the cartoon's key direction), and a render's capture hands it to the engine as a sun with a specular and a shadow share (the render interface's `Light::specular` / `shadow`; the Cycles bridge splits such a light into up to four). The window keeps a framing for each of its seven own views (Perspective and six flat ones, each left and come back to as it was) and puts the view or the scene camera being looked through onto the `Camera`; navigating through a scene camera writes back to it, and a camera KEPT AIMED is re-aimed at its target (a model and a joint by name) once a frame, before the Rendered mode reads the scene (`VulkanWindow::syncKeptAims`). `cameraDepthOfFieldLimits` is the depth of field's near and far limit, which the camera's marker draws. |
 | The picture backdrop | `backdropimage`, `backdroplayer` | A photograph behind the figure (the Backdrop Mode `Image`): where it lies in the frame, its adjustments and blur — one arithmetic for the viewport and a render's plate — and the pipeline that draws it first in the scene pass, the floor shadow on it (`shaders/backdropimage.*`, `shaders/include/ground_shadow.glsl`, shared with the grid). |
 | The cartoon renderer | `toonsettings`, `toonmap*`, `zoneclass` | Its settings, the cartoon map (a texture redrawn in flat areas), what each material zone is to it. |
 | Soft body at import | `softbodyfields`, `foldcontact*`, `cpuskinning.h` | The per-vertex delta fields baked when a figure is imported. |
 | Documents | `projectfile`, `posefile`, `textfile.h` | The `.pss` project and the `.pose` file: Qt-free text codecs, saved atomically. |
 | For a render engine | `renderexport`, `modelbake.cpp`, `posedmesh.h`, `uvtransform.h` | The scene's vocabulary translated to the plugin's, and the vertex stage run on the CPU. |
-| Shared tables | `shademode.h`, `vertexlayout.h`, `jointtransform.h` | The shade-mode table behind the shading picker; how the pipelines read a `Vertex`; what the Transform tab shows. |
+| Shared tables | `shademode.h`, `vertexlayout.h`, `jointtransform.h` | The shade-mode table behind the shading picker; how the pipelines read a `Vertex`; what the Properties tab shows of a joint or a figure. |
 
 **`scene/ik/` — the full-body IK.** Standard library and GLM only. `jointsolver.{h,cpp}` is the
 solver (`JointSolver`: a regularized least-squares solve directly on the joints' Euler channels);
@@ -497,6 +526,7 @@ one definition.
 | `docs/` | This file, `docs/manual/` (the user manual's pages and `manual.json`, its contents), `RIG_STANDARD.md`, `RELEASING.md`, `INSTALL.md`. |
 | `packaging/`, `.github/workflows/` | The Windows installer script, the third-party licence texts that ship, and the release pipeline. |
 | `server/ping/` | The server side of the anonymous install ping. |
+| `server/errors/` | The server side of the error reports: `report.php` receives them, `errors.php` shows them to the developers (HTML, and JSON for `tools/errors/errors.py`), `schema.sql` the tables. `server/errors/README.md` is its guide. |
 
 ## 3. Classes that span several files
 
@@ -789,7 +819,8 @@ rows mention it where it does.
 | **A shade mode** | A row in `kShadeModes` (`scene/shademode.h`) and its name in `kPickerNoops` (`viewportstrip.cpp`; the count is asserted). A new look is a new `fragMode` branch in `shaders/mesh.frag`; a mode that only combines an existing look with a wireframe or a fill needs no shader change. The mode's name is what a project file stores (`projectShadeModeName` in `scene/projectfile.h`), so renaming a row needs an alias there. The manual's Shading and Display page. |
 | **A shader, or a shared GLSL file** | The file in `src/viewport/shaders/` (shared code in `shaders/include/`); its name in `SHADER_SOURCES` (or `SHADER_INCLUDES`) in `cmake/Shaders.cmake` and in `kShaderNames` (`rendering/shaderlibrary.h`). Configuration stops if the two lists disagree. A second build of one source with a define is a `SHADER_VARIANTS` entry. |
 | **A value in the per-frame block, or a push constant** | The C++ struct (`scene/cameraubo.h`, `scene/mesh.h`, …), its `static_assert`, and the GLSL twin in `shaders/include/`, together. |
-| **A properties tab** | A panel class in `src/properties/`, built from `propertyrows` (`makeScrollColumn`, `addGroup`, `makeScrubRow`, `rowWithRestore`) so that it looks and behaves like the others; one `sidePanel->addTab(…)` in `main.cpp`; what it edits reached through new forwarding functions on `ViewportWidget`. Give its controls a `testId` property so a script can drive them. A manual page. |
+| **A properties tab** | A panel class in `src/properties/`, built from `propertyrows` (`makeScrollColumn`, `addGroup`, `makeScrubRow`, `rowWithRestore`) so that it looks and behaves like the others; one `sidePanel->addTab(…)` in `main.cpp` (or, for
+settings of a selected thing, a page of `PropertiesPanel`); what it edits reached through new forwarding functions on `ViewportWidget`. Give its controls a `testId` property so a script can drive them. A manual page. |
 | **A setting that belongs to the scene** (a lighting dial, a cartoon setting) | The field in its plain struct and its row in the struct's table: `kLightingFloats` / `kLightingSwitches` (`scene/lightingsettings.h`), `kToonFields` / `kToonColors` (`scene/toonsettings.cpp`). The tables drive the project file, the script commands and, for the cartoon settings, the tab's rows; a missing row fails a `static_assert`. Then the shader or solver that reads it. |
 | **A preference** | A key `PREF_…` in `src/constants.h`; read and written through `PreferencesManager` (GUI thread only); a control on a page in `src/preferences/`. A new page is a `PreferencesPanel` subclass and one `addPanel()` call in `PreferencesDialog`'s constructor. No schema change: preferences are name and value rows. |
 | **A material setting** | The member of `MaterialParams` and its `MaterialField` (or `MaterialColor`, `MaterialMap` for a texture slot, `MaterialLayer` for a section switch) in `scene/materialparams.h`, with its row in `kFields` (`materialparams.cpp`); its key in `scene/materialjson.cpp`, which serves saved materials and projects alike; a row in the Materials tab (`properties/materialpanel_build.cpp`). To draw it: `MaterialGpu` in `scene/mesh.h`, its twin `shaders/include/material.glsl`, `Mesh::packGpu`. To render it: `renderMaterial` (`scene/renderexport.cpp`) and, for a new quantity, the engine's interface. Then the importers that can supply it. |
@@ -838,7 +869,9 @@ On Windows the application is a windowed program: started from a terminal it wri
 that terminal, and started by double-click it opens no console
 (`shell/consoleattach.h` describes the cases, including the one shell whose plain `>`
 redirection collects nothing). Log lines carry a tag in brackets, such as `[figure]`,
-`[environment]`, `[update]`, `[vr]` or `[ikscript]`.
+`[environment]`, `[update]`, `[vr]` or `[ikscript]`. An ordinary run also writes every line to
+the session's log file (Help → Open Log Folder; `src/diagnostics/applog.h`), with `[perf]` lines
+for how long things took; a scripted run does not, unless `POSESTUDIO_DIAG_DIR` names a folder.
 
 Most subsystems have a **trace lever**, an environment variable that makes them print what they
 are doing (`POSESTUDIO_PICK_TRACE`, `POSESTUDIO_IK_TRACE`, `POSESTUDIO_RENDER_TRACE`, …). Search

@@ -46,6 +46,7 @@ signals:
     /// color being picked included, so the caller's viewport shows it at once.
     void selectionOutlineChanged(const QColor& color, double opacity);
     void jointHighlightChanged(const QColor& color, double opacity);
+    void jointHoverChanged(const QColor& color, double opacity);
 
     /// Forwarded from FactoryResetPreferencesPanel: the user confirmed a factory reset. The
     /// caller does it (the unsaved-changes prompt, the wipe, the relaunch).

@@ -26,6 +26,8 @@
 #include "ikscript.h"
 #include "modelimportservice.h"
 #include "openxrsystem.h" // the headset's device requirements (vr/)
+#include "perflog.h"      // the frame's time on this thread, for the session's log
+#include "systeminfo.h"   // which graphics card the viewport runs on, for an error report
 #include "rendering/vulkancommon.h"
 #include "rendering/vulkancontext.h"
 #include "rendering/vulkanrenderer.h"
@@ -43,10 +45,12 @@
 #include <QtGui/qevent.h> // QPlatformSurfaceEvent lives here (no separate qpa header in binary Qt)
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace pose {
 
@@ -106,6 +110,50 @@ void gpuPerfFrame(const VulkanRenderer& renderer, const QSize& viewport) {
     p.frames = p.timed = 0;
     p.frameMs = p.frameMaxMs = p.splatMs = p.splatMaxMs = 0.0;
 }
+
+/// Tells the diagnostics which graphics card the viewport runs on (diagnostics/systeminfo.h): its
+/// name, driver and memory are the first thing a rendering fault's report is read for. Plain
+/// values — nothing of it identifies the computer.
+void publishGraphicsCard(VkInstance instance, const VulkanContext& context) {
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(context.physicalDevice(), &properties);
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(context.physicalDevice(), &memory);
+
+    SystemInfo::Gpu gpu;
+    gpu.name = QString::fromUtf8(properties.deviceName);
+    gpu.vendorId = properties.vendorID;
+    gpu.deviceId = properties.deviceID;
+    gpu.driverVersion = properties.driverVersion;
+    gpu.apiVersion = properties.apiVersion;
+    gpu.deviceType = static_cast<int>(properties.deviceType);
+    gpu.samples = static_cast<int>(context.sampleCount());
+    for (uint32_t i = 0; i < memory.memoryHeapCount; ++i) {
+        if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            gpu.memoryBytes += memory.memoryHeaps[i].size;
+        }
+    }
+    uint32_t count = 0;
+    if (vkEnumeratePhysicalDevices(instance, &count, nullptr) == VK_SUCCESS && count > 0) {
+        std::vector<VkPhysicalDevice> devices(count);
+        if (vkEnumeratePhysicalDevices(instance, &count, devices.data()) >= 0) {
+            for (uint32_t i = 0; i < count; ++i) {
+                if (devices[i] == context.physicalDevice()) {
+                    continue;
+                }
+                VkPhysicalDeviceProperties other{};
+                vkGetPhysicalDeviceProperties(devices[i], &other);
+                gpu.others << QString::fromUtf8(other.deviceName);
+            }
+        }
+    }
+    SystemInfo::setGpu(gpu);
+    qInfo().noquote() << QStringLiteral("[vulkan] %1, driver %2, %3 MiB, %4x MSAA")
+                             .arg(gpu.name, SystemInfo::driverVersionText(gpu.vendorId, gpu.driverVersion))
+                             .arg(gpu.memoryBytes / (1024ull * 1024ull))
+                             .arg(gpu.samples);
+}
+
 } // namespace
 
 VulkanWindow::VulkanWindow(QVulkanInstance* instance, uint32_t apiVersion, QString shaderDir,
@@ -199,6 +247,7 @@ void VulkanWindow::initializeVulkan() {
             options.extraDeviceExtensions = m_xr->vulkanDeviceExtensions();
         }
         m_context = std::make_unique<VulkanContext>(m_instance->vkInstance(), surface, m_apiVersion, options);
+        publishGraphicsCard(m_instance->vkInstance(), *m_context);
         if (m_xr) {
             if (m_context->vrDeviceReady()) {
                 VrSettings::setReady(true);
@@ -303,7 +352,7 @@ void VulkanWindow::failDevice(const char* stage, const VulkanError& error) {
     releaseVulkan();
     m_deviceFailed = true;
     qCritical() << "[Vulkan]" << stage << "failed; viewport disabled:" << error.what();
-    notifyJointTransform(); // the figure went with the renderer: the Transform tab empties
+    notifyJointTransform(); // the figure went with the renderer: the joint page empties
     notifyMaterialView();   // ... and the Materials tab
 }
 
@@ -352,6 +401,9 @@ void VulkanWindow::releaseVulkan() {
     if (m_ikTimer) {
         m_ikTimer->stop();
     }
+    // The models a delete parked in the history own device buffers too: they go while the
+    // device is still there (the entries stay, empty).
+    releaseParkedModels();
     // Order matters: the renderer waits for the device to idle in its destructor, so it
     // must go before the context (which owns the device).
     m_renderer.reset();
@@ -374,6 +426,11 @@ bool VulkanWindow::runImport(const PendingImport& import, bool showProgress) {
     // import services, keeping both the importers and the renderer core Qt-free. The skeleton
     // overlay stays hidden after a figure import; a drag on a joint still grabs it (full-body
     // IK — picking is independent of the overlay).
+    // How long the whole import took, by kind and file type, for the session's log — and, while
+    // it runs, the name a hang or a crash is reported under (perflog.h).
+    PerfLog::Scope timed(import.kind == PendingImport::Kind::Figure ? "import.figure"
+                         : import.kind == PendingImport::Kind::Splat ? "import.splat" : "import.model", 0.0);
+    timed.setNote(QFileInfo(import.path).suffix().toLower().toStdString());
     bool ok = false;
     switch (import.kind) {
     case PendingImport::Kind::Obj:
@@ -503,6 +560,15 @@ void VulkanWindow::setJointHighlight(const QColor& color, float opacity) {
     withRenderer([this](VulkanRenderer& r) { r.setSelectionStyle(m_selectionStyle); });
 }
 
+void VulkanWindow::setJointHover(const QColor& color, float opacity) {
+    m_selectionStyle.hoverColor = selectionColorFromSrgb8(color.red(), color.green(), color.blue());
+    m_selectionStyle.hoverOpacity = std::clamp(opacity, 0.0f, 1.0f);
+    if (m_selectionStyle.hoverOpacity <= 0.0f) {
+        clearJointHover(); // (switched off: no joint stays marked for when it comes back)
+    }
+    withRenderer([this](VulkanRenderer& r) { r.setSelectionStyle(m_selectionStyle); });
+}
+
 void VulkanWindow::setShowSkeleton(bool on) {
     m_deferred.showSkeleton = on; // remembered so a toggle before first expose still applies
                                   // (ViewportWidget de-duplicates: it must know whether to signal)
@@ -551,6 +617,9 @@ bool VulkanWindow::event(QEvent* e) {
             releaseVulkan();
         }
         break;
+    case QEvent::Leave:
+        clearJointHover(); // (the pointer has left the viewport: nothing in it is under it)
+        break;
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonRelease:
     case QEvent::MouseButtonDblClick:
@@ -588,13 +657,21 @@ void VulkanWindow::renderFrame() {
     // idle, keeping the GPU busy and (with FIFO/vsync present) throttling the whole GUI thread.
     // drawFrame() returns true only when the swapchain was just rebuilt (or the frame skipped
     // mid-rebuild) and one follow-up frame is needed to reflect the new size.
+    // How long the frame holds this thread — the session's log sums it (perflog.h), and an
+    // error report says how the viewport ran. Whatever way the frame ends.
+    struct FrameClock {
+        std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        ~FrameClock() {
+            PerfLog::frame(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
+        }
+    } frameClock;
     syncKeptAims();         // the cameras that keep their aim turn to their target as it stands (scenecamera.h)
     tracedTick();           // the Rendered mode: what changed goes to the engine; its picture or the PBR shading shows
     syncToonMaps();         // the Cartoon Shaded mode: the cartoon maps the scene lacks are put in the making
-    notifyJointTransform(); // the Transform tab follows whatever this frame is about to show
+    notifyJointTransform(); // the joint page follows whatever this frame is about to show
     notifyMaterialView();   // ... and the Materials tab (the selection, the zone, a material edit)
     notifyLights();         // ... and the Lights tab (the list, the selected light)
-    notifyCameras();        // ... and the Camera tab (the list, its camera, the one looked through)
+    notifyCameras();        // ... and the Properties tab (the list, the camera selected, the one looked through)
     notifyOutline();        // ... and the Scene panel (the objects, their places, the selection)
     try {
         // A fitted hair's shading follows its cut-outs, baked in the background: here, where every

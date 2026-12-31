@@ -11,6 +11,8 @@
  *   THE OUTLINE  the silhouette line the composite paints around the selected model after
  *                tonemapping (composite.frag, pushed by PostProcess): the color itself, mixed
  *                over the frame by the opacity.
+ *   THE HOVER    the same kind of tint, fainter and by default colorless, on the part whose joint
+ *   HIGHLIGHT    a click at the pointer would select (the window sets which: Armature::setHoverBone).
  *   THE JOINT    the tint mesh.frag lays over the skin a selected joint (and what lights with
  *   HIGHLIGHT    it) weighs on. It is LUMINANCE-MATCHED: the surface keeps its own light and
  *                shadow and takes the color's hue and saturation, so the color's own luminance
@@ -54,12 +56,24 @@ inline constexpr float kJointHighlightDefaultOpacity = 0.75f;
 /// color a hair from black would tint as brightly as a grey).
 inline constexpr float kJointTintLuminanceFloor = 0.05f;
 
-/// The two marks' colors (LINEAR rgb) and opacities (0 = not drawn, 1 = the color in full).
+/// THE HOVER HIGHLIGHT's default opacity (the tint at a full skin weight) and its gain: how much
+/// brighter than a DARK surface the tint's target is (the selection's is 1.3; on a bright surface
+/// the target levels off — mesh.frag's veil — so that a white surface is dimmed instead and the
+/// hover shows in the untextured shading modes too). The default color is WHITE: luminance-matched,
+/// any grey tints alike — the part under the pointer loses a share of its color under a pale grey
+/// veil, which reads as "this" without looking selected.
+inline constexpr float kJointHoverDefaultOpacity = 0.5f;
+inline constexpr float kJointHoverGain = 1.45f;
+
+/// The marks' colors (LINEAR rgb) and opacities (0 = not drawn, 1 = the color in full): the
+/// outline, the selected joint's highlight, and the hover highlight on the joint a click would select.
 struct SelectionStyle {
     glm::vec3 outlineColor{kSelectionAccentLinear[0], kSelectionAccentLinear[1], kSelectionAccentLinear[2]};
     float     outlineOpacity = 1.0f;
     glm::vec3 jointColor{kSelectionAccentLinear[0], kSelectionAccentLinear[1], kSelectionAccentLinear[2]};
     float     jointOpacity = kJointHighlightDefaultOpacity;
+    glm::vec3 hoverColor{1.0f, 1.0f, 1.0f};
+    float     hoverOpacity = kJointHoverDefaultOpacity;
 };
 
 /// A display color (sRGB bytes) as the linear color the shaders take. The default accent is

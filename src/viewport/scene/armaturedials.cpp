@@ -4,7 +4,7 @@
 /**
  * @file armaturedials.cpp
  * @brief Armature's TRANSFORM DIALS: a joint's rotation read and set as three dials — Bend
- *        Forward, Bend Sideways, Twist — each on a 0-100 scale of its own limit (the Transform tab).
+ *        Forward, Bend Sideways, Twist — each on a 0-100 scale of its own limit (the Properties tab's joint page).
  *
  * A joint's pose is three Euler channels in its own orientation frame, in degrees, between limits
  * that differ from joint to joint and from one figure generation to the next. A dial says the same

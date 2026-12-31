@@ -172,6 +172,16 @@ as it was.
 
 The app sends an anonymous install ping on every launch (`src/core/installping.h`), signed with an HMAC key that must never be committed. It reaches the build as the repository secret **`POSESTUDIO_PING_KEY`** (Settings → Secrets and variables → Actions), which the workflow passes to CMake as `-DPOSESTUDIO_PING_KEY=…`. Generate it once with `openssl rand -hex 32` (keep it to hex — it travels through a CMake compile definition) and use the same value as the server's verification key. If the secret is missing the workflow warns and the build ships with the ping disabled (an empty key never sends), so forks never ping. Rotating the key means updating the secret and the server together, then cutting a release — older builds keep signing with the old key and are rejected, which is the intended way to retire them from the count.
 
+## Error reports: the key, the symbol map and the server
+
+The app's error reports (`src/diagnostics/errorreporter.h`) are signed with **the same key as the install ping**: `POSESTUDIO_PING_KEY` reaches `errorreporter.cpp` as `POSESTUDIO_REPORT_KEY`, so there is no second secret, a build without the key sends no report, and rotating the key retires old builds from both. The endpoint is the CMake cache variable `POSESTUDIO_REPORT_URL` (`https://www.posestudio.io/report`).
+
+**Keep the symbol map.** A crash report names places as `PoseStudio.exe+0x…`. The release build links with `/MAP`, and the workflow uploads `build/Release/PoseStudio.map` as the artifact **`PoseStudio-symbols-<version>`** (the map is not packaged). GitHub deletes a run's artifacts after 90 days: **download the map of every tagged release and keep it** with the release's other records — without it a crash from that version cannot be read. `python tools/errors/errors.py show <fingerprint> --map <that file>` resolves the frames.
+
+**The server** (`server/errors/README.md` has the steps): create the four tables from `schema.sql`, define `POSESTUDIO_ERRORS_TOKEN` in the site's include (a long random string for the developers' view — NOT the ping key, which is in every release executable), and serve `report.php` at `/report` and `errors.php` at `/errors`, over HTTPS only. Change what a report holds in `systeminfo.cpp` / `errorreporter.cpp`, the `$rules` of `report.php`, the Preferences page's text and the manual's Privacy and Updates page together.
+
+**Before the first release that carries it**: the manual's Privacy and Updates page is the user-facing statement of what is collected; if the website has a privacy policy, bring it in line (what a report holds, that it is sent only with consent, 180 days, deletion on request by install ID).
+
 ## The stock content
 
 **Where it is.** Everything PoseStudio ships for its users to work with is ONE folder of the source tree: **`resources/assets`**, with a folder for each kind of asset. It is **committed to the repository like any other source** — a clone or a pull has all of it, and a release is built from exactly what the tagged commit holds.

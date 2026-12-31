@@ -37,9 +37,10 @@
 namespace pose {
 
 glm::vec3 Armature::worldInBoneFrame(int bone, const glm::vec3& world) const {
-    // The model transform taken off first; the bone's rotation is its world rotation away from the
-    // bind (binds are translation-only).
-    const glm::mat3 toModel = glm::inverse(glm::mat3(m_transform));
+    // The model transform's ROTATION taken off first (a figure's Scale is no part of gravity's or a
+    // jolt's size: a scaled figure hangs and jiggles as she does unscaled); the bone's rotation is
+    // its world rotation away from the bind (binds are translation-only).
+    const glm::mat3 toModel = glm::transpose(transformRotation());
     const glm::mat3 frame = normalizedFrame(m_poseGlobal[static_cast<std::size_t>(bone)]);
     return glm::transpose(frame) * (toModel * world);
 }

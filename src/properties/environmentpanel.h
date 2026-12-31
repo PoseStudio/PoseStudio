@@ -210,6 +210,7 @@ private:
     std::vector<DialRow>   m_dials;   // in build (= panel) order
     std::vector<ToggleRow> m_toggles;
     propertyrows::LabelColumn m_labelColumn; // every row label: one column over the tab's seven groups
+    propertyrows::FoldMemory  m_folds;       // the groups fold, and are remembered (PREF_ENVIRONMENT_GROUPS_OPEN)
 };
 
 } // namespace pose

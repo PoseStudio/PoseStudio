@@ -134,7 +134,7 @@ void VulkanWindow::applyOutline(const OutlineState& state) {
         OutlineSlot& slot = m_deferred.cameras[i].outline;
         slot = soundSlot(collections, i < state.cameras.size() ? state.cameras[i] : slot);
     }
-    ++m_camerasRevision; // (a camera's place is part of what the Camera tab's list is)
+    ++m_camerasRevision; // (a camera's place is part of what the camera page shows)
     ++m_outlineRevision;
     pushOutlineVisibility();
     requestUpdate();
@@ -270,6 +270,12 @@ void VulkanWindow::pushOutlineVisibility() {
             inRender = slotHidden(collections, own, true);
         }
         model->setHidden(inViewport, inRender, live.drawForRender());
+        // … and whether a click passes over it: its own switch, its collection's, or - a hair - its
+        // figure's (by hers or her collection's).
+        const Model* figure = model->isAttached() ? model->attachedTo() : nullptr;
+        model->setUnselectable(model->isAttached()
+                                   ? own.unselectable || (figure != nullptr && slotUnselectable(collections, figure->outlineSlot()))
+                                   : slotUnselectable(collections, own));
     }
     std::vector<SceneLight> shown = shownLights();
     if (shown != live.lights()) {
@@ -345,6 +351,7 @@ OutlineView VulkanWindow::outlineView() {
         item.order = c.id == kRootCollection ? -1 : c.order; // (the first collection is first)
         item.hiddenViewport = c.hiddenViewport;
         item.hiddenRender = c.hiddenRender;
+        item.unselectable = c.unselectable;
         view.items.push_back(std::move(item));
     }
     if (m_renderer) {
@@ -358,6 +365,7 @@ OutlineView VulkanWindow::outlineView() {
             item.name = model->displayName();
             item.hiddenViewport = model->outlineSlot().hiddenViewport;
             item.hiddenRender = model->outlineSlot().hiddenRender;
+            item.unselectable = model->outlineSlot().unselectable;
             if (model->isAttached()) {
                 const Model* figure = model->attachedTo();
                 item.parentModel = live.attachedToIndex(static_cast<int>(i));
@@ -365,11 +373,13 @@ OutlineView VulkanWindow::outlineView() {
                 item.order = static_cast<int>(i);
                 item.dimmedViewport = figure != nullptr && slotHidden(collections, figure->outlineSlot(), false);
                 item.dimmedRender = figure != nullptr && slotHidden(collections, figure->outlineSlot(), true);
+                item.dimmedSelect = figure != nullptr && slotUnselectable(collections, figure->outlineSlot());
             } else {
                 item.collection = model->outlineSlot().collection;
                 item.order = model->outlineSlot().order;
                 item.dimmedViewport = collectionHidden(collections, item.collection, false);
                 item.dimmedRender = collectionHidden(collections, item.collection, true);
+                item.dimmedSelect = collectionUnselectable(collections, item.collection);
                 item.detail = model->isFigure() ? static_cast<int>(model->boneCount()) : 0;
             }
             view.items.push_back(std::move(item));
@@ -385,8 +395,10 @@ OutlineView VulkanWindow::outlineView() {
         item.order = light.outline.order;
         item.hiddenViewport = light.outline.hiddenViewport;
         item.hiddenRender = light.outline.hiddenRender;
+        item.unselectable = light.outline.unselectable;
         item.dimmedViewport = collectionHidden(collections, item.collection, false);
         item.dimmedRender = collectionHidden(collections, item.collection, true);
+        item.dimmedSelect = collectionUnselectable(collections, item.collection);
         item.detail = static_cast<int>(light.kind);
         view.items.push_back(std::move(item));
     }
@@ -401,8 +413,10 @@ OutlineView VulkanWindow::outlineView() {
         item.order = camera.outline.order;
         item.hiddenViewport = camera.outline.hiddenViewport;
         item.hiddenRender = camera.outline.hiddenRender;
+        item.unselectable = camera.outline.unselectable;
         item.dimmedViewport = collectionHidden(collections, item.collection, false);
         item.dimmedRender = collectionHidden(collections, item.collection, true);
+        item.dimmedSelect = collectionUnselectable(collections, item.collection);
         item.active = static_cast<int>(i) == looked;
         view.items.push_back(std::move(item));
     }
@@ -418,7 +432,19 @@ std::vector<OutlineBone> VulkanWindow::outlineBones(int index) const {
     }
     bones.reserve(model->boneCount());
     for (std::size_t b = 0; b < model->boneCount(); ++b) {
-        bones.push_back({model->armature().boneName(b), model->boneParent(b)});
+        bones.push_back({model->armature().boneName(b), model->boneParent(b), true});
+    }
+    // THE FIGURE'S OWN NODE IS NOT LISTED: a figure's skeleton begins with a node that stands for
+    // the figure herself - at the origin, with her hips as its child, and beside them the root of
+    // whatever is fitted into her skeleton (lashes, brows). Her row in the panel IS that node, so
+    // listed again under it the tree read as two roots, one inside the other. What hangs from it
+    // is listed directly under her row. (The bones above the rig's root: none on a skeleton whose
+    // first bone is its hips.)
+    for (int b = model->armature().figureRoot(); b >= 0 && static_cast<std::size_t>(b) < bones.size();) {
+        b = bones[static_cast<std::size_t>(b)].parent;
+        if (b >= 0 && static_cast<std::size_t>(b) < bones.size()) {
+            bones[static_cast<std::size_t>(b)].listed = false;
+        }
     }
     return bones;
 }
@@ -443,7 +469,7 @@ std::string VulkanWindow::outlineKey() {
 void VulkanWindow::notifyOutline() {
     syncOutlineModels();
     if (m_renderer && (scene().selectedLight() >= 0 || scene().selectedModelIndex() >= 0)) {
-        m_outlineCamera = -1; // (a model or a light selected by any means: the panel's camera is not)
+        setOutlineCamera(-1); // (a model or a light selected by any means: the camera is not)
     }
     if (m_outlineCamera >= static_cast<int>(m_deferred.cameras.size())) {
         m_outlineCamera = -1;
@@ -466,13 +492,7 @@ void VulkanWindow::selectOutlineItem(OutlineKind kind, int id, int bone) {
             return;
         }
         closeSettlingEdits();
-        if (m_renderer) {
-            scene().setSelectedLight(-1);
-            scene().setSelectedModel(-1);
-        }
-        m_outlineCamera = id;
-        showCamera(id); // (the Camera tab shows it, and its marker is the bright one)
-        requestUpdate();
+        showCamera(id); // (selected: the Properties tab shows it, and its marker is the bright one)
         return;
     }
     if (!m_renderer) {
@@ -480,7 +500,7 @@ void VulkanWindow::selectOutlineItem(OutlineKind kind, int id, int bone) {
     }
     Scene& live = scene();
     if (kind == OutlineKind::Light) {
-        m_outlineCamera = -1;
+        setOutlineCamera(-1);
         selectLight(id);
         return;
     }
@@ -489,15 +509,17 @@ void VulkanWindow::selectOutlineItem(OutlineKind kind, int id, int bone) {
         return;
     }
     closeSettlingEdits();
-    m_outlineCamera = -1;
+    setOutlineCamera(-1);
     if (live.selectedLight() >= 0) {
         live.setSelectedLight(-1);
     }
     if (model->isFigure()) {
         live.setActiveFigure(id); // (the figure being posed is the selection)
         if (kind == OutlineKind::Bone && bone >= 0 && static_cast<std::size_t>(bone) < model->boneCount()) {
-            // By name, as a click on the joint: a bone of the face selects the head, a carpal the hand.
-            live.selectBoneByName(model->armature().boneName(static_cast<std::size_t>(bone)));
+            // The bone ITSELF, whatever it is: a row of the face rig or a carpal selects that bone
+            // (a click in the viewport selects the head or the hand it belongs to), so that every
+            // bone the tree lists can be reached and turned by its own dials.
+            model->selectBoneExact(bone);
         } else {
             model->setSelectedBone(-1); // the figure itself: no joint of hers
         }
@@ -517,14 +539,14 @@ void VulkanWindow::selectOutlineBones(int model, int primary, const std::vector<
     if (selected < 0 || figure->boneClass(selected) == BoneClass::Digit) {
         return; // (a finger's or a toe's joint is posed alone: no group about it)
     }
-    // Each other joint as a Shift+click would add it: what it stands for in posing (a bone of the
-    // face: the head; a carpal: the hand), once, never the primary, never a digit's.
+    // Each other row's own bone, once, never the primary, never a digit's (a drag takes only the
+    // body's joints of a group along: the others are lit and turned by the dials with it).
     std::vector<int> group;
     for (const int other : others) {
         if (other < 0 || static_cast<std::size_t>(other) >= figure->boneCount()) {
             continue;
         }
-        const int member = figure->armature().knownPosingBone(other);
+        const int member = other;
         if (member < 0 || member == selected || figure->boneClass(member) == BoneClass::Digit ||
             std::find(group.begin(), group.end(), member) != group.end()) {
             continue;
@@ -539,10 +561,7 @@ void VulkanWindow::selectOutlineBones(int model, int primary, const std::vector<
 
 void VulkanWindow::clearOutlineSelection() {
     clearSelection(); // (a model's or a light's: as Esc clears it)
-    if (m_outlineCamera >= 0) {
-        m_outlineCamera = -1;
-        requestUpdate();
-    }
+    setOutlineCamera(-1);
 }
 
 // ---- the edits -------------------------------------------------------------------------------------
@@ -644,13 +663,21 @@ void VulkanWindow::setOutlineHidden(OutlineKind kind, int id, bool forRender, bo
 }
 
 void VulkanWindow::setOutlineHiddenOf(const std::vector<OutlineRef>& rows, bool forRender, bool hidden) {
+    setOutlineSwitchOf(rows, forRender ? OutlineSwitch::Render : OutlineSwitch::Viewport, hidden);
+}
+
+void VulkanWindow::setOutlineSwitchOf(const std::vector<OutlineRef>& rows, OutlineSwitch which, bool off) {
+    // @p off: hidden in the viewport, left out of renders, or NOT selectable - each switch is
+    // stored as what it takes away, so that a new object has all three on.
     if (dragInFlight() || rows.empty()) {
         return;
     }
     closeSettlingEdits();
     const OutlineState before = captureOutline();
-    const auto set = [forRender, hidden](OutlineSlot slot) {
-        (forRender ? slot.hiddenRender : slot.hiddenViewport) = hidden;
+    const bool         forRender = which == OutlineSwitch::Render;
+    const auto set = [which, off](OutlineSlot slot) {
+        (which == OutlineSwitch::Render ? slot.hiddenRender
+                                        : which == OutlineSwitch::Select ? slot.unselectable : slot.hiddenViewport) = off;
         return slot;
     };
     for (const OutlineRef& row : rows) {
@@ -661,7 +688,7 @@ void VulkanWindow::setOutlineHiddenOf(const std::vector<OutlineRef>& rows, bool 
         }
         if (kind == OutlineKind::Collection) {
             if (OutlineCollection* c = findCollection(m_deferred.collections, id)) {
-                (forRender ? c->hiddenRender : c->hiddenViewport) = hidden;
+                (forRender ? c->hiddenRender : which == OutlineSwitch::Select ? c->unselectable : c->hiddenViewport) = off;
             }
         } else if (kind == OutlineKind::Light) {
             if (id >= 0 && static_cast<std::size_t>(id) < m_deferred.lights.size()) {
@@ -729,8 +756,7 @@ void VulkanWindow::deleteOutlineItem(OutlineKind kind, int id) {
     case OutlineKind::Collection: removeOutlineCollection(id); break;
     case OutlineKind::Light: removeLight(id); break;
     case OutlineKind::Camera:
-        m_outlineCamera = -1;
-        removeCamera(id);
+        removeCamera(id); // (the selection with it: an undo brings it back selected)
         break;
     case OutlineKind::Bone: break; // (a joint is no object)
     default: deleteModel(id); break;
@@ -763,6 +789,8 @@ void VulkanWindow::deleteOutlineItems(const std::vector<OutlineRef>& rows) {
     lastFirst(lights);
     lastFirst(cameras);
     lastFirst(collections);
+    // Several rows deleted together are ONE step: every entry the deletes push shares a group.
+    const std::size_t entriesBefore = m_undoStack.size();
     for (const int id : models) {
         // (Every index still to come is below this one, and what a figure's delete takes with her
         // lies above her: the index is good, unless her hair, named too, went with her already.)
@@ -778,6 +806,14 @@ void VulkanWindow::deleteOutlineItems(const std::vector<OutlineRef>& rows) {
     }
     for (const int id : collections) {
         deleteOutlineItem(OutlineKind::Collection, id); // (never the first: removeOutlineCollection refuses it)
+    }
+    if (m_undoStack.size() > entriesBefore + 1) {
+        const int group = m_nextUndoGroup++;
+        for (std::size_t n = entriesBefore; n < m_undoStack.size(); ++n) {
+            if (m_undoStack[n].group == 0) {
+                m_undoStack[n].group = group;
+            }
+        }
     }
 }
 
@@ -807,6 +843,7 @@ bool outlineKindOf(const QString& word, OutlineKind& kind) {
 void VulkanWindow::scriptOutline(const QStringList& w, const QString& line) {
     // outline collection add | collection remove <id>
     //       | rename <kind> <id> <name…> | hide <kind> <id> <viewport|render> <0|1>
+    //       | selectable <kind> <id> <0|1>
     //       | move <kind> <id> <collection id> [<order>] | select <kind> <id> [<bone name>]
     //       | delete <kind> <id>
     // <kind>: collection | model | light | camera; <id>: a collection's id, else the index.
@@ -823,6 +860,8 @@ void VulkanWindow::scriptOutline(const QStringList& w, const QString& line) {
         renameOutlineItem(kind, w[3].toInt(), QStringList(w.mid(4)).join(QLatin1Char(' ')));
     } else if (verb == QLatin1String("hide") && w.size() > 5 && outlineKindOf(w[2], kind)) {
         setOutlineHidden(kind, w[3].toInt(), w[4].toLower() == QLatin1String("render"), w[5].toInt() != 0);
+    } else if (verb == QLatin1String("selectable") && w.size() > 4 && outlineKindOf(w[2], kind)) {
+        setOutlineSwitchOf({OutlineRef{kind, w[3].toInt()}}, OutlineSwitch::Select, w[4].toInt() == 0);
     } else if (verb == QLatin1String("move") && w.size() > 4 && outlineKindOf(w[2], kind)) {
         OutlinePlacement p;
         p.kind = kind;
@@ -866,7 +905,7 @@ bool VulkanWindow::scriptOutlineMetric(const QString& name, double& value) {
     // 2 figure, 3 object, 4 splat, 5 hair, 6 light, 7 camera, 8 bone, 9 null) | outline.selectedid |
     // outline.selectedbone | outline.bones.<model> |
     // outline.<collection|model|light|camera>.<id>.<collection|order|hiddenviewport|hiddenrender|
-    //         shown|rendered|kind> | outline.named.<kind>.<id>.<name, _ for a space>
+    //         shown|rendered|unselectable|selectable|kind> | outline.named.<kind>.<id>.<name, _ for a space>
     const OutlineView view = outlineView();
     const QStringList parts = name.toLower().split(QLatin1Char('.'));
     if (parts.size() < 2 || parts[0] != QLatin1String("outline")) {
@@ -888,8 +927,24 @@ bool VulkanWindow::scriptOutlineMetric(const QString& name, double& value) {
         }
         return true;
     }
-    if (parts[1] == QLatin1String("bones") && parts.size() == 3) {
-        value = static_cast<double>(outlineBones(parts[2].toInt()).size());
+    if (parts[1] == QLatin1String("boneis") && parts.size() == 3) {
+        // outline.boneis.<name>: the selected row is that very bone (a face-rig row is its own
+        // bone, not the head it is posed by).
+        value = 0.0;
+        if (view.selection.valid && view.selection.kind == OutlineKind::Bone) {
+            const std::vector<OutlineBone> bones = outlineBones(view.selection.id);
+            if (view.selection.bone >= 0 && static_cast<std::size_t>(view.selection.bone) < bones.size()) {
+                const QString bone = QString::fromStdString(bones[static_cast<std::size_t>(view.selection.bone)].name);
+                value = bone.compare(name.section(QLatin1Char('.'), 2), Qt::CaseInsensitive) == 0 ? 1.0 : 0.0;
+            }
+        }
+        return true;
+    }
+    if (parts[1] == QLatin1String("bones") && parts.size() == 3) { // (the bones LISTED: the rows under her)
+        value = 0.0;
+        for (const OutlineBone& bone : outlineBones(parts[2].toInt())) {
+            value += bone.listed ? 1.0 : 0.0;
+        }
         return true;
     }
     const bool  named = parts[1] == QLatin1String("named");
@@ -923,6 +978,10 @@ bool VulkanWindow::scriptOutlineMetric(const QString& name, double& value) {
             value = item.hiddenViewport || item.dimmedViewport ? 0.0 : 1.0;
         } else if (field == QLatin1String("rendered")) {
             value = item.hiddenRender || item.dimmedRender ? 0.0 : 1.0;
+        } else if (field == QLatin1String("unselectable")) {
+            value = item.unselectable ? 1.0 : 0.0;
+        } else if (field == QLatin1String("selectable")) { // (all told: its own switch and its collection's)
+            value = item.unselectable || item.dimmedSelect ? 0.0 : 1.0;
         } else if (field == QLatin1String("kind")) {
             value = static_cast<int>(item.kind) + 1;
         } else {

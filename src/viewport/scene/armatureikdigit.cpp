@@ -96,7 +96,7 @@ bool Armature::dragDigitTo(const glm::vec3& targetWorld) {
     if (!m_ikRig || !m_jointSolver || m_digitBone < 0 || static_cast<std::size_t>(m_digitBone) >= n) {
         return false;
     }
-    const float floorModel = -m_transform[3][1]; // the floor's height in model space
+    const float floorModel = floorInModel(); // the floor's height in model space
     glm::vec3   cursor(m_ikInvTransform * glm::vec4(targetWorld, 1.0f));
     cursor.y = std::max(cursor.y, floorModel); // (the floor bounds the cursor too)
     const glm::vec3 target = followIkTarget(cursor);

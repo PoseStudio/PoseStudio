@@ -78,6 +78,8 @@ To switch it off: **Edit → Preferences → General** and untick *Send an anony
 
 A few seconds after it starts, PoseStudio also asks GitHub whether a newer release exists, and shows a message with a link to the download page when one does. Nothing but the request itself is sent. *Check for updates at startup*, on the same Preferences page, switches it off.
 
+When something goes wrong — a crash, a file that will not import, a render that fails — PoseStudio can send an **error report** to its developers. It asks first, once, and sends nothing until you have said yes; *Send error reports* on the same Preferences page changes the answer at any time and shows an example. A report says what failed, which versions of PoseStudio and of your operating system you use, what your processor, memory, screens and graphics card are, and the last lines of PoseStudio's log; file and folder names, your user name and your computer's name are taken out, and nothing of your content is sent. PoseStudio also keeps a log of each session on your computer (**Help → Open Log Folder**), which stays there. The manual's *Privacy and Updates* page has the details.
+
 ---
 
 ## The portable version

@@ -44,6 +44,8 @@
 #include <QColor>
 #include <QWidget>
 
+#include <functional>
+
 class QFocusEvent;
 class QHideEvent;
 class QLineEdit;
@@ -91,6 +93,13 @@ public:
     /// A UNIT shown after the value (" EV", a degree sign): part of what the box PAINTS, never of
     /// the text its type-in editor opens on or reads.
     void setSuffix(const QString& suffix);
+    /// A TEXT OF ITS OWN for the value, in place of the number and the suffix: what the box paints
+    /// AND what its type-in editor opens on (feet and inches: 5' 10.8"). Pair it with
+    /// setInputParser so what the editor opens on reads back. An empty function = the number.
+    void setDisplayFormatter(std::function<QString(double)> formatter);
+    /// How the type-in editor's text becomes a value, in place of a plain number: true and @p out
+    /// set when @p text is one. An empty function = a plain number.
+    void setInputParser(std::function<bool(const QString& text, double& out)> parser);
 
     double value() const { return m_value; }
     double minimum() const { return m_min; }
@@ -151,6 +160,8 @@ private:
     double m_scrubSpan = 0.0;   // see setScrubSpan: 0 = a full-width sweep covers the whole range
     double m_fineStep = -1.0;   // see setFineStep: < 0 = a tenth of m_step, 0 = no fine scrub
     QString m_suffix;           // see setSuffix
+    std::function<QString(double)>                     m_formatter; // see setDisplayFormatter
+    std::function<bool(const QString&, double&)>       m_parser;    // see setInputParser
 
     // Scrub state. The drag is anchored: value = pressValue + (dx / width) * range (or the scrub
     // span), so overshooting a bound and dragging back retraces symmetrically.

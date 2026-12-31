@@ -7,6 +7,7 @@
  */
 
 #include "generalpreferencespanel.h"
+#include "errorreporter.h"
 #include "installping.h"
 #include "updatecheck.h"
 #include "whatsnewdialog.h"
@@ -14,6 +15,14 @@
 #include "preferencesmanager.h"
 
 #include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFontDatabase>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 GeneralPreferencesPanel::GeneralPreferencesPanel(QWidget* parent)
@@ -47,6 +56,71 @@ GeneralPreferencesPanel::GeneralPreferencesPanel(QWidget* parent)
 
     connect(pingToggle, &QCheckBox::toggled, this, [](bool enabled) {
         InstallPing::setEnabled(enabled);
+    });
+
+    // --- Error reports ---
+    // The consent of ErrorReporter, as a setting: ticked = the user said yes (the question that
+    // comes up the first time there is something to send writes the same preference). The copy
+    // is the disclosure of what a report holds: keep it in step with ErrorReporter::payloadOf()
+    // and the manual's Privacy and Updates page.
+    auto* reportToggle = new QCheckBox(tr("Send error reports"), this);
+    reportToggle->setProperty("testId", QStringLiteral("general.errorreports"));
+    reportToggle->setChecked(ErrorReporter::consent() == ErrorReporter::Consent::Granted);
+    contentLayout()->addWidget(reportToggle);
+    addDescription(
+        tr("When PoseStudio crashes, fails at something or stops answering, it can send a report to posestudio.io "
+           "so the fault can be found and fixed: what failed, your versions of PoseStudio and the operating system, "
+           "your processor, memory, screens and graphics card, how long things took, how many objects the scene "
+           "held, the last lines of PoseStudio's log, and the install ID above. File and folder names, your user "
+           "name and your computer's name are taken out, and nothing of your scene's content is sent. PoseStudio "
+           "asks before the first report; unticked, nothing is sent."));
+    if (!ErrorReporter::canSend()) {
+        addDescription(tr("This build has no report key, so nothing is sent regardless of this setting."));
+    }
+    auto* reportRow = new QHBoxLayout();
+    auto* exampleButton = new QPushButton(tr("Show an Example Report..."), this);
+    exampleButton->setProperty("testId", QStringLiteral("general.errorreports.example"));
+    auto* logButton = new QPushButton(tr("Open Log Folder"), this);
+    logButton->setProperty("testId", QStringLiteral("general.errorreports.logs"));
+    logButton->setToolTip(tr("PoseStudio writes a log of each session into this folder and keeps the last ten. "
+                             "The logs stay on this computer."));
+    reportRow->addWidget(exampleButton);
+    reportRow->addWidget(logButton);
+    reportRow->addStretch(1);
+    contentLayout()->addLayout(reportRow);
+    connect(reportToggle, &QCheckBox::toggled, this, [](bool enabled) {
+        ErrorReporter::setConsent(enabled);
+    });
+    connect(exampleButton, &QPushButton::clicked, this, [this]() {
+        // A report as this computer would send one now, whole: nothing is in a report that is
+        // not in this text (a real one also carries what went wrong and the log's last lines).
+        auto* dialog = new QDialog(window());
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(tr("An Example Error Report"));
+        auto* layout = new QVBoxLayout(dialog);
+        auto* note = new QLabel(tr("A report as this computer would send it now, whole. A real one says what went "
+                                   "wrong in place of the example's message."),
+                                dialog);
+        note->setObjectName(QStringLiteral("PreferencesDescription"));
+        note->setWordWrap(true);
+        layout->addWidget(note);
+        auto* text = new QPlainTextEdit(dialog);
+        text->setReadOnly(true);
+        text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        text->setPlainText(ErrorReporter::exampleReport());
+        text->setProperty("testId", QStringLiteral("general.errorreports.exampletext"));
+        layout->addWidget(text, 1);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+        buttons->button(QDialogButtonBox::Close)->setProperty("testId", QStringLiteral("general.errorreports.exampleclose"));
+        connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close);
+        layout->addWidget(buttons);
+        dialog->resize(560, 620);
+        dialog->open();
+    });
+    connect(logButton, &QPushButton::clicked, this, [this]() {
+        if (!ErrorReporter::openLogFolder()) {
+            QMessageBox::information(this, tr("Log Folder"), tr("PoseStudio is keeping no log in this session."));
+        }
     });
 
     // --- Update check ---

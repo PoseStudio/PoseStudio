@@ -224,8 +224,8 @@ posestudio_engine_library(posestudio_ik STATIC
     src/viewport/scene/armaturehair_detail.h   # ... what those three share: the numbers two read, the trace switch, their free functions
     src/viewport/scene/armatureikfigure.cpp # the figure move: Ctrl + the body itself moves the figure as she is posed
     src/viewport/scene/armaturedials.cpp    # the transform dials: a joint's rotation as Bend Forward / Bend Sideways / Twist, 0-100
-    src/viewport/scene/armaturefigureplace.cpp # the figure's place and heading: the Transform tab's Figure group
-    src/viewport/scene/jointtransform.h     # ... and what the Transform tab shows of them (plain data)
+    src/viewport/scene/armaturefigureplace.cpp # the figure's place, heading and Scale: the Properties tab's Transform group
+    src/viewport/scene/jointtransform.h     # ... and what the Properties tab shows of them (plain data)
     # scene/ik/: the rig's policy, the solver, the balance model, the body volumes, the rig standard's roles.
     src/viewport/scene/ik/ikmath.cpp          # the Euler composition and its inverse, rotation vectors, segment distances
     src/viewport/scene/ik/ikmath.h
@@ -370,6 +370,17 @@ else()
     set(POSESTUDIO_MONITOR_LIBRARIES "")
 endif()
 
+# THE DIAGNOSTICS' PLATFORM FILE (src/diagnostics/diagplatform.h): the crash handlers, where the
+# standard streams lead, the memory figures. One file a platform, chosen here, as the Monitor's
+# reader is — no platform `#if` in either. (dbghelp, for the crash dump, is loaded at run time.)
+if(WIN32)
+    set(POSESTUDIO_DIAG_PLATFORM  ${CMAKE_SOURCE_DIR}/src/diagnostics/diagplatform_win.cpp)
+    set(POSESTUDIO_DIAG_LIBRARIES "")
+else()
+    set(POSESTUDIO_DIAG_PLATFORM  ${CMAKE_SOURCE_DIR}/src/diagnostics/diagplatform_posix.cpp)
+    set(POSESTUDIO_DIAG_LIBRARIES ${CMAKE_DL_LIBS})
+endif()
+
 # Define the final executable output and map all required files.
 # Grouped logically to make finding files easier for contributors.
 add_executable(
@@ -465,8 +476,12 @@ add_executable(
     src/properties/environmentpanel.h
     src/properties/hdriselector.cpp      # the HDRI picker (button + thumbnail menu) the panel hosts
     src/properties/hdriselector.h
-    src/properties/transformpanel.cpp    # the Transform tab: the selected joint's three rotation dials
-    src/properties/transformpanel.h
+    src/properties/propertiespanel.cpp   # the Properties tab: the selected object's page (an object, a light, a camera)
+    src/properties/propertiespanel.h
+    src/properties/objectpanel.cpp       # ... its object page: Transform (place, turn, scale) and Dimensions
+    src/properties/objectpanel.h
+    src/properties/jointpanel.cpp        # ... its joint page: the selected joint's three rotation dials
+    src/properties/jointpanel.h
     src/properties/materialpanel.cpp     # the Materials tab: the selected object's materials as sliders (the core: mirror + edits)
     src/properties/materialpanel.h
     src/properties/materialpanel_build.cpp   # ... its construction: sections, rows, the texture slots' names and places
@@ -488,9 +503,9 @@ add_executable(
     src/properties/editbracket.h         # ... and the undo bracket of the tabs that own a settings struct (Environment, Cartoon)
     src/properties/softbodypanel.cpp     # the Soft Body Physics tab: the switches and dials of the breasts, the buttocks, the thighs and the knee / elbow folds
     src/properties/softbodypanel.h
-    src/properties/camerapanel.cpp       # the Camera tab: the scene's cameras (lens, depth of field, exposure, placement)
+    src/properties/camerapanel.cpp       # the Properties tab's camera page (lens, depth of field, exposure, headlamp)
     src/properties/camerapanel.h
-    src/properties/lightspanel.cpp       # the Lights tab: the scene's light objects (point / spot / area / sun)
+    src/properties/lightspanel.cpp       # the Properties tab's light page (point / spot / area / sun)
     src/properties/lightspanel.h
     src/properties/toonpanel.cpp         # the Cartoon tab: the cartoon renderer's style, shading, lines and paper
     src/properties/toonpanel.h
@@ -593,6 +608,7 @@ add_executable(
     src/viewport/vulkanwindow_ik.cpp      # the FBIK drag loop, the ground fall
     src/viewport/vulkanwindow_pose.cpp    # pose utilities, pins, pose files, delete, the dials + mouse mode
     src/viewport/vulkanwindow_undo.cpp    # the undo / redo stack: every kind of edit applied (swapUndoEntry)
+    src/viewport/vulkanwindow_models.cpp  # a model deleted as an undo step (kept alive by its entry), and destroyed (eraseModel)
     src/viewport/vulkanwindow_project.cpp # the document: File -> New, the .pss project saved and opened
     src/viewport/vulkanwindow_hair.cpp # a hair wearable fitted onto the figure being posed, and taken off
     src/viewport/vulkanwindow_materials.cpp # the Materials tab's side: the view, the edit bracket, the texture slots (decode + bake + upload)
@@ -622,6 +638,7 @@ add_executable(
     src/viewport/vulkanwindow_script_commands.cpp # ... what each script command does, by family
     src/viewport/vulkanwindow_script_metrics.cpp  # ... the metrics `expect` asserts on, and `report`
     src/viewport/vulkanwindow_script_detail.h     # ... what those three share (private to them)
+    src/viewport/parkedmodels.h                   # the models a delete keeps alive for Undo (vulkanwindow_models.cpp)
     src/viewport/ikscript.h               # its state (null unless enabled)
     src/viewport/viewpreset.h             # the named camera views (strip <-> window vocabulary)
     src/viewport/renderwindowrequest.h    # what the Render window is wanted for (viewport -> shell)
@@ -825,6 +842,8 @@ add_executable(
     src/viewport/scene/meshdisplace.cpp  # DISPLACEMENT: a posed mesh subdivided and moved by its displacement map, for a render
     src/viewport/scene/meshdisplace.h
     src/viewport/scene/uvtransform.h     # a material's UV transform on the CPU (displacement, the built-in material ball)
+    src/viewport/scene/lengthunits.cpp   # a length shown and typed in metric, imperial or PoseStudio units (the Dimensions group)
+    src/viewport/scene/lengthunits.h
     src/viewport/scene/primitives.cpp    # THE PRIMITIVES: the Create menu's shapes (cube … cyclorama) as model data
     src/viewport/scene/primitives.h
     src/viewport/scene/scenecamera.h     # a scene camera (placement, lens, depth of field, exposure) and its shared rules
@@ -931,6 +950,18 @@ add_executable(
     src/core/vrsettings.h
     src/core/selectionsettings.cpp         # Preferences → Selection, stored: the two marks' colors and opacities
     src/core/selectionsettings.h
+    src/diagnostics/applog.cpp             # the session's log file: Qt's messages and the engine's stderr lines, the crash handlers' setup
+    src/diagnostics/applog.h
+    src/diagnostics/perflog.cpp            # what took how long: timed operations, frame times, what is running now (std only)
+    src/diagnostics/perflog.h
+    src/diagnostics/diagplatform.h         # what only the platform can do: crash handlers, the streams, memory (the platform's file: below)
+    ${POSESTUDIO_DIAG_PLATFORM}
+    src/diagnostics/reportscrub.cpp        # what a report may not say: paths, user and computer names taken out; the fingerprint
+    src/diagnostics/reportscrub.h
+    src/diagnostics/systeminfo.cpp         # what a report says of the application and the computer
+    src/diagnostics/systeminfo.h
+    src/diagnostics/errorreporter.cpp      # error reports: made, queued, asked about once, sent signed to posestudio.io; the hang watchdog
+    src/diagnostics/errorreporter.h
     
     # --- Embedded Resources ---
     resources/resources.qrc   # Injects images, UI styles, and SQL templates
@@ -946,6 +977,16 @@ add_executable(
 # src/shell/consoleattach.h. (The property means nothing on other platforms; the test tools
 # stay console programs.)
 set_target_properties(PoseStudio PROPERTIES WIN32_EXECUTABLE ON)
+
+# THE LINKER'S MAP FILE (PoseStudio.map, beside the executable; MSVC, every configuration but
+# Debug): which function stands at which offset of the executable. A crash report's stack is
+# modules and offsets (PoseStudio.exe+0x1a2b3c: a release executable carries no names), and
+# `tools/errors/errors.py show <fingerprint> --map <that build's map>` puts the names beside
+# them. The map is the developers': it is NOT packaged (the release workflow stages the
+# executable by name and keeps the map as an artifact of its own).
+if(MSVC)
+    target_link_options(PoseStudio PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/MAP>")
+endif()
 
 # ---------------------------------------------------------------------------------------------
 # THE USER MANUAL (Help -> User Manual). The pages are plain Markdown in docs/manual/ (readable on
@@ -1001,6 +1042,7 @@ endif()
 target_include_directories(PoseStudio PRIVATE
     src
     src/core
+    src/diagnostics
     src/shell
     src/help
     src/assets
@@ -1083,6 +1125,17 @@ set_property(SOURCE src/core/installping.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     POSESTUDIO_PING_KEY="${POSESTUDIO_PING_KEY}"
     POSESTUDIO_PING_URL="${POSESTUDIO_PING_URL}"
 )
+# Error reports (src/diagnostics/errorreporter.h) are signed with the SAME key — one secret, one
+# rule: a build without it (any local build, any fork) sends no report either. A local endpoint
+# named at run time (POSESTUDIO_REPORT_URL=http://127.0.0.1:…, tools/errors/mock_server.py) is
+# the one thing such a build will send to, signed with a key that is no secret.
+set(POSESTUDIO_REPORT_URL "https://www.posestudio.io/report" CACHE STRING
+    "Endpoint error reports are sent to")
+mark_as_advanced(POSESTUDIO_REPORT_URL)
+set_property(SOURCE src/diagnostics/errorreporter.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    POSESTUDIO_REPORT_KEY="${POSESTUDIO_PING_KEY}"
+    POSESTUDIO_REPORT_URL="${POSESTUDIO_REPORT_URL}"
+)
 
 # Link Qt (Gui is now explicit: QWindow/QVulkanInstance live there) and the Vulkan
 # loader. Vulkan::Vulkan also carries the SDK's include path for <vulkan/vulkan.h>.
@@ -1100,6 +1153,7 @@ target_link_libraries(PoseStudio PRIVATE
     ${POSESTUDIO_OPENXR_TARGET} # the static OpenXR loader (VR Mode, src/viewport/vr/)
     lightusd_static             # the static USD reader (the USD character importer, src/viewport/import/usd/)
     ${POSESTUDIO_MONITOR_LIBRARIES} # what the Monitor's reader asks the system through (Windows: counters, the cards' list)
+    ${POSESTUDIO_DIAG_LIBRARIES}    # what the diagnostics' platform file needs (elsewhere than Windows: dladdr)
 )
 
 # ==============================================================================

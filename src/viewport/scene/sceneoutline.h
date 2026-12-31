@@ -32,17 +32,18 @@ namespace pose {
 /// The FIRST collection's id: always there, never removed, always listed first.
 inline constexpr int kRootCollection = 0;
 
-/// An object's place in the outline, and its two visibility switches (its OWN: a collection
-/// above it may hide it all the same).
+/// An object's place in the outline, and its three switches (its OWN: its collection's may hide
+/// it, or keep the viewport from selecting it, all the same).
 struct OutlineSlot {
     int  collection = kRootCollection; // the collection it is filed in
     int  order = 0;                    // its place among that collection's children (ascending)
     bool hiddenViewport = false;       // not drawn in the viewport (nor picked, nor lighting it)
     bool hiddenRender = false;         // left out of a render
+    bool unselectable = false;         // no click in the viewport selects it (its row still does)
 
     bool operator==(const OutlineSlot& o) const {
         return collection == o.collection && order == o.order && hiddenViewport == o.hiddenViewport &&
-               hiddenRender == o.hiddenRender;
+               hiddenRender == o.hiddenRender && unselectable == o.unselectable;
     }
     bool operator!=(const OutlineSlot& o) const { return !(*this == o); }
 };
@@ -54,10 +55,11 @@ struct OutlineCollection {
     int         order = 0; // its place among the collections (the first collection is first whatever this says)
     bool        hiddenViewport = false;
     bool        hiddenRender = false;
+    bool        unselectable = false; // nothing filed in it is selected by a click in the viewport
 
     bool operator==(const OutlineCollection& o) const {
         return id == o.id && name == o.name && order == o.order && hiddenViewport == o.hiddenViewport &&
-               hiddenRender == o.hiddenRender;
+               hiddenRender == o.hiddenRender && unselectable == o.unselectable;
     }
     bool operator!=(const OutlineCollection& o) const { return !(*this == o); }
 };
@@ -103,6 +105,21 @@ inline bool slotHidden(const std::vector<OutlineCollection>& collections, const 
     return (forRender ? slot.hiddenRender : slot.hiddenViewport) ||
            collectionHidden(collections, slot.collection, forRender);
 }
+
+/// Whether what is filed in collection @p id is kept from being selected in the viewport by it.
+inline bool collectionUnselectable(const std::vector<OutlineCollection>& collections, int id) {
+    const OutlineCollection* c = findCollection(collections, id);
+    return c != nullptr && c->unselectable;
+}
+
+/// Whether a click in the viewport passes over an object in @p slot: its own switch, or its
+/// collection's. (Its row in the Scene panel selects it all the same.)
+inline bool slotUnselectable(const std::vector<OutlineCollection>& collections, const OutlineSlot& slot) {
+    return slot.unselectable || collectionUnselectable(collections, slot.collection);
+}
+
+/// The three switches a row of the Scene panel has.
+enum class OutlineSwitch { Viewport, Render, Select };
 
 /// An id no collection of the list has.
 inline int nextCollectionId(const std::vector<OutlineCollection>& collections) {
@@ -242,6 +259,8 @@ struct OutlineItem {
     bool        hiddenRender = false;
     bool        dimmedViewport = false; // hidden by its collection (a hair: by its figure), whatever its own switch says
     bool        dimmedRender = false;
+    bool        unselectable = false;   // its own third switch: no click in the viewport selects it
+    bool        dimmedSelect = false;   // … by its collection (a hair: by its figure)
     int         detail = 0;             // a light's kind (LightKind); a figure's bone count
     bool        active = false;         // the camera the viewport looks through
     /// A model's own number for the session (Model::serial; 0 for anything else): what a row
@@ -252,7 +271,8 @@ struct OutlineItem {
         return kind == o.kind && id == o.id && name == o.name && collection == o.collection &&
                parentModel == o.parentModel && order == o.order && hiddenViewport == o.hiddenViewport &&
                hiddenRender == o.hiddenRender && dimmedViewport == o.dimmedViewport &&
-               dimmedRender == o.dimmedRender && detail == o.detail && active == o.active && serial == o.serial;
+               dimmedRender == o.dimmedRender && unselectable == o.unselectable &&
+               dimmedSelect == o.dimmedSelect && detail == o.detail && active == o.active && serial == o.serial;
     }
 };
 
@@ -285,10 +305,13 @@ struct OutlineView {
     OutlineSelection         selection;
 };
 
-/// One bone of a figure, for the rows under it.
+/// One bone of a figure, for the rows under it. Every bone has an entry (a row is known by its
+/// bone's index); one that is not LISTED gets no row — the figure's own node above her hips, which
+/// the figure's row already stands for — and what hangs from it is listed in its place.
 struct OutlineBone {
     std::string name;
     int         parent = -1; // a bone index; -1 for a root
+    bool        listed = true;
 };
 
 /// Where the panel asks for a row to go (after a drag): into @p collection at @p order. A

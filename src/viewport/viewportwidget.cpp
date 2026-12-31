@@ -155,13 +155,13 @@ ViewportWidget::ViewportWidget(QWidget* parent) : QWidget(parent) {
     connect(m_window, &VulkanWindow::lightingRestored, this, &ViewportWidget::lightingRestored);
     connect(m_window, &VulkanWindow::toonRestored, this, &ViewportWidget::toonRestored);
     connect(m_window, &VulkanWindow::postRestored, this, &ViewportWidget::postRestored);
-    // ... and likewise the selected joint's transform changing, for the Transform tab.
+    // ... and likewise the selected joint's transform changing, for the Properties tab's joint page.
     connect(m_window, &VulkanWindow::jointTransformChanged, this, &ViewportWidget::jointTransformChanged);
     // ... and the Materials tab's view of the selected object changing.
     connect(m_window, &VulkanWindow::materialViewChanged, this, &ViewportWidget::materialViewChanged);
     // ... and the Lights tab's: the light objects, the selected light.
     connect(m_window, &VulkanWindow::lightsChanged, this, &ViewportWidget::lightsChanged);
-    // ... and the Camera tab's: the scene cameras, the tab's camera, the one looked through.
+    // ... and the Properties tab's: the scene cameras, the camera selected, the one looked through.
     connect(m_window, &VulkanWindow::camerasChanged, this, &ViewportWidget::camerasChanged);
     connect(m_window, &VulkanWindow::sceneOutlineChanged, this, &ViewportWidget::sceneOutlineChanged);
     // The scripted test's hooks (viewportwidget_testhooks.cpp): `uishot`, `ui`, `app`, `windowsize`.
@@ -340,6 +340,10 @@ OutlineView ViewportWidget::outlineView() {
     return m_window ? m_window->outlineView() : OutlineView{};
 }
 
+OutlineSelection ViewportWidget::selectedOutlineItem() const {
+    return m_window ? m_window->selectedOutlineItem() : OutlineSelection{};
+}
+
 std::vector<OutlineBone> ViewportWidget::outlineBones(int model) const {
     return m_window ? m_window->outlineBones(model) : std::vector<OutlineBone>{};
 }
@@ -374,6 +378,10 @@ void ViewportWidget::setOutlineHidden(OutlineKind kind, int id, bool forRender, 
 
 void ViewportWidget::setOutlineHiddenOf(const std::vector<OutlineRef>& rows, bool forRender, bool hidden) {
     withWindow([&](VulkanWindow& w) { w.setOutlineHiddenOf(rows, forRender, hidden); });
+}
+
+void ViewportWidget::setOutlineSwitchOf(const std::vector<OutlineRef>& rows, OutlineSwitch which, bool off) {
+    withWindow([&](VulkanWindow& w) { w.setOutlineSwitchOf(rows, which, off); });
 }
 
 void ViewportWidget::deleteOutlineItems(const std::vector<OutlineRef>& rows) {
@@ -469,8 +477,16 @@ void ViewportWidget::setFigureRotation(int axis, double degrees) {
     withWindow([axis, degrees](VulkanWindow& w) { w.setFigureRotation(axis, degrees); });
 }
 
-void ViewportWidget::setFigureScale(double pct) {
-    withWindow([pct](VulkanWindow& w) { w.setFigureScale(pct); });
+void ViewportWidget::setFigureScale(int axis, double pct) {
+    withWindow([axis, pct](VulkanWindow& w) { w.setFigureScale(axis, pct); });
+}
+
+ObjectDimensions ViewportWidget::objectDimensions() const {
+    return m_window ? m_window->objectDimensions() : ObjectDimensions{};
+}
+
+void ViewportWidget::setObjectSize(int axis, double metres) {
+    withWindow([axis, metres](VulkanWindow& w) { w.setObjectSize(axis, metres); });
 }
 
 MaterialView ViewportWidget::materialView() const {
@@ -622,6 +638,13 @@ void ViewportWidget::setSelectionOutline(const QColor& color, double opacity) {
 
 void ViewportWidget::setJointHighlight(const QColor& color, double opacity) {
     withWindow([&](VulkanWindow& w) { w.setJointHighlight(color, static_cast<float>(opacity)); });
+}
+
+static_assert(SelectionSettings::kDefaultHoverOpacity == static_cast<double>(kJointHoverDefaultOpacity) * 100.0,
+              "Preferences -> Selection: the hover highlight's default opacity is the viewport's");
+
+void ViewportWidget::setJointHover(const QColor& color, double opacity) {
+    withWindow([&](VulkanWindow& w) { w.setJointHover(color, static_cast<float>(opacity)); });
 }
 
 void ViewportWidget::setEnvironment(const QString& hdrPath) {

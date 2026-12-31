@@ -20,6 +20,7 @@
 
 #include "colorcurves.h" // the sRGB curve: the settings hold colors linear, a map and a script speak display values
 #include "ikscript.h"
+#include "perflog.h" // a Cartoon render, timed for the session's log
 #include "renderscene.h"
 #include "rendersession.h" // RenderSession::showPicture: how a Cartoon render becomes the picture shown and saved
 #include "scene.h"
@@ -543,6 +544,7 @@ void VulkanWindow::registerToonUndo(const ToonSettings& preEdit) {
 }
 
 bool VulkanWindow::renderCartoon(int width, int height, bool transparent, CartoonPicture& out, QString* error) {
+    PerfLog::Scope timed("render.cartoon", 0.0);
     const auto fail = [&](const QString& why) {
         if (error != nullptr) {
             *error = why;

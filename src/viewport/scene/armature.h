@@ -13,7 +13,7 @@
  *                                 measure, the spine chain and the hand maps found once per skeleton
  *          armatureselection.cpp  the posing UI's state: the grab point, the group, the user pins
  *          armaturedials.cpp      the Transform dials
- *          armaturefigureplace.cpp  the figure's place and heading (the Transform tab's Figure group)
+ *          armaturefigureplace.cpp  the figure's place and heading (the Properties tab's Transform group)
  *          armatureboneclass.cpp  the bone classes: what a selection selects and lights
  *          armatureik.cpp         the rig's build and the drag's lifecycle (begin / drag / settle /
  *                                 end)
@@ -123,7 +123,7 @@ struct IkPinRowState; // the per-tick solve's shared stage state (armatureiksolv
 // UI — are armaturetypes.h's, included above: they are what scene.h needs of this file, and a
 // header that only passes a scope along need not read the whole Armature.)
 
-/// The three TRANSFORM DIALS of a joint (the Transform tab; Armature::jointDial): the bend in the
+/// The three TRANSFORM DIALS of a joint (the Properties tab's joint page; Armature::jointDial): the bend in the
 /// joint's natural direction, the bend in its secondary direction, and the twist about its length.
 enum class JointDialKind { BendForward = 0, BendSideways = 1, Twist = 2 };
 constexpr int kJointDialCount = 3;
@@ -156,7 +156,7 @@ struct JointDialSweep {
  *
  * Pose model: each bone's `poseLocal` = localBind · orient · R(euler, rotationOrder) · orient⁻¹,
  * plus a pose translation in the parent frame — the solve root's is THE FIGURE'S PLACE (what a hip
- * walk, the figure move, the Ground button's drop and the Transform tab's Figure group write, and
+ * walk, the figure move, the Ground button's drop and the Properties tab's Transform group write, and
  * a pose file carries as its `@trans:` row). poseGlobal chains parent-first; the skin transform is
  * poseGlobal · inverseBind, converted to a unit dual quaternion for the shaders. The world
  * transform of the whole model (the model matrix) also lives here — IK, picking, and grounding
@@ -221,6 +221,17 @@ public:
 
     // --- World transform (the model matrix) ---
     const glm::mat4& transform() const { return m_transform; }
+    /// The model transform's SCALE, read along its up axis: a figure's Scale (setFigureScale,
+    /// uniform), 1 for an unscaled model. (A static model's per-axis scale is its Model's.)
+    float modelScale() const;
+    /// The model transform's ROTATION, its columns made unit: what turns a DIRECTION between the
+    /// model's frame and the world's, the scale taken off.
+    glm::mat3 transformRotation() const;
+    /// THE FLOOR's height (world y = 0) in model space. Every reader that put it at
+    /// -m_transform[3][1] assumed an unscaled transform; with a figure's Scale it is that over the
+    /// scale (the transform turns no figure, so the floor stays level in her frame). The same
+    /// number, to the bit, for an unscaled transform.
+    float floorInModel() const;
     /// Moves the figure by @p dy along world Y IN HER POSE: the solve root's pose translation —
     /// the figure's place, what a hip walk and the Ctrl+drag figure move write and a pose file
     /// carries as its `@trans:` row. The Ground button's drop goes here (2026-09-28), so it is a
@@ -288,6 +299,16 @@ public:
         }
         return index;
     }
+    /// Selects EXACTLY bone @p index (out of range: nothing) — a bone of the face rig or a carpal
+    /// as ITSELF, where setSelectedBone selects what it stands for in posing (the head, the hand).
+    /// The Scene panel's rows (2026-12-31): every bone listed there is selected by its own row,
+    /// lit by its own skin and turned by its own dials. A DRAG of such a selection is still the
+    /// drag of what it stands for (beginIkDrag), and a pin set on it is that joint's.
+    void selectBoneExact(int index) {
+        m_selectedBone = (index >= 0 && index < static_cast<int>(m_bones.size())) ? index : -1;
+        m_ikGrabBone = -1;
+        clearGroup();
+    }
     /// What @p bone is to the posing UI (see BoneClass). Found by STRUCTURE with the IK rig, which
     /// this builds on first use: the face rig is what hangs below the rig's head; a digit's joint
     /// hangs below a wrist (ensureHandMaps) or below an ankle (the most proximal joint of a foot),
@@ -317,6 +338,26 @@ public:
         return (bone >= 0 && bone < static_cast<int>(m_highlightTwin.size())) ? m_highlightTwin[static_cast<std::size_t>(bone)]
                                                                               : -1;
     }
+
+    // --- THE HOVER HIGHLIGHT (2026-12-31): the joint a click at the pointer would select, lit
+    // faintly BEFORE the click so that the user sees what the press will take hold of. It is the
+    // window's to set (a plain mouse move over the viewport) and no part of the pose, the selection
+    // or a pose snapshot: nothing reads it but the joint buffer's lit half (Model::uploadJointsIfDirty).
+    /// The hovered joint, or -1.
+    int hoverBone() const { return m_hoverBone; }
+    /// Sets the hovered joint (-1, or an index out of range: none). True when it changed.
+    bool setHoverBone(int bone) {
+        const int wanted = (bone >= 0 && bone < static_cast<int>(m_bones.size())) ? bone : -1;
+        if (wanted == m_hoverBone) {
+            return false;
+        }
+        m_hoverBone = wanted;
+        return true;
+    }
+    /// True when @p bone's flesh is lit by the hover: the hovered joint, its highlight twin, and
+    /// what lights WITH it as with a selection (the face rig under a hovered head, a carpal under
+    /// its hovered hand or foot: highlightedWithSelection's rules).
+    bool hoveredWith(int bone) const;
 
     // --- THE GROUP (2026-10-27): several joints taken hold of at once. Shift+click adds a joint
     // to the selection or takes it out; Shift+drag of any member pulls them all. The PRIMARY is the
@@ -401,7 +442,7 @@ public:
     /// direction to follow there. False for an invalid dial.
     bool jointDialSweep(const JointDial& dial, JointDialSweep& sweep) const;
 
-    // --- THE FIGURE'S PLACE AND HEADING (armaturefigureplace.cpp; the Transform tab's Figure group) ---
+    // --- THE FIGURE'S PLACE AND HEADING (armaturefigureplace.cpp; the Properties tab's Transform group) ---
     /// The rig root (the hips): the rig's root node — the rig is built if it is not yet; -1 with
     /// no skeleton.
     int       figureRoot() const;
@@ -420,6 +461,23 @@ public:
     /// tilt flipped by 180.
     glm::vec3 figureRotationDeg() const;
     void      setFigureRotationDeg(const glm::vec3& turnTipTilt);
+    /// A FIGURE'S SCALE (2026-12-30): the whole figure larger or smaller, one value for all three
+    /// axes. It is the model transform's uniform scale — dual-quaternion skinning carries no
+    /// scale, and the GPU applies the model transform after skinning — so everything the figure
+    /// does in model space (the IK, the rig's floor clearances, the skin shell, the soft body,
+    /// the hair) is the unscaled figure's, and the world sees it scaled. @p scale is clamped to
+    /// [kMinFigureScale, kMaxFigureScale]; @p pivotWorld stays where it is (the caller hands the
+    /// point between her soles: she grows from the floor she stands on), by a shift of the root's
+    /// pose translation. False when nothing changed.
+    bool setFigureScale(float scale, const glm::vec3& pivotWorld);
+    /// Where the figure has been MOVED to, in the world: the point her bind origin (between her
+    /// soles as imported) has been carried to by her root's pose translation — the model origin
+    /// for a figure never moved. The Scale's pivot across the floor: scaled about it, her place
+    /// (the Transform group's Left-Right / Back-Forward rows, which read that translation in the
+    /// world) does not change.
+    glm::vec3 figurePlaceWorld() const;
+    static constexpr float kMinFigureScale = 0.01f;
+    static constexpr float kMaxFigureScale = 100.0f;
 
     // --- Pose snapshots: what the undo stack, a .pose file and a .pss project carry ---
     /// Captures the current pose as (bone name, Euler degrees) for each non-rest joint, plus
@@ -1605,7 +1663,7 @@ private:
     // Pose translation per bone (parent-frame offset added to poseLocal). Rotations alone cannot
     // move the skeleton root: the solve root's translation is THE FIGURE'S PLACE — written by FBIK
     // with pinned feet (a crouch drops the pelvis, a hip walk carries it), the figure move, the
-    // Ground button's drop (shiftPoseY) and the Transform tab's Figure group (setFigurePosition).
+    // Ground button's drop (shiftPoseY) and the Properties tab's Transform group (setFigurePosition).
     // Round-trips through capture/applyPose as "@trans:<bone>" rows.
     std::vector<glm::vec3>               m_boneTranslation;
     // User joint pins (per bone, see togglePinSelectedBone): persistent until unpinned.
@@ -1629,6 +1687,7 @@ private:
     /// selected one. Never the primary, a face-rig bone (the head stands for it) or a digit.
     std::vector<int>                     m_groupBones;
     std::uint32_t                        m_groupVersion = 0;
+    int                                  m_hoverBone = -1; ///< THE HOVER HIGHLIGHT's joint (the window's: see setHoverBone)
     // The GRAB POINT (setIkGrabPoint): the bone it is rigid with (-1: none, the selected joint
     // itself) and its place in that bone's frame. Cleared by any other selection.
     int                           m_ikGrabBone = -1;

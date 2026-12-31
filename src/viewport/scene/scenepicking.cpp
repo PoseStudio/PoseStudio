@@ -39,7 +39,8 @@
 
 namespace pose {
 
-int Scene::pickLight(const Camera& camera, float x, float y, float width, float height) const {
+int Scene::pickLight(const Camera& camera, float x, float y, float width, float height,
+                     const std::vector<char>* passedOver) const {
     // A light is picked by its MARKER: the point it stands at, within a finger's width on screen.
     constexpr float kPickRadiusPx = 18.0f;
     const glm::mat4 viewProj = camera.viewProjection();
@@ -47,8 +48,9 @@ int Scene::pickLight(const Camera& camera, float x, float y, float width, float 
     float           bestDepth = std::numeric_limits<float>::max();
     for (std::size_t i = 0; i < m_lights.size(); ++i) {
         const glm::vec4 clip = viewProj * glm::vec4(m_lights[i].position, 1.0f);
-        if (clip.w <= 1.0e-5f || m_lights[i].outline.hiddenViewport) {
-            continue; // behind the camera, or hidden in the Scene panel (no marker to click)
+        if (clip.w <= 1.0e-5f || m_lights[i].outline.hiddenViewport ||
+            (passedOver != nullptr && i < passedOver->size() && (*passedOver)[i] != 0)) {
+            continue; // behind the camera, hidden in the Scene panel (no marker to click), or not selectable
         }
         const float px = (clip.x / clip.w * 0.5f + 0.5f) * width;
         const float py = (clip.y / clip.w * 0.5f + 0.5f) * height;
@@ -75,7 +77,7 @@ PinPointRef Scene::pickPinPoint(const Camera& camera, float x, float y, float wi
     float           bestDepth = std::numeric_limits<float>::max();
     for (std::size_t m = 0; m < m_models.size(); ++m) {
         const Model& model = *m_models[m];
-        if (!model.isFigure() || model.hiddenInViewport()) {
+        if (!model.isFigure() || model.unpickable()) {
             continue;
         }
         for (std::size_t p = 0; p < model.joinedPins().size(); ++p) {
@@ -171,8 +173,9 @@ int Scene::pickModel(const Ray& ray) const {
     for (std::size_t i = 0; i < m_models.size() && !kBoxOnly; ++i) {
         const auto      began = std::chrono::steady_clock::now();
         Model::ModelHit hit;
-        // (A model hidden in the viewport, by the Scene panel's eye, is not there to be clicked.)
-        const bool      on = !m_models[i]->hiddenInViewport() && m_models[i]->pickExact(ray, hit);
+        // (A model hidden in the viewport, by the Scene panel's eye, is not there to be clicked; one
+        // the panel says is not selectable is passed over.)
+        const bool      on = !m_models[i]->unpickable() && m_models[i]->pickExact(ray, hit);
         if (kTrace) {
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
             std::fprintf(stderr, "[pick-model] model %zu: %s (cast in %.2f ms)\n", i,
@@ -200,7 +203,7 @@ int Scene::pickModel(const Ray& ray) const {
     // the hair is selected by its own cards alone.)
     for (std::size_t i = 0; i < m_models.size(); ++i) {
         float t = 0.0f;
-        if (!m_models[i]->isAttached() && !m_models[i]->hiddenInViewport() && m_models[i]->intersectRay(ray, t) && t < bestT) {
+        if (!m_models[i]->isAttached() && !m_models[i]->unpickable() && m_models[i]->intersectRay(ray, t) && t < bestT) {
             bestT = t;
             best = static_cast<int>(i);
         }
@@ -218,7 +221,7 @@ bool Scene::otherSurfaceAt(const Ray& ray, float& tOut) const {
         Model::ModelHit hit;
         // (Never a figure, nor a model attached to one — her hair: a press through the hair on her
         // head is a press on her, and a click there selects the hair: VulkanWindow's press.)
-        if (!model->hasSkeleton() && !model->isAttached() && !model->hiddenInViewport() && model->pickExact(ray, hit)
+        if (!model->hasSkeleton() && !model->isAttached() && !model->unpickable() && model->pickExact(ray, hit)
             && hit.tSolid < nearest) {
             nearest = hit.tSolid;
             found = true;
@@ -371,7 +374,7 @@ bool fallbackPick2D(const std::vector<std::unique_ptr<Model>>& models, const Ray
             float     t = 0.0f;
             glm::vec3 point(0.0f);
             int       bone = -1;
-            if (other->isFigure() && !other->hiddenInViewport() && other->pickSurface(toward, t, point, bone) &&
+            if (other->isFigure() && !other->unpickable() && other->pickSurface(toward, t, point, bone) &&
                 t < dist - kFallbackFleshDepth) {
                 return false; // hidden behind another part: not what the cursor is on
             }
@@ -418,7 +421,7 @@ bool Scene::pickBoneAt(float px, float py, float vpW, float vpH, const Camera& c
             glm::vec3 point(0.0f);
             int       bone = -1;
             int       zone = -1;
-            if (fig->isFigure() && !fig->hiddenInViewport() && fig->pickSurface(ray, t, point, bone, &zone) && t < hitT) {
+            if (fig->isFigure() && !fig->unpickable() && fig->pickSurface(ray, t, point, bone, &zone) && t < hitT) {
                 hitT = t;
                 pickedModel = static_cast<int>(m);
                 pickedBone = bone;
@@ -499,7 +502,7 @@ int Scene::selectNearestBone(const glm::vec3& point, float radius) {
     float best = radius;
     for (std::size_t m = 0; m < m_models.size(); ++m) {
         const Model* fig = m_models[m].get();
-        if (!fig->isFigure() || fig->hiddenInViewport()) {
+        if (!fig->isFigure() || fig->unpickable()) {
             continue;
         }
         const Armature& arm = fig->armature();

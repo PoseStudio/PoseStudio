@@ -239,6 +239,9 @@ void Scene::writeCameraUbo(const Camera& camera, uint32_t frameIndex, const Shad
     CameraUbo ubo{};
     fillCameraUbo(ubo, camera, m_lighting, spec, m_environmentSH, m_shadowPass->lightViewProj(), m_keyLightDir,
                   m_selectionStyle);
+    if (m_cleanFrame) {
+        ubo.hover.a = 0.0f; // (a picture — a Cartoon render — shows no hover highlight)
+    }
     fillCameraUboToon(ubo, m_toon, camera, static_cast<int>(m_context.sampleCount()));
     // THE HEADLAMP (headlamp.h): a distant light along the line of sight, toward the scene.
     const bool lamp = m_headlamp.lit && !m_headlampHeld;
@@ -452,6 +455,56 @@ void Scene::removeModel(std::size_t index) {
             --m_selectedModel;
         }
     }
+}
+
+std::vector<std::unique_ptr<Model>> Scene::takeModels(const std::vector<int>& indices) {
+    std::vector<std::unique_ptr<Model>> taken(indices.size());
+    // The last first, so that every index still to come names the model it named.
+    for (std::size_t n = indices.size(); n-- > 0;) {
+        const int index = indices[n];
+        if (index < 0 || static_cast<std::size_t>(index) >= m_models.size()) {
+            continue;
+        }
+        taken[n] = std::move(m_models[static_cast<std::size_t>(index)]);
+        if (taken[n]) {
+            taken[n]->setHoverBone(-1); // (a model kept out of the scene comes back unlit)
+        }
+        m_models.erase(m_models.begin() + index);
+        if (m_activeFigure == index) {
+            m_activeFigure = -1;
+        } else if (m_activeFigure > index) {
+            --m_activeFigure;
+        }
+        if (m_selectedModel == index) {
+            m_selectedModel = -1;
+            m_selectedZone = -1;
+            m_selectedZones.clear();
+        } else if (m_selectedModel > index) {
+            --m_selectedModel;
+        }
+    }
+    ++m_modelsRevision;
+    m_pinPointMark = PinPointRef{};
+    return taken;
+}
+
+void Scene::putModels(const std::vector<int>& indices, std::vector<std::unique_ptr<Model>>& models) {
+    for (std::size_t n = 0; n < indices.size() && n < models.size(); ++n) {
+        if (!models[n]) {
+            continue;
+        }
+        const int index = std::clamp(indices[n], 0, static_cast<int>(m_models.size()));
+        m_models.insert(m_models.begin() + index, std::move(models[n]));
+        if (m_activeFigure >= index) {
+            ++m_activeFigure;
+        }
+        if (m_selectedModel >= index) {
+            ++m_selectedModel;
+        }
+    }
+    models.clear();
+    ++m_modelsRevision;
+    m_pinPointMark = PinPointRef{};
 }
 
 std::vector<int> Scene::attachmentsOf(int index) const {

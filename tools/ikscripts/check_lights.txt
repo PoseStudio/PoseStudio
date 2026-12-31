@@ -6,7 +6,7 @@
 # centimetres, turn / tilt / cone / sunangle in degrees, blend in percent; kind 0 point, 1 spot,
 # 2 area, 3 sun). The shots are what to LOOK at: the PBR mode shades with the lights (no shadows
 # of their own), and each light's marker shows where it stands and shines.
-# Run with POSESTUDIO_TAB=Lights for the `uishot`s of the tab.
+# Run with POSESTUDIO_TAB=Properties for the `uishot`s of the light's page (the selected light's settings).
 view home
 expect lamps == 0
 expect lampselected == -1

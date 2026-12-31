@@ -111,7 +111,7 @@ void Armature::ikChooseUnknowns(IkSolveScratch& s) {
     if (m_jsHeelOffset.size() != n) {
         m_jsHeelOffset.assign(n, glm::vec3(0.0f));
     }
-    s.floorModel = -m_transform[3][1]; // the floor's height in model space
+    s.floorModel = floorInModel(); // the floor's height in model space
     const float& floorModel = s.floorModel;
     for (std::size_t p = 0; p < pins.size(); ++p) {
         const int node = pins[p].node;
@@ -1068,7 +1068,7 @@ void Armature::ikTrunkUnknowns(IkSolveScratch& s) {
             const glm::vec3 hipsAtPress = m_jsStartPos[static_cast<std::size_t>(root)];
             // The hip joint's height lying on her belly: its clearance were the world's down the
             // pelvis's FORE axis (the seat roll reads the back's the same way).
-            const float lyingY = -m_transform[3][1] + rig.floorClearanceAlong(root, glm::vec3(0.0f, 0.0f, 1.0f));
+            const float lyingY = floorInModel() + rig.floorClearanceAlong(root, glm::vec3(0.0f, 0.0f, 1.0f));
             const float toLying = hipsAtPress.y - lyingY;
             const float depth = toLying > 1.0e-3f ? (hipsAtPress.y - dragTarget->y) / toLying : 0.0f;
             float ahead = 0.0f; // the target ahead of a planted knee (the knee's pin target: a constant)
@@ -1582,7 +1582,7 @@ void Armature::ikKneeDrag(IkSolveScratch& s) {
                     const float     lat = glm::dot(found, lateral);
                     const float     len = glm::length(found);
                     const float     vlen = std::sqrt(std::max(0.0f, len * len - lat * lat));
-                    const float     floorAnkle = -m_transform[3][1] + rig.floorClearance(kneeAnkle);
+                    const float     floorAnkle = floorInModel() + rig.floorClearance(kneeAnkle);
                     const float     height = kneeGoal.y - floorAnkle;
                     const float     reach2 = vlen * vlen - height * height;
                     if (reach2 > 0.0f && height > 0.0f) {

@@ -558,20 +558,21 @@ wait 3
 # SEVERAL BONE ROWS OF ONE FIGURE ARE HER JOINT GROUP (what Shift + click makes in the viewport)
 ui call scene.panel 0 expandAllUnder 5
 wait 3
-ui call scene.panel 0 clickRow 8
+# (her first bone row, 6, is her hips: the figure node above them is no row)
+ui call scene.panel 0 clickRow 7
 wait 3
 expect outline.selected == 8
 expect group == 1
-ui call scene.panel 0 ctrlClickRow 11
+ui call scene.panel 0 ctrlClickRow 10
 wait 3
 expect group == 2
 expect uivalue.scene.selection.0 == 2
-ui call scene.panel 0 ctrlClickRow 14
+ui call scene.panel 0 ctrlClickRow 13
 wait 3
 expect group == 3
 expect uivalue.scene.selection.0 == 3
 uishot 07m_three_joints_selected
-ui call scene.panel 0 ctrlClickRow 11
+ui call scene.panel 0 ctrlClickRow 10
 wait 3
 expect group == 2
 expect uivalue.scene.selection.0 == 2
@@ -672,3 +673,210 @@ ui call scene.panel 0 deleteCurrent
 wait 3
 expect cameras == 0
 expect uivalue.scene.tree.0 == 3
+
+# --- 10. A bone's row selects THAT bone, whatever a click in the viewport would take ---
+# (the scene: the figure "Hero", hidden since section 8, and the empty Lighting collection)
+outline hide model 0 viewport 0
+wait 3
+# a face-rig row and a carpal's row: the very bone (a click on the face takes the head, on the
+# palm the hand: those rows are how such a bone is reached)
+outline select model 0 lEye
+wait 3
+expect outline.selected == 8
+expect outline.boneis.lEye == 1
+outline select model 0 lCarpal1
+wait 3
+expect outline.boneis.lCarpal1 == 1
+view front
+click lEye
+wait 3
+expect outline.boneis.head == 1
+view home
+# her figure node is no row: the first row under her is her hips
+ui call scene.panel 0 collapseAllUnder -1
+ui call scene.panel 0 expandRow 0
+ui call scene.panel 0 expandRow 1
+wait 3
+ui call scene.panel 0 clickRow 2
+wait 3
+expect outline.boneis.hip == 1
+uishot 10_hips_first
+ui call scene.panel 0 collapseRow 1
+clickpx 2 2
+wait 3
+
+# --- 11. THE THIRD SWITCH: whether a click in the viewport may select it ---
+create cube
+wait 5
+move 150 0 0
+lamp add spot
+camera add
+wait 5
+viewpick perspective
+camera 0 x -80
+camera 0 y 120
+camera 0 z -50
+clickpx 2 2
+wait 3
+# (rows: 0 Collection, 1 figure, 2 cube, 3 the spot light, 4 the camera, 5 Lighting)
+expect uivalue.scene.tree.0 == 6
+expect outline.model.0.selectable == 1
+ui call scene.panel 0 toggleSelectRow 1
+wait 3
+expect outline.model.0.unselectable == 1
+expect outline.model.0.selectable == 0
+# a click on her passes over her: nothing is selected, no joint is taken, nothing is hovered
+clickpx 50 45
+wait 3
+expect selection == -1
+expect outline.selected == 0
+hover px 50 45
+expect hover == -1
+# her row still selects her
+ui call scene.panel 0 clickRow 1
+wait 3
+expect outline.selected == 2
+expect selection == 0
+uishot 11_unselectable
+clickpx 2 2
+wait 3
+# one undo step
+undo
+wait 3
+expect outline.model.0.selectable == 1
+clickpx 50 45
+wait 3
+expect selection == 0
+clickpx 2 2
+wait 3
+# a light's and a camera's marker
+outline selectable light 0 0
+wait 3
+lamp click 0
+wait 3
+expect lampselected == -1
+outline selectable light 0 1
+wait 3
+lamp click 0
+wait 3
+expect lampselected == 0
+clickpx 2 2
+wait 3
+outline selectable camera 0 0
+wait 3
+clickat -0.8 1.2 -0.5
+wait 3
+expect camerashown == -1
+clickpx 2 2
+wait 3
+outline selectable camera 0 1
+wait 3
+clickat -0.8 1.2 -0.5
+wait 3
+expect camerashown == 0
+expect outline.selected == 7
+clickpx 2 2
+wait 3
+# a collection's switch goes for everything in it, each object's own switch kept
+ui call scene.panel 0 toggleSelectRow 0
+wait 3
+expect outline.model.0.unselectable == 0
+expect outline.model.0.selectable == 0
+expect outline.light.0.selectable == 0
+clickpx 50 45
+wait 3
+expect selection == -1
+ui call scene.panel 0 toggleSelectRow 0
+wait 3
+expect outline.model.0.selectable == 1
+# a project carries the switch
+outline selectable model 1 0
+saveproject outline_selectable.pss
+new
+wait 3
+openproject outline_selectable.pss
+wait 5
+expect outline.model.1.unselectable == 1
+expect outline.model.0.unselectable == 0
+outline selectable model 1 1
+wait 3
+
+# --- 12. DELETING IS UNDOABLE: the object comes back as it was ---
+create null
+wait 5
+select 0
+fk lShin 60 0 0
+wait 3
+clickpx 2 2
+wait 3
+# (rows: 0 Collection, 1 figure, 2 cube, 3 the spot light, 4 the camera, 5 the null, 6 Lighting)
+expect uivalue.scene.tree.0 == 7
+expect figures == 3
+shot 12_before
+shotref
+select 0
+wait 2
+delete
+wait 5
+expect figures == 2
+expect parkedmodels == 1
+expect uivalue.scene.tree.0 == 6
+shot 12_deleted
+undo
+wait 5
+expect figures == 3
+expect parkedmodels == 0
+expect selection == 0
+expect outline.named.model.0.Hero == 1
+expect outline.model.0.order < outline.model.1.order
+expect euler.lShin.x > 59
+expect uivalue.scene.tree.0 == 7
+clickpx 2 2
+wait 3
+shot 12_undone
+expect shot.fromref < 0.01
+redo
+wait 5
+expect figures == 2
+expect parkedmodels == 1
+undo
+wait 5
+expect figures == 3
+# several rows deleted together are ONE step: the cube, the light and the null
+ui call scene.panel 0 clickRow 2
+ui call scene.panel 0 ctrlClickRow 3
+ui call scene.panel 0 ctrlClickRow 5
+wait 3
+expect uivalue.scene.selection.0 == 3
+ui call scene.panel 0 deleteCurrent
+wait 5
+expect figures == 1
+expect lamps == 0
+expect uivalue.scene.tree.0 == 4
+undo
+wait 5
+expect figures == 3
+expect lamps == 1
+expect uivalue.scene.tree.0 == 7
+expect outline.model.1.order < outline.light.0.order
+expect outline.light.0.order < outline.model.2.order
+clickpx 2 2
+wait 3
+shot 12_three_back
+expect shot.fromref < 0.01
+redo
+wait 5
+expect figures == 1
+undo
+wait 5
+expect figures == 3
+# what a delete keeps for its undo is let go with the scene
+select 1
+wait 2
+delete
+wait 5
+expect parkedmodels == 1
+new
+wait 3
+expect parkedmodels == 0
+expect figures == 0

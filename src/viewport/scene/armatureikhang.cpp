@@ -120,7 +120,7 @@ bool Armature::hangStanceSplit(float armSide, const glm::vec3& fore, float& spli
     const IkRig&      rig = *m_ikRig;
     const std::size_t n = m_bones.size();
     const int         root = rig.rootNode();
-    const float       floorModelY = -m_transform[3][1];
+    const float       floorModelY = floorInModel();
     const std::vector<IkEffector>& pins = rig.pins();
     const float scale = rig.sizeScale();
     glm::vec3   same(0.0f);
@@ -172,7 +172,7 @@ bool Armature::hangStanceSplit(float armSide, const glm::vec3& fore, float& spli
 float Armature::hangSwingDegOf(float split) const {
     const IkRig&      rig = *m_ikRig;
     const int         root = rig.rootNode();
-    const float       floorModelY = -m_transform[3][1];
+    const float       floorModelY = floorInModel();
     const float scale = rig.sizeScale();
     const float drop = (m_ikBindPos[static_cast<std::size_t>(root)].y + floorModelY) -
                        m_poseGlobal[static_cast<std::size_t>(root)][3].y;
@@ -290,7 +290,7 @@ float Armature::hangTurnDepths(const HangTurn& t, float& floorDepth) const {
 float Armature::hangTurnFloorDepth(const HangTurn& t) const {
     const IkRig&      rig = *m_ikRig;
     const std::size_t n = m_bones.size();
-    const float       floorModel = -m_transform[3][1];
+    const float       floorModel = floorInModel();
     float worst = -1.0e9f;
     for (std::size_t i = t.s; i < n; ++i) {
         if (boneUnder(static_cast<int>(i), t.arm->socket)) {
@@ -322,7 +322,7 @@ float Armature::hangTurnAllow(const HangTurn& t) {
 void Armature::hangStopFraction(HangTurn& t) {
     const IkRig&      rig = *m_ikRig;
     const std::size_t n = m_bones.size();
-    const float       floorModel = -m_transform[3][1];
+    const float       floorModel = floorInModel();
     // (... and an arm may SETTLE kArmHangSettle deeper into a volume than the drag FOUND it —
     // no deeper: a swing is stopped exactly where the press had it otherwise, and a chest is
     // wider lower down. An arm coming down beside it from a forward hang — a figure getting

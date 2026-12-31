@@ -161,6 +161,95 @@ ui click preferences.close 0
 wait 5
 expect uicount.selection.outline.enabled == 0
 
+# --- THE HOVER HIGHLIGHT: the part whose joint a click at the pointer would select wears a grey
+# veil (white at 50 % unless Preferences -> Selection says otherwise). `hover <bone>` is the
+# pointer resting over that bone's pixel: the pick is the click's own, nothing is selected.
+clickpx 2 2
+wait 2
+expect selection == -1
+expect selstyle.hover.r == 255
+expect selstyle.hover.opacity == 50
+expect hover == -1
+shot 40_hover_none
+shotref
+hover lThighBend
+wait 2
+expect hoverbone.lThighBend == 1
+expect hoverlit.lThighTwist == 1
+expect hoverlit.rThighBend == 0
+expect selection == -1
+shot 41_hover_thigh
+expect shot.fromref > 0.05
+# The face is the head's: over the face the head is hovered and the whole face rig lights with it.
+hover head
+wait 2
+expect hoverbone.head == 1
+expect hoverlit.lEye == 1
+shot 42_hover_head
+# The pointer gone, the frame is the frame before, to the pixel.
+hover off
+wait 2
+expect hover == -1
+shot 43_hover_off
+expect shot.fromref < 0.001
+# The part that is SELECTED shows its own highlight and no hover on top; another part does.
+click lShin
+wait 2
+shot 44_selected_shin
+shotref
+hover lShin
+wait 2
+expect hoverbone.lShin == 1
+shot 45_selected_shin_hovered
+expect shot.fromref < 0.001
+hover rShin
+wait 2
+shot 46_selected_left_hover_right
+expect shot.fromref > 0.02
+hover off
+clickpx 2 2
+wait 2
+# A color and an opacity of its own.
+hoverstyle 40c0ff 80
+expect selstyle.hover.r == 64
+expect selstyle.hover.b == 255
+expect selstyle.hover.opacity == 80
+hover lThighBend
+wait 2
+shot 47_hover_blue
+hoverstyle ffffff 50
+# The Selection page's third block: its switch, its color, its opacity, each live.
+prefs Selection
+wait 10
+expect uicount.selection.hover.enabled == 1
+expect uivalue.selection.hover.opacity.0 == 50
+ui set selection.hover.opacity 0 30
+expect selstyle.hover.opacity == 30
+ui call selection.panel 0 setHoverRgb 16744448
+expect selstyle.hover.r == 255
+expect selstyle.hover.g == 128
+expect selstyle.hover.b == 0
+expect hoverbone.lThighBend == 1
+uishot 48_page_hover
+shot 48_hover_orange
+# Switched off, nothing is hovered and nothing can be: the color and the opacity are kept.
+ui check selection.hover.enabled 0 0
+expect selstyle.hover.opacity == 0
+expect hover == -1
+hover lThighBend
+wait 2
+expect hover == -1
+expect uivalue.selection.hover.opacity.0 == 30
+ui check selection.hover.enabled 0 1
+expect selstyle.hover.opacity == 30
+ui click selection.hover.restore.color 0
+expect selstyle.hover.g == 255
+ui click selection.hover.restore.opacity 0
+expect selstyle.hover.opacity == 50
+ui click preferences.close 0
+wait 5
+hover off
+
 # An application preference, not scene state: File -> New keeps it.
 outlinestyle ff8000 50
 jointstyle 20c040 90

@@ -27,6 +27,7 @@ void GroundSampler::reserve(std::size_t vertexCount, std::size_t triangleCount) 
 
 void GroundSampler::add(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, bool pickable, int mesh) {
     const uint32_t base = static_cast<uint32_t>(m_samples.size());
+    m_runs.push_back({mesh, m_samples.size(), vertices.size()});
     for (const Vertex& v : vertices) {
         m_samples.push_back({v.pos, v.joints, v.weights});
     }
@@ -434,6 +435,54 @@ bool GroundSampler::pickSurfaceSpan(const Armature& armature, const Ray& ray, fl
     // where there is none.)
     if (firstOutward != nullptr) {
         leaveAt(*firstOutward);
+    }
+    return true;
+}
+
+bool GroundSampler::posedExtents(const Armature& armature, const glm::vec3 axes[3], const std::vector<char>& skip,
+                                 float out[3]) const {
+    if (m_samples.empty()) {
+        return false;
+    }
+    ensurePosed(armature);
+    const bool        skinned = armature.hasSkeleton() && armature.boneCount() > 0;
+    const std::size_t jointCount = skinned ? static_cast<std::size_t>(armature.jointCount()) : 0;
+    float             lo[3], hi[3];
+    for (int a = 0; a < 3; ++a) {
+        lo[a] = std::numeric_limits<float>::max();
+        hi[a] = std::numeric_limits<float>::lowest();
+    }
+    bool counted = false;
+    for (const SampleRun& run : m_runs) {
+        if (run.mesh >= 0 && static_cast<std::size_t>(run.mesh) < skip.size() && skip[static_cast<std::size_t>(run.mesh)] != 0) {
+            continue;
+        }
+        for (std::size_t i = run.first; i < run.first + run.count && i < m_samples.size(); ++i) {
+            if (skinned) {
+                // (A sample no joint of the pose weighs stands at bind: it says nothing of the pose.)
+                const GroundSample& s = m_samples[i];
+                bool                weighed = false;
+                for (int j = 0; j < 4 && !weighed; ++j) {
+                    weighed = s.weights[j] > 0.0f && s.joints[j] < jointCount;
+                }
+                if (!weighed) {
+                    continue;
+                }
+            }
+            const glm::vec3& p = m_world[i];
+            for (int a = 0; a < 3; ++a) {
+                const float d = glm::dot(p, axes[a]);
+                lo[a] = std::min(lo[a], d);
+                hi[a] = std::max(hi[a], d);
+            }
+            counted = true;
+        }
+    }
+    if (!counted) {
+        return false;
+    }
+    for (int a = 0; a < 3; ++a) {
+        out[a] = hi[a] - lo[a];
     }
     return true;
 }

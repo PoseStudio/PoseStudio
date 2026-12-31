@@ -27,6 +27,7 @@
 
 #include <QCursor>
 #include <QGuiApplication>
+#include <QTimer>
 
 #include <algorithm>
 #include <cmath>
@@ -135,7 +136,7 @@ void VulkanWindow::runPoseUtility(PoseUtility what) {
     requestUpdate();
 }
 
-// --- The Transform tab's dials -------------------------------------------------------------------
+// --- The Properties tab's joint dials -------------------------------------------------------------------
 
 JointTransform VulkanWindow::jointTransform() const {
     return m_renderer ? scene().selectedJointTransform() : JointTransform{};
@@ -154,14 +155,19 @@ bool VulkanWindow::beginJointTransformEdit() {
     for (bool& valid : m_dialAskedValid) {
         valid = false; // (a new bracket: the first ask of each dial is measured against the pose)
     }
-    // (A static model's rows: its transform as the bracket finds it — see m_editStaticModel.)
+    // (A static model's rows: its transform as the bracket finds it — see m_editStaticModel. A
+    // figure's: her transform too, which her Scale changes — m_editFigureModel.)
     m_editStaticModel = -1;
+    m_editFigureModel = -1;
     if (jointTransform().figure.isStatic) {
         const int sel = scene().selectedModelIndex(); // (the rows are the selected model's)
         if (const Model* model = sel >= 0 ? scene().modelAt(static_cast<std::size_t>(sel)) : nullptr) {
             m_editStaticModel = sel;
             m_preEditStaticTransform = model->transform();
         }
+    } else if (const Model* figure = scene().modelOrNull(scene().activeFigureIndex())) {
+        m_editFigureModel = scene().activeFigureIndex();
+        m_preEditFigureTransform = figure->transform();
     }
     return true;
 }
@@ -207,11 +213,24 @@ void VulkanWindow::setFigureRotation(int axis, double degrees) {
     }
 }
 
-void VulkanWindow::setFigureScale(double pct) {
+void VulkanWindow::setFigureScale(int axis, double pct) {
     if (!beginJointTransformEdit()) {
         return;
     }
-    if (scene().setFigureScalePct(static_cast<float>(pct))) {
+    if (scene().setFigureScalePct(axis, static_cast<float>(pct))) {
+        requestUpdate();
+    }
+}
+
+ObjectDimensions VulkanWindow::objectDimensions() const {
+    return m_renderer ? scene().selectedDimensions() : ObjectDimensions{};
+}
+
+void VulkanWindow::setObjectSize(int axis, double metres) {
+    if (!beginJointTransformEdit()) {
+        return;
+    }
+    if (scene().setStaticSize(axis, static_cast<float>(metres))) {
         requestUpdate();
     }
 }
@@ -225,9 +244,25 @@ void VulkanWindow::endJointTransformEdit() {
     m_modal.kind = -1;
     const int staticModel = m_editStaticModel;
     m_editStaticModel = -1;
+    const int figureModel = m_editFigureModel;
+    m_editFigureModel = -1;
     if (m_renderer) {
         scene().finalizePose(); // the settled-pose hook (correctives already followed the dial live)
-        commitPoseUndo();       // no-op if the dial never moved the pose
+        const Model* figure = scene().modelOrNull(figureModel);
+        if (figure != nullptr && figure->transform() != m_preEditFigureTransform) {
+            // Her Scale changed: one entry of the pose and the transform together.
+            UndoEntry entry;
+            entry.kind = UndoEntry::Kind::Pose;
+            entry.pose = m_preEditPose;
+            entry.figure = figureModel;
+            entry.hasTransform = true;
+            entry.transform = m_preEditFigureTransform;
+            m_undoStack.push_back(std::move(entry));
+            m_redoStack.clear();
+            markProjectDirty();
+        } else {
+            commitPoseUndo(); // no-op if the dial never moved the pose
+        }
         // A STATIC model's placement is no pose (no undo entry), but it is saved with the project:
         // moved, turned or scaled, the document has changed.
         const Model* model = (staticModel >= 0 && static_cast<std::size_t>(staticModel) < scene().modelCount())
@@ -246,6 +281,7 @@ void VulkanWindow::endJointTransformEdit() {
 // --- The joint mouse mode (B / S / T) ------------------------------------------------------------
 
 bool VulkanWindow::beginJointModal(int kind, const QPointF& cursor) {
+    clearJointHover(); // (the mode owns the pointer: nothing is offered for a click)
     if (!m_renderer || kind < 0 || kind >= kJointDialCount) {
         return false;
     }
@@ -508,6 +544,59 @@ void VulkanWindow::hoverPinPoint(const QPointF& localPos) {
     requestUpdate();
 }
 
+namespace {
+/// THE HOVER HIGHLIGHT's throttle: a pick at most this often while the pointer moves (the pick
+/// re-skins the figure on the processor, 2-4 ms: a tenth of a core at this pace).
+constexpr int kJointHoverMs = 30;
+} // namespace
+
+void VulkanWindow::scheduleJointHover(const QPointF& localPos) {
+    if (!m_renderer || m_script || m_selectionStyle.hoverOpacity <= 0.0f) {
+        return;
+    }
+    m_jointHover.pos = localPos;
+    if (m_jointHover.timer == nullptr) {
+        m_jointHover.timer = new QTimer(this);
+        m_jointHover.timer->setSingleShot(true);
+        connect(m_jointHover.timer, &QTimer::timeout, this, [this]() {
+            // (A button that went down since is a gesture's: its press cleared the hover.)
+            if (QGuiApplication::mouseButtons() == Qt::NoButton) {
+                hoverJointAt(m_jointHover.pos);
+            }
+        });
+    }
+    if (!m_jointHover.timer->isActive()) {
+        m_jointHover.timer->start(kJointHoverMs);
+    }
+}
+
+void VulkanWindow::hoverJointAt(const QPointF& localPos) {
+    if (!m_renderer) {
+        return;
+    }
+    // Whose the pointer is: a drag's, the joint mouse mode's or a marker's — and a marker under it
+    // (a press there takes the marker, not the joint behind it) — leave nothing lit.
+    const bool free = m_selectionStyle.hoverOpacity > 0.0f && !dragInFlight() && !m_ik.settling && !m_pinDrag.active &&
+                      !m_lightDrag.active && m_modal.kind < 0 && !vrModeActive() && width() > 0 && height() > 0 &&
+                      !scene().pinPointMark().valid() && lightAt(localPos) < 0 && cameraMarkerAt(localPos) < 0;
+    const bool changed = free ? scene().hoverJointAt(static_cast<float>(localPos.x()), static_cast<float>(localPos.y()),
+                                                     static_cast<float>(width()), static_cast<float>(height()),
+                                                     m_renderer->camera())
+                              : scene().setHoverJoint(-1, -1);
+    if (changed) {
+        requestUpdate();
+    }
+}
+
+void VulkanWindow::clearJointHover() {
+    if (m_jointHover.timer != nullptr) {
+        m_jointHover.timer->stop();
+    }
+    if (m_renderer && scene().setHoverJoint(-1, -1)) {
+        requestUpdate();
+    }
+}
+
 void VulkanWindow::resetPinPoint(const PinPointRef& ref) {
     if (!m_renderer || dragInFlight() || !ref.valid()) {
         return;
@@ -557,97 +646,11 @@ void VulkanWindow::deleteSelectedObject() {
         removeLight(scene().selectedLight()); // the selection is a light: it goes (one undo entry)
         return;
     }
-    if (scene().selectedModelIndex() < 0 && m_outlineCamera >= 0) {
-        const int camera = m_outlineCamera; // the Scene panel's selection is a camera: it goes
-        m_outlineCamera = -1;
-        removeCamera(camera);
+    if (const int camera = shownCamera(); camera >= 0) {
+        removeCamera(camera); // the selection is a camera: it goes (one undo entry)
         return;
     }
     deleteModel(scene().selectedModelIndex());
-}
-
-void VulkanWindow::deleteModel(int index) {
-    if (!m_renderer || scene().modelOrNull(index) == nullptr) {
-        return;
-    }
-    // Deleting the dragged figure mid-gesture (left button still held while the context menu
-    // opened), or with a release settle / fall still animating or a dial edit open: end them cleanly
-    // first — a settle or fall would otherwise keep ticking past the delete and retarget to
-    // whatever figure remains.
-    closeOpenPoseEdits();
-    // A piece ATTACHED to a figure — her hair — is taken off her: one undo entry, as the context
-    // menu's Remove Hair is (vulkanwindow_hair.cpp). She stays.
-    if (scene().attachedToIndex(index) >= 0) {
-        removeAttachment(index);
-        return;
-    }
-    // A FIGURE goes with every piece attached to her — the highest index first, so each removal
-    // leaves the ones still to go where they are (a piece is added after its figure, so hers come
-    // after her and she goes last).
-    std::vector<int> doomed = scene().attachmentsOf(index);
-    doomed.push_back(index);
-    std::sort(doomed.begin(), doomed.end(), std::greater<int>());
-    for (const int i : doomed) {
-        eraseModel(i);
-    }
-}
-
-void VulkanWindow::eraseModel(int index) {
-    if (!m_renderer || scene().modelOrNull(index) == nullptr) {
-        return;
-    }
-    softTailModelRemoved(index); // (the soft tail's indices follow the models')
-    // A camera aimed at a model knows it by its place among the models attached to none
-    // (SceneCamera::aimModel): one aimed at this model is aimed at the last place it had from now
-    // on, and one aimed at a model after it follows its model's new place — in the scene's
-    // cameras and in every camera snapshot of the history. (An attached piece has no place.)
-    const int ordinal = modelOrdinalOf(index);
-    const auto followOrdinals = [ordinal](std::vector<SceneCamera>& cameras) {
-        for (SceneCamera& camera : cameras) {
-            if (camera.aimModel == ordinal) {
-                camera.aimModel = -1;
-            } else if (camera.aimModel > ordinal) {
-                --camera.aimModel;
-            }
-        }
-    };
-    if (ordinal >= 0) {
-        followOrdinals(m_deferred.cameras);
-        for (std::vector<UndoEntry>* stack : {&m_undoStack, &m_redoStack}) {
-            for (UndoEntry& e : *stack) {
-                if (e.kind == UndoEntry::Kind::Cameras) {
-                    followOrdinals(e.cameras);
-                }
-            }
-        }
-    }
-    m_renderer->deleteModel(static_cast<std::size_t>(index));
-    // THE HISTORY KEEPS WHAT IS NOT THE DELETED MODEL'S. Its own entries — its poses, its
-    // material edits — are meaningless now and go; an entry of a model listed after it follows
-    // the index its model moved to; and everything else stays: the lighting, the light objects,
-    // the cartoon settings, the other models' poses and materials. That is safe because every
-    // entry is an ABSOLUTE snapshot of what it replaces, never a delta — removing some cannot
-    // make another wrong. (Until 2026-12-01 a delete cleared both stacks: removing a prop took
-    // away the undo of a lighting change made a minute earlier.) The delete itself is not
-    // undoable.
-    const auto prune = [index](std::vector<UndoEntry>& stack) {
-        const auto ofAModel = [](const UndoEntry& e) {
-            return e.kind == UndoEntry::Kind::Pose || e.kind == UndoEntry::Kind::Material ||
-                   e.kind == UndoEntry::Kind::Attachments;
-        };
-        stack.erase(std::remove_if(stack.begin(), stack.end(),
-                                   [&](const UndoEntry& e) { return ofAModel(e) && e.figure == index; }),
-                    stack.end());
-        for (UndoEntry& e : stack) {
-            if (ofAModel(e) && e.figure > index) {
-                --e.figure;
-            }
-        }
-    };
-    prune(m_undoStack);
-    prune(m_redoStack);
-    requestUpdate();
-    markProjectDirty(); // the scene's contents changed
 }
 
 bool VulkanWindow::savePose(const QString& path) {

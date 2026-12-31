@@ -9,7 +9,9 @@
  * ONE chronological list (m_undoStack, with m_redoStack its mirror) of six kinds of entry
  * (UndoEntry::Kind): a figure's POSE, the Environment tab's LIGHTING dials, an object's
  * MATERIALS, the LIGHT objects, the cartoon renderer's settings (TOON), and what a figure WEARS
- * (ATTACHMENTS: a hair fitted, taken off or deleted — each piece's file and its material edits)
+ * (ATTACHMENTS: a hair fitted, taken off or deleted — each piece's file and its material edits),
+ * and since then the scene cameras, the post processing, the Scene panel's OUTLINE and a DELETED
+ * MODEL (MODELS: the model itself, kept alive by its entry — vulkanwindow_models.cpp)
  * — so Ctrl+Z steps back through all of them in the order the user made them.
  *
  * Every entry is an ABSOLUTE snapshot of what it replaces (a whole pose, the whole light list,
@@ -27,6 +29,7 @@
 
 #include "vulkanwindow.h"
 
+#include "parkedmodels.h"
 #include "rendering/vulkancommon.h" // VulkanError
 #include "rendering/vulkanrenderer.h"
 #include "scene/model.h"
@@ -66,6 +69,14 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
         scene().setActiveFigure(entry.figure); // the snapshot belongs to that figure
         counter.figure = entry.figure;
         counter.pose = scene().capturePose();
+        if (entry.hasTransform) {
+            // (A figure's Scale: her transform back with the pose it shifted.)
+            if (Model* figure = scene().modelOrNull(entry.figure)) {
+                counter.hasTransform = true;
+                counter.transform = figure->transform();
+                figure->setTransform(entry.transform);
+            }
+        }
         scene().applyPose(entry.pose);
         scene().finalizePose(); // re-runs correctives, like any pose change
     } else if (entry.kind == UndoEntry::Kind::Material) {
@@ -101,6 +112,19 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
         if (!setAttachments(entry.figure, *entry.attachments, /*showProgress=*/true) && !m_renderer) {
             return; // (the device failed on the way: failDevice has cleared both stacks)
         }
+    } else if (entry.kind == UndoEntry::Kind::Models) {
+        // A delete: its models back in the scene where they stood, or — the step taken the
+        // other way — out of it again, kept alive by the entry (vulkanwindow_models.cpp). The
+        // one set serves both directions.
+        if (!entry.models) {
+            return;
+        }
+        counter.models = entry.models;
+        if (entry.models->parked()) {
+            putBackModels(*entry.models);
+        } else {
+            takeOutModels(*entry.models);
+        }
     } else if (entry.kind == UndoEntry::Kind::Outline) {
         // The Scene panel's outline back to the snapshot: the collections, every object's name,
         // place and switches (the frame's notify tells the panel).
@@ -113,14 +137,15 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
         counter.lights = m_deferred.lights;
         applyLights(entry.lights);
     } else if (entry.kind == UndoEntry::Kind::Cameras) {
-        // The scene cameras back to the snapshot, and with them the camera the tab showed. A
+        // The scene cameras back to the snapshot, and with them the camera that was selected
+        // where no model or light is selected now (a figure selected since stays so). A
         // viewport that is looking through a camera looks through the one it looked through
         // then (Perspective, if it looked through none: the camera it is in may be the one this
         // step takes away); in any other view it stays where it is.
         counter.cameras = m_deferred.cameras;
         counter.cameraShown = shownCamera();
         counter.cameraLooked = viewCamera();
-        m_shownCamera = entry.cameraShown;
+        const bool cameraSelectable = !m_renderer || (scene().selectedLight() < 0 && scene().selectedModelIndex() < 0);
         if (m_view.view == ViewPreset::Camera) {
             const bool there = entry.cameraLooked >= 0 && static_cast<std::size_t>(entry.cameraLooked) < entry.cameras.size();
             if (m_view.camera != entry.cameraLooked) {
@@ -129,6 +154,9 @@ void VulkanWindow::swapUndoEntry(std::vector<UndoEntry>& from, std::vector<UndoE
             m_view.camera = there ? entry.cameraLooked : -1; // (-1: applyCameras returns the viewport to Perspective)
         }
         applyCameras(entry.cameras);
+        if (cameraSelectable) {
+            setOutlineCamera(entry.cameraShown);
+        }
         announceView();
     } else if (entry.kind == UndoEntry::Kind::Post) {
         counter.post = m_deferred.post; // the current post processing

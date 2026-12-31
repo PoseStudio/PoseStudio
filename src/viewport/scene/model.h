@@ -192,6 +192,10 @@ public:
 
     // --- THE MATERIALS TAB (2026-11-09): the zones' editable materials (materialparams.h) ---
     std::size_t meshCount() const { return m_meshes.size(); }
+    /// About how much graphics memory the model holds — its vertex and index buffers and each
+    /// distinct texture image with its mips. An estimate (no allocator is asked): what a deleted
+    /// model kept for Undo is weighed by (VulkanWindow's vulkanwindow_models.cpp).
+    std::size_t approximateGpuBytes() const;
     const Mesh& mesh(std::size_t i) const { return m_meshes[i]; }
     /// Every triangle of the OPAQUE meshes (not Mesh::isTransparent) as uploaded — the bind, in
     /// the model's own space — three corners each: what a wearable fitted onto this figure counts
@@ -331,6 +335,13 @@ public:
     bool hiddenInViewport() const { return m_hiddenViewport; }
     bool hiddenInRender() const { return m_hiddenRender; }
     bool hiddenNow() const { return m_hiddenNow; }
+    /// Whether a click in the viewport PASSES OVER it though it is drawn (the Scene panel's third
+    /// switch, all told: its own, its collection's, or — a hair — its figure's). Its row in the
+    /// panel selects it all the same, and selected it is posed and edited as ever.
+    void setUnselectable(bool unselectable) { m_unselectable = unselectable; }
+    bool unselectable() const { return m_unselectable; }
+    /// No click, hover or pick in the viewport finds it: hidden there, or not selectable.
+    bool unpickable() const { return m_hiddenViewport || m_unselectable; }
 
     /// Whether this model has a skeleton (a posable figure — or a model attached to one, whose
     /// skeleton follows hers: isFigure tells the two apart).
@@ -410,6 +421,8 @@ public:
     /// positions, channels and the rig's step count from it).
     const Armature& armature() const { return m_armature; }
     void setSelectedBone(int index) { m_armature.setSelectedBone(index); }
+    /// Bone @p index itself (Armature::selectBoneExact: the Scene panel's rows).
+    void selectBoneExact(int index) { m_armature.selectBoneExact(index); }
     // THE GROUP (Armature::makeGroupPrimary): several joints dragged together.
     bool makeGroupPrimary(int index) { return m_armature.makeGroupPrimary(index); }
     bool removeFromGroup(int index) { return m_armature.removeFromGroup(index); }
@@ -422,6 +435,12 @@ public:
     /// The selected joint's highlight twin (a bend bone's twist child and vice versa; see
     /// Armature), or -1 — the second joint the selected-part highlight tints.
     int selectedHighlightTwin() const { return m_armature.selectedHighlightTwin(); }
+    /// THE HOVER HIGHLIGHT's joint (Armature::setHoverBone): -1 = none. True when it changed.
+    bool setHoverBone(int bone) { return m_armature.setHoverBone(bone); }
+    int  hoverBone() const { return m_armature.hoverBone(); }
+    /// What selecting @p bone would select (Armature::posingBone: the head for a bone of the face
+    /// rig, the hand or the foot for a carpal) — built rig or not, without selecting anything.
+    int posingBoneOf(int bone) { return m_armature.posingBone(bone); }
     /// Selects the bone named @p name (diagnostics / the IK benchmark); its index, or -1.
     int selectBoneByName(const std::string& name) { return m_armature.selectBoneByName(name); }
     /// Adds @p deltaEulerDegrees to the selected bone's accumulated rotation and re-poses it.
@@ -461,9 +480,16 @@ public:
     float breastUpMm(int side) const { return m_armature.breastUpMm(side); }
     float buttockMoveMm(int side) const { return m_armature.buttockMoveMm(side); }
     float thighMoveMm(int side) const { return m_armature.thighMoveMm(side); }
-    // THE FIGURE'S PLACE AND HEADING (the Transform tab's Figure group): pose edits like a dial's.
+    // THE FIGURE'S PLACE AND HEADING (the Properties tab's Transform group): pose edits like a dial's.
     void setFigurePosition(const glm::vec3& world) { m_armature.setFigurePosition(world); refreshCorrectives(); }
     void setFigureRotationDeg(const glm::vec3& turnTipTilt) { m_armature.setFigureRotationDeg(turnTipTilt); refreshCorrectives(); }
+    /// A FIGURE'S SCALE (2026-12-30; the Properties tab's Scale row, one value for all three axes):
+    /// the model transform's uniform scale (Armature::setFigureScale), about the point between her
+    /// soles — her hips' place across the floor, her lowest point's height — so she grows from
+    /// where she stands. Her soft body and her hair come to rest at the new size. False when
+    /// nothing changed.
+    bool  setFigureScale(float scale);
+    float figureScale() const { return m_armature.modelScale(); }
     /// Ends the bounce: the pose she landed in, exactly, and its correctives.
     void endLandingBounce() {
         m_armature.endLandingBounce();
@@ -519,7 +545,7 @@ public:
     /// Sets the model's transform matrix (the armature owns it — IK, picking, and grounding all
     /// read it) and recomputes the skin data. The .pss load path restores a saved TRS through it.
     void setTransform(const glm::mat4& transform);
-    /// A STATIC model's (turn, tip, tilt) as the Transform tab last showed or set them: the
+    /// A STATIC model's (turn, tip, tilt) as the Properties tab last showed or set them: the
     /// branch its orientation is read back on (Scene's decomposeStaticTransform), so a Tip carried
     /// past 90 reads on instead of flipping the other two by 180.
     glm::vec3 staticRotationShown() const { return m_staticRotationShown; }
@@ -605,6 +631,23 @@ public:
     /// The world height of THE HAIR's lowest point as drawn (GroundSampler::hairLowestY). False
     /// for a model with no hair joints.
     bool hairLowestY(float& lowestY) const;
+    /// THE DIMENSIONS of the model as it is posed (the Properties tab's Dimensions group, a
+    /// FIGURE's): its extent along each of @p axes (three unit directions, world space; her own
+    /// lateral, up and forward), in metres, of the posed surface less her HAIR (Mesh::isHair:
+    /// hair hangs, and is no part of how big she is — a fitted hairstyle is a model of its own).
+    /// False without samples.
+    bool posedDimensions(const glm::vec3 axes[3], float out[3]) const;
+    /// HOW TALL THE FIGURE STANDS (metres): her bind pose's height — the top of her head less
+    /// her soles, her hair left out — as a person's height is measured, whatever her pose. Read
+    /// once from the meshes and kept. 0 for a model with no mesh.
+    float standingHeight() const;
+    /// The local-space box over every mesh vertex (a splat scene's: its centres), as imported —
+    /// the size a static model's Dimensions read, times its scale. False without geometry.
+    bool localBounds(glm::vec3& outMin, glm::vec3& outMax) const {
+        outMin = m_boundsMin;
+        outMax = m_boundsMax;
+        return m_hasBounds;
+    }
     /// Moves the model by @p dy along world Y (the animated ground drop applies its per-frame fall
     /// increments through this): a FIGURE in her pose — the root's pose translation, so the drop is
     /// a pose edit (Armature::shiftPoseY) — a static model by its transform.
@@ -669,6 +712,19 @@ private:
     // (repartitionMeshes).
     std::vector<const Mesh*> m_opaqueMeshes;
     std::vector<const Mesh*> m_transparentMeshes;
+    mutable float            m_standingHeight = -1.0f; // standingHeight()'s cache (-1 = not read yet)
+    /// posedDimensions()'s last answer and what it was measured for (the pose's skin version, the
+    /// model transform, the axes): the Properties tab reads it four times a second, and a skin
+    /// pass a read would be wasted on a pose that has not moved.
+    struct DimensionsCache {
+        bool          filled = false;
+        std::uint64_t skinVersion = 0;
+        glm::mat4     transform{0.0f};
+        glm::vec3     axes[3]{};
+        bool          ok = false;
+        float         size[3]{};
+    };
+    mutable DimensionsCache  m_dimensionsCache;
     glm::vec3                m_boundsMin{0.0f}; // local-space AABB over all mesh vertices
     glm::vec3                m_boundsMax{0.0f};
     bool                     m_hasBounds = false;
@@ -683,6 +739,7 @@ private:
     bool                     m_hiddenViewport = false; // hidden, all told (see setHidden)
     bool                     m_hiddenRender = false;
     bool                     m_hiddenNow = false;      // the one the passes read
+    bool                     m_unselectable = false;   // a click passes over it (see setUnselectable)
     bool                     m_null = false;           // a null: nothing to draw (see isNull)
     bool                     m_backdrop = false;       // scenery the scene stands in (see isBackdrop)
     float                    m_floorLift = 0.0f;       // how far over the floor its lowest surface is meant to stand (groundGap)

@@ -23,7 +23,7 @@
  * the first move and closed by a short timer after the last (kNavigationSettleMs) — so one
  * stretch of navigating is ONE undo entry, and a wheel's notches are not one each.
  *
- * AN EDIT from the Camera tab is a bracket, as a light's is: beginCameraEdit snapshots the list,
+ * AN EDIT from the Properties tab is a bracket, as a light's is: beginCameraEdit snapshots the list,
  * any number of setCamera calls follow (a scrub of a dial), endCameraEdit pushes ONE undo entry
  * if anything changed. Adding and removing are their own brackets. An entry remembers, beside
  * the list, which camera the tab showed and which the viewport looked through.
@@ -49,6 +49,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace pose {
 
@@ -79,8 +80,65 @@ std::vector<SceneCamera> VulkanWindow::cameras() const {
 }
 
 int VulkanWindow::shownCamera() const {
-    const int count = static_cast<int>(m_deferred.cameras.size());
-    return count == 0 ? -1 : std::clamp(m_shownCamera, 0, count - 1);
+    // The camera SELECTED — a camera's row in the Scene panel, or one just made — while no model
+    // and no light is: what the Properties tab shows of a camera, whose marker is the bright one
+    // and whose depth of field is drawn (2026-12-30: there is no Camera tab with a camera of its
+    // own any more).
+    if (m_outlineCamera < 0 || static_cast<std::size_t>(m_outlineCamera) >= m_deferred.cameras.size()) {
+        return -1;
+    }
+    if (m_renderer && (scene().selectedLight() >= 0 || scene().selectedModelIndex() >= 0)) {
+        return -1;
+    }
+    return m_outlineCamera;
+}
+
+int VulkanWindow::cameraMarkerAt(const QPointF& localPos) const {
+    // A camera is picked by its MARKER, as a light is (Scene::pickLight): the point it stands at,
+    // within a finger's width on screen. The camera looked through draws no marker, nor does one
+    // hidden in the Scene panel, and one that is not selectable there is passed over; of two under
+    // the cursor the nearer to the eye wins.
+    if (!m_renderer || width() <= 0 || height() <= 0) {
+        return -1;
+    }
+    constexpr float kPickRadiusPx = 18.0f;
+    const glm::mat4 viewProj = m_renderer->camera().viewProjection();
+    const int       looked = viewCamera();
+    const float     x = static_cast<float>(localPos.x());
+    const float     y = static_cast<float>(localPos.y());
+    int             best = -1;
+    float           bestDepth = std::numeric_limits<float>::max();
+    for (std::size_t i = 0; i < m_deferred.cameras.size(); ++i) {
+        const SceneCamera& camera = m_deferred.cameras[i];
+        if (static_cast<int>(i) == looked || slotHidden(m_deferred.collections, camera.outline, false) ||
+            slotUnselectable(m_deferred.collections, camera.outline)) {
+            continue;
+        }
+        const glm::vec4 clip = viewProj * glm::vec4(camera.position, 1.0f);
+        if (clip.w <= 1.0e-5f) {
+            continue; // behind the eye
+        }
+        const float dx = (clip.x / clip.w * 0.5f + 0.5f) * static_cast<float>(width()) - x;
+        const float dy = (clip.y / clip.w * 0.5f + 0.5f) * static_cast<float>(height()) - y;
+        if (dx * dx + dy * dy <= kPickRadiusPx * kPickRadiusPx && clip.w < bestDepth) {
+            bestDepth = clip.w;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
+void VulkanWindow::setOutlineCamera(int index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= m_deferred.cameras.size()) {
+        index = -1;
+    }
+    if (index == m_outlineCamera) {
+        return;
+    }
+    m_outlineCamera = index;
+    ++m_camerasRevision; // (the markers and the Properties tab follow)
+    syncCameraMarkers();
+    requestUpdate();
 }
 
 int VulkanWindow::viewCamera() const {
@@ -91,13 +149,16 @@ int VulkanWindow::viewCamera() const {
 }
 
 void VulkanWindow::showCamera(int index) {
-    if (index < 0 || static_cast<std::size_t>(index) >= m_deferred.cameras.size() || index == m_shownCamera) {
+    if (index < 0 || static_cast<std::size_t>(index) >= m_deferred.cameras.size() || dragInFlight()) {
         return;
     }
-    m_shownCamera = index;
-    ++m_camerasRevision;
-    syncCameraMarkers();
-    requestUpdate();
+    // The camera is SELECTED: no model and no light is any more (the Scene panel's selection).
+    if (m_renderer && (scene().selectedLight() >= 0 || scene().selectedModelIndex() >= 0)) {
+        closeSettlingEdits();
+        scene().setSelectedLight(-1);
+        scene().setSelectedModel(-1);
+    }
+    setOutlineCamera(index);
 }
 
 void VulkanWindow::syncCameraMarkers() {
@@ -149,8 +210,9 @@ void VulkanWindow::applyCameras(std::vector<SceneCamera> cameras) {
     }
     m_deferred.cameras = std::move(cameras);
     ++m_camerasRevision;
-    const int count = static_cast<int>(m_deferred.cameras.size());
-    m_shownCamera = count == 0 ? -1 : std::clamp(m_shownCamera, 0, count - 1);
+    if (static_cast<std::size_t>(std::max(m_outlineCamera, 0)) >= m_deferred.cameras.size()) {
+        m_outlineCamera = -1; // (the selected camera is gone)
+    }
     if (m_view.view == ViewPreset::Camera && viewCamera() < 0) {
         // The camera looked through is gone: back to Perspective, where it was left.
         m_view = ViewChoice{};
@@ -214,7 +276,8 @@ int VulkanWindow::addCamera() {
     pushCameraUndo(before);
     m_undoStack.back().cameraShown = shownBefore;
     m_undoStack.back().cameraLooked = lookedBefore;
-    enterView(ViewChoice{ViewPreset::Camera, index}); // the tab shows it and the viewport looks through it
+    enterView(ViewChoice{ViewPreset::Camera, index}); // the viewport looks through it …
+    showCamera(index);                                // … and it is selected: the Properties tab shows it
     return index;
 }
 
@@ -228,9 +291,11 @@ void VulkanWindow::removeCamera(int index) {
     const int                      lookedBefore = viewCamera();
     std::vector<SceneCamera>       list = before;
     list.erase(list.begin() + index);
-    // The cameras after it move up one place: the tab's and the viewport's follow theirs.
-    if (m_shownCamera > index) {
-        --m_shownCamera;
+    // The cameras after it move up one place: the selection and the viewport follow theirs.
+    if (m_outlineCamera == index) {
+        m_outlineCamera = -1;
+    } else if (m_outlineCamera > index) {
+        --m_outlineCamera;
     }
     if (m_view.view == ViewPreset::Camera) {
         if (m_view.camera == index) {
@@ -557,7 +622,7 @@ bool VulkanWindow::sceneHasOwnLight() const {
 
 namespace {
 
-/// A camera's number by its script name, in the Camera tab's units (centimetres for a place,
+/// A camera's number by its script name, in the Properties tab's units (centimetres for a place,
 /// degrees, millimetres for the lens, metres for focus and clip, kelvin, percent for a shift, a
 /// tint and every lens effect). False for a name that is none.
 bool cameraNumber(SceneCamera& camera, const QString& field, float*& value, float& scale) {

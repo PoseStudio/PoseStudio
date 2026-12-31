@@ -12,6 +12,7 @@
 
 #include "constants.h"
 #include "database.h"
+#include "errorreporter.h"
 #include "filedialogs.h"
 #include "importformats.h"
 #include "pathrules.h"
@@ -116,6 +117,8 @@ QString locateFilter(const QString& missingFile) {
 } // namespace
 
 void DocumentActions::warnNotWritten(const QString &path, const QString &reason) {
+    ErrorReporter::report(ErrorReporter::Kind::Failure, QStringLiteral("project.save"),
+                          reason.isEmpty() ? QStringLiteral("The project file could not be written") : reason);
     // THE SCENE ITSELF WAS REFUSED (the writer's reason: a value that is no finite number, and
     // where it is): no folder to check — said as it is, since "check that the folder exists"
     // sent the user looking in the wrong place while the reason went to the log alone. The file
@@ -299,6 +302,7 @@ DocumentActions::Opened DocumentActions::finishOpen(const QString &path, int sta
         return Opened::AsSaved; // loaded clean
     }
     if (status != 1) {
+        ErrorReporter::report(ErrorReporter::Kind::Failure, QStringLiteral("project.open"), QString::fromStdString(error));
         QMessageBox::warning(m_window, tr("Open Project"),
                              tr("Could not read the project file:\n%1")
                                              .arg(QString::fromStdString(error)));
@@ -351,6 +355,7 @@ DocumentActions::Opened DocumentActions::finishOpen(const QString &path, int sta
     // Second pass: the recovered paths are applied, everything else is imported as saved.
     std::vector<std::string> stillMissing;
     if (m_viewport->loadProjectFile(path, recovered, stillMissing, error) != 0) {
+        ErrorReporter::report(ErrorReporter::Kind::Failure, QStringLiteral("project.open"), QString::fromStdString(error));
         QMessageBox::warning(m_window, tr("Open Project"),
                              tr("Could not load the project:\n%1")
                                              .arg(QString::fromStdString(error)));

@@ -8,7 +8,7 @@
  *        thighs (armaturethighs.cpp) and the contact at folded knees and elbows
  *        (armaturefoldcontact.cpp).
  *
- * A self-contained docker panel (its own module, like EnvironmentPanel and TransformPanel), built
+ * A self-contained docker panel (its own module, like EnvironmentPanel and JointPanel), built
  * from the shared row builders (propertyrows.h):
  *
  *   Enable soft body physics   the master switch: off, every figure keeps its breasts, buttocks
@@ -117,6 +117,7 @@ private:
     QPushButton*    m_reset = nullptr;
     int             m_gestureDepth = 0; ///< open scrubs / type-ins on the dials (their values apply live, unstored)
     propertyrows::LabelColumn m_labelColumn; ///< the dials' labels: one column over the tab's groups
+    propertyrows::FoldMemory  m_groupFolds;  ///< the groups fold, and are remembered (PREF_SOFTBODY_GROUPS_OPEN)
     QScrollArea*    m_scroll = nullptr; ///< the tab's scroll area (the UI shot's lever: POSESTUDIO_SOFTBODY_SCROLL)
 };
 

@@ -10,6 +10,8 @@ Not everything that is remembered between sessions is in this dialog. The soft-b
 
 **Send an anonymous install ping** (on by default). Each time it starts, PoseStudio lets the project's server know that this installation exists. The page lists exactly what the ping carries — an install ID, the version, your operating system and CPU type, installer or portable, the Qt version and the time — and nothing else. Below the toggle the page shows your **Install ID**, or *not created yet* if no ping has been sent. Builds without a ping key say so and never send anything. See [Privacy and Updates](privacy-updates.md).
 
+**Send error reports** (off until you say yes). When PoseStudio crashes, fails at something or stops answering, it can send a report to its developers so the fault can be found and fixed. The first time there is something to send, PoseStudio asks; this box is the same answer, and you can change it at any time. The page says what a report holds and what is taken out of it — file and folder names, your user name and your computer's — and **Show an Example Report…** shows one, whole, as your computer would send it now. **Open Log Folder** opens the folder of PoseStudio's session logs, which stay on your computer. Builds without a report key say so and never send anything. See [Error reports](privacy-updates.md#error-reports) and [The log](privacy-updates.md#the-log).
+
 **Check for updates at startup** (on by default). A few seconds after launch PoseStudio asks GitHub for the latest release and tells you when a newer one exists. Nothing but the request is sent. **Help → Check for Updates…** does the same on demand.
 
 **Show What's New after an update** (on by default). The first time a new version of PoseStudio starts, a window with that version's release notes opens once the splash screen is dismissed — see [Privacy and Updates](privacy-updates.md#whats-new-after-an-update). **Help → What's New…** opens the same window on demand.
@@ -18,12 +20,13 @@ Not everything that is remembered between sessions is in this dialog. The soft-b
 
 ## Selection
 
-How the viewport marks what is selected. The **Selection** button at the right end of the viewport's strip opens this page directly. There are two marks, and each has its own switch, **Color** and **Opacity**:
+How the viewport marks what is selected, and what a click would select. The **Selection** button at the right end of the viewport's strip opens this page directly. There are three marks, and each has its own switch, **Color** and **Opacity**:
 
 - **Object Outline** — the line drawn around the selected object (a figure, a model, a Gaussian splat scene).
 - **Joint Highlight** — the tint on the part of the body a selected joint moves: the thigh when you click a thigh, the whole face when you click the head.
+- **Hover Highlight** — the faint veil on the part of a figure under the pointer: the part whose joint a click there would select, shown before you click.
 
-Both start as the same blue, the outline at 100 and the highlight at 75.
+The outline and the joint highlight start as the same blue, the outline at 100 and the highlight at 75. The hover highlight starts white, at 50.
 
 - **Color**: click the swatch for a color picker. The color changes in the viewport as you choose, behind the dialog; **Cancel** puts it back.
 - **The checkbox in front of each title** is that mark's switch. Switched off, the mark is not drawn, and its color and opacity are kept for when you switch it back on.
@@ -33,6 +36,8 @@ Both start as the same blue, the outline at 100 and the highlight at 75.
 A change shows in the viewport at once, so select an object or click a joint *before* opening Preferences and watch it as you adjust.
 
 The joint highlight is a **tint**: the part keeps its own light and shadow and takes the color's hue. A dark blue and a bright blue therefore tint alike; white brightens and greys the part a little; only a color close to black darkens it. If you want the highlight stronger or fainter, use its Opacity.
+
+The hover highlight is deliberately quieter. White, its default, lays a pale grey veil over the part: skin loses some of its color, and a surface that is white already — in the Clay or Matcap shading modes — is dimmed a little instead, so the veil shows in every shading mode. Any other color tints the part with that color. The part that is selected never shows it (it has the Joint Highlight), and it is never part of a render. Untick **Hover Highlight** if you would rather have nothing follow the pointer.
 
 These are settings of the application, not of a scene: they are not saved in project files, and **File → New** leaves them alone.
 

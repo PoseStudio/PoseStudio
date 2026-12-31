@@ -36,6 +36,7 @@
 #include "helpwindow.h"
 #include "supportdialog.h"
 #include "whatsnewdialog.h"
+#include "errorreporter.h"   // Help → Open Log Folder: where the session logs are
 #include "licensenotice.h"   // Help → License: the program's legal notices (see the header)
 #include "recentprojectsmenu.h" // File → Open Recent
 #include "renderwindow.h"    // Render → Render Image: the Render window and its session
@@ -271,7 +272,7 @@ void MenuManager::buildEditMenu() {
     // THE JOINT MOUSE MODE's keys (VulkanWindow::toggleJointModal): B / S / T turn the selected
     // joint's Bend / Side-Side / Twist with the mouse. They are bound here as window shortcuts so
     // that they work WHICHEVER PANEL HAS THE FOCUS — bound to the viewport alone, the key did
-    // nothing after a click on the Transform tab until the viewport was clicked again. A text
+    // nothing after a click on a side tab until the viewport was clicked again. A text
     // field keeps its letters (a focused QLineEdit accepts the ShortcutOverride for text keys),
     // and each action is enabled only while the selected joint has that motion
     // (setViewportWidget), so with nothing to turn the letters go where they always went — the
@@ -320,9 +321,18 @@ void MenuManager::buildCreateMenu() {
     createMenu->setMinimumWidth(kCreateMenuMinWidth);
     createMenu->setProperty("uishot", QStringLiteral("createmenu")); // (a script's uishot draws it)
 
+    // A NULL: a place in the scene with nothing to draw — a marker in the viewport, a row in the
+    // Scene panel, the Properties tab's place, turn and scale. First in the menu (the user's
+    // order, 2026-12-30), above the primitives.
+    QAction *nullAction = createMenu->addAction(tr("Null"));
+    QObject::connect(nullAction, &QAction::triggered, mainWindow, [this]() {
+        if (viewportWidget) viewportWidget->createNull();
+    });
+    createMenu->addSeparator();
+
     // THE PRIMITIVES (viewport/scene/primitives.h): each made on the floor at the origin
     // as an object like an imported one (a material, the
-    // Transform tab's place, turn and scale, a row in the Scene panel), and selected. The two
+    // Properties tab's place, turn and scale, a row in the Scene panel), and selected. The two
     // cycloramas are studio backdrops: a floor that curves up into one wall, or two.
     QMenu *primitiveMenu = createMenu->addMenu(tr("Primitive"));
     primitiveMenu->setMinimumWidth(kCreateSubmenuMinWidth);
@@ -353,14 +363,6 @@ void MenuManager::buildCreateMenu() {
             if (viewportWidget) viewportWidget->createPrimitive(kind);
         });
     }
-    createMenu->addSeparator();
-
-    // A NULL: a place in the scene with nothing to draw — a marker in the viewport, a row in the
-    // Scene panel, the Transform tab's place, turn and scale.
-    QAction *nullAction = createMenu->addAction(tr("Null"));
-    QObject::connect(nullAction, &QAction::triggered, mainWindow, [this]() {
-        if (viewportWidget) viewportWidget->createNull();
-    });
     createMenu->addSeparator();
 
     // A SCENE CAMERA (the Camera tab lists and sets them): made of the view as it stands, named
@@ -536,6 +538,15 @@ void MenuManager::buildHelpMenu() {
     QObject::connect(supportAction, &QAction::triggered, mainWindow, [this]() {
         auto *dialog = new SupportDialog(mainWindow);
         dialog->open();
+    });
+    // The session logs (diagnostics/applog.h): what to look at, or attach to a bug report, when
+    // something went wrong. They stay on the computer; an error report takes the last lines.
+    QAction *logFolderAction = helpMenu->addAction(tr("Open Log Folder"));
+    QObject::connect(logFolderAction, &QAction::triggered, mainWindow, [this]() {
+        if (!ErrorReporter::openLogFolder()) {
+            QMessageBox::information(mainWindow, tr("Log Folder"),
+                                     tr("PoseStudio is keeping no log in this session."));
+        }
     });
     helpMenu->addSeparator();
 
@@ -917,6 +928,8 @@ void MenuManager::openPreferencesDialog(const QString &initialTab) {
                           viewportWidget, &pose::ViewportWidget::setSelectionOutline);
         QObject::connect(&dialog, &PreferencesDialog::jointHighlightChanged,
                           viewportWidget, &pose::ViewportWidget::setJointHighlight);
+        QObject::connect(&dialog, &PreferencesDialog::jointHoverChanged,
+                          viewportWidget, &pose::ViewportWidget::setJointHover);
     }
     // The Factory Reset page asks; the document's keeper does it (prompt, wipe, relaunch).
     QObject::connect(&dialog, &PreferencesDialog::factoryResetRequested,

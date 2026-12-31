@@ -24,7 +24,7 @@
 #include "scene/camera.h" // AxisView (the View menu's camera entries)
 #include "scene/materialparams.h" // MaterialEdit (the Materials tab's edits of the selected materials)
 #include "scene/scenelight.h" // SceneLight, LightKind (the Lights tab)
-#include "scene/scenecamera.h" // SceneCamera (the Camera tab)
+#include "scene/scenecamera.h" // SceneCamera (the Properties tab's camera page)
 #include "scene/sceneoutline.h" // OutlineView and its parts (the Scene panel)
 #include "renderwindowrequest.h" // what the Render window is wanted for (renderWindowRequested)
 #include "viewpreset.h" // ViewPreset, ViewChoice (the views)
@@ -54,6 +54,7 @@ class RenderSceneHolder; // a scene frozen for a render engine (render/rendersce
 class ViewportStrip;
 class VulkanWindow;
 struct JointTransform;
+struct ObjectDimensions;
 enum class MaterialMap;
 struct DecodedImage;
 struct MaterialOverlay;
@@ -145,7 +146,7 @@ public:
     void mirrorPose();
     void mirrorSelectedLimb();
 
-    /// The Transform tab's view of the selected joint — its name and its three dials (Bend
+    /// The joint page's view of the selected joint (the Properties tab) — its name and its three dials (Bend
     /// Forward, Bend Sideways, Twist: see VulkanWindow::jointTransform) — and the dial edit, one
     /// undo entry per begin..end however many values are set between. Invalid / no-ops if the
     /// viewport degraded; begin is false while a viewport drag owns the pose.
@@ -155,7 +156,9 @@ public:
     void endJointTransformEdit();
     void setFigurePosition(int axis, double cm); ///< The Figure group: see VulkanWindow::setFigurePosition.
     void setFigureRotation(int axis, double degrees);
-    void setFigureScale(double pct); ///< A static model's Scale row (percent).
+    void setFigureScale(int axis, double pct); ///< A static model's Scale rows (percent; axis -1 = all three).
+    ObjectDimensions objectDimensions() const;   ///< The Dimensions group: see VulkanWindow::objectDimensions.
+    void setObjectSize(int axis, double metres); ///< A static model's size on one axis (its scale there).
     /// THE MATERIALS TAB's side of the selected object (VulkanWindow::materialView): its
     /// materials, which are selected, and the active one's values; the selection (one, or
     /// several with the active one first); and the material edit, made on EVERY selected
@@ -234,6 +237,7 @@ public:
     /// each one undo entry. Empty / no-ops if the viewport degraded. sceneOutlineChanged says
     /// when to re-read.
     OutlineView              outlineView();
+    OutlineSelection         selectedOutlineItem() const; ///< outlineView's selection alone (the Properties tab's)
     std::vector<OutlineBone> outlineBones(int model) const;
     void                     selectOutlineItem(OutlineKind kind, int id, int bone = -1);
     void                     selectOutlineBones(int model, int primary, const std::vector<int>& others);
@@ -243,6 +247,7 @@ public:
     void                     removeOutlineCollection(int id);
     void                     setOutlineHidden(OutlineKind kind, int id, bool forRender, bool hidden);
     void                     setOutlineHiddenOf(const std::vector<OutlineRef>& rows, bool forRender, bool hidden);
+    void                     setOutlineSwitchOf(const std::vector<OutlineRef>& rows, OutlineSwitch which, bool off);
     void                     arrangeOutline(const std::vector<OutlinePlacement>& placements);
     void                     deleteOutlineItem(OutlineKind kind, int id);
     void                     deleteOutlineItems(const std::vector<OutlineRef>& rows);
@@ -300,6 +305,9 @@ public:
     /// startup. No-op if the viewport degraded.
     void setSelectionOutline(const QColor& color, double opacity);
     void setJointHighlight(const QColor& color, double opacity);
+    /// ... and THE HOVER HIGHLIGHT: the faint tint on the part whose joint a click at the pointer
+    /// would select (an opacity of 0 switches the hover off altogether: nothing is picked for it).
+    void setJointHover(const QColor& color, double opacity);
 
     /// Toggles the skeleton overlay (the joint→parent bone lines drawn over the figure). Off by
     /// default — joints are grabbed directly on the figure — but joints stay clickable either way.
@@ -405,7 +413,7 @@ signals:
     void skeletonVisibilityChanged(bool visible);
     /// Re-emitted from the viewport when the selected joint's transform changed — another joint
     /// selected, or its pose moved by any means (VulkanWindow::jointTransformChanged). The
-    /// Transform tab re-reads jointTransform() on it.
+    /// Properties tab's joint page re-reads jointTransform() on it.
     void jointTransformChanged();
     /// Emitted when what materialView() shows has changed — another object or zone selected, a
     /// material edited by any means (VulkanWindow::materialViewChanged). The Materials tab
@@ -414,8 +422,8 @@ signals:
     /// The light objects or the selected light changed by any means (VulkanWindow::lightsChanged).
     /// The Lights tab re-reads lights() / selectedLight() on it.
     void lightsChanged();
-    /// The scene cameras, the Camera tab's camera or the camera looked through changed by any
-    /// means (VulkanWindow::camerasChanged). The Camera tab re-reads on it.
+    /// The scene cameras, the camera selected or the camera looked through changed by any
+    /// means (VulkanWindow::camerasChanged). The Properties tab re-reads on it.
     void camerasChanged();
     /// What outlineView() returns — the tree or the selection — changed by any means
     /// (VulkanWindow::sceneOutlineChanged). The Scene panel re-reads on it.

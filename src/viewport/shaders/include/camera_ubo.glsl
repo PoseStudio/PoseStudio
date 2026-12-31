@@ -5,7 +5,7 @@
 // and the environment-rotation helper that goes with its params2.z dial.
 //
 // ONE declaration for every stage that binds the block. It mirrors Scene's CameraUbo (cameraubo.h,
-// 1168 bytes std140) member for member; a stage that needs only the view-projection still declares
+// 1184 bytes std140) member for member; a stage that needs only the view-projection still declares
 // the whole block through this include — a partial-but-misordered subset (e.g. skipping `view`)
 // would put later fields at the wrong std140 offsets, and a full declaration costs nothing.
 //
@@ -58,6 +58,9 @@ layout(set = 0, binding = 0) uniform CameraUbo {
     vec4 toonE; // rgb = the paper (linear), a = the scene pass's sample count (a cut card's coverage)
     vec4 toonF; // rgb = the line color (linear: the ink a pattern or an unfilled shadow is drawn in),
                 // a = the pattern's turn from 45 degrees, in radians
+    vec4 hover; // THE HOVER HIGHLIGHT (Preferences -> Selection; selectionstyle.h): rgb = its color
+                // over that color's own luminance, times its gain (so the tint is rgb x the
+                // surface's luminance); a = its opacity at a full skin weight (0 = not drawn)
 } cam;
 
 // Rotates a direction about the vertical (Y) axis — used to spin the lighting environment (its SH

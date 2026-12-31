@@ -93,6 +93,7 @@ public slots:
     /// A click on row @p row's eye / its picture: that switch turned over.
     void toggleViewportRow(int row);
     void toggleRenderRow(int row);
+    void toggleSelectRow(int row);
     /// Row @p row opened / closed.
     void expandRow(int row);
     void collapseRow(int row);
@@ -161,7 +162,7 @@ private:
     void commitArrangement();
     void onRowRenamed(QTreeWidgetItem* row);
     void onRowOpened(QTreeWidgetItem* row, bool open);
-    void toggleSwitch(QTreeWidgetItem* row, bool forRender);
+    void toggleSwitch(QTreeWidgetItem* row, OutlineSwitch which);
     /// The rows a drag that began on the row known by @p key takes: that row, and with it every
     /// selected row of its kind (objects, or collections) that can be moved, as listed. Empty
     /// where the row is gone or cannot be moved.

@@ -15,11 +15,23 @@
 
 namespace {
 
-/// A stored "#rrggbb", or the default when the row is absent or does not read as a color.
-QColor storedColor(const char* key) {
+/// A stored "#rrggbb", or @p fallback when the row is absent or does not read as a color.
+QColor storedColor(const char* key, const QColor& fallback) {
     const QString name = PreferencesManager::instance().getValue(QString::fromLatin1(key)).toString();
     const QColor  color = QColor::fromString(name);
-    return name.isEmpty() || !color.isValid() ? SelectionSettings::defaultColor() : QColor(color.rgb());
+    return name.isEmpty() || !color.isValid() ? fallback : QColor(color.rgb());
+}
+
+QColor storedColor(const char* key) {
+    return storedColor(key, SelectionSettings::defaultColor());
+}
+
+bool storedSwitch(const char* key) {
+    return PreferencesManager::instance().getValue(QString::fromLatin1(key)).toString() != QLatin1String("0");
+}
+
+void storeSwitch(const char* key, bool on) {
+    PreferencesManager::instance().setValue(QString::fromLatin1(key), on ? QStringLiteral("1") : QStringLiteral("0"));
 }
 
 void storeColor(const char* key, const QColor& color) {
@@ -76,6 +88,34 @@ double SelectionSettings::jointOpacity() {
 
 void SelectionSettings::setJointOpacity(double percent) {
     storePercent(Constants::PREF_JOINT_HIGHLIGHT_OPACITY, percent);
+}
+
+QColor SelectionSettings::defaultHoverColor() {
+    return QColor(255, 255, 255);
+}
+
+QColor SelectionSettings::hoverColor() {
+    return storedColor(Constants::PREF_JOINT_HOVER_COLOR, defaultHoverColor());
+}
+
+void SelectionSettings::setHoverColor(const QColor& color) {
+    storeColor(Constants::PREF_JOINT_HOVER_COLOR, color);
+}
+
+double SelectionSettings::hoverOpacity() {
+    return storedPercent(Constants::PREF_JOINT_HOVER_OPACITY, kDefaultHoverOpacity);
+}
+
+void SelectionSettings::setHoverOpacity(double percent) {
+    storePercent(Constants::PREF_JOINT_HOVER_OPACITY, percent);
+}
+
+bool SelectionSettings::hoverEnabled() {
+    return storedSwitch(Constants::PREF_JOINT_HOVER_ENABLED);
+}
+
+void SelectionSettings::setHoverEnabled(bool enabled) {
+    storeSwitch(Constants::PREF_JOINT_HOVER_ENABLED, enabled);
 }
 
 bool SelectionSettings::outlineEnabled() {

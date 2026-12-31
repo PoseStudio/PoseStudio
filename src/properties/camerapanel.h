@@ -3,19 +3,18 @@
 // Licensed under the GNU AGPL v3 with the additional terms in LICENSE-ADDITIONAL-TERMS.txt.
 /**
  * @file camerapanel.h
- * @brief The "Camera" properties tab: the scene's cameras, and the one shown as a real camera's
- *        settings.
+ * @brief The Properties tab's CAMERA page: the selected scene camera, as a real camera's settings.
  *
  * A SCENE CAMERA (scene/scenecamera.h) is a camera the user adds to the scene: it has a place, a
  * body and a lens, an aperture, a shutter, a sensitivity, a white balance and a lens's own flaws,
  * and it is one of the views the viewport can look through (the View picker lists every camera
- * after the seven built-in views). This tab is where they are made and set, top to bottom:
+ * after the seven built-in views). This page (the Properties tab's — properties/propertiespanel.h
+ * — while a camera is selected; until 2026-12-30 the Camera tab, with a list, Add, Delete and
+ * Look Through of its own: a camera is made with the Create menu, selected and looked through in
+ * the Scene panel or the View list, deleted there or with the Delete key) is where it is set, in
+ * collapsible groups whose fold is remembered (propertyrows::FoldMemory), top to bottom:
  *
- *   - CAMERAS: which camera the tab shows; Add Camera, Delete Camera and — at the row's right
- *     end, under the picker's right edge — Look Through, which switches the viewport to the
- *     camera shown (pressed again while the viewport already looks through it, it does nothing:
- *     the View list is how a view is left);
- *   - TRANSFORM: where it stands and where it looks, and Aim at Subject;
+ *   - TRANSFORM: where it stands and where it looks (each row with its axis), Aim at Subject;
  *   - CAMERA BODY & LENS: the sensor (a format, or a width), the projection (perspective,
  *     orthographic, fisheye), the focal length (or, the same thing said the other way, the field
  *     of view), a shift lens's two shifts, and the clip distances;
@@ -87,6 +86,8 @@ protected:
 
 private:
     void scrollForShot(); ///< POSESTUDIO_CAMERA_SCROLL (a UI shot's lever)
+    /// The next collapsible group of the page (its fold remembered), as a form.
+    QFormLayout* addGroup(QVBoxLayout* col, const QString& title);
 
 
 private:
@@ -133,7 +134,6 @@ private:
 
     /// The whole tab, top to bottom, through the builders below.
     void buildUi();
-    void buildList(QVBoxLayout* col);           ///< Cameras: the picker; Add / Delete / Look Through; the empty-scene note
     void buildTransformGroup(QVBoxLayout* col); ///< Transform: where it stands and looks; Aim at Subject
     void buildLensGroup(QVBoxLayout* col);      ///< Camera Body & Lens: sensor, projection, focal length, shift, clip
     void buildFocusGroup(QVBoxLayout* col);     ///< Focus & Depth of Field: switch, aperture, focus, the opening's shape
@@ -143,9 +143,9 @@ private:
     void pickHeadlampColor();                   ///< the headlamp swatch's color dialog
     /// Re-reads the viewport's cameras into every control (signals blocked).
     void refresh();
-    /// One row of @p form for field @p which.
+    /// One row of @p form for field @p which (@p suffix: the unit its value is shown with).
     void addRow(QFormLayout* form, Field which, const QString& label, const QString& tip, double lo, double hi,
-                double step, int decimals);
+                double step, int decimals, const QString& suffix = QString());
     /// A picker in the tabs' field look, as a row of @p form under @p label.
     MenuPickerButton* addPicker(QFormLayout* form, const QString& label, const QString& tip, const QStringList& entries,
                                 const char* testId);
@@ -162,14 +162,9 @@ private:
 
     ViewportWidget* m_viewport = nullptr;
 
-    MenuPickerButton* m_picker = nullptr; // which camera the tab shows
-    QStringList       m_pickerNames;      // the names its menu was last built for
-    QPushButton*      m_add = nullptr;
-    QPushButton*      m_remove = nullptr;
-    QPushButton*      m_look = nullptr; // lit while the viewport looks through the camera shown
-    QLabel*           m_empty = nullptr;
+    propertyrows::FoldMemory m_folds; // the groups' fold (PREF_CAMERA_GROUPS_OPEN)
 
-    QWidget*          m_details = nullptr;      // everything below the list
+    QWidget*          m_details = nullptr;      // the groups: greyed with no camera selected
     MenuPickerButton* m_sensor = nullptr;       // the sensor formats, and Custom
     MenuPickerButton* m_projection = nullptr;   // perspective / orthographic / fisheye
     MenuPickerButton* m_exposureMode = nullptr; // manual / automatic / aperture priority

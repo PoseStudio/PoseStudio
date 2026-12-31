@@ -158,7 +158,8 @@ bool readOutline(const json& j, OutlineSlot& slot, bool* present, std::string& a
         *present = true;
     }
     return readNamed(*it, "collection", slot.collection, at) && readNamed(*it, "order", slot.order, at) &&
-           readNamed(*it, "hiddenViewport", slot.hiddenViewport, at) && readNamed(*it, "hiddenRender", slot.hiddenRender, at);
+           readNamed(*it, "hiddenViewport", slot.hiddenViewport, at) &&
+           readNamed(*it, "hiddenRender", slot.hiddenRender, at) && readNamed(*it, "unselectable", slot.unselectable, at);
 }
 
 /// … and written.
@@ -166,7 +167,8 @@ json outlineToJson(const OutlineSlot& slot) {
     return {{"collection", slot.collection},
             {"order", slot.order},
             {"hiddenViewport", slot.hiddenViewport},
-            {"hiddenRender", slot.hiddenRender}};
+            {"hiddenRender", slot.hiddenRender},
+            {"unselectable", slot.unselectable}};
 }
 
 /// One of the Scene panel's collections: `id` (a whole number, 0 the first collection), `name`,
@@ -180,7 +182,8 @@ bool readCollection(const json& j, OutlineCollection& collection, std::string& a
     return readNamed(j, "id", collection.id, at) && readNamedText(j, "name", collection.name, at) &&
            readNamed(j, "order", collection.order, at) &&
            readNamed(j, "hiddenViewport", collection.hiddenViewport, at) &&
-           readNamed(j, "hiddenRender", collection.hiddenRender, at);
+           readNamed(j, "hiddenRender", collection.hiddenRender, at) &&
+           readNamed(j, "unselectable", collection.unselectable, at);
 }
 
 /// The environment's `settings` object: every LightingSettings dial by its key from the
@@ -883,6 +886,7 @@ bool writeProjectFile(const std::string& path, const ProjectDocument& doc, std::
                 {"order", collection.order},
                 {"hiddenViewport", collection.hiddenViewport},
                 {"hiddenRender", collection.hiddenRender},
+                {"unselectable", collection.unselectable},
             });
         }
         root["collections"] = std::move(collections);

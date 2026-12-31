@@ -9,7 +9,7 @@
 # looks: what was just made is in the picture); the script moves each aside as a user would.
 # The shots are what to LOOK at: each shape, the rows of them round the figure, the figure
 # standing in each cyclorama with her shadow on its floor, the null's marker.
-# Run with POSESTUDIO_TAB=Transform for the `uishot`s of the Scene panel.
+# Run with POSESTUDIO_TAB=Properties for the `uishot`s of the Scene panel and the object's page.
 view home
 expect figures == 1
 

@@ -183,7 +183,8 @@ public:
     void setSelectedLight(int index);
     /// The light whose marker is under pixel (@p x, @p y) of a @p width × @p height view through
     /// @p camera (window coordinates, as the joint pick's), nearest the camera first; -1 on a miss.
-    int pickLight(const Camera& camera, float x, float y, float width, float height) const;
+    int pickLight(const Camera& camera, float x, float y, float width, float height,
+                  const std::vector<char>* passedOver = nullptr) const;
     /// The world AABB of what a light is aimed AT: the active figure's, else the union of every
     /// model's — each where it IS as posed (Model::posedBounds: a figure moved in her pose takes
     /// her box with her). False with nothing in the scene.
@@ -216,6 +217,18 @@ public:
     /// is idle first (the model's buffers/descriptors may be referenced by in-flight frames) —
     /// VulkanRenderer::deleteModel() does this.
     void removeModel(std::size_t index);
+
+    /// TAKES the models at @p indices — ascending, each once — out of the scene ALIVE and hands
+    /// them over in that order: a delete that can be undone parks them (VulkanWindow's
+    /// vulkanwindow_models.cpp) and putModels brings them back. A figure is taken WITH every
+    /// piece attached to her (the caller lists them): the links between them stay, and her skin
+    /// keeps the shade of what she wears. The selection and the active figure follow as for
+    /// removeModel. The GPU must be idle (VulkanRenderer::takeModels waits).
+    std::vector<std::unique_ptr<Model>> takeModels(const std::vector<int>& indices);
+    /// Puts models taken by takeModels back, each at its index of @p indices (ascending: the
+    /// places they had; one past the end is the end), and empties @p models. The selection and
+    /// the active figure follow the models that moved up.
+    void putModels(const std::vector<int>& indices, std::vector<std::unique_ptr<Model>>& models);
 
     /// The scene indices of the models ATTACHED to the model at @p index (Model::attachments), in
     /// the order they were attached; empty for a model with none, or out of range.
@@ -388,6 +401,14 @@ public:
     /// itself. Every figure's joints compete, the nearest of any figure wins and its figure
     /// becomes the active one. Returns the selected bone, or -1 with none within reach.
     int selectNearestBone(const glm::vec3& point, float radius);
+    /// THE HOVER HIGHLIGHT (2026-12-31; selectionstyle.h): lights, faintly, the part whose joint a
+    /// click at the pixel would select — the click's own pick (pickBoneAt) with nothing selected —
+    /// and unlights every other figure's. True when what is lit changed (a frame is then wanted).
+    bool hoverJointAt(float px, float py, float vpW, float vpH, const Camera& camera);
+    /// Sets the hovered joint directly (@p model -1 or @p bone -1: none anywhere). True when it changed.
+    bool setHoverJoint(int model, int bone);
+    /// The hovered joint: its figure and bone. False (and -1, -1) with none.
+    bool hoverJoint(int& model, int& bone) const;
     /// The pick selectBoneAt and shiftPressBoneAt share: the figure, the bone and the grab point
     /// under the pixel, with no selection made. False on a miss.
     bool pickBoneAt(float px, float py, float vpW, float vpH, const Camera& camera, int& outModel, int& outBone,
@@ -415,7 +436,7 @@ public:
     int selectBoneByName(const std::string& name);
     /// Rotates the selected joint by @p deltaEulerDegrees (accumulated), re-posing the figure.
     void nudgeSelectedBone(const glm::vec3& deltaEulerDegrees);
-    /// The selected joint's TRANSFORM DIALS (the Transform tab; Armature::jointDial): its name and
+    /// The selected joint's TRANSFORM DIALS (the Properties tab's joint page; Armature::jointDial): its name and
     /// the three dials' values and ranges as the pose stands — invalid without a posable figure or
     /// a selected joint. The joint is the one the selection HIGHLIGHTS (the user's, through a
     /// landing bounce).
@@ -548,14 +569,24 @@ public:
     /// FOLD CONTACT: how far the two segments of the active figure's fold @p fold (a knee, an elbow:
     /// Armature::fold) stand inside each other in the pose as it is drawn (Model::foldOverlap).
     foldcontact::Report foldOverlap(int fold, bool bare = false);
-    /// THE FIGURE'S PLACE AND HEADING on the active figure (the Transform tab's Figure group):
+    /// THE FIGURE'S PLACE AND HEADING on the active figure (the Properties tab's Transform group):
     /// position in world centimetres; the rotation as turn / tip / tilt (`axis` 0/1/2) in degrees.
     /// True when something moved.
     bool  setFigurePosition(int axis, float cm);
     bool  setFigureRotationDeg(int axis, float degrees);
-    /// A STATIC model's uniform scale in percent of its imported size (the Transform tab's Scale
-    /// row); false for a figure or with nothing static selected.
-    bool setFigureScalePct(float pct);
+    /// A STATIC model's scale in percent of its imported size along its own @p axis (0 X, 1 Y,
+    /// 2 Z; -1 all three — the Properties tab's Scale rows, the scripts' `scale`); for the FIGURE
+    /// being posed her Scale, one value for all three axes whatever @p axis says
+    /// (Model::setFigureScale). False with nothing to scale or nothing changed.
+    bool setFigureScalePct(int axis, float pct);
+    /// A selected STATIC model's size along its own @p axis (0 X, 1 Y, 2 Z) set to @p metres —
+    /// its scale on that axis, its imported box's extent being the 100 % (the Dimensions group).
+    /// False for a figure, a null, a flat side or nothing selected.
+    bool setStaticSize(int axis, float metres);
+    /// The Properties tab's Dimensions for the selection (ObjectDimensions): a static model's box
+    /// times its scale, or a SELECTED figure's posed body along her axes and her standing height.
+    /// A figure's costs a skin pass when her pose has moved (GroundSampler::posedExtents).
+    ObjectDimensions selectedDimensions() const;
 
     // --- THE MATERIALS TAB (materialparams.h; scenematerials.cpp): the selected object's materials.
     // (A "zone" in code is one Mesh: one material of its object. The user reads "material".)
@@ -664,7 +695,7 @@ private:
     Model*       figureModel();
     const Model* figureModel() const;
     /// The selected model when it is STATIC (no skeleton: an OBJ, a splat scene) and no figure is
-    /// active — what the Transform tab's Figure group places then; else null.
+    /// active — what the Properties tab's Transform group places then; else null.
     Model*       selectedStaticModel();
     const Model* selectedStaticModel() const;
     /// The union of every model's bounds as posed (Model::posedBounds — what subjectBounds and

@@ -34,7 +34,7 @@ BonePick pickBone(const std::vector<std::unique_ptr<Model>>& models, float px, f
     std::vector<char>      visible;
     for (std::size_t m = 0; m < models.size(); ++m) {
         const Model* fig = models[m].get();
-        if (!fig->isFigure() || fig->hiddenInViewport()) { // (hidden by the Scene panel's eye: nothing of hers is picked)
+        if (!fig->isFigure() || fig->unpickable()) { // (hidden by the Scene panel's eye, or not selectable: nothing of hers is picked)
             continue;
         }
         const std::size_t n = fig->boneCount();

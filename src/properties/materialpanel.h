@@ -7,7 +7,7 @@
  *        selected ones as sliders, color swatches and texture slots on PoseStudio's one canonical
  *        material.
  *
- * A self-contained docker panel (its own module, like TransformPanel), built from the shared
+ * A self-contained docker panel (its own module, like JointPanel), built from the shared
  * builders (propertyrows.h, colorswatch.h). With an object selected in the viewport — a figure,
  * an OBJ, any imported model with meshes — it shows, top to bottom:
  *

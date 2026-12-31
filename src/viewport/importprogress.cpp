@@ -8,10 +8,12 @@
 
 #include "importprogress.h"
 
-#include "runmode.h" // RunMode::scripted (core/): the one test of "nobody is there to dismiss a box"
+#include "errorreporter.h" // an import that failed is reported (diagnostics/)
+#include "runmode.h"       // RunMode::scripted (core/): the one test of "nobody is there to dismiss a box"
 
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QWidget>
@@ -75,6 +77,10 @@ QWidget* importDialogParent() {
 }
 
 void reportImportFailure(bool interactive, const QString& title, const QString& path, const QString& detail) {
+    // To the developers too (with the user's yes: errorreporter.h) — which KIND of file it was and
+    // what the reader said of it; the file's name and place are no part of a report.
+    ErrorReporter::report(ErrorReporter::Kind::Failure, QStringLiteral("import.") + QFileInfo(path).suffix().toLower(),
+                          detail.section(QLatin1Char('\n'), 0, 0), detail);
     if (!interactive || RunMode::scripted()) {
         return;
     }

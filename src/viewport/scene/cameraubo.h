@@ -84,12 +84,15 @@ struct CameraUbo {
     glm::vec4 toonD;       // x = fill, y = pattern, z = the pattern's cell (pixels), w = orthographic depth scale
     glm::vec4 toonE;       // rgb = paper, a = the scene pass's sample count
     glm::vec4 toonF;       // rgb = line color (linear), a = the pattern's turn from 45 degrees, in radians
+    glm::vec4 hover;       // the hover highlight (SelectionStyle): rgb = its color over its own luminance,
+                           // times kJointHoverGain; a = its opacity at a full skin weight (0 = not drawn)
 };
 // The sizes camera_ubo.glsl's block has under std140 (every member is a mat4 or a vec4, so the
 // C++ layout is the same with no padding): a member added on one side alone fails here.
-static_assert(sizeof(CameraUbo) == 1168, "CameraUbo must match camera_ubo.glsl");
+static_assert(sizeof(CameraUbo) == 1184, "CameraUbo must match camera_ubo.glsl");
 static_assert(offsetof(CameraUbo, lights) == 560, "CameraUbo::lights must match camera_ubo.glsl");
 static_assert(offsetof(CameraUbo, toonA) == 1072, "CameraUbo::toonA must match camera_ubo.glsl");
+static_assert(offsetof(CameraUbo, hover) == 1168, "CameraUbo::hover must match camera_ubo.glsl");
 
 /// The normalized world-space direction TO the key light from the Environment panel's
 /// azimuth/elevation dials (world-fixed relative to the subject; the defaults reproduce the old

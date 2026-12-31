@@ -1,6 +1,6 @@
 # VR Mode
 
-**View → VR Mode** puts the scene in a VR headset: the figure stands on your real floor at her true height, and you walk around her and look from any angle while the scene stays live. Pose her from the desk — a drag in the viewport, a dial on the Transform tab, a pose file — and the headset shows the result as it happens. The desktop viewport meanwhile shows what the headset's left eye sees.
+**View → VR Mode** puts the scene in a VR headset: the figure stands on your real floor at her true height, and you walk around her and look from any angle while the scene stays live. Pose her from the desk — a drag in the viewport, a joint's dial on the Properties tab, a pose file — and the headset shows the result as it happens. The desktop viewport meanwhile shows what the headset's left eye sees.
 
 The controllers walk you around the scene and let you grab joints with the pointer ray — see [The controllers](#the-controllers).
 
@@ -34,7 +34,7 @@ Both controllers draw a pointer ray. The bindings below are for Meta Touch contr
 | **Right stick, left or right** | Turns you on the spot, smoothly — faster the further you push. |
 | **Trigger** | The left mouse button. Point the ray at a joint and pull: the joint is selected and, while you hold the trigger, moves with the ray — the whole body following, exactly as a drag in the viewport does. Let go and the figure settles. A pull on empty space selects the model the ray is on, or clears the selection. |
 | **Trigger, with the hand at a joint** | A hand grab: reach out so the controller is at the joint (within about 15 cm) and pull — the joint comes along in your hand, wherever you move and turn it. |
-| **Twist the controller while holding a joint** | Twists the joint about its own length, by the same angle — the Transform tab's Twist dial, turned by the wrist. |
+| **Twist the controller while holding a joint** | Twists the joint about its own length, by the same angle — the joint's Twist dial, turned by the wrist. |
 | **Right stick, up or down, while holding a joint** | Pushes the joint away along the ray or pulls it in — the mouse wheel's depth control. |
 | **A** (right) | Pins or unpins the selected joint, like the `P` key. |
 | **B** (right) / **Y** (left) | Undo / Redo. |

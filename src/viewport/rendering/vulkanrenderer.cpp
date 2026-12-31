@@ -26,6 +26,7 @@
 
 #include "backdroplayer.h"
 #include "grid.h"
+#include "model.h" // takeModels / putModels hand whole models over
 #include "scene.h"
 
 #include "bloompasses.h" // bloomHeightScale: the bloom's width in a picture taller than 1080
@@ -219,6 +220,15 @@ void VulkanRenderer::deleteModel(std::size_t index) {
     // flight; wait for the device to finish before the scene frees them.
     vkDeviceWaitIdle(m_context.device());
     m_scene->removeModel(index);
+}
+
+std::vector<std::unique_ptr<Model>> VulkanRenderer::takeModels(const std::vector<int>& indices) {
+    vkDeviceWaitIdle(m_context.device()); // same in-flight-frame guard as deleteModel
+    return m_scene->takeModels(indices);
+}
+
+void VulkanRenderer::putModels(const std::vector<int>& indices, std::vector<std::unique_ptr<Model>>& models) {
+    m_scene->putModels(indices, models);
 }
 
 void VulkanRenderer::clearModels() {

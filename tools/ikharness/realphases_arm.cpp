@@ -1365,7 +1365,7 @@ void RealPhases::liftPhases() {
                           gateMax("a foot the user posed since: its ankle moved by the landing (deg)", one.theirs, 0.0),
                           gateMax("... the other foot landed all the same: its heel over its ball (mm)", one.theirsOther, 3.0)});
         }
-        // 3. A figure TURNED a quarter turn (the Transform tab's Turn: she faces +x), lifted by the
+        // 3. A figure TURNED a quarter turn (the Properties tab's Turn: she faces +x), lifted by the
         //    hips and lowered again within the drag: the rig's own landing holds her soles to the
         //    REST orientation — which must face the way SHE faces. It was the bare identity, facing
         //    +z: both legs were wrenched round at the thighs' twist (49 degrees of it in the app)

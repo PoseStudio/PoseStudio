@@ -38,7 +38,7 @@ float Armature::handLowestOverFloor(int wrist) const {
     float             lowest = 1.0e9f;
     for (std::size_t i = static_cast<std::size_t>(wrist); i < n; ++i) { // (children follow parents in the bone order)
         if (boneUnder(static_cast<int>(i), wrist)) {
-            lowest = std::min(lowest, m_poseGlobal[i][3].y + m_transform[3][1] - rig.floorClearance(static_cast<int>(i)));
+            lowest = std::min(lowest, m_poseGlobal[i][3].y - floorInModel() - rig.floorClearance(static_cast<int>(i)));
         }
     }
     return lowest;

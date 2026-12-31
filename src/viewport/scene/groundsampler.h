@@ -108,6 +108,14 @@ public:
     /// armaturehair.cpp) — no part of lowestY(), since hair rests on the floor and holds nobody
     /// up. False for a model with no such sample.
     bool hairLowestY(const Armature& armature, float& out) const;
+    /// THE DIMENSIONS OF THE CURRENT POSE (the Properties tab's Dimensions group): the extent of
+    /// the posed samples along each of @p axes (three unit directions, world space) — the
+    /// largest projection less the smallest — in @p out. The samples of a mesh @p skip marks
+    /// (index = the mesh add() was given; a figure's hair, Model::posedDimensions) are left
+    /// out, and so are those no joint weighs (they do not move with her). One skin pass a pose,
+    /// shared with the picks (ensurePosed). False when nothing is counted.
+    bool posedExtents(const Armature& armature, const glm::vec3 axes[3], const std::vector<char>& skip,
+                      float out[3]) const;
 
 private:
     struct GroundSample {
@@ -116,6 +124,12 @@ private:
         glm::vec4  weights;
     };
     std::vector<GroundSample> m_samples;
+    /// Which samples each add() appended: the mesh it was given and the run [first, first + count).
+    struct SampleRun {
+        int         mesh;
+        std::size_t first, count;
+    };
+    std::vector<SampleRun> m_runs;
     struct PickTriangle {
         uint32_t a, b, c; // indices into m_samples
         int      mesh;    // the model's mesh (material zone) the triangle belongs to

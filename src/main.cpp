@@ -15,22 +15,25 @@
  * named on the command line do.
  */
 
+#include "applog.h"
 #include "database.h"
 #include "devlevers.h"
 #include "documentactions.h"
 #include "enhanceservice.h"
+#include "errorreporter.h"
 #include "importformats.h"
 #include "menumanager.h"
 #include "materialpanel.h"
+#include "perflog.h"
 #include "softbodypanel.h"
-#include "camerapanel.h"
-#include "lightspanel.h"
+#include "propertiespanel.h"
 #include "splashoverlay.h"
 #include "whatsnewdialog.h"
 #include "preferencesmanager.h"
 #include "runmode.h"
 #include "scenepanel.h"
 #include "selectionsettings.h"
+#include "systeminfo.h"
 #include "installping.h"
 #include "updatecheck.h"
 #include "assetmanagerwidget.h"
@@ -38,13 +41,13 @@
 #include "consoleattach.h"
 #include "constants.h"
 #include "environmentpanel.h"
-#include "transformpanel.h"
 #include "viewport/viewportwidget.h"
 
 #include <QApplication>
 #include <clocale>
 #include <QDebug>
 #include <QDir>
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QScreen>
@@ -54,6 +57,7 @@
 #include <QString>
 
 int main(int argc, char *argv[]) {
+    PerfLog::start();        // (the session's clock: every time the log and a report state is measured from here)
     ConsoleAttach::attach(); // (first: what is printed from here on reaches the terminal that started us — shell/consoleattach.h)
     QApplication app(argc, argv);
 
@@ -74,17 +78,30 @@ int main(int argc, char *argv[]) {
     // Without one the titles are what the code writes, and applicationDisplayName() still
     // answers with the application name.)
 
+    // THE SESSION'S LOG (diagnostics/applog.h), as early as the folder it lies in can be named:
+    // from here on every message — Qt's and the engine's own stderr lines — is in a file, a
+    // crash leaves a record, and a critical message becomes an error report (errorreporter.h).
+    // Neither in an isolated run.
+    AppLog::start();
+    ErrorReporter::attachToLog();
+
     // --- 1. Branding & theming (window icon, Fusion proxy style, the QSS modules, menu shadows) ---
     // First of all: it reads neither the database nor a preference, and the one message that can
     // come up before there is a window — the database could not be opened, below — wears it.
     AppTheme::install(app);
+    DevLevers::traceWindows(); // (POSESTUDIO_WINDOW_TRACE=1: every top-level window shown, for a widget shown before it has a parent)
 
     // --- 2. Core services & data layer ---
     // Fail here, with a clear error, rather than confusingly the first time some unrelated widget
     // tries to run a query later.
     QString databaseError;
-    if (!initializeDatabase(DbInitMode::Normal, &databaseError)) {
-        qCritical() << "Fatal Error: PoseStudio cannot launch without a valid database connection.";
+    bool    databaseReady = false;
+    {
+        PerfLog::Scope scope("startup.database");
+        databaseReady = initializeDatabase(DbInitMode::Normal, &databaseError);
+    }
+    if (!databaseReady) {
+        qCritical().noquote() << "[database] PoseStudio cannot launch without its settings database:" << databaseError;
         // SAID TO THE USER, not only logged: a GUI process's log goes nowhere a user sees, and a
         // profile that is read-only or full, or a database file another program holds, looked
         // like PoseStudio "does nothing" when started. (Not in a probing run: nobody is there
@@ -98,6 +115,11 @@ int main(int argc, char *argv[]) {
                             "holds the file open.")
                     .arg(QDir::toNativeSeparators(databaseFilePath()), databaseError));
         }
+        // No window will come and no preference can be read: the report of this is put in the
+        // queue as it is, for the next session that starts (which asks, or sends, as its
+        // settings say).
+        ErrorReporter::saveEarly();
+        AppLog::finish();
         return -1;
     }
 
@@ -111,7 +133,8 @@ int main(int argc, char *argv[]) {
     pose::EnhanceService::setFoldersProvider(&pose::EnhanceService::applicationFolders);
 
     // --- 3. Main window layout ---
-    QMainWindow mainWindow;
+    PerfLog::Scope windowScope("startup.window", 0.0);
+    QMainWindow    mainWindow;
     // The document's keeper (see documentactions.h): it titles the window — the plain
     // application title until there is a document — and gates its close on unsaved changes.
     DocumentActions *documents = new DocumentActions(&mainWindow);
@@ -140,8 +163,30 @@ int main(int argc, char *argv[]) {
     // joint highlight.
     viewport->setSelectionOutline(SelectionSettings::outlineColor(), SelectionSettings::outlineDrawnOpacity());
     viewport->setJointHighlight(SelectionSettings::jointColor(), SelectionSettings::jointDrawnOpacity());
+    viewport->setJointHover(SelectionSettings::hoverColor(), SelectionSettings::hoverDrawnOpacity());
 
     documents->setViewportWidget(viewport); // (the window title follows the document from here on)
+    // What an error report says of the scene: how MANY of each kind of thing it holds, and
+    // nothing of what they are (no names, no files).
+    SystemInfo::setSceneProvider([viewport]() {
+        int figures = 0, objects = 0, splats = 0, hair = 0, lights = 0, cameras = 0, nulls = 0, bones = 0;
+        for (const pose::OutlineItem& item : viewport->outlineView().items) {
+            switch (item.kind) {
+            case pose::OutlineKind::Figure: ++figures; bones += item.detail; break;
+            case pose::OutlineKind::Object: ++objects; break;
+            case pose::OutlineKind::Splat: ++splats; break;
+            case pose::OutlineKind::Hair: ++hair; break;
+            case pose::OutlineKind::Light: ++lights; break;
+            case pose::OutlineKind::Camera: ++cameras; break;
+            case pose::OutlineKind::Null: ++nulls; break;
+            default: break;
+            }
+        }
+        return QJsonObject{{QStringLiteral("figures"), figures}, {QStringLiteral("bones"), bones},
+                           {QStringLiteral("objects"), objects}, {QStringLiteral("splats"), splats},
+                           {QStringLiteral("hair"), hair},       {QStringLiteral("lights"), lights},
+                           {QStringLiteral("cameras"), cameras}, {QStringLiteral("nulls"), nulls}};
+    });
 
     // THE SIDE COLUMN: the Scene panel (everything in the scene, as a tree: src/outliner/) above
     // the tabs, a handle between the two — the panel is always there, whichever tab is in front.
@@ -154,10 +199,13 @@ int main(int argc, char *argv[]) {
     sidePanel->setProperty("testId", QStringLiteral("sidepanel")); // (a script's `ui pick sidepanel 0 <tab>` brings a tab forward)
     sidePanel->setTabPosition(QTabWidget::West);
 
+    // The Properties tab, FIRST: whatever is selected — a figure or an object (its Transform and
+    // Dimensions), one of her joints (its rotation dials), a light, a camera (see PropertiesPanel;
+    // it holds the joint, light and camera pages that were the Transform, Lights and Camera tabs
+    // until 2026-12-30).
+    sidePanel->addTab(new pose::PropertiesPanel(viewport), QObject::tr("Properties"));
     AssetManagerWidget *assetsTab = new AssetManagerWidget();
     sidePanel->addTab(assetsTab, QObject::tr("Asset Manager"));
-    // The Transform tab: the selected joint's rotation as three dials (see TransformPanel).
-    sidePanel->addTab(new pose::TransformPanel(viewport), QObject::tr("Transform"));
     // The Materials tab: the selected object's material zones as sliders (see MaterialPanel).
     pose::MaterialPanel *materialsTab = new pose::MaterialPanel(viewport);
     sidePanel->addTab(materialsTab, QObject::tr("Materials"));
@@ -173,10 +221,6 @@ int main(int argc, char *argv[]) {
     // The Environment tab: live image-based-lighting controls for the viewport (see EnvironmentPanel).
     pose::EnvironmentPanel *environmentTab = new pose::EnvironmentPanel(viewport);
     sidePanel->addTab(environmentTab, QObject::tr("Environment"));
-    // The Lights tab: the scene's light objects — point, spot, area and sun lights (see LightsPanel).
-    sidePanel->addTab(new pose::LightsPanel(viewport), QObject::tr("Lights"));
-    // The Camera tab: the scene's cameras, each with a real camera's settings (see CameraPanel).
-    sidePanel->addTab(new pose::CameraPanel(viewport), QObject::tr("Camera"));
     // (The Cartoon tab — the cartoon renderer's settings — is the Render window's since
     // 2026-12-12: MenuManager::openRenderWindow hands it over.)
     // Developer lever: POSESTUDIO_TAB=<title> starts on that side tab (the scripted test's
@@ -276,6 +320,15 @@ int main(int argc, char *argv[]) {
         mainWindow.setWindowFlag(Qt::WindowStaysOnBottomHint);
     }
     mainWindow.show();
+    windowScope.finish();
+
+    // ERROR REPORTS (diagnostics/errorreporter.h): from here on what goes wrong is queued and —
+    // with the user's yes, asked for once — sent; a few seconds in, the sessions before this one
+    // are looked at for a crash they left. Owned by the main window, as the ping is.
+    ErrorReporter::start(&mainWindow);
+    // A log-off or a shutdown may end the process without a word: such an end is the user's own.
+    QObject::connect(&app, &QGuiApplication::commitDataRequest, &app, []() { AppLog::sessionEndsFromOutside(); },
+                     Qt::DirectConnection);
 
     // Boot branding screen; dismisses itself on the user's next click anywhere. A SCRIPTED RUN
     // (POSESTUDIO_IK_SCRIPT) has none: nobody is there to dismiss it, and the press that
@@ -290,6 +343,7 @@ int main(int argc, char *argv[]) {
         // DevLevers::arm, below.)
         QObject::connect(splash, &SplashOverlay::dismissed, &mainWindow, [&mainWindow]() {
             WhatsNewDialog::showIfUpdated(&mainWindow);
+            ErrorReporter::allowPrompt(); // (its one question never comes up over the splash)
         });
     }
 
@@ -336,5 +390,10 @@ int main(int argc, char *argv[]) {
     // POSESTUDIO_LICENSE_SHOT, POSESTUDIO_WHATS_NEW[_SHOT]): shell/devlevers.h.
     DevLevers::arm(mainWindow);
 
-    return app.exec();
+    const int exitCode = app.exec();
+    // The session ended by itself: said so in the log, whose marker goes — a session that leaves
+    // its marker behind is read, at the next start, as one that did not.
+    ErrorReporter::shutdown();
+    AppLog::finish();
+    return exitCode;
 }

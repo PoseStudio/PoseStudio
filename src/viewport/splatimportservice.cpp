@@ -38,7 +38,7 @@ bool SplatImportService::importInto(VulkanRenderer& renderer, const QString& giv
         progress.phase(QObject::tr("Uploading to GPU…"));
         // A `.ply` or `.splat` is y-down (the reference implementation's camera convention):
         // turned over about x — in the DATA, so the model transform starts at the identity and
-        // the Transform tab reads 0 for this orientation — the scene stands the way its
+        // the Properties tab reads 0 for this orientation — the scene stands the way its
         // photographs did (an `.spz` is y-up as written). The user turns, tips, moves and
         // scales it from there.
         if (data.yDown) {

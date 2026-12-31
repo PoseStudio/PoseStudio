@@ -1,6 +1,6 @@
 # Lights
 
-The [Environment](environment.md) tab lights the scene with a panorama and one key light. The **Lights** tab adds lights of your own to it: a lamp beside the figure, a spotlight from above, a softbox for a portrait, a second sun. Each is an object in the scene — it stands somewhere, shines somewhere, and has a color temperature, a gel and a brightness — and you can have as many as the picture needs.
+The [Environment](environment.md) tab lights the scene with a panorama and one key light. Lights of your own add to it: a lamp beside the figure, a spotlight from above, a softbox for a portrait, a second sun. Each is an object in the scene — it stands somewhere, shines somewhere, and has a color temperature, a gel and a brightness — and you can have as many as the picture needs.
 
 Lights are part of the scene like the pose is: every change is an undo step (`Ctrl+Z`), and a [project file](project-files.md) saves them.
 
@@ -15,7 +15,7 @@ Lights are part of the scene like the pose is: every change is an undo step (`Ct
 
 ## Adding a light
 
-Choose **Add Light** on the Lights tab, or **Create → Light**, and pick a kind. The new light stands two metres from the figure, above it and aimed at it, on your side of the scene — the first one a little to the left of where you are looking from, each further one a step round from the last, so three lights added in a row already stand around the figure. It is selected, so the tab shows its settings at once.
+Choose **Create → Light** and pick a kind. The new light stands two metres from the figure, above it and aimed at it, on your side of the scene — the first one a little to the left of where you are looking from, each further one a step round from the last, so three lights added in a row already stand around the figure. It is selected, so the [Properties](properties.md) tab shows its settings at once.
 
 The *subject* a light is placed around, and aimed at, is the figure you are posing — with several figures, the one whose joint you clicked last. In a scene without a figure it is everything in the scene.
 
@@ -25,7 +25,7 @@ Every light draws a small **marker** where it stands: rings for a point light, a
 
 | Gesture | What it does |
 | --- | --- |
-| Click a marker | Selects the light. The Lights tab shows it. |
+| Click a marker | Selects the light. The Properties tab shows its settings. |
 | Drag a marker | Moves the light, in the plane facing you. Turn the mouse wheel while dragging to move it nearer or farther. |
 | Right-click a marker | **Aim at Subject**, **Switch Off** / **Switch On**, **Delete Light**. |
 | `Delete` | Deletes the selected light. |
@@ -35,15 +35,17 @@ Every light draws a small **marker** where it stands: rings for a point light, a
 
 A drag is one undo step, however far it went.
 
-## The Lights tab
+## The light's settings
 
-The picker at the top lists the scene's lights and chooses which one the tab shows — the same selection as a click on a marker. **Add Light** adds one; **Delete Light** removes the one shown.
+A light's settings are on the side panel's [Properties](properties.md) tab, which shows them **while that light is selected**: click its marker in the viewport or its row in the [Scene panel](scene-panel.md), or add one. Delete the selected light with `Delete`, from its marker's right-click menu, or from its row's menu in the Scene panel.
+
+The **Transform** group comes first — where the light stands and where it shines — then the **Light** group with its name, kind, color and brightness. Click a group's heading to fold it.
 
 Every value is a scrub field: drag across it, hold **Shift** for fine steps, or click and type (see [Fine control](interface.md#value-fields-and-fine-control)). The small button beside a row returns that setting to its default.
 
 | Setting | Kinds | Range | What it does |
 | --- | --- | --- | --- |
-| **Name** | all | | The light's name, as the picker lists it. `Enter`, or a click elsewhere, keeps what you typed; `Esc` drops it. |
+| **Name** | all | | The light's name, as the Scene panel lists it. `Enter`, or a click elsewhere, keeps what you typed; `Esc` drops it. |
 | **Kind** | all | | Changes the light into another kind, where it stands. Its Intensity number stays, and means what it means for the new kind: a lamp two metres away turned into a Sun lights the figure four times as brightly until you lower it. |
 | **Switched on** | all | | Off, the light lights nothing and keeps its place and settings. |
 | **Temperature (K)** | all | 1700 – 15000 | The color of the light, as a photographer gives it, in kelvin: **5500** is white daylight and the default; lower is warmer — a tungsten lamp 3200, a candle 1900 — higher cooler — a cloudy sky 6500, shade 7500. It changes the light's color, not its brightness. |
@@ -56,15 +58,15 @@ Every value is a scrub field: drag across it, hold **Shift** for fine steps, or 
 | **Size (°)** | sun | 0 – 45 | How large the sun is in the sky. A larger one casts softer shadows in a render. |
 | **Casts shadows in a render** | all | | Off, the light lights without casting shadows — a fill light that adds no second shadow. |
 
-The **Placement** group says where the light stands and where it shines:
+The **Transform** group says where the light stands and where it shines:
 
 | Setting | Range | What it does |
 | --- | --- | --- |
-| **Left-Right (cm)** | ±5000 | Where it stands: toward the figure's left (positive) or right. |
-| **Up-Down (cm)** | 0 – 5000 | How high it stands over the floor. |
-| **Back-Forward (cm)** | ±5000 | Where it stands: in front of the figure (positive) or behind. |
-| **Turn (°)** | ±180 | Which way it shines, about the vertical. 0 shines toward the back of the scene — at a figure from her front. |
-| **Tilt (°)** | ±90 | How far below the horizon it shines: 0 is level, 90 straight down, negative values shine upward. |
+| **Left-Right (X)** | ±5000 cm | Where it stands: toward the figure's left (positive) or right. |
+| **Up-Down (Y)** | 0 – 5000 cm | How high it stands over the floor. |
+| **Back-Forward (Z)** | ±5000 cm | Where it stands: in front of the figure (positive) or behind. |
+| **Turn (Y)** | ±180° | Which way it shines, about the vertical. 0 shines toward the back of the scene — at a figure from her front. |
+| **Tilt (X)** | ±90° | How far below the horizon it shines: 0 is level, 90 straight down, negative values shine upward. |
 | **Aim at Subject** | | Turns the light to shine at the figure from where it stands. |
 
 A point light shines every way, so it has no Turn or Tilt. A sun has them and no use for its position: its marker is only a handle.

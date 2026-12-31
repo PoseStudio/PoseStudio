@@ -360,7 +360,7 @@ void RealPhases::utilityPhases() {
                       gateMin("pin survives reset pose", pinKept, 1.0)});
     }
 
-    // --- THE TRANSFORM DIALS (Armature::jointDial; the Transform tab): a joint's rotation as Bend
+    // --- THE TRANSFORM DIALS (Armature::jointDial; the Properties tab's joint page): a joint's rotation as Bend
     // Forward / Bend Sideways / Twist on a 0-100 scale of its own limit. Which channel is which
     // dial and which way is positive is found by structure, so it is checked on every rig: a knee
     // and an elbow read 100 at their fold's limit and a negative value in proportion the other

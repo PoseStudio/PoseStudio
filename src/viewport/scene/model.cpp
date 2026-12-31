@@ -586,17 +586,24 @@ void Model::uploadJointsIfDirty(uint32_t frameIndex) {
     }
     // The buffer's second half: which joints' flesh is lit WITH the selection (the face rig under
     // a selected head) — per slot, when the selection has changed since the slot was written.
+    // ... and, in the same entries' .z, which joints' flesh THE HOVER HIGHLIGHT lights (the joint
+    // under the pointer, its twin and what lights with it: Armature::hoveredWith), with entry 0's
+    // .w saying whether any does — the vertex stage reads the four flags of a vertex only then.
+    const int           hover = m_armature.hoverBone();
     const std::uint64_t selectionKey = (static_cast<std::uint64_t>(m_armature.groupVersion()) << 32) |
-                                       static_cast<std::uint32_t>(m_armature.highlightBone() + 2);
+                                       (static_cast<std::uint64_t>(static_cast<std::uint32_t>(hover + 2) & 0xffffu) << 16) |
+                                       (static_cast<std::uint32_t>(m_armature.highlightBone() + 2) & 0xffffu);
     if (m_highlightUploaded[frameIndex] != selectionKey) {
         glm::vec4* lit = dst + std::size_t{2} * m_jointCount;
         for (uint32_t j = 0; j < m_jointCount; ++j) {
-            lit[std::size_t{2} * j] = glm::vec4(m_armature.highlightedWithSelection(static_cast<int>(j)) ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+            lit[std::size_t{2} * j] = glm::vec4(m_armature.highlightedWithSelection(static_cast<int>(j)) ? 1.0f : 0.0f, 0.0f,
+                                                hover >= 0 && m_armature.hoveredWith(static_cast<int>(j)) ? 1.0f : 0.0f, 0.0f);
             lit[std::size_t{2} * j + 1] = glm::vec4(0.0f);
         }
         // ... and, in entry 0's .y, whether this model's skin blends LINEARLY (skinning.glsl).
         if (m_jointCount > 0) {
             lit[0].y = m_linearSkinning ? 1.0f : 0.0f;
+            lit[0].w = hover >= 0 ? 1.0f : 0.0f;
         }
         m_highlightUploaded[frameIndex] = selectionKey;
     }
@@ -1293,7 +1300,7 @@ bool Model::boxThrough(const glm::mat4& boxToWorld, glm::vec3& outMin, glm::vec3
 
 bool Model::posedBounds(glm::vec3& outMin, glm::vec3& outMax) const {
     // WHERE THE FIGURE IS: her bind box goes with her HIPS. A figure's place is her root's pose
-    // translation (the Ctrl figure move, the Ground button, a hip walk, the Transform tab's
+    // translation (the Ctrl figure move, the Ground button, a hip walk, the Properties tab's
     // Figure group) and her heading its rotation — the model transform of a figure stays the
     // identity — so a bind box taken through the model transform alone stays where she was
     // IMPORTED: moved three metres, her "bounds" spanned both places, and a light added or
@@ -1432,6 +1439,96 @@ bool Model::intersectRay(const Ray& ray, float& tOut) const {
     const glm::vec3 o = glm::vec3(inv * glm::vec4(ray.origin, 1.0f));
     const glm::vec3 d = glm::vec3(inv * glm::vec4(ray.direction, 0.0f));
     return rayHitsBox(o, d, m_boundsMin, m_boundsMax, tOut);
+}
+
+std::size_t Model::approximateGpuBytes() const {
+    // Each DISTINCT image the zones hold (the zones of one map share it) with its mip chain, and
+    // every zone's vertices and indices; a splat scene by its splats (their covariances, their
+    // harmonics, an order a frame in flight).
+    std::size_t                              bytes = 0;
+    std::unordered_map<const DecodedImage*, bool> seen;
+    for (const Mesh& mesh : m_meshes) {
+        bytes += mesh.cpuVertices().size() * sizeof(Vertex) + mesh.cpuIndices().size() * sizeof(uint32_t);
+        for (int map = 0; map < kMaterialMapCount; ++map) {
+            const std::shared_ptr<const DecodedImage> image = mesh.slotImage(static_cast<MaterialMap>(map));
+            if (image && seen.emplace(image.get(), true).second) {
+                bytes += image->pixels.size() + image->pixels.size() / 3;
+            }
+        }
+    }
+    if (m_splats) {
+        bytes += m_splats->count() * 160;
+    }
+    return bytes;
+}
+
+bool Model::posedDimensions(const glm::vec3 axes[3], float out[3]) const {
+    DimensionsCache& cache = m_dimensionsCache;
+    const bool same = cache.filled && cache.skinVersion == m_armature.skinVersion() && cache.transform == transform() &&
+                      cache.axes[0] == axes[0] && cache.axes[1] == axes[1] && cache.axes[2] == axes[2];
+    if (!same) {
+        std::vector<char> skip(m_meshes.size(), 0);
+        for (std::size_t i = 0; i < m_meshes.size(); ++i) {
+            skip[i] = m_meshes[i].isHair() ? 1 : 0;
+        }
+        cache.ok = m_ground.posedExtents(m_armature, axes, skip, cache.size);
+        cache.filled = true;
+        cache.skinVersion = m_armature.skinVersion();
+        cache.transform = transform();
+        for (int a = 0; a < 3; ++a) {
+            cache.axes[a] = axes[a];
+        }
+    }
+    for (int a = 0; a < 3; ++a) {
+        out[a] = cache.size[a];
+    }
+    return cache.ok;
+}
+
+float Model::standingHeight() const {
+    if (m_standingHeight >= 0.0f) {
+        return m_standingHeight * m_armature.modelScale();
+    }
+    // The bind pose's mesh, the hair left out: a figure is imported standing, soles on the floor
+    // (FIGURES STAND ON THE FLOOR), so this is her height as a tape measure reads it.
+    float lo = std::numeric_limits<float>::max();
+    float hi = std::numeric_limits<float>::lowest();
+    for (const auto& mesh : m_meshes) {
+        if (mesh.isHair()) {
+            continue;
+        }
+        for (const Vertex& v : mesh.cpuVertices()) {
+            lo = std::min(lo, v.pos.y);
+            hi = std::max(hi, v.pos.y);
+        }
+    }
+    // (Kept unscaled, and read at the figure's Scale as it stands now: a Scale changes it.)
+    m_standingHeight = hi >= lo ? (hi - lo) : 0.0f;
+    return m_standingHeight * m_armature.modelScale();
+}
+
+bool Model::setFigureScale(float scale) {
+    const int root = m_armature.figureRoot();
+    if (root < 0) {
+        return false;
+    }
+    // The pivot: across the floor, where she has been moved to (between her soles as imported,
+    // carried by her pose translation: scaled about it, her place rows do not change — about her
+    // hips' place they moved by the hips' own offset from that point); in height her lowest
+    // point (GroundSampler): her soles stay where they stand — on the floor, or on a box.
+    glm::vec3 pivot = m_armature.figurePlaceWorld();
+    float     lowest = 0.0f;
+    if (m_ground.lowestY(m_armature, m_boundsMin, m_boundsMax, m_hasBounds, lowest)) {
+        pivot.y = lowest;
+    }
+    if (!m_armature.setFigureScale(scale, pivot)) {
+        return false;
+    }
+    // What moves in model space (the soft body's springs, the hair) is the unscaled figure's; a
+    // Scale that also shifted her in model space (she stood off the origin) is a pose that ARRIVED.
+    m_armature.settleSoftBody();
+    m_armature.reposeHair();
+    return true;
 }
 
 bool Model::groundGap(float& lowestY) const {

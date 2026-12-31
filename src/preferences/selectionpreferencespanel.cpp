@@ -66,11 +66,13 @@ SelectionPreferencesPanel::SelectionPreferencesPanel(QWidget* parent)
     setProperty("testId", QStringLiteral("selection.panel")); // (the scripted test's `ui call`)
 
     addDescription(
-        tr("How the viewport marks what is selected. The two marks are set separately, and a change shows in the "
-           "viewport at once — select an object, or click a joint, before opening Preferences to watch it."));
+        tr("How the viewport marks what is selected, and what a click would select. The marks are set separately, "
+           "and a change shows in the viewport at once — select an object, or click a joint, before opening "
+           "Preferences to watch it."));
 
-    m_marks[Outline].color = SelectionSettings::outlineColor();
-    m_marks[Joint].color = SelectionSettings::jointColor();
+    for (int mark = 0; mark < MarkCount; ++mark) {
+        m_marks[mark].color = storedColor(static_cast<Mark>(mark));
+    }
 
     buildMark(Outline, tr("Object Outline"), QStringLiteral("selection.outline"),
               tr("The line drawn around the selected object. Switched off, or at an opacity of 0, no outline is drawn."));
@@ -78,6 +80,55 @@ SelectionPreferencesPanel::SelectionPreferencesPanel(QWidget* parent)
               tr("The tint on the part of the body a selected joint moves. The tint keeps the surface's own light and "
                  "shadow, so the color sets its hue rather than its brightness — only a color near black darkens "
                  "the part. Switched off, or at an opacity of 0, a selected joint is not marked on the figure."));
+    buildMark(Hover, tr("Hover Highlight"), QStringLiteral("selection.hover"),
+              tr("The faint tint on the part of a figure under the pointer: the part whose joint a click there would "
+                 "select, shown before you click. White, the default, lays a pale grey veil over the part; any other "
+                 "color tints it. Switched off, or at an opacity of 0, "
+                 "nothing is marked under the pointer."));
+}
+
+QColor SelectionPreferencesPanel::storedColor(Mark mark) {
+    return mark == Outline ? SelectionSettings::outlineColor()
+                           : mark == Joint ? SelectionSettings::jointColor() : SelectionSettings::hoverColor();
+}
+
+QColor SelectionPreferencesPanel::defaultColor(Mark mark) {
+    return mark == Hover ? SelectionSettings::defaultHoverColor() : SelectionSettings::defaultColor();
+}
+
+double SelectionPreferencesPanel::storedOpacity(Mark mark) {
+    return mark == Outline ? SelectionSettings::outlineOpacity()
+                           : mark == Joint ? SelectionSettings::jointOpacity() : SelectionSettings::hoverOpacity();
+}
+
+double SelectionPreferencesPanel::defaultOpacity(Mark mark) {
+    return mark == Outline ? SelectionSettings::kDefaultOutlineOpacity
+                           : mark == Joint ? SelectionSettings::kDefaultJointOpacity : SelectionSettings::kDefaultHoverOpacity;
+}
+
+bool SelectionPreferencesPanel::storedEnabled(Mark mark) {
+    return mark == Outline ? SelectionSettings::outlineEnabled()
+                           : mark == Joint ? SelectionSettings::jointEnabled() : SelectionSettings::hoverEnabled();
+}
+
+void SelectionPreferencesPanel::storeEnabled(Mark mark, bool on) {
+    if (mark == Outline) {
+        SelectionSettings::setOutlineEnabled(on);
+    } else if (mark == Joint) {
+        SelectionSettings::setJointEnabled(on);
+    } else {
+        SelectionSettings::setHoverEnabled(on);
+    }
+}
+
+void SelectionPreferencesPanel::storeColor(Mark mark, const QColor& color) {
+    if (mark == Outline) {
+        SelectionSettings::setOutlineColor(color);
+    } else if (mark == Joint) {
+        SelectionSettings::setJointColor(color);
+    } else {
+        SelectionSettings::setHoverColor(color);
+    }
 }
 
 void SelectionPreferencesPanel::buildMark(Mark mark, const QString& title, const QString& idPrefix,
@@ -89,16 +140,12 @@ void SelectionPreferencesPanel::buildMark(Mark mark, const QString& title, const
     // not drawn — and its color and opacity are kept ---
     rows.enabled = new QCheckBox(title, this);
     rows.enabled->setObjectName(QStringLiteral("PreferencesSubheadingCheck"));
-    rows.enabled->setChecked(mark == Outline ? SelectionSettings::outlineEnabled() : SelectionSettings::jointEnabled());
+    rows.enabled->setChecked(storedEnabled(mark));
     rows.enabled->setToolTip(tr("Off, this mark is not drawn; its color and opacity are kept for when you switch it back on."));
     rows.enabled->setProperty("testId", idPrefix + QStringLiteral(".enabled"));
     contentLayout()->addWidget(rows.enabled);
     connect(rows.enabled, &QCheckBox::toggled, this, [this, mark](bool on) {
-        if (mark == Outline) {
-            SelectionSettings::setOutlineEnabled(on);
-        } else {
-            SelectionSettings::setJointEnabled(on);
-        }
+        storeEnabled(mark, on);
         announce(mark);
     });
 
@@ -122,16 +169,15 @@ void SelectionPreferencesPanel::buildMark(Mark mark, const QString& title, const
     QToolButton* restoreColor = pose::propertyrows::makeRestoreButton();
     restoreColor->setProperty("testId", idPrefix + QStringLiteral(".restore.color"));
     connect(restoreColor, &QToolButton::clicked, this,
-            [this, mark]() { setColor(mark, SelectionSettings::defaultColor(), true); });
+            [this, mark]() { setColor(mark, defaultColor(mark), true); });
     form->addRow(rowLabel(tr("Color")), fieldWithRestore(rows.swatch, restoreColor));
 
     // --- Opacity: 0–100 %, announced as it is scrubbed and stored when the scrub ends ---
-    const double defaultOpacity =
-        mark == Outline ? SelectionSettings::kDefaultOutlineOpacity : SelectionSettings::kDefaultJointOpacity;
+    const double defaultOpacityOfMark = defaultOpacity(mark);
     rows.opacity->setRange(0.0, 100.0);
     rows.opacity->setSingleStep(1.0);
     rows.opacity->setDecimals(0);
-    rows.opacity->setValue(mark == Outline ? SelectionSettings::outlineOpacity() : SelectionSettings::jointOpacity());
+    rows.opacity->setValue(storedOpacity(mark));
     rows.opacity->setFixedWidth(kFieldWidth);
     rows.opacity->setToolTip(tr("Drag to change, or click to type a value: 0 is invisible, 100 the color in full."));
     rows.opacity->setProperty("testId", idPrefix + QStringLiteral(".opacity"));
@@ -149,7 +195,7 @@ void SelectionPreferencesPanel::buildMark(Mark mark, const QString& title, const
     QToolButton* restoreOpacity = pose::propertyrows::makeRestoreButton();
     restoreOpacity->setProperty("testId", idPrefix + QStringLiteral(".restore.opacity"));
     connect(restoreOpacity, &QToolButton::clicked, this,
-            [this, mark, defaultOpacity]() { m_marks[mark].opacity->setValue(defaultOpacity); });
+            [this, mark, defaultOpacityOfMark]() { m_marks[mark].opacity->setValue(defaultOpacityOfMark); });
     form->addRow(rowLabel(tr("Opacity")), fieldWithRestore(rows.opacity, restoreOpacity));
 
     contentLayout()->addLayout(form);
@@ -165,19 +211,17 @@ void SelectionPreferencesPanel::setColor(Mark mark, const QColor& color, bool st
     paintSwatch(rows.swatch, rows.color, rows.fieldHeight);
     announce(mark);
     if (store) {
-        if (mark == Outline) {
-            SelectionSettings::setOutlineColor(rows.color);
-        } else {
-            SelectionSettings::setJointColor(rows.color);
-        }
+        storeColor(mark, rows.color);
     }
 }
 
 void SelectionPreferencesPanel::storeOpacity(Mark mark) {
     if (mark == Outline) {
         SelectionSettings::setOutlineOpacity(m_marks[mark].opacity->value());
-    } else {
+    } else if (mark == Joint) {
         SelectionSettings::setJointOpacity(m_marks[mark].opacity->value());
+    } else {
+        SelectionSettings::setHoverOpacity(m_marks[mark].opacity->value());
     }
 }
 
@@ -188,8 +232,10 @@ void SelectionPreferencesPanel::announce(Mark mark) {
     const double    opacity = !on ? 0.0 : rows.opacity != nullptr ? rows.opacity->value() / 100.0 : 1.0;
     if (mark == Outline) {
         emit outlineChanged(rows.color, opacity);
-    } else {
+    } else if (mark == Joint) {
         emit jointHighlightChanged(rows.color, opacity);
+    } else {
+        emit jointHoverChanged(rows.color, opacity);
     }
 }
 
@@ -204,7 +250,9 @@ void SelectionPreferencesPanel::pickColor(Mark mark) {
     // Every color it passes through is shown in the viewport as it is picked; only an accepted
     // one is stored.
     m_colorPick.open(
-        this, mark == Outline ? tr("Object Outline Color") : tr("Joint Highlight Color"), m_colorAtOpen,
+        this,
+        mark == Outline ? tr("Object Outline Color") : mark == Joint ? tr("Joint Highlight Color") : tr("Hover Highlight Color"),
+        m_colorAtOpen,
         [this](const QColor& c) { setColor(m_picking, c, false); },
         [this](pose::colorswatch::ColorPick::Outcome outcome) {
             if (outcome == pose::colorswatch::ColorPick::Outcome::Accepted) {
@@ -222,4 +270,8 @@ void SelectionPreferencesPanel::setOutlineRgb(int rgb) {
 
 void SelectionPreferencesPanel::setJointRgb(int rgb) {
     setColor(Joint, QColor::fromRgb(static_cast<QRgb>(rgb) | 0xff000000u), true);
+}
+
+void SelectionPreferencesPanel::setHoverRgb(int rgb) {
+    setColor(Hover, QColor::fromRgb(static_cast<QRgb>(rgb) | 0xff000000u), true);
 }

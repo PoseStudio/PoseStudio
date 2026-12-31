@@ -13,7 +13,7 @@
  * (makePrimitive) and hands to the import's own second half (ModelImportService::uploadModelData:
  * the occlusion bake, the tangents, the upload), so it is drawn, lit, shaded, picked, given a
  * material and rendered as an imported object is. A null is a Model with nothing in it but its
- * transform (Model::NullObject). Both are STATIC models: the Transform tab's Figure group places,
+ * transform (Model::NullObject). Both are STATIC models: the Properties tab's Transform group places,
  * turns and scales them, the Scene panel lists them, Delete removes them.
  *
  * WHAT A PROJECT REMEMBERS OF ONE is its SOURCE — "primitive:<key>" or "null:" in place of a
@@ -23,7 +23,7 @@
  *
  * WHERE A NEW ONE STANDS: at the origin, on the floor, whatever stands there already — where
  * the Home view looks, so what was just made is in the picture, selected and outlined; the
- * Transform tab's rows move it from there. (Put BESIDE what the scene holds, as it was for an
+ * Properties tab's Transform rows move it from there. (Put BESIDE what the scene holds, as it was for an
  * hour, a cube made next to a figure with her arms out stood 1.6 m to the side: outside a
  * narrow viewport's picture, and "Create -> Cube" seemed to do nothing.)
  *

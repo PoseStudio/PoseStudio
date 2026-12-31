@@ -655,6 +655,17 @@ jobs:
           path: dist/out/*
           if-no-files-found: error
 
+      # The linker's map of the executable just packaged (CMakeLists.txt: /MAP): what turns
+      # the offsets of a crash report's stack into function names (tools/errors/errors.py
+      # show <fingerprint> --map). It is not part of any package. DOWNLOAD IT FROM THE TAG'S
+      # RUN AND KEEP IT WITH THE RELEASE: a workflow artifact expires.
+      - name: Upload the symbol map
+        uses: actions/upload-artifact@v7
+        with:
+          name: PoseStudio-symbols-${{ steps.version.outputs.version }}
+          path: build/Release/PoseStudio.map
+          if-no-files-found: warn
+
       - name: Upload the release notes
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v7

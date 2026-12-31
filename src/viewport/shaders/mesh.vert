@@ -63,7 +63,8 @@ layout(location = 1) out vec2 vUv;
 layout(location = 2) out vec3 vWorldPos;
 layout(location = 3) out float vAo;
 layout(location = 4) out vec4 vTangent; // world-space tangent, w = handedness (0 = absent)
-layout(location = 5) out float vSelect; // this vertex's skin weight on the SELECTED joint (+ twin)
+layout(location = 5) out vec2 vSelect; // x = this vertex's skin weight on the SELECTED joint (+ twin),
+                                       // y = its weight on the HOVERED joint (the hover highlight)
 
 void main() {
     // Pose correctives: the bind position plus this vertex's weighted corrective deltas — and,
@@ -97,9 +98,18 @@ void main() {
         skinnedTangent = quatRotate(rAcc, inTangent.xyz);
     }
     vec4 worldPos = pc.model * vec4(skinnedPos, 1.0);
-    // mat3(model) is correct for the rigid/uniform-scale model transforms in play; swap to a
-    // proper normal matrix if non-uniform scale ever appears.
-    vWorldNormal = mat3(pc.model) * skinnedNormal;
+    // mat3(model) is right for a rigid or uniformly scaled model; a model scaled by axis (a
+    // static model's Scale X / Y / Z, 2026-12-30) takes its COFACTOR matrix (its inverse
+    // transpose times its determinant: the normalization in the fragment takes the factor out),
+    // which keeps a normal square to its surface. The uniform path is the old arithmetic exactly.
+    mat3 linear = mat3(pc.model);
+    vec3 len2 = vec3(dot(linear[0], linear[0]), dot(linear[1], linear[1]), dot(linear[2], linear[2]));
+    float spread = max(abs(len2.x - len2.y), abs(len2.y - len2.z));
+    if (spread > 1.0e-5 * max(len2.x, max(len2.y, len2.z))) {
+        vWorldNormal = mat3(cross(linear[1], linear[2]), cross(linear[2], linear[0]), cross(linear[0], linear[1])) * skinnedNormal;
+    } else {
+        vWorldNormal = linear * skinnedNormal;
+    }
     // The material's UV tiling, rotation and offset (a tiled floor, a turned grain, an offset
     // decal) in glTF's texture-transform order — scale, then rotate about the UV origin, then
     // translate; (1,1,0,0) and a rotation of 0 leave the UVs exactly as authored (the rotation
@@ -136,6 +146,16 @@ void main() {
         sel += inWeights.z * ((j.z == selJoint || j.z == selTwin) ? 1.0 : joints.dq[lit + j.z].real.x);
         sel += inWeights.w * ((j.w == selJoint || j.w == selTwin) ? 1.0 : joints.dq[lit + j.w].real.x);
     }
-    vSelect = sel;
+    // THE HOVER HIGHLIGHT: the same sum over the joints the hover lights (the .z of the lit
+    // half's entries), read only where the highlight is drawn and this model has a hovered joint
+    // (entry 0's .w) — a frame with no hover costs one buffer read a vertex.
+    float hov = 0.0;
+    int   litBase = joints.dq.length() / 2;
+    if (cam.hover.a > 0.0 && joints.dq[litBase].real.w > 0.5) {
+        ivec4 j = ivec4(inJoints);
+        hov = inWeights.x * joints.dq[litBase + j.x].real.z + inWeights.y * joints.dq[litBase + j.y].real.z +
+              inWeights.z * joints.dq[litBase + j.z].real.z + inWeights.w * joints.dq[litBase + j.w].real.z;
+    }
+    vSelect = vec2(sel, hov);
     gl_Position = cam.viewProj * worldPos;
 }

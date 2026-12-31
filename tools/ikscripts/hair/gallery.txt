@@ -325,5 +325,7 @@ reset
 expect hairswing < 12
 
 # --- 9. The tab ---------------------------------------------------------------------------------
+# (Soft Body Physics is the side panel's fifth tab: Properties, Asset Manager, Materials, Materials
+# Library, Soft Body Physics, Environment.)
 ui pick sidepanel 0 4
 uishot 20_softbody_tab_hair

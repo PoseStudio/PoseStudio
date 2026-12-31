@@ -4,7 +4,7 @@
 /**
  * @file armaturefigureplace.cpp
  * @brief Armature's FIGURE PLACE AND HEADING: where the whole figure stands and which way she
- *        faces and leans, read and set — the Transform tab's Figure group (Left-Right / Up-Down /
+ *        faces and leans, read and set — the Properties tab's Transform group (Left-Right / Up-Down /
  *        Back-Forward, Turn / Tip / Tilt), the scripts' `move`, `turn`, `tip`, `tilt`.
  *
  * THE FIGURE'S PLACE AND HEADING (2026-11-05; the user: "we have to be able to easily position the
@@ -28,6 +28,8 @@
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 namespace pose {
@@ -59,7 +61,74 @@ glm::mat3 Armature::localRotationFor(int bone, const glm::mat3& world) const {
     if (b.parent >= 0 && static_cast<std::size_t>(b.parent) < m_poseGlobal.size()) {
         parentRot = glm::mat3(m_poseGlobal[static_cast<std::size_t>(b.parent)]);
     }
-    return glm::mat3(b.invOrient) * glm::transpose(parentRot) * glm::inverse(glm::mat3(m_transform)) * world * glm::mat3(b.orient);
+    // (The transform's ROTATION: a world rotation knows no scale.)
+    return glm::mat3(b.invOrient) * glm::transpose(parentRot) * glm::transpose(transformRotation()) * world * glm::mat3(b.orient);
+}
+
+float Armature::modelScale() const {
+    const float s = glm::length(glm::vec3(m_transform[1]));
+    return s > 1.0e-12f ? s : 1.0f;
+}
+
+glm::mat3 Armature::transformRotation() const {
+    glm::mat3 r(m_transform);
+    for (int c = 0; c < 3; ++c) {
+        const float l = glm::length(r[c]);
+        if (l > 1.0e-12f) {
+            r[c] /= l;
+        }
+    }
+    return r;
+}
+
+float Armature::floorInModel() const {
+    const float s = glm::length(glm::vec3(m_transform[1]));
+    // (Divided only when there is a scale: an unscaled transform's -T.y, to the bit.)
+    return (s > 1.0e-12f && s != 1.0f) ? -m_transform[3][1] / s : -m_transform[3][1];
+}
+
+glm::vec3 Armature::figurePlaceWorld() const {
+    const int root = figureRoot();
+    if (root < 0 || static_cast<std::size_t>(root) >= m_poseGlobal.size() || static_cast<std::size_t>(root) >= m_ikBindPos.size()) {
+        return glm::vec3(m_transform[3]);
+    }
+    // The root's own rotation does not move its origin, so its model-space place less its bind
+    // place is what its pose translation has carried it by.
+    const glm::vec3 moved = glm::vec3(m_poseGlobal[static_cast<std::size_t>(root)][3]) - m_ikBindPos[static_cast<std::size_t>(root)];
+    return glm::vec3(m_transform * glm::vec4(moved, 1.0f));
+}
+
+bool Armature::setFigureScale(float scale, const glm::vec3& pivotWorld) {
+    if (!std::isfinite(scale)) {
+        return false;
+    }
+    scale = std::clamp(scale, kMinFigureScale, kMaxFigureScale);
+    const float now = modelScale();
+    if (std::abs(scale - now) <= 1.0e-6f * now) {
+        return false;
+    }
+    // A model point p is at T + s R p in the world. Scaled to s' about the world point P, which
+    // must stay put, every point of her body moves by d in model space: T + s' R (p_P + d) = P with
+    // p_P = R^T (P - T) / s, so d = (1/s' - 1/s) R^T (P - T). The shift is her root's pose
+    // translation (in the root's parent frame, as shiftPoseY's), the transform keeps T and R.
+    const glm::mat3 rot = transformRotation();
+    const glm::vec3 offset = pivotWorld - glm::vec3(m_transform[3]);
+    glm::vec3       d = (1.0f / scale - 1.0f / now) * (glm::transpose(rot) * offset);
+    const int       root = figureRoot();
+    if (root >= 0 && static_cast<std::size_t>(root) < m_boneTranslation.size()) {
+        const Bone& bone = m_bones[static_cast<std::size_t>(root)];
+        if (bone.parent >= 0 && static_cast<std::size_t>(bone.parent) < m_poseGlobal.size()) {
+            d = glm::transpose(glm::mat3(m_poseGlobal[static_cast<std::size_t>(bone.parent)])) * d;
+        }
+        m_boneTranslation[static_cast<std::size_t>(root)] += d;
+        recomposePoseLocal(static_cast<std::size_t>(root));
+    }
+    const float ratio = scale / now;
+    for (int c = 0; c < 3; ++c) {
+        m_transform[c] *= ratio;
+    }
+    computeSkinMatrices();
+    return true;
 }
 
 glm::vec3 Armature::figurePosition() const {
@@ -103,7 +172,7 @@ glm::vec3 Armature::figureRotationDeg() const {
     // pose's), read as yaw about the world's vertical, then pitch about the figure's own lateral
     // axis, then roll about her own forward axis ("YXZ": leftmost outermost). The tilt is shown
     // with her left side DOWN positive, which is a negative roll about +z.
-    const glm::mat3 world = glm::mat3(m_transform) * glm::mat3(m_poseGlobal[static_cast<std::size_t>(root)]);
+    const glm::mat3 world = transformRotation() * glm::mat3(m_poseGlobal[static_cast<std::size_t>(root)]);
     // On the branch nearest what was last shown: the plain decomposition keeps the tip within
     // ±90, and a tip carried past 90 read back as 180 - tip with the turn and the tilt flipped.
     const glm::vec3& shown = m_figureRotationShown;

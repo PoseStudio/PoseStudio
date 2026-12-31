@@ -203,6 +203,19 @@ namespace Constants {
     /// Effects) — and where a color LUT was last imported from (Import LUT…).
     inline constexpr const char* PREF_POST_GROUPS_OPEN = "PostGroupsOpen";
     inline constexpr const char* PREF_LAST_LUT_DIR = "LastLutDir";
+    /// The side panel's tabs whose groups fold (2026-12-30): which groups of each are open — one
+    /// number a tab, bit n = group n in the tab's order (absent = every group open;
+    /// propertyrows::FoldMemory).
+    inline constexpr const char* PREF_OBJECT_GROUPS_OPEN = "ObjectGroupsOpen";
+    inline constexpr const char* PREF_JOINT_GROUPS_OPEN = "JointGroupsOpen"; ///< (the Properties tab's Joint page)
+    inline constexpr const char* PREF_LIGHT_GROUPS_OPEN = "LightGroupsOpen";
+    inline constexpr const char* PREF_CAMERA_GROUPS_OPEN = "CameraGroupsOpen";
+    inline constexpr const char* PREF_ENVIRONMENT_GROUPS_OPEN = "EnvironmentGroupsOpen";
+    inline constexpr const char* PREF_SOFTBODY_GROUPS_OPEN = "SoftBodyGroupsOpen";
+    /// The unit the Properties tab's Dimensions are shown in (2026-12-30): "metric" (centimetres,
+    /// metres from 10 m), "imperial" (feet and inches) or "psu" (PoseStudio units: a unit is a
+    /// metre). Absent = metric.
+    inline constexpr const char* PREF_DIMENSION_UNITS = "DimensionUnits";
     /// Where the Materials tab's Add Overlay dialog opened last (2026-11-11): overlays — tattoos,
     /// makeup — live in a library of their own, apart from a figure's texture maps.
     inline constexpr const char* PREF_LAST_OVERLAY_DIR = "LastOverlayDir";
@@ -233,6 +246,11 @@ namespace Constants {
     // release version the user chose to skip ("0.3.14"), silenced at startup until a newer one.
     inline constexpr const char* PREF_UPDATE_CHECK_ENABLED = "UpdateCheckEnabled";
     inline constexpr const char* PREF_UPDATE_SKIPPED_VERSION = "UpdateCheckSkippedVersion";
+    /// Error reports (src/diagnostics/errorreporter.h): the user's answer to "may PoseStudio send
+    /// error reports?" — "" never asked, "1" yes, "0" no — and how many were sent today
+    /// ("yyyyMMdd:n", the daily limit's count).
+    inline constexpr const char* PREF_ERROR_REPORTS = "ErrorReports";
+    inline constexpr const char* PREF_ERROR_REPORTS_DAY = "ErrorReportsDay";
     /// The What's New window (src/help/whatsnewdialog.h): whether it opens on the first start of a
     /// new version ("1"/"0", absent = on), and the last version it was decided for.
     inline constexpr const char* PREF_WHATS_NEW_ENABLED = "WhatsNewEnabled";
@@ -279,6 +297,12 @@ namespace Constants {
     /// color and opacity are kept.
     inline constexpr const char* PREF_SELECTION_OUTLINE_ENABLED = "SelectionOutlineEnabled";
     inline constexpr const char* PREF_JOINT_HIGHLIGHT_ENABLED = "JointHighlightEnabled";
+    /// ... and THE HOVER HIGHLIGHT, the faint tint on the part whose joint a click at the pointer
+    /// would select: its color (absent = white), its opacity in percent (absent = 50) and its
+    /// switch (absent = on).
+    inline constexpr const char* PREF_JOINT_HOVER_COLOR = "JointHoverColor";
+    inline constexpr const char* PREF_JOINT_HOVER_OPACITY = "JointHoverOpacity";
+    inline constexpr const char* PREF_JOINT_HOVER_ENABLED = "JointHoverEnabled";
 
     // =========================================================================
     // UI DIMENSIONS & LAYOUT

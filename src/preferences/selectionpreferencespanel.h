@@ -23,9 +23,10 @@ class DragNumberBox;
 
 /**
  * @class SelectionPreferencesPanel
- * @brief How the viewport marks what is selected — two marks, set apart on one page.
+ * @brief How the viewport marks what is selected — three marks, set apart on one page.
  *
- * Each mark (the OBJECT OUTLINE, the JOINT HIGHLIGHT) has a Color row — a swatch that opens the
+ * Each mark (the OBJECT OUTLINE, the JOINT HIGHLIGHT, and the HOVER HIGHLIGHT on the joint a click
+ * at the pointer would select) has a Color row — a swatch that opens the
  * app's color dialog — and an Opacity row (0–100 %), each with a button that returns it to its
  * default. Every change is announced at once (outlineChanged / jointHighlightChanged — the
  * dialog forwards them to the viewport, which redraws with the new values while the dialog is
@@ -45,6 +46,7 @@ public slots:
     /// color dialog cannot be driven from a script.
     void setOutlineRgb(int rgb);
     void setJointRgb(int rgb);
+    void setHoverRgb(int rgb);
 
 signals:
     /// The outline around the selected object as it now stands: its color (as the screen shows
@@ -52,9 +54,12 @@ signals:
     void outlineChanged(const QColor& color, double opacity);
     /// The same for the highlight on the part a selected joint moves.
     void jointHighlightChanged(const QColor& color, double opacity);
+    /// ... and for the hover highlight: the faint tint on the part whose joint a click at the
+    /// pointer would select.
+    void jointHoverChanged(const QColor& color, double opacity);
 
 private:
-    enum Mark { Outline = 0, Joint = 1, MarkCount = 2 };
+    enum Mark { Outline = 0, Joint = 1, Hover = 2, MarkCount = 3 };
 
     struct MarkRows {
         QCheckBox*           enabled = nullptr; // the mark's switch: off = not drawn, color and opacity kept
@@ -73,6 +78,14 @@ private:
     void announce(Mark mark);
     /// Opens the color dialog on the mark (one dialog at a time; a second click raises it).
     void pickColor(Mark mark);
+    /// The mark's stored half (core/selectionsettings.h), by mark.
+    static QColor storedColor(Mark mark);
+    static QColor defaultColor(Mark mark);
+    static double storedOpacity(Mark mark);
+    static double defaultOpacity(Mark mark);
+    static bool   storedEnabled(Mark mark);
+    static void   storeEnabled(Mark mark, bool on);
+    static void   storeColor(Mark mark, const QColor& color);
 
     MarkRows                     m_marks[MarkCount];
     pose::colorswatch::ColorPick m_colorPick; ///< the one color dialog (shared with the properties tabs)

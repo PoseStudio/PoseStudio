@@ -108,7 +108,7 @@ private:
     bool           m_short = false;
 };
 
-/// The Transform tab's dial a script names (`dial`, `modal`, `dial.<kind>`): `forward` or `bend`
+/// The joint page's dial a script names (`dial`, `modal`, `dial.<kind>`): `forward` or `bend`
 /// 0, `sideways` or `side` 1, `twist` 2 — the code's names and the tab's. False for any other
 /// name (it used to read as the twist).
 inline bool dialByName(const QString& name, int& dial) {

@@ -10,6 +10,8 @@
 
 #include "enhanceservice.h"
 #include "enhancestage.h"
+#include "errorreporter.h" // a render or a pass that failed is reported (diagnostics/)
+#include "perflog.h"       // a render's time, for the session's log
 
 #include "parallelfor.h"
 
@@ -294,6 +296,8 @@ bool RenderSession::start(std::shared_ptr<RenderSceneHolder> scene, const Render
         if (error != nullptr) {
             *error = why;
         }
+        ErrorReporter::report(ErrorReporter::Kind::Failure, QStringLiteral("render.cycles.start"), why,
+                              QStringLiteral("%1 x %2, %3 samples").arg(m_options.width).arg(m_options.height).arg(m_options.samples));
         emit statusChanged();
         return false;
     };
@@ -486,6 +490,19 @@ bool RenderSession::waitUntilEnded(int timeoutMs) {
 void RenderSession::finishRun() {
     m_timer.stop();
     m_running = false;
+    if (m_status.state == renderapi::State::Finished) {
+        PerfLog::record("render.cycles", static_cast<double>(m_status.seconds) * 1000.0);
+    }
+    if (m_status.state == renderapi::State::Failed) {
+        // What the engine said of it (a device out of memory, a kernel that would not load): the
+        // developers', with the size it was asked for.
+        ErrorReporter::report(ErrorReporter::Kind::Failure, QStringLiteral("render.cycles"), QString::fromUtf8(m_status.error),
+                              QStringLiteral("%1 x %2, %3 samples, after %4 s")
+                                  .arg(m_options.width)
+                                  .arg(m_options.height)
+                                  .arg(m_options.samples)
+                                  .arg(static_cast<int>(m_status.seconds)));
+    }
     m_engine = nullptr; // (the engine's next render is not this session's to read)
     if (g_sharedEngineUser == this) {
         g_sharedEngineUser = nullptr;
@@ -612,6 +629,15 @@ EnhanceStage* RenderSession::enhanceStage() {
         m_stage = std::make_unique<EnhanceStage>();
         connect(m_stage.get(), &EnhanceStage::shownChanged, this, &RenderSession::imageChanged);
         connect(m_stage.get(), &EnhanceStage::stateChanged, this, &RenderSession::statusChanged);
+        connect(m_stage.get(), &EnhanceStage::stateChanged, this, [this]() {
+            // An AI Enhance pass that FAILED (never one stopped or interrupted) is reported: its
+            // message's first line is the fault, the rest the helper's last log lines.
+            if (m_stage->state() == EnhanceStage::State::Failed) {
+                const QString message = m_stage->message();
+                ErrorReporter::report(ErrorReporter::Kind::Failure, QStringLiteral("render.enhance"),
+                                      message.section(QLatin1Char('\n'), 0, 0), message);
+            }
+        });
         connect(m_stage.get(), &EnhanceStage::runningChanged, this, [this](bool running) {
             if (running == m_stageCounted) {
                 return;

@@ -65,7 +65,7 @@ SplatData loadSplatFile(const std::string& path);
 /// Turns the scene over about x (y → −y, z → −z): a trained scene is almost always y-DOWN (the
 /// camera convention its images were posed in). Positions, rotations and the harmonics (whose
 /// basis functions odd in y or z change sign) are rewritten in place, so the model transform can
-/// start at the identity and the Transform tab's rows read 0 for the orientation it imported in.
+/// start at the identity and the Properties tab's Transform rows read 0 for the orientation it imported in.
 void turnOverYDown(SplatData& data);
 
 } // namespace pose

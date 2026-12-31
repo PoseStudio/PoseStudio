@@ -1207,6 +1207,7 @@ void checkOutline() {
         props.name = "Props";
         props.order = 2;
         props.hiddenRender = true;
+        props.unselectable = true;
         pose::OutlineCollection lamps;
         lamps.id = 5;
         lamps.name = "Lamps \"warm\"";
@@ -1220,6 +1221,7 @@ void checkOutline() {
     in.figures[0].outline.collection = 3;
     in.figures[0].outline.order = 4;
     in.figures[0].outline.hiddenRender = true;
+    in.figures[0].outline.unselectable = true;
     in.figures[0].outlined = true;
     in.figures[0].attachments[0].name = "Her Hair";
     in.figures[0].attachments[0].outline.hiddenViewport = true;
@@ -1233,6 +1235,7 @@ void checkOutline() {
     camera.outline.collection = 5;
     camera.outline.order = 8;
     camera.outline.hiddenViewport = true;
+    camera.outline.unselectable = true;
     in.cameras = {camera};
 
     ProjectDocument out;
@@ -1257,6 +1260,10 @@ void checkOutline() {
     check(text.find("\"collections\"") != std::string::npos && text.find("\"outline\"") != std::string::npos &&
               text.find("\"hiddenViewport\"") != std::string::npos && text.find("\"hiddenRender\"") != std::string::npos,
           "outline: the file names the collections, and each entry's outline, by their keys");
+    check(read && out.collections.size() == 3 && out.collections[1].unselectable && !out.collections[2].unselectable &&
+              out.figures[0].outline.unselectable && !out.lights[0].outline.unselectable && out.cameras[0].outline.unselectable &&
+              text.find("\"unselectable\"") != std::string::npos,
+          "outline: the third switch (not selectable by a click) comes back for a collection, a figure and a camera");
 
     // A document with no collections writes none, and reads back with none.
     {
@@ -1322,6 +1329,8 @@ void checkOutline() {
         {R"("figures":[{"source":"/x.duf","name":12}])", "name"},
         {R"("figures":[],"lights":[{"kind":"spot","outline":{"hiddenViewport":3}}])", "hiddenViewport"},
         {R"("figures":[],"cameras":[{"name":"C","outline":[]}])", "outline"},
+        {R"("figures":[{"source":"/x.duf","outline":{"unselectable":"no"}}])", "unselectable"},
+        {R"("collections":[{"id":1,"name":"P","unselectable":1}])", "unselectable"},
     };
     int refused = 0;
     int said = 0;
@@ -1337,7 +1346,7 @@ void checkOutline() {
         }
     }
     const int cases = static_cast<int>(sizeof(bad) / sizeof(bad[0]));
-    check(refused == cases, "outline: a malformed collection, name or outline rejects the file (nine ways)");
+    check(refused == cases, "outline: a malformed collection, name or outline rejects the file (eleven ways)");
     check(said == cases, "outline: ... and the error names what was wrong");
 }
 

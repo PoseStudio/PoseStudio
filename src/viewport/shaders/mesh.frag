@@ -104,7 +104,8 @@ layout(location = 1) in vec2 vUv;
 layout(location = 2) in vec3 vWorldPos;
 layout(location = 3) in float vAo; // baked ambient occlusion (1 = open; import-time hemisphere bake)
 layout(location = 4) in vec4 vTangent; // baked UV tangent + handedness (w = 0 -> none)
-layout(location = 5) in float vSelect; // skin weight on the SELECTED joint (+ twin): the highlight amount
+layout(location = 5) in vec2 vSelect; // x = skin weight on the SELECTED joint (+ twin): the highlight amount;
+                                      // y = skin weight on the HOVERED joint (the hover highlight)
 
 layout(location = 0) out vec4 outColor;
 // The HDR pass's second color attachment: the PBR opaque pass's SPECULAR, kept out of the
@@ -1077,12 +1078,28 @@ void main() {
             outColor = vec4(vec3(1.0 - a) + a * Tw * clamp(surf.transmissionColor.rgb, 0.0, 1.0), 1.0);
         }
     }
-    if (vSelect > 0.001 && !(drawKind > 3.5 && drawKind < 4.5)) { // (a multiply draw tints nothing)
+    if (vSelect.x > 0.001 && !(drawKind > 3.5 && drawKind < 4.5)) { // (a multiply draw tints nothing)
         // cam.selection (Preferences -> Selection; selectionstyle.h): rgb = the highlight's color,
         // linear (the accent #5b87cc unless set), a = its opacity at a full weight (0.75);
         // cam.params2.w = that color's own Rec.709 luminance (0.239 for the accent), divided out.
         float lum = max(luminance(outColor.rgb), 0.08);
         vec3 target = cam.selection.rgb * (lum / cam.params2.w) * 1.3;
-        outColor.rgb = mix(outColor.rgb, target, clamp(vSelect, 0.0, 1.0) * cam.selection.a);
+        outColor.rgb = mix(outColor.rgb, target, clamp(vSelect.x, 0.0, 1.0) * cam.selection.a);
+    }
+    // THE HOVER HIGHLIGHT: the part whose joint a click at the pointer would select, fainter than
+    // the selection's and by default colorless (cam.hover: rgb = the color over its own luminance
+    // times its gain, a = its opacity). Only as far as the hovered joints outweigh the selected
+    // ones: the selected part itself shows none (the two weights are then the same sum), and where
+    // a hovered part borders the selection the selection's tint has the border.
+    float hover = max(vSelect.y - clamp(vSelect.x, 0.0, 1.0), 0.0);
+    if (hover > 0.001 && cam.hover.a > 0.0 && !(drawKind > 3.5 && drawKind < 4.5)) {
+        // A VEIL, not a plain brightening: the tint's light follows the surface's while that is
+        // dark or mid (so the part keeps its shading and is lifted a little) and levels off
+        // toward kHoverPivot's ceiling, so a surface that is white already - Clay, Matcap,
+        // Lighting Only - is DIMMED where a brightening would have nowhere to go and show nothing.
+        const float kHoverPivot = 0.43;
+        float lum = max(luminance(outColor.rgb), 0.08);
+        float veil = kHoverPivot * tanh(lum / kHoverPivot);
+        outColor.rgb = mix(outColor.rgb, cam.hover.rgb * veil, clamp(hover, 0.0, 1.0) * cam.hover.a);
     }
 }
